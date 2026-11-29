@@ -1798,3 +1798,48 @@ class CallConcurrencyAndCrashHardeningTests(unittest.IsolatedAsyncioTestCase):
             await ws.close()
 
 
+
+
+class TxBacklogTrimTests(unittest.TestCase):
+    """The bridge mirrors agent-wechat's wall-clock-paced uplink queue and drops surplus mic audio."""
+
+    def _session(self):
+        from bridge.callweb import CallSession
+        sess = SimpleNamespace(rate=16000, tx_trimmed_samples=0, _tx_backlog=0.0, _tx_backlog_at=0.0)
+        return sess, lambda n, peak: CallSession._trim_tx_backlog(sess, n, peak)
+
+    def test_real_time_stream_is_never_trimmed(self):
+        from unittest import mock
+        sess, trim = self._session()
+        clock = [100.0]
+        with mock.patch("bridge.callweb.time.monotonic", lambda: clock[0]):
+            for _ in range(500):  # 10 s of 20 ms chunks at exactly real time
+                self.assertFalse(trim(320, 9000))
+                clock[0] += 0.02
+        self.assertEqual(sess.tx_trimmed_samples, 0)
+
+    def test_burst_trims_quiet_chunks_first_then_any_above_hard_limit(self):
+        from unittest import mock
+        from bridge.callweb import TX_BACKLOG_HARD_MS, TX_BACKLOG_SOFT_MS
+        sess, trim = self._session()
+        with mock.patch("bridge.callweb.time.monotonic", lambda: 50.0):
+            loud_ok = sum(not trim(320, 9000) for _ in range(TX_BACKLOG_SOFT_MS // 20))
+            self.assertEqual(loud_ok, TX_BACKLOG_SOFT_MS // 20)
+            self.assertTrue(trim(320, 0))  # quiet chunk above the soft limit: dropped
+            self.assertFalse(trim(320, 9000))  # loud chunk still fits under the hard limit
+            kept = 1 + sum(not trim(320, 9000) for _ in range(50))
+        self.assertLessEqual(sess._tx_backlog * 1000 / 16000, TX_BACKLOG_HARD_MS)
+        self.assertEqual(loud_ok + kept, TX_BACKLOG_HARD_MS // 20)
+        self.assertEqual(sess.tx_trimmed_samples, (1 + 51 - kept) * 320)
+
+    def test_slow_drift_stays_bounded(self):
+        from unittest import mock
+        from bridge.callweb import TX_BACKLOG_HARD_MS
+        sess, trim = self._session()
+        clock = [0.0]
+        with mock.patch("bridge.callweb.time.monotonic", lambda: clock[0]):
+            for i in range(15000):  # 5 min, page clock 0.5 % fast, every other chunk silent (iOS)
+                trim(320, 0 if i % 2 else 9000)
+                clock[0] += 0.02 / 1.005
+        self.assertLessEqual(sess._tx_backlog * 1000 / 16000, TX_BACKLOG_HARD_MS)
+        self.assertGreater(sess.tx_trimmed_samples, 0)
