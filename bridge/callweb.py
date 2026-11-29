@@ -80,6 +80,14 @@ MEDIA_CLOSE_GRACE_SECONDS = 5.0
 ENDING_MEDIA_GRACE_SECONDS = 5.0
 # Minimum PCM16 peak amplitude (~ -60 dBFS) expected from a live microphone stream.
 SILENT_MIC_PEAK_THRESHOLD = 32
+# agent-wechat sends one uplink frame per wall-clock tick and never trims its queue, so mic audio that arrives
+# faster than real time (page clock drift, a burst after a WebView/network stall) becomes permanent delay for the
+# WeChat side. The bridge mirrors that queue and drops surplus chunks: quiet ones above the soft limit, any above
+# the hard limit.
+TX_BACKLOG_SOFT_MS = 120
+TX_BACKLOG_HARD_MS = 300
+# Peak below which a mic chunk counts as quiet (~ -38 dBFS) and is preferred for trimming.
+TX_QUIET_PEAK = 400
 # Max queued socket bytes before dropping video frames so real-time audio never stalls behind video.
 VIDEO_WS_MAX_BUFFER = 64 * 1024
 KEYFRAME_REQ_COOLDOWN = 2.0
@@ -332,6 +340,9 @@ class CallSession:
         self.tx_chunks = 0
         self.tx_nonzero_chunks = 0
         self.tx_peak = 0
+        self.tx_trimmed_samples = 0
+        self._tx_backlog = 0.0  # estimated samples queued in agent-wechat's uplink
+        self._tx_backlog_at = 0.0
         self.rx_video_frames = 0
         self.tx_video_frames = 0
         self.page_diag: dict[str, object] = {}
@@ -576,6 +587,7 @@ class CallSession:
             self._tx_seq = 0
             self._tx_samples = 0
             self._tx_last_ts = -1
+            self._tx_backlog = 0.0
             await self.media.send_json({"type": "track.start", "trackId": self.send_track, "generation": self.send_gen})
 
     async def _start_video_send(self) -> None:
@@ -755,6 +767,7 @@ class CallSession:
         if not data or len(data) > MAX_PCM_CHUNK:
             return
         self.tx_chunks += 1
+        peak = 0
         if any(data):
             self.tx_nonzero_chunks += 1
             samples = array.array("h")
@@ -765,6 +778,8 @@ class CallSession:
             peak = -lo if -lo > hi else hi
             if peak > self.tx_peak:
                 self.tx_peak = peak
+        if self._trim_tx_backlog(len(data) // 2, peak):
+            return
         try:
             self._tx_seq += 1
             ts = self._tx_samples * 1_000_000 // max(1, self.rate)
@@ -779,6 +794,20 @@ class CallSession:
             await self.media.send_bytes(frame)
         except (OSError, WeChatError):
             pass
+
+    def _trim_tx_backlog(self, n: int, peak: int) -> bool:
+        """Track agent-wechat's uplink queue; True means drop this chunk to keep WeChat's delay bounded."""
+        now = time.monotonic()
+        rate = max(1, self.rate)
+        if self._tx_backlog_at:
+            self._tx_backlog = max(0.0, self._tx_backlog - (now - self._tx_backlog_at) * rate)
+        self._tx_backlog_at = now
+        after_ms = (self._tx_backlog + n) * 1000 / rate
+        if after_ms > TX_BACKLOG_HARD_MS or (after_ms > TX_BACKLOG_SOFT_MS and peak < TX_QUIET_PEAK):
+            self.tx_trimmed_samples += n
+            return True
+        self._tx_backlog += n
+        return False
 
     async def from_page_video(self, ws: web.WebSocketResponse, data: bytes) -> None:
         if (ws is not self.active_ws or not self.camera_enabled or not self.video_send_active
@@ -871,6 +900,9 @@ class CallSession:
             diag_str = _format_page_diag(self.page_diag)
             tx_silent = bool(self.tx_chunks and (not self.tx_nonzero_chunks or self.tx_peak < SILENT_MIC_PEAK_THRESHOLD))
             tx_detail = f" (nonzero {self.tx_nonzero_chunks}, peak {self.tx_peak})" if self.tx_chunks else ""
+            if self.tx_trimmed_samples:
+                # Mic audio dropped because the page sent it faster than WeChat plays it out.
+                tx_detail += f", {self.tx_trimmed_samples * 1000 // max(1, self.rate)} ms trimmed to keep WeChat in sync"
             extra = (f" ({diag_str})"
                      if diag_str and (not self.tx_chunks or tx_silent or not self.rx_to_page or self.page_diag.get("err"))
                      else "")
