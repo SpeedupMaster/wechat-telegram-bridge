@@ -24,6 +24,15 @@ from .wechat import WeChatError, is_group_id
 
 log = logging.getLogger("bridge")
 
+# call.peer_status (agent-wechat >= 3.3): the peer's phone rang / why an outgoing direct call never connected.
+_PEER_RINGING_TEXT = "🔔 对方手机已响铃，等待接听…"
+_PEER_UNANSWERED_TEXT = {
+    "rejected": "⚪ 呼叫未接通（对方已拒绝）",
+    "busy": "⚪ 呼叫未接通（对方忙线）",
+    "no_response": "⚪ 呼叫未接通（对方无应答）",
+    "left": "⚪ 呼叫未接通（对方已挂断）",
+}
+
 
 def _callweb():
     """Lazily import bridge.callweb (and aiohttp) only when the Mini App / call page is used."""
@@ -115,7 +124,9 @@ class CallsMixin:
                         entry["terminal"] = True
                         entry["stage"] = "ended"
                         if not self._call_status_final(entry):
-                            entry["status_text"] = "⚪ 来电已取消或已在其他设备处理"
+                            entry["status_text"] = ("⚪ 来电已结束（对方已取消）"
+                                                    if entry.get("peer_status") == "left"
+                                                    else "⚪ 来电已取消或已在其他设备处理")
                         entry["offered_event"].set()
                         await self._sync_call_msg(entry)
         elif etype == "call.offered":
@@ -133,6 +144,8 @@ class CallsMixin:
                 await self.call_web.on_track_event(event)
         elif etype == "call.control":
             await self._on_call_control(event)
+        elif etype == "call.peer_status":
+            await self._on_peer_status(event)
         elif etype == "participant.updated":
             await self._on_participant_updated(event)
         elif etype == "call.error":
@@ -304,6 +317,36 @@ class CallsMixin:
         )
         if self.call_web is not None:
             await self.call_web.push_state(entry)
+
+    async def _on_peer_status(self, event: dict) -> None:
+        """Direct-call peer signaling status (agent-wechat >= 3.3): rings, rejects, busy, no answer, hung up."""
+        entry = self._active_calls.get(event.get("callId") or "")
+        status = event.get("status")
+        if entry is None or entry["kind"] != "direct" or entry["terminal"] or not isinstance(status, dict):
+            return
+        pid = str(event.get("participantId") or "")
+        if pid and self._self_wxid and pid == self._self_wxid:
+            return
+        kind = str(status.get("kind") or "")
+        if not kind:
+            return
+        # Only statuses seen while the call is live count, so a "left" after our own hangup can't blame the peer.
+        entry["peer_status"] = kind
+        if (kind == "acknowledged" and entry.get("direction") == "outgoing"
+                and entry["stage"] in ("dialing", "ringing")):
+            entry["status_text"] = _PEER_RINGING_TEXT
+            await self._sync_call_msg(entry)
+
+    @staticmethod
+    def _ended_text(entry: dict, *, outgoing: bool, group_out: bool) -> str:
+        peer = entry.get("peer_status") if entry["kind"] == "direct" else None
+        if entry["was_connected"]:
+            return "⚪ 通话已结束（对方已挂断）" if peer == "left" else "⚪ 通话已结束"
+        if group_out:
+            return "⚪ 群通话未能发起"
+        if outgoing:
+            return _PEER_UNANSWERED_TEXT.get(peer or "", "⚪ 呼叫未接通（对方未接听、已拒绝或忙线）")
+        return "⚪ 来电已结束（对方已取消）" if peer == "left" else "⚪ 来电已结束（未接听或已取消）"
 
     async def _on_participant_updated(self, event: dict) -> None:
         entry = self._active_calls.get(event.get("callId") or "")
@@ -534,6 +577,7 @@ class CallsMixin:
         elif state in ("dialing", "ringing") and outgoing:
             entry["stage"] = state
             entry["status_text"] = ("📞 正在发起群通话…" if group_out else
+                                    _PEER_RINGING_TEXT if entry.get("peer_status") == "acknowledged" else
                                     "📞 正在呼叫…" if state == "dialing" else "🔔 对方响铃中…")
         elif state in ("dialing", "ringing"):
             entry["stage"] = state
@@ -555,10 +599,7 @@ class CallsMixin:
             entry["stage"] = state
             entry["terminal"] = True
             if not self._call_status_final(entry):
-                entry["status_text"] = ("⚪ 通话已结束" if entry["was_connected"] else
-                                        "⚪ 群通话未能发起" if group_out else
-                                        "⚪ 呼叫未接通（对方未接听、已拒绝或忙线）" if outgoing else
-                                        "⚪ 来电已结束（未接听或已取消）")
+                entry["status_text"] = self._ended_text(entry, outgoing=outgoing, group_out=group_out)
             entry["offered_event"].set()
         elif state == "uncertain":
             entry["stage"] = "uncertain"

@@ -179,6 +179,49 @@ class CallBridgeTests(unittest.IsolatedAsyncioTestCase):
         })
         self.assertIn("通话已结束", msg2.text)
 
+    async def test_incoming_peer_status_left_names_who_ended_the_call(self):
+        self.b._calls_sock = _FakeCallsSocket()
+
+        async def offer_and_state(call_id: str, *states: str) -> object:
+            await self.b.handle_call_event({"type": "call.offered", "offer": {
+                "callId": call_id, "revision": 1, "kind": "direct", "callType": "voice", "callerId": "wxid_bob"}})
+            msg = self.b.bot.sent[-1]
+            for i, state in enumerate(states):
+                await self.b.handle_call_event({"type": "call.state", "call": {
+                    "callId": call_id, "revision": i + 2, "kind": "direct", "callType": "voice",
+                    "direction": "incoming", "state": state, "ownedByThisClient": False}})
+            return msg
+
+        def left(call_id: str, pid: str = "wxid_bob") -> dict:
+            return {"type": "call.peer_status", "callId": call_id, "participantId": pid,
+                    "status": {"code": 4, "kind": "left"}}
+
+        # The caller hangs up during the call
+        msg = await offer_and_state("c-ps1", "connected")
+        await self.b.handle_call_event(left("c-ps1"))
+        await self.b.handle_call_event({"type": "call.state", "call": {
+            "callId": "c-ps1", "revision": 9, "kind": "direct", "callType": "voice",
+            "direction": "incoming", "state": "ended", "ownedByThisClient": False}})
+        self.assertIn("通话已结束（对方已挂断）", msg.text)
+
+        # The caller gives up before anyone answers
+        msg = await offer_and_state("c-ps2")
+        await self.b.handle_call_event(left("c-ps2"))
+        await self.b.handle_call_event({"type": "call.state", "call": {
+            "callId": "c-ps2", "revision": 9, "kind": "direct", "callType": "voice",
+            "direction": "incoming", "state": "ended", "ownedByThisClient": False}})
+        self.assertIn("来电已结束（对方已取消）", msg.text)
+
+        # No peer status (older daemon) or only our own status: the generic text stays
+        msg = await offer_and_state("c-ps3", "connected")
+        self.b._self_wxid = "wxid_me"
+        await self.b.handle_call_event(left("c-ps3", pid="wxid_me"))
+        await self.b.handle_call_event({"type": "call.state", "call": {
+            "callId": "c-ps3", "revision": 9, "kind": "direct", "callType": "voice",
+            "direction": "incoming", "state": "ended", "ownedByThisClient": False}})
+        self.assertIn("状态：⚪ 通话已结束", msg.text)
+        self.assertNotIn("对方已挂断", msg.text)
+
     async def test_call_card_names_by_remark_and_shows_connect_time(self):
         from bridge import tghtml
         # An older profile: the thread still reports the nickname, the contact record has the remark.
@@ -890,6 +933,39 @@ class CallWebTests(unittest.IsolatedAsyncioTestCase):
         await self.b.on_bot_callback(_CallbackEvent(999, f"callhup:{self.b._active_calls['out-2']['token']}".encode()))
         self.assertEqual(self.sock.commands[-1]["type"], "call.hangup")
         self.assertIn("已在 Telegram 挂断", msg.text)
+        await ws.close()
+
+    async def test_dial_peer_status_rings_and_rejects(self):
+        chat = self._link_alice()
+        self._on_dial("out-ps", "dialing", "ringing")
+        msg, token = await self._call_card(chat)
+        ws = await self._page(token)
+        await self._next(ws)
+        await ws.send_json({"type": "dial"})
+        await self._next(ws, pred=lambda m: m["phase"] == "calling")
+        await self._until(lambda: "对方响铃中" in msg.text)
+
+        ps = {"type": "call.peer_status", "callId": "out-ps", "participantId": "wxid_alice"}
+        await self.b.handle_call_event({**ps, "status": {"code": 3, "kind": "acknowledged"}})
+        self.assertIn("对方手机已响铃", msg.text)
+        st = await self._next(ws, pred=lambda m: "对方手机已响铃" in m["status"])
+        self.assertEqual(st["phase"], "calling")
+        # A later call.state revision keeps the more precise ringing text
+        await self.b.handle_call_event({"type": "call.state", "call": {
+            "callId": "out-ps", "revision": 3, "kind": "direct", "callType": "voice",
+            "direction": "outgoing", "state": "ringing", "ownedByThisClient": True}})
+        self.assertIn("对方手机已响铃", msg.text)
+
+        await self.b.handle_call_event({**ps, "status": {"code": 5, "kind": "rejected"}})
+        await self.b.handle_call_event({"type": "call.state", "call": {
+            "callId": "out-ps", "revision": 4, "kind": "direct", "callType": "voice",
+            "direction": "outgoing", "state": "ended", "ownedByThisClient": True}})
+        st = await self._next(ws, pred=lambda m: m["phase"] == "ended")
+        self.assertIn("对方已拒绝", st["status"])
+        self.assertIn("呼叫未接通（对方已拒绝）", msg.text)
+        # Events after the call ended change nothing
+        await self.b.handle_call_event({**ps, "status": {"code": 4, "kind": "left"}})
+        self.assertIn("呼叫未接通（对方已拒绝）", msg.text)
         await ws.close()
 
     async def test_dial_unanswered_busy_cancel_and_expiry(self):
