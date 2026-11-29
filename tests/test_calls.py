@@ -1632,6 +1632,71 @@ class CallConcurrencyAndCrashHardeningTests(unittest.IsolatedAsyncioTestCase):
             callweb.AUDIO_CHECK_SECONDS = saved_chk
             await ws.close()
 
+    async def test_call_summary_reports_page_playback_underruns(self):
+        import struct
+        from tests.fakes import _FakeMediaSocket, _button_urls, _init_data
+
+        self.daemon.add_thread("wxid_alice", "Alice")
+        media = _FakeMediaSocket()
+
+        async def call_media(call_id, client_id, owner_token, timeout=10.0):
+            return media, {
+                "type": "media.ready",
+                "protocolVersion": 3,
+                "sendTracks": [{"media": "audio", "id": 1, "generation": 1, "direction": "send",
+                                "format": {"sampleRate": 16000, "channels": 1, "frameMs": 20}}],
+                "receiveTracks": [{"media": "audio", "id": 2, "generation": 1, "direction": "receive",
+                                   "format": {"sampleRate": 16000, "channels": 1, "frameMs": 20}}],
+            }
+
+        self.b.wx.call_media = call_media
+
+        async def on_cmd(cmd):
+            if cmd["type"] == "call.answer":
+                async def connected():
+                    await asyncio.sleep(0.01)
+                    await self.b.handle_call_event({"type": "call.state", "call": {
+                        "callId": "under-1", "revision": 3, "kind": "direct", "callType": "voice",
+                        "direction": "incoming", "state": "connected", "ownedByThisClient": True}})
+                asyncio.create_task(connected())
+                return {"type": "command.result", "status": "accepted", "callId": "under-1", "ownerToken": "own-u"}
+            return {"type": "command.result", "status": "accepted"}
+
+        self.sock.on_command = on_cmd
+        await self.b.handle_call_event({"type": "call.offered", "offer": {
+            "callId": "under-1", "revision": 2, "kind": "direct", "callType": "voice", "callerId": "wxid_alice"}})
+        token = _button_urls(self.b.bot.sent[-1])[0].rsplit("/", 1)[1]
+
+        ws = await self.http.ws_connect(self.base + "/ws")
+        try:
+            await ws.send_json({"type": "auth", "token": token, "initData": _init_data("123:abc", 999)})
+            await asyncio.wait_for(ws.receive(), timeout=2.0)
+            with self.assertLogs("bridge.callweb", level="INFO") as cm:
+                await ws.send_json({"type": "answer"})
+                while True:
+                    m = json.loads((await asyncio.wait_for(ws.receive(), timeout=2.0)).data)
+                    if m.get("type") == "state" and m.get("phase") == "active":
+                        break
+                media.queue.put_nowait({
+                    "type": "audio.chunk", "trackId": 2, "generation": 1, "sequence": 1,
+                    "timestampMicros": 0, "pcm": b"\x10\x00" * 320,
+                })
+                for _ in range(3):
+                    await ws.send_bytes(struct.pack("<h", 9000) * 320)
+                # Periodic page report without an error: playback stats only.
+                await ws.send_json({"type": "diag", "engine": "worklet", "ctxState": "running",
+                                    "rxUnder": 7, "rxBufMs": 140})
+                await asyncio.sleep(0.1)
+                await self.b.handle_call_event({"type": "call.state", "call": {
+                    "callId": "under-1", "revision": 4, "kind": "direct", "callType": "voice",
+                    "direction": "incoming", "state": "ended", "ownedByThisClient": True}})
+            joined_logs = "\n".join(cm.output)
+            self.assertIn("(1 relayed to the page), page playback underruns 7 (jitter buffer 140 ms), "
+                          "3 mic chunks from the page", joined_logs)
+            self.assertNotIn("reported audio issue", joined_logs)
+        finally:
+            await ws.close()
+
     async def test_silent_mic_chunks_warn_with_diag_and_ending_retains_media_until_ended(self):
         import struct
         import bridge.callweb as callweb

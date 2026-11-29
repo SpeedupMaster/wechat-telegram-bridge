@@ -1113,6 +1113,10 @@ border-top-color:#fff;animation:spin .8s linear infinite}
     return v < 0 ? -o : o;
   }
 
+  // Receive jitter buffer (seconds), same as worklet.js: start at RX_BASE, +RX_STEP per underrun up to RX_MAX,
+  // -10 ms per RX_CALM seconds without one.
+  const RX_BASE = 0.08, RX_STEP = 0.02, RX_MAX = 0.2, RX_CALM = 10;
+
   // Main-thread ScriptProcessorNode fallback matching BridgeIO's exact MessagePort protocol for iOS WKWebViews
   // whose AudioWorklet GPUProcess fails to load or stalls after VoiceProcessingIO activation.
   function createScriptBridgeNode(ctx, initNet, initFrame) {
@@ -1121,7 +1125,7 @@ border-top-color:#fff;animation:spin .8s linear infinite}
     let tx = true, speaker = false, rxEnv = 0, micGain = 1, inGain = 1;
     let net = initNet || 16000, frame = initFrame || 320, step = net / sr;
     let acc = 0, sum = 0, cnt = 0, prevIn = 0, buf = new Int16Array(frame), n = 0;
-    let tracks = new Map(), ticks = 0, txFrames = 0, txNonZero = 0, rxFrames = 0;
+    let tracks = new Map(), ticks = 0, txFrames = 0, txNonZero = 0, rxFrames = 0, rxUnder = 0;
     let inPeak = 0, txPeak = 0, framePeak = 0;
     const port = {onmessage: null, postMessage: null};
     function setRate(nextNet, nextFrame) {
@@ -1153,7 +1157,8 @@ border-top-color:#fff;animation:spin .8s linear infinite}
       let t = tracks.get(id);
       if (!t) {
         const size = net * 2;
-        t = {b: new Float32Array(size), size: size, w: 0, r: 0, on: false, last: 0, fadeFrom: 0, fadePos: 0, fadeLen: 0};
+        t = {b: new Float32Array(size), size: size, w: 0, r: 0, on: false, last: 0, fadeFrom: 0, fadePos: 0, fadeLen: 0,
+             tgt: net * RX_BASE, calm: 0};
         tracks.set(id, t);
       }
       for (let i = 0; i < pcm.length; i++) { t.b[t.w % t.size] = pcm[i] / 32768; t.w++; }
@@ -1161,7 +1166,7 @@ border-top-color:#fff;animation:spin .8s linear infinite}
         t.fadeFrom = t.last;
         t.fadeLen = Math.max(16, Math.round(sr * 0.004));
         t.fadePos = 0;
-        t.r = t.w - Math.round(net * 0.1);
+        t.r = t.w - Math.round(Math.max(net * 0.1, t.tgt));
       }
     }
     port.postMessage = (d) => {
@@ -1179,7 +1184,7 @@ border-top-color:#fff;animation:spin .8s linear infinite}
         ch.fill(0);
         for (const t of tracks.values()) {
           if (!t.on) {
-            if (t.w - t.r >= net * 0.04) {
+            if (t.w - t.r >= t.tgt) {
               t.on = true; t.fadeFrom = t.last; t.fadeLen = Math.max(8, Math.round(sr * 0.002)); t.fadePos = 0;
             } else if (Math.abs(t.last) > 1e-4) {
               for (let i = 0; i < ch.length && Math.abs(t.last) > 1e-4; i++) { t.last *= 0.85; ch[i] += t.last; }
@@ -1187,10 +1192,18 @@ border-top-color:#fff;animation:spin .8s linear infinite}
               continue;
             } else continue;
           }
-          const playStep = (t.w - t.r) > net * 0.16 ? step * 1.015 : step;
+          const playStep = (t.w - t.r) > t.tgt + net * 0.1 ? step * 1.015 : step;
+          t.calm += ch.length;
+          if (t.calm >= sr * RX_CALM) {
+            t.calm = 0;
+            if (t.tgt > net * RX_BASE) t.tgt = Math.max(net * RX_BASE, t.tgt - net * 0.01);
+          }
           for (let i = 0; i < ch.length; i++) {
             if (t.w - t.r < 2) {
               t.on = false;
+              rxUnder++;
+              t.calm = 0;
+              t.tgt = Math.min(net * RX_MAX, t.tgt + net * RX_STEP);
               for (; i < ch.length && Math.abs(t.last) > 1e-4; i++) { t.last *= 0.85; ch[i] += t.last; }
               if (Math.abs(t.last) <= 1e-4) t.last = 0;
               break;
@@ -1286,9 +1299,12 @@ border-top-color:#fff;animation:spin .8s linear infinite}
         const inPeak16 = Math.min(32767, Math.round(inPeak * 32767));
         const txPeak16 = txPeak;
         inPeak = 0; txPeak = 0;
+        let tgt = 0;
+        for (const t of tracks.values()) if (t.tgt > tgt) tgt = t.tgt;
         port.onmessage({data: {
           t: 'stat', ticks: ticks, tx: txFrames, txNz: txNonZero,
           inPeak: inPeak16, txPeak: txPeak16, rx: rxFrames, hasIn: !!(inp && inp.length),
+          under: rxUnder, buf: Math.round(tgt / net * 1000),
         }});
       }
     };
@@ -1334,6 +1350,8 @@ border-top-color:#fff;animation:spin .8s linear infinite}
       payload.inPeak = curAudio.maxInPeak || 0;
       payload.txPeak = curAudio.maxTxPeak || 0;
       payload.rxFrames = curAudio.rxFrames || 0;
+      payload.rxUnder = curAudio.rxUnder || 0;
+      if (curAudio.rxBufMs) payload.rxBufMs = curAudio.rxBufMs;
       payload.aec = !!(curAudio.aec);
       if (curAudio.recovery) payload.recovery = curAudio.recovery;
       if (curAudio.gum) payload.gum = curAudio.gum;
@@ -1373,6 +1391,11 @@ border-top-color:#fff;animation:spin .8s linear infinite}
         curAudio.hasIn = !!d.hasIn;
         curAudio.rxFrames = d.rx || curAudio.rxFrames;
         if (typeof d.txNz === 'number' && d.txNz > curAudio.txNonZero) curAudio.txNonZero = d.txNz;
+        if (typeof d.buf === 'number' && d.buf > 0) curAudio.rxBufMs = d.buf;
+        if (typeof d.under === 'number') {
+          const under = (curAudio.rxUnderBase || 0) + d.under;
+          if (under > curAudio.rxUnder) { curAudio.rxUnder = under; curAudio.playDirty = true; }
+        }
         if (typeof d.inPeak === 'number' && d.inPeak > curAudio.maxInPeak) curAudio.maxInPeak = d.inPeak;
         if (typeof d.txPeak === 'number' && d.txPeak > 0) markMicSignal(curAudio, d.txPeak);
         else if (typeof d.inPeak === 'number' && d.inPeak > 0) markMicSignal(curAudio, d.inPeak);
@@ -1415,6 +1438,7 @@ border-top-color:#fff;animation:spin .8s linear infinite}
       if (curAudio.keepAlive) sp.connect(curAudio.keepAlive);
       curAudio.node = sp;
       curAudio.engine = 'scriptProcessor';
+      curAudio.rxUnderBase = curAudio.rxUnder || 0;
       lastWorkletTx = null;
       lastWorkletSpeaker = null;
       syncWorkletTx();
@@ -1514,11 +1538,18 @@ border-top-color:#fff;animation:spin .8s linear infinite}
   // Render time a worklet may go without posting a single stat before it counts as stuck (its first stat is
   // posted on its first 128-sample quantum).
   const WORKLET_STALL_SECONDS = 0.5;
+  // How often new playback underruns are reported to the bridge (it logs the total at the end of the call).
+  const PLAY_DIAG_MS = 5000;
   let audioWatchTimer = null;
   function scheduleAudioWatch(curAudio, delayMs) {
     clearTimeout(audioWatchTimer);
     audioWatchTimer = setTimeout(() => {
       if (audio !== curAudio || ended || !curAudio.ctx || curAudio.ctx.state === 'closed') return;
+      if (curAudio.playDirty && nowMs() - curAudio.playDiagAt >= PLAY_DIAG_MS) {
+        curAudio.playDirty = false;
+        curAudio.playDiagAt = nowMs();
+        sendDiag(curAudio);
+      }
       if (!document.hidden) {
         const ctx = curAudio.ctx;
         if (ctx.state === 'running') {
@@ -1615,6 +1646,7 @@ border-top-color:#fff;animation:spin .8s linear infinite}
       rawMic: false, reacquired: false, gum: '', sinkId: '', routeKey: '', rate: rate, frame: frame, ticks: 0, lastTicks: 0,
       txFrames: 0, txNonZero: 0, maxInPeak: 0, maxTxPeak: 0, micAlive: false, silentTicks: 0,
       recoveryStage: 0, recoveringMic: false, recovery: '', rxFrames: 0, hasIn: false,
+      rxUnder: 0, rxUnderBase: 0, rxBufMs: 0, playDirty: false, playDiagAt: 0,
       startT: initT, lastTime: initT, frozenCount: 0, stalled: false, diagSent: false, recentPcm: recentPcm || new Map(),
     };
   }
@@ -1662,6 +1694,7 @@ border-top-color:#fff;animation:spin .8s linear infinite}
       next.recoveryStage = curAudio.recoveryStage;
       next.micAlive = curAudio.micAlive;
       next.txNonZero = curAudio.txNonZero;
+      next.rxUnder = next.rxUnderBase = curAudio.rxUnder || 0;
       next.maxInPeak = curAudio.maxInPeak;
       next.maxTxPeak = curAudio.maxTxPeak;
       bindNodePort(next, built.node);
