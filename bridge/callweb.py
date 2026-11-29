@@ -241,7 +241,7 @@ def _err_text(code: str | None, default: str) -> str:
 
 _DIAG_KEYS = (
     "engine", "ctxState", "sampleRate", "currentTime", "ticks", "hasIn",
-    "txFrames", "txNonZero", "inPeak", "txPeak", "rxFrames", "aec",
+    "txFrames", "txNonZero", "inPeak", "txPeak", "rxFrames", "rxUnder", "rxBufMs", "aec",
     "recovery", "stalled", "trackState", "trackMuted", "gum", "cam", "ageMs", "gumMs", "err",
 )
 
@@ -874,8 +874,13 @@ class CallSession:
             extra = (f" ({diag_str})"
                      if diag_str and (not self.tx_chunks or tx_silent or not self.rx_to_page or self.page_diag.get("err"))
                      else "")
-            log.info("Call %s audio: %d chunks from WeChat (%d relayed to the page), %d mic chunks from the page%s%s",
-                     self.call_id, self.rx_chunks, self.rx_to_page, self.tx_chunks, tx_detail, extra)
+            under = self.page_diag.get("rxUnder")
+            # Each underrun is a gap the user heard in WeChat's audio; the page reports the total every few seconds.
+            play_detail = (f", page playback underruns {under} (jitter buffer {self.page_diag.get('rxBufMs', '?')} ms)"
+                           if isinstance(under, int) and not isinstance(under, bool) and self.rx_to_page and not extra
+                           else "")
+            log.info("Call %s audio: %d chunks from WeChat (%d relayed to the page)%s, %d mic chunks from the page%s%s",
+                     self.call_id, self.rx_chunks, self.rx_to_page, play_detail, self.tx_chunks, tx_detail, extra)
             if self.rx_video_frames or self.tx_video_frames or self.video_rx_tracks or self.video_send_track is not None:
                 log.info("Call %s video: %d frames from WeChat, %d frames from the page (rx tracks: %d%s, send track: %s)",
                          self.call_id, self.rx_video_frames, self.tx_video_frames,

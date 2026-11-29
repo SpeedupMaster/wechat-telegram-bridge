@@ -1,5 +1,11 @@
 
 // Makeup gain (raw iOS mic) can push speech past full scale; bend peaks above 0.5 instead of hard clipping.
+// Receive jitter buffer, in seconds: start playing once RX_BASE is queued; every underrun raises that by RX_STEP
+// (up to RX_MAX), and each RX_CALM seconds without one lowers it by 10 ms again. agent-wechat delivers 40 ms
+// packets whose spacing already varies by tens of ms before the internet leg to the phone, so a fixed 40 ms
+// start left almost no headroom and played the far end choppy.
+const RX_BASE = 0.08, RX_STEP = 0.02, RX_MAX = 0.2, RX_CALM = 10;
+
 function softClip(v) {
   const a = v < 0 ? -v : v;
   if (a <= 0.5) return v;
@@ -18,6 +24,7 @@ class BridgeIO extends AudioWorkletProcessor {
     this.txFrames = 0;
     this.txNonZero = 0;
     this.rxFrames = 0;
+    this.rxUnder = 0;
     this.inPeak = 0;
     this.txPeak = 0;
     this.framePeak = 0;
@@ -67,7 +74,8 @@ class BridgeIO extends AudioWorkletProcessor {
     let t = this.tracks.get(id);
     if (!t) {
       const size = this.net * 2;
-      t = {b: new Float32Array(size), size, w: 0, r: 0, on: false, last: 0, fadeFrom: 0, fadePos: 0, fadeLen: 0};
+      t = {b: new Float32Array(size), size, w: 0, r: 0, on: false, last: 0, fadeFrom: 0, fadePos: 0, fadeLen: 0,
+           tgt: this.net * RX_BASE, calm: 0};
       this.tracks.set(id, t);
     }
     for (let i = 0; i < pcm.length; i++) { t.b[t.w % t.size] = pcm[i] / 32768; t.w++; }
@@ -75,7 +83,7 @@ class BridgeIO extends AudioWorkletProcessor {
       t.fadeFrom = t.last;
       t.fadeLen = Math.max(16, Math.round(sampleRate * 0.004));
       t.fadePos = 0;
-      t.r = t.w - Math.round(this.net * 0.1);
+      t.r = t.w - Math.round(Math.max(this.net * 0.1, t.tgt));
     }
   }
   process(inputs, outputs) {
@@ -87,7 +95,7 @@ class BridgeIO extends AudioWorkletProcessor {
       ch.fill(0);
       for (const t of this.tracks.values()) {
         if (!t.on) {
-          if (t.w - t.r >= this.net * 0.04) {
+          if (t.w - t.r >= t.tgt) {
             t.on = true;
             t.fadeFrom = t.last;
             t.fadeLen = Math.max(8, Math.round(sampleRate * 0.002));
@@ -104,10 +112,18 @@ class BridgeIO extends AudioWorkletProcessor {
           }
         }
         const avail = t.w - t.r;
-        const playStep = avail > this.net * 0.16 ? this.step * 1.015 : this.step;
+        const playStep = avail > t.tgt + this.net * 0.1 ? this.step * 1.015 : this.step;
+        t.calm += ch.length;
+        if (t.calm >= sampleRate * RX_CALM) {
+          t.calm = 0;
+          if (t.tgt > this.net * RX_BASE) t.tgt = Math.max(this.net * RX_BASE, t.tgt - this.net * 0.01);
+        }
         for (let i = 0; i < ch.length; i++) {
           if (t.w - t.r < 2) {
             t.on = false;
+            this.rxUnder++;
+            t.calm = 0;
+            t.tgt = Math.min(this.net * RX_MAX, t.tgt + this.net * RX_STEP);
             for (; i < ch.length && Math.abs(t.last) > 1e-4; i++) {
               t.last *= 0.85;
               ch[i] += t.last;
@@ -235,9 +251,12 @@ class BridgeIO extends AudioWorkletProcessor {
       const txPeak16 = this.txPeak;
       this.inPeak = 0;
       this.txPeak = 0;
+      let tgt = 0;
+      for (const t of this.tracks.values()) if (t.tgt > tgt) tgt = t.tgt;
       this.port.postMessage({
         t: 'stat', ticks: this.ticks, tx: this.txFrames, txNz: this.txNonZero,
         inPeak: inPeak16, txPeak: txPeak16, rx: this.rxFrames, hasIn: !!(inp && inp.length),
+        under: this.rxUnder, buf: Math.round(tgt / this.net * 1000),
       });
     }
     return true;
