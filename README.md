@@ -86,13 +86,13 @@
 
 通过 `.env` 中的 `BRIDGE_MODE`（或 `config.toml` 中的 `bridge.mode`）切换：
 
-| 对比维度 | `groups`（群组模式，默认） | `topics`（话题模式） |
+| 对比维度 | `groups`（群组模式） | `topics`（话题模式） |
 | :--- | :--- | :--- |
 | **展现形式** | 每个微信私聊/群聊对应一个独立的 Telegram 群 | 默认集中在同一个话题群内（每会话一话题），也可按需用 `/link` 把个别会话单独绑到独立普通群 |
-| **所需凭证** | Telegram Bot + **登录你的个人 Telegram 账号**（用于自动建群） | **仅需 Telegram Bot**（无需登录个人 Telegram 账号） |
+| **所需凭证** | `TG_BOT_TOKEN` + `TG_API_ID` + `TG_API_HASH` + **登录个人 Telegram 账号** | **仅需 `TG_BOT_TOKEN`**（免申请 `TG_API_ID` / `TG_API_HASH`，无需登录个人 Telegram 账号；也可额外填 `api_id`/`api_hash` 走 MTProto 突破大文件限制） |
 | **头像与标识** | 自动将微信好友/群聊头像同步为 Telegram 群头像 | 话题不支持自定义头像，使用话题图标颜色区分（蓝色 = 私聊，绿色 = 群聊） |
 | **使用体验** | 最接近原生聊天软件，可独立设置每个会话的通知、置顶与归档 | 聊天列表集中在单群内，列表清爽，但会话间切换需进入话题列表 |
-| **平台限制** | 短时间大量建群受 Telegram `FLOOD_WAIT` 频率限制（内置间隔保护） | 几乎无建群风控风险；需将 Bot 设为话题群管理员并授予「管理话题」权限 |
+| **平台限制** | 短时间大量建群受 Telegram `FLOOD_WAIT` 频率限制（内置间隔保护） | 几乎无建群风控风险；需将 Bot 设为话题群管理员并授予「管理话题」权限；纯 `TG_BOT_TOKEN`（官方 Bot API）下载上限 20 MB、上传上限 50 MB |
 
 > 修改 `.env` 中的 `BRIDGE_MODE` 后，执行 `docker compose up -d --no-deps telegram-bridge` 即可切换生效。
 
@@ -104,10 +104,12 @@
 
 ### 第一步：准备 Telegram 凭证
 
-部署前只需准备以下 3 项参数（其余守护进程配置、API Token 与数据库目录均由容器在启动时自动初始化）：
+部署前准备以下参数（其余守护进程配置、API Token 与数据库目录均由容器在启动时自动初始化）：
 
-1. **`TG_API_ID` 与 `TG_API_HASH`**：登录 [https://my.telegram.org](https://my.telegram.org) → 进入 *API development tools* 创建应用获取。
-2. **`TG_BOT_TOKEN`**：在 Telegram 中私聊 [@BotFather](https://t.me/BotFather) 发送 `/newbot` 创建机器人获取。
+1. **`TG_BOT_TOKEN`（必填）**：在 Telegram 中私聊 [@BotFather](https://t.me/BotFather) 发送 `/newbot` 创建机器人获取。
+2. **`TG_API_ID` 与 `TG_API_HASH`（可选）**：
+   - **不填（极简模式）**：只需 `TG_BOT_TOKEN` 即可直接启动，自动以 `topics`（话题模式）通过官方 HTTP Bot API 运行，**完全不需要注册 `my.telegram.org`**（注：官方 Bot API 单文件下载上限 20 MB、上传上限 50 MB，撤回微信消息需回复消息发送 `/recall`）。
+   - **填写（完整 MTProto 模式）**：登录 [https://my.telegram.org](https://my.telegram.org) → 进入 *API development tools* 创建应用获取；填写后可使用 `groups` 自动建群模式，并在两种模式下均支持最高 2 GB 大文件并发收发与删除消息联动撤回。
 
 ### 第二步：一键初始化与启动
 
@@ -138,7 +140,7 @@ sh setup.sh
 
 ```bash
 cp .env.example .env
-# 编辑 .env 填入 TG_API_ID、TG_API_HASH、TG_BOT_TOKEN
+# 编辑 .env：话题模式只需填 TG_BOT_TOKEN；群组模式还需填 TG_API_ID 和 TG_API_HASH
 docker compose up -d
 # 从日志中获取配对码
 docker compose logs telegram-bridge | grep "PAIRING CODE"
@@ -326,11 +328,12 @@ docker compose logs telegram-bridge | grep "PAIRING CODE"
 
 | 变量名 | 必填 | 默认值 | 说明 |
 | :--- | :---: | :--- | :--- |
-| `TG_API_ID` | 是 | — | Telegram API ID（在 `my.telegram.org` 申请） |
-| `TG_API_HASH` | 是 | — | Telegram API Hash |
 | `TG_BOT_TOKEN` | 是 | — | Telegram 机器人 Token（在 `@BotFather` 申请） |
+| `TG_API_ID` | 否 | 空 | Telegram API ID（`groups` 模式必填；留空则仅用 `TG_BOT_TOKEN` 以 `topics` 模式走 HTTP Bot API 运行） |
+| `TG_API_HASH` | 否 | 空 | Telegram API Hash（同上，与 `TG_API_ID` 同时填写或同时留空） |
 | `TG_PROXY` | 否 | 空 | 连接 Telegram 的代理地址，如 `socks5://127.0.0.1:7890`（海外 VPS 留空） |
-| `BRIDGE_MODE` | 否 | `groups` | 运行模式：`groups`（一会话一群）或 `topics`（单群多话题） |
+| `TG_BOT_API_URL` | 否 | `https://api.telegram.org` | 自建 Local Bot API Server 地址（仅在未填 `TG_API_ID`/`TG_API_HASH` 时生效） |
+| `BRIDGE_MODE` | 否 | 自动 | 运行模式：填了 `TG_API_ID`/`TG_API_HASH` 时默认 `groups`，未填时自动设为 `topics` |
 | `TG_FORUM_CHAT` | 否 | `0` | `topics` 模式下的话题群 ID（`-100...`），留空可在群内发 `/forum` 指定 |
 | `BRIDGE_OFFICIAL_ACCOUNTS` | 否 | `true` | 是否桥接微信公众号/服务号推送 |
 | `TG_OA_FORUM_CHAT` | 否 | `0` | 可选：将公众号/服务号单独收进指定话题群（`-100...`，每个公众号一个独立话题），留空也可在话题群里发 `/oaforum` 指定 |
@@ -468,6 +471,7 @@ python -m unittest discover -s tests -v
 │   ├── __main__.py        # CLI 入口（python -m bridge [config.toml] [-v]）
 │   ├── article.py         # Mini App 阅读页公共会话、缓存、正文与原地跳转页面渲染
 │   ├── bilibili.py        # 哔哩哔哩视频短链解析与官方嵌入播放器页面
+│   ├── botapi.py          # 免 TG_API_ID/TG_API_HASH 的轻量 Telegram HTTP Bot API 客户端
 │   ├── calls.py           # 微信音视频来电与群通话信令状态机、来电拒接与 /call /vcall 发起
 │   ├── callweb.py         # Telegram Mini App 微信音视频通话服务端与实时音视频 WebSocket 中转
 │   ├── cards.py           # 微信链接分享横向图文卡片渲染与平台品牌识别（基于 Pillow）

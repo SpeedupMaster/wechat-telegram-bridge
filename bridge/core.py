@@ -17,6 +17,7 @@ import httpx
 from telethon import TelegramClient, errors, events, functions, types, utils
 
 from . import cards, stickers, tgtransfer, wechat
+from .botapi import BotApiClient, BotApiFileTooBigError
 from .calls import CallsMixin, _callweb
 from .commands import CommandsMixin
 from .config import Config
@@ -168,6 +169,11 @@ class Bridge(ContactsMixin, GroupsMixin, CallsMixin, CommandsMixin, LoginMixin):
         self.topics = cfg.bridge.mode == "topics"
         tg = cfg.telegram
         proxy = _proxy(tg.proxy)
+        if not self.topics and not tg.has_mtproto and user_client is _UNSET:
+            raise ValueError(
+                "BRIDGE_MODE=groups requires TG_API_ID and TG_API_HASH; "
+                "set BRIDGE_MODE=topics to run with TG_BOT_TOKEN alone"
+            )
         if user_client is _UNSET:
             self.user = None if self.topics else TelegramClient(
                 str(data / "user"), tg.api_id, tg.api_hash, proxy=proxy,
@@ -177,11 +183,21 @@ class Bridge(ContactsMixin, GroupsMixin, CallsMixin, CommandsMixin, LoginMixin):
         else:
             self.user = user_client
         if bot_client is _UNSET:
-            self.bot = TelegramClient(
-                str(data / "bot"), tg.api_id, tg.api_hash, proxy=proxy,
-                flood_sleep_threshold=60, entity_cache_limit=TG_ENTITY_CACHE_LIMIT,
-            )
-            _tune_tg_session(self.bot)
+            if tg.has_mtproto:
+                self.bot = TelegramClient(
+                    str(data / "bot"), tg.api_id, tg.api_hash, proxy=proxy,
+                    flood_sleep_threshold=60, entity_cache_limit=TG_ENTITY_CACHE_LIMIT,
+                )
+                _tune_tg_session(self.bot)
+            else:
+                self.bot = BotApiClient(
+                    tg.bot_token,
+                    proxy=tg.proxy,
+                    base_url=tg.api_url,
+                    state_dir=data,
+                    flood_sleep_threshold=60,
+                    resolve_reply=self._resolve_bot_api_reply,
+                )
         else:
             self.bot = bot_client
         self.max_media = cfg.bridge.max_media_mb * 1024 * 1024
@@ -325,7 +341,8 @@ class Bridge(ContactsMixin, GroupsMixin, CallsMixin, CommandsMixin, LoginMixin):
             self.start_pairing()
             await self.tg_ready.wait()
         self.store.set("owner", str(self.owner_id))
-        log.info("Topics mode: bot @%s, owner %s, forum group %s", self.bot_me.username, self.owner_id,
+        transport = "MTProto" if self.cfg.telegram.has_mtproto else "Bot API"
+        log.info("Topics mode: bot @%s (%s), owner %s, forum group %s", self.bot_me.username, transport, self.owner_id,
                  self.forum_chat or "not set yet (send /forum in the group)")
         self.bot.add_event_handler(self.on_forum_message, events.NewMessage(
             incoming=True, func=lambda e: not e.is_private and e.sender_id == self.owner_id))
@@ -762,6 +779,31 @@ class Bridge(ContactsMixin, GroupsMixin, CallsMixin, CommandsMixin, LoginMixin):
             return None
         dest = self.store.topic_for_thread(tid)
         return dest[1] if dest and dest[0] == chat and dest[1] > 0 else None
+
+    def _resolve_bot_api_reply(self, chat_id: int, reply_to: int) -> tuple[int | None, int | None]:
+        """Translate Telethon-style `reply_to` into Bot API `(message_thread_id, reply_to_message_id)`."""
+        if not self._is_forum_chat(chat_id):
+            return None, reply_to
+        if self.store.thread_for_topic(chat_id, reply_to) is not None:
+            return reply_to, None
+        msg_threads = getattr(self.bot, "_msg_threads", None)
+        if isinstance(msg_threads, dict) and (top := msg_threads.get((chat_id, reply_to))):
+            return top, reply_to
+        if entry := self.store.wx_entry_for_tg(chat_id, reply_to, side="bot"):
+            if top := self._topic_for(chat_id, entry[0]):
+                return top, reply_to
+        return None, reply_to
+
+    @property
+    def _wx_to_tg_max_media(self) -> int:
+        bot_up = getattr(getattr(self, "bot", None), "max_upload_bytes", None)
+        return min(self.max_media, bot_up) if bot_up else self.max_media
+
+    def _format_dl_too_big(self, reason: str, cap: int) -> str:
+        if reason == "文件太大" and cap < self.max_media:
+            return (f"超过 Telegram Bot API {cap // 1048576} MB 上传上限"
+                    f"（配置 TG_API_ID 和 TG_API_HASH 可提升至 {self.cfg.bridge.max_media_mb} MB）")
+        return reason
 
     def _thread_for_event(self, event) -> str | None:
         if self._is_forum_chat(event.chat_id):
@@ -1215,17 +1257,20 @@ class Bridge(ContactsMixin, GroupsMixin, CallsMixin, CommandsMixin, LoginMixin):
         wx_dl_s = 0.0
         t = msg.get("type")
         is_channels = t == APP and msg.get("appMessageType") == APP_CHANNELS
+        dl_cap = self._wx_to_tg_max_media
         if t in (IMAGE, VIDEO, VOICE, STICKER) or (t == APP and msg.get("appMessageType") == APP_FILE):
             t_dl0 = time.monotonic()
             try:
                 # Animated wxgf stickers keep their frames only in the original bytes (decoding needs ffmpeg).
                 raw_wxgf = t == STICKER and stickers.find_ffmpeg() is not None
+                eff_cap = self.max_media if t == STICKER else dl_cap
                 async with self._media_dl_sem:
-                    media = await self.wx.download_media(msg, self.max_media, raw_wxgf=raw_wxgf)
+                    media = await self.wx.download_media(msg, eff_cap, raw_wxgf=raw_wxgf)
             except WeChatError as e:
                 media = e.code
             wx_dl_s = time.monotonic() - t_dl0
             if isinstance(media, str):
+                media = self._format_dl_too_big(media, dl_cap)
                 log.info("Could not download the attachment of WeChat message %s (type %s): %s", msg["id"], t, media)
                 if t == VOICE:
                     voice_failed_reason = media
@@ -1235,13 +1280,13 @@ class Bridge(ContactsMixin, GroupsMixin, CallsMixin, CommandsMixin, LoginMixin):
             t_dl0 = time.monotonic()
             try:
                 async with self._media_dl_sem:
-                    media = await self.wx.download_channels_video(msg, self.max_media)
+                    media = await self.wx.download_channels_video(msg, dl_cap)
             except WeChatError as e:
                 media = e.code
             wx_dl_s = time.monotonic() - t_dl0
             if isinstance(media, str):
-                channels_video_err = media
-                log.info("Could not download Channels video of WeChat message %s: %s", msg["id"], media)
+                channels_video_err = self._format_dl_too_big(media, dl_cap)
+                log.info("Could not download Channels video of WeChat message %s: %s", msg["id"], channels_video_err)
                 media = None
             if media is None and (cover := await self.wx.download_link_thumbnail(msg)):
                 media = _guess_image_media(cover, "channels-cover")
@@ -1584,8 +1629,14 @@ class Bridge(ContactsMixin, GroupsMixin, CallsMixin, CommandsMixin, LoginMixin):
                             f = uploaded_handle
                             if send_media.mime and send_media.mime != "application/octet-stream":
                                 kwargs.setdefault("mime_type", send_media.mime)
+                    first_media = None
                     try:
                         first_media = await self.bot.send_file(chat_id, f, **kwargs)
+                    except BotApiFileTooBigError:
+                        send_media = (
+                            f"超过 Telegram Bot API 上传大小限制"
+                            f"（配置 TG_API_ID 和 TG_API_HASH 可提升至 {self.cfg.bridge.max_media_mb} MB）"
+                        )
                     except errors.RPCError as e:
                         if _dead_chat(e) or _topic_gone(e) or kwargs["force_document"]:
                             raise
@@ -1595,23 +1646,30 @@ class Bridge(ContactsMixin, GroupsMixin, CallsMixin, CommandsMixin, LoginMixin):
                         kwargs.update(force_document=True, voice_note=False, supports_streaming=False, nosound_video=None)
                         kwargs.pop("attributes", None)
                         kwargs.pop("thumb", None)
-                        first_media = await self.bot.send_file(chat_id, f, **kwargs)
-                    out.append(first_media)
-                    cont_reply = getattr(first_media, "id", None) or top
-                    for extra in cap_parts[1:]:
-                        out.append(await self.bot.send_message(
-                            chat_id, extra, parse_mode="html", reply_to=cont_reply,
-                            silent=silent, link_preview=False,
-                        ))
-                    if send_size >= tgtransfer.LOG_MEDIA_MIN_BYTES:
-                        t_up = time.monotonic() - t_up0
-                        mode = f"{upload_workers}x512KiB" if upload_workers else "stock"
-                        log.info(
-                            "Telegram media upload %s (%s, %s): %.2fs (%s)",
-                            send_media.filename, tgtransfer.format_mib(send_size), mode,
-                            t_up, tgtransfer.format_rate(send_size, t_up),
-                        )
-                    return out
+                        try:
+                            first_media = await self.bot.send_file(chat_id, f, **kwargs)
+                        except BotApiFileTooBigError:
+                            send_media = (
+                                f"超过 Telegram Bot API 上传大小限制"
+                                f"（配置 TG_API_ID 和 TG_API_HASH 可提升至 {self.cfg.bridge.max_media_mb} MB）"
+                            )
+                    if first_media is not None:
+                        out.append(first_media)
+                        cont_reply = getattr(first_media, "id", None) or top
+                        for extra in cap_parts[1:]:
+                            out.append(await self.bot.send_message(
+                                chat_id, extra, parse_mode="html", reply_to=cont_reply,
+                                silent=silent, link_preview=False,
+                            ))
+                        if send_size >= tgtransfer.LOG_MEDIA_MIN_BYTES:
+                            t_up = time.monotonic() - t_up0
+                            mode = f"{upload_workers}x512KiB" if upload_workers else "stock"
+                            log.info(
+                                "Telegram media upload %s (%s, %s): %.2fs (%s)",
+                                send_media.filename, tgtransfer.format_mib(send_size), mode,
+                                t_up, tgtransfer.format_rate(send_size, t_up),
+                            )
+                        return out
                 if (
                     t == LOCATION
                     and not prefix
@@ -1764,7 +1822,7 @@ class Bridge(ContactsMixin, GroupsMixin, CallsMixin, CommandsMixin, LoginMixin):
         chat_id, msg_ids = hit
         try:
             async with self._media_dl_sem:
-                media: Media | str = await self.wx.download_media(msg, self.max_media)
+                media: Media | str = await self.wx.download_media(msg, self._wx_to_tg_max_media)
         except WeChatError as e:
             media = e.code
         try:
@@ -2134,6 +2192,12 @@ class Bridge(ContactsMixin, GroupsMixin, CallsMixin, CommandsMixin, LoginMixin):
         size = f.size if f else 0
         if size and size > self.max_media:
             return None, f"文件太大（{size // 1048576} MB），超过 max_media_mb 限制"
+        bot_dl_limit = getattr(getattr(self, "bot", None), "max_download_bytes", None)
+        if size and bot_dl_limit and size > bot_dl_limit:
+            return None, (
+                f"文件太大（{size / 1048576:.1f} MB），超过 Telegram Bot API 的 {bot_dl_limit // 1048576} MB 下载上限"
+                "（如需收发大文件可补充配置 TG_API_ID 和 TG_API_HASH）"
+            )
         mime = (f.mime_type if f and f.mime_type else "application/octet-stream").lower()
         ext = (getattr(f, "ext", None) or "").lower()
         name = (f.name if f and f.name else None) or f"telegram{ext}"
@@ -2156,6 +2220,9 @@ class Bridge(ContactsMixin, GroupsMixin, CallsMixin, CommandsMixin, LoginMixin):
                         saved = dst
                 if not saved:
                     saved = await msg.download_media(file=dst)
+            except BotApiFileTooBigError:
+                shutil.rmtree(tmp_dir, ignore_errors=True)
+                return None, "文件超过 Telegram Bot API 的 20 MB 下载上限（配置 TG_API_ID 和 TG_API_HASH 可突破限制）"
             except BaseException:
                 shutil.rmtree(tmp_dir, ignore_errors=True)
                 raise
@@ -2173,7 +2240,10 @@ class Bridge(ContactsMixin, GroupsMixin, CallsMixin, CommandsMixin, LoginMixin):
                 data = b""
                 media_path = saved_path
         else:
-            raw = await msg.download_media(file=bytes)
+            try:
+                raw = await msg.download_media(file=bytes)
+            except BotApiFileTooBigError:
+                return None, "文件超过 Telegram Bot API 的 20 MB 下载上限（配置 TG_API_ID 和 TG_API_HASH 可突破限制）"
             if not raw:
                 return None, "无法下载这条 Telegram 媒体"
             data = bytes(raw)

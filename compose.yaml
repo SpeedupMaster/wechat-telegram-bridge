@@ -1,6 +1,6 @@
 # WeChat <-> Telegram on one Linux VPS.
 #
-#   cp .env.example .env    # fill in TG_API_ID, TG_API_HASH, TG_BOT_TOKEN
+#   cp .env.example .env    # fill in TG_BOT_TOKEN (plus TG_API_ID & TG_API_HASH for groups mode)
 #   docker compose up -d
 #   docker compose logs telegram-bridge     # shows the pairing code; send "/login CODE" to your bot
 #
@@ -94,10 +94,11 @@ services:
     image: ${BRIDGE_IMAGE:-ghcr.io/speedupmaster/wechat-telegram-bridge:latest}
     network_mode: host
     environment:
-      TG_API_ID: ${TG_API_ID:?set TG_API_ID in .env}
-      TG_API_HASH: ${TG_API_HASH:?set TG_API_HASH in .env}
+      TG_API_ID: ${TG_API_ID:-}
+      TG_API_HASH: ${TG_API_HASH:-}
       TG_BOT_TOKEN: ${TG_BOT_TOKEN:?set TG_BOT_TOKEN in .env}
       TG_PROXY: ${TG_PROXY:-}
+      TG_BOT_API_URL: ${TG_BOT_API_URL:-}
       BRIDGE_MODE: ${BRIDGE_MODE:-}
       TG_FORUM_CHAT: ${TG_FORUM_CHAT:-}
       BRIDGE_OFFICIAL_ACCOUNTS: ${BRIDGE_OFFICIAL_ACCOUNTS:-}

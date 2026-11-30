@@ -30,6 +30,27 @@ class TelegramConfig:
     api_hash: str = ""
     bot_token: str = ""
     proxy: str = ""  # e.g. socks5://127.0.0.1:7890 or http://127.0.0.1:7890
+    api_url: str = "https://api.telegram.org"  # optional self-hosted Telegram Bot API server URL
+
+    def __post_init__(self) -> None:
+        if isinstance(self.api_id, bool):
+            raise ValueError(f"[telegram] api_id must be an integer, not {self.api_id!r}")
+        try:
+            self.api_id = int(self.api_id or 0)
+        except (TypeError, ValueError):
+            raise ValueError(f"[telegram] api_id must be an integer, not {self.api_id!r}") from None
+        if self.api_id < 0:
+            raise ValueError(f"[telegram] api_id must be >= 0, not {self.api_id!r}")
+        self.api_hash = str(self.api_hash or "").strip()
+        self.bot_token = str(self.bot_token or "").strip()
+        self.proxy = str(self.proxy or "").strip()
+        self.api_url = str(self.api_url or "").strip().rstrip("/") or "https://api.telegram.org"
+        if not self.api_url.lower().startswith(("https://", "http://")):
+            raise ValueError(f"[telegram] api_url must start with https:// or http://, not {self.api_url!r}")
+
+    @property
+    def has_mtproto(self) -> bool:
+        return bool(self.api_id and self.api_hash)
 
 
 MODES = {"groups": "groups", "group": "groups", "topics": "topics", "topic": "topics", "forum": "topics"}
@@ -229,6 +250,7 @@ ENV = {
     "TG_API_HASH": ("telegram", "api_hash"),
     "TG_BOT_TOKEN": ("telegram", "bot_token"),
     "TG_PROXY": ("telegram", "proxy"),
+    "TG_BOT_API_URL": ("telegram", "api_url"),
     "WECHAT_URL": ("wechat", "base_url"),
     "WECHAT_TOKEN": ("wechat", "token"),
     "WECHAT_TOKEN_FILE": ("wechat", "token_file"),
@@ -288,19 +310,33 @@ def load_config(path: str | Path, environ: dict | None = None) -> Config:
             else:
                 parsed = value
             raw.setdefault(section, {})[key] = parsed
+    telegram_cfg = _section(TelegramConfig, raw.get("telegram"))
+    explicit_mode = "mode" in (raw.get("bridge") or {})
+    if not telegram_cfg.has_mtproto and not explicit_mode:
+        # Without TG_API_ID / TG_API_HASH, run with TG_BOT_TOKEN alone in topics mode over HTTP Bot API.
+        raw.setdefault("bridge", {})["mode"] = "topics"
     cfg = Config(
         wechat=_section(WeChatConfig, raw.get("wechat")),
-        telegram=_section(TelegramConfig, raw.get("telegram")),
+        telegram=telegram_cfg,
         bridge=_section(BridgeConfig, raw.get("bridge")),
         path=path,
     )
     missing = [name for name, value in (
-        ("TG_API_ID", cfg.telegram.api_id),
-        ("TG_API_HASH", cfg.telegram.api_hash),
         ("TG_BOT_TOKEN", cfg.telegram.bot_token),
         ("WECHAT_TOKEN or WECHAT_TOKEN_FILE", cfg.wechat.token or cfg.wechat.token_file),
     ) if not value]
     if missing:
         raise ValueError(f"Missing settings: {', '.join(missing)} "
                          f"(set them as environment variables / in .env, or in {path.name})")
+    if bool(cfg.telegram.api_id) != bool(cfg.telegram.api_hash):
+        which = "TG_API_HASH" if cfg.telegram.api_id else "TG_API_ID"
+        raise ValueError(
+            f"Missing settings: {which} (set both TG_API_ID and TG_API_HASH for MTProto, "
+            "or leave both empty to run with TG_BOT_TOKEN alone)"
+        )
+    if cfg.bridge.mode == "groups" and not cfg.telegram.has_mtproto:
+        raise ValueError(
+            "BRIDGE_MODE=groups requires TG_API_ID and TG_API_HASH (needed to log into your Telegram account "
+            "and auto-create groups); set BRIDGE_MODE=topics (or omit BRIDGE_MODE) to run with TG_BOT_TOKEN alone"
+        )
     return cfg
