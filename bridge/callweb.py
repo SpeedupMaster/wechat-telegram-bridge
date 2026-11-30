@@ -179,6 +179,11 @@ CALL_ERRORS = {
     "invalid_request": "请求无效",
     "closed": "通话连接已关闭",
 }
+# Reasons agent-wechat gives on the media socket right before closing it mid-call, where they mean
+# something narrower than the same code on a call command.
+MEDIA_ERRORS = {
+    "capacity": "发往微信的音频积压超过 agent-wechat 的 8 秒上限",
+}
 
 
 class CallActionError(Exception):
@@ -489,9 +494,15 @@ class CallSession:
                      self.call_id, self.rate, self.frame, self.send_track, self.video_send_track,
                      f", video receive {self._rx_tracks_desc()}" if self.video_rx_tracks else "")
             self.watch_task = asyncio.create_task(self._watch_audio())
+            media_error = None
             async for ev in sock.events():
                 etype = ev.get("type")
-                if etype == "audio.chunk":
+                if etype in ("call.error", "protocol.error"):
+                    # agent-wechat >= 3.5.0 names the reason before it closes the media socket mid-call.
+                    media_error = ev.get("code") or etype
+                    log.warning("Call %s media error from agent-wechat: %s%s", self.call_id, media_error,
+                                " (uplink audio queue full)" if media_error == "capacity" else "")
+                elif etype == "audio.chunk":
                     await self._to_page(ev)
                 elif etype == "video.frame":
                     await self._video_to_page(ev)
@@ -518,7 +529,8 @@ class CallSession:
                         break
             if not self.closed and not self.entry["terminal"]:
                 log.warning("Call %s media socket closed while the call was still live", self.call_id)
-                await self.web.report(self.entry, "通话音频连接已断开")
+                reason = MEDIA_ERRORS.get(media_error) or CALL_ERRORS.get(media_error)
+                await self.web.report(self.entry, f"通话音频连接已断开：{reason}" if reason else "通话音频连接已断开")
                 await self.web.hangup(self.entry, quiet=True)
         except asyncio.CancelledError:
             raise
