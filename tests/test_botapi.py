@@ -1,0 +1,711 @@
+"""Tests for running with TG_BOT_TOKEN alone over the Telegram HTTP Bot API (no TG_API_ID / TG_API_HASH)."""
+from __future__ import annotations
+
+import asyncio
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from urllib.parse import parse_qs
+
+import httpx
+from telethon import events
+
+from bridge.botapi import BotApiClient, _make_http_client
+from bridge.config import BridgeConfig, Config, TelegramConfig, WeChatConfig, load_config
+from bridge.core import Bridge
+from tests.fakes import FORUM, OWNER, FakeDaemon, _png, _webp
+
+
+class FakeTelegramBotApiServer:
+    """Mock https://api.telegram.org server implementing Bot API JSON, multipart, and file downloads."""
+
+    def __init__(self, token: str = "123456:BOT-TOK"):
+        self.token = token
+        self.calls: list[tuple[str, dict, list[str]]] = []  # (method, params_dict, uploaded_field_names)
+        self.uploaded_files: list[tuple[str, str, bytes]] = []  # (method, field, raw_bytes)
+        self.next_msg_id = 500
+        self.next_topic_id = 10_000
+        self.topics: dict[tuple[int, int], tuple[str, int | None]] = {}
+        self.deleted_topics: set[tuple[int, int]] = set()
+        self.chat_titles: dict[int, str] = {}
+        self.is_admin = True
+        self.can_read_all_group_messages = False
+        self.chat_is_forum: dict[int, bool] = {FORUM: True}
+        self.files: dict[str, tuple[str, bytes]] = {}  # file_id -> (file_path, content)
+        self.too_big_file_ids: set[str] = set()
+        self.updates_batches: list[list[dict] | tuple[int, str]] = []
+        self.webhook_clears = 0
+
+    def add_file(self, file_id: str, file_path: str, data: bytes) -> None:
+        self.files[file_id] = (file_path, data)
+
+    @staticmethod
+    def _parse_multipart(request: httpx.Request) -> tuple[dict[str, str], dict[str, bytes]]:
+        ctype = request.headers.get("content-type", "")
+        boundary = ""
+        for part in ctype.split(";"):
+            part = part.strip()
+            if part.startswith("boundary="):
+                boundary = part.split("=", 1)[1].strip('"')
+                break
+        assert boundary, f"missing multipart boundary in {ctype!r}"
+        raw = request.content
+        delim = f"--{boundary}".encode()
+        fields: dict[str, str] = {}
+        files: dict[str, bytes] = {}
+        for chunk in raw.split(delim)[1:]:
+            if chunk.startswith(b"--") or not chunk.strip():
+                continue
+            chunk = chunk.lstrip(b"\r\n")
+            if chunk.endswith(b"\r\n"):
+                chunk = chunk[:-2]
+            head, sep, body = chunk.partition(b"\r\n\r\n")
+            if not sep:
+                continue
+            head_str = head.decode("utf-8", errors="replace")
+            name = ""
+            is_file = "filename=" in head_str
+            for seg in head_str.split(";"):
+                seg = seg.strip()
+                if seg.startswith("name="):
+                    name = seg.split("=", 1)[1].strip('"')
+                    break
+            if not name:
+                continue
+            if is_file:
+                files[name] = body
+            else:
+                fields[name] = body.decode("utf-8", errors="replace")
+        return fields, files
+
+    def handler(self, request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        file_prefix = f"/file/bot{self.token}/"
+        if path.startswith(file_prefix):
+            rel = path[len(file_prefix):]
+            for _, (fpath, content) in self.files.items():
+                if fpath == rel:
+                    return httpx.Response(200, content=content)
+            return httpx.Response(404, text="not found")
+
+        api_prefix = f"/bot{self.token}/"
+        assert path.startswith(api_prefix), f"unexpected path {path}"
+        method = path[len(api_prefix):]
+        ctype = request.headers.get("content-type", "")
+        uploaded_names: list[str] = []
+        if "multipart/form-data" in ctype:
+            str_fields, bin_files = self._parse_multipart(request)
+            params: dict = {}
+            for k, v in str_fields.items():
+                if v in ("true", "false"):
+                    params[k] = v == "true"
+                elif v.startswith(("{", "[")):
+                    params[k] = json.loads(v)
+                elif v.lstrip("-").isdigit():
+                    params[k] = int(v)
+                else:
+                    params[k] = v
+            for k, b in bin_files.items():
+                uploaded_names.append(k)
+                self.uploaded_files.append((method, k, b))
+        elif request.content:
+            if "application/json" in ctype:
+                params = json.loads(request.content)
+            else:
+                params = {k: v[0] for k, v in parse_qs(request.content.decode()).items()}
+        else:
+            params = {}
+
+        self.calls.append((method, params, uploaded_names))
+
+        if method == "getMe":
+            return httpx.Response(200, json={
+                "ok": True,
+                "result": {
+                    "id": 999001,
+                    "is_bot": True,
+                    "first_name": "BridgeBot",
+                    "username": "mybot",
+                    "can_read_all_group_messages": self.can_read_all_group_messages,
+                },
+            })
+        if method == "deleteWebhook":
+            self.webhook_clears += 1
+            return httpx.Response(200, json={"ok": True, "result": True})
+        if method == "setMyCommands":
+            return httpx.Response(200, json={"ok": True, "result": True})
+        if method == "answerCallbackQuery":
+            return httpx.Response(200, json={"ok": True, "result": True})
+        if method == "getChat":
+            cid = int(params["chat_id"])
+            return httpx.Response(200, json={
+                "ok": True,
+                "result": {
+                    "id": cid,
+                    "title": self.chat_titles.get(cid, "Group"),
+                    "type": "supergroup" if cid < -1000000000000 else "group",
+                    "is_forum": self.chat_is_forum.get(cid, False),
+                },
+            })
+        if method == "getChatMember":
+            return httpx.Response(200, json={
+                "ok": True,
+                "result": {"status": "administrator" if self.is_admin else "member"},
+            })
+        if method == "createForumTopic":
+            cid = int(params["chat_id"])
+            self.next_topic_id += 10
+            tid = self.next_topic_id
+            self.topics[(cid, tid)] = (params["name"], params.get("icon_color"))
+            return httpx.Response(200, json={
+                "ok": True,
+                "result": {"message_thread_id": tid, "name": params["name"], "icon_color": params.get("icon_color")},
+            })
+        if method == "editForumTopic":
+            cid, tid = int(params["chat_id"]), int(params["message_thread_id"])
+            cur = self.topics.get((cid, tid), ("", None))
+            if cur[0] == params.get("name"):
+                return httpx.Response(400, json={"ok": False, "error_code": 400, "description": "Bad Request: TOPIC_NOT_MODIFIED"})
+            self.topics[(cid, tid)] = (params["name"], cur[1])
+            return httpx.Response(200, json={"ok": True, "result": True})
+        if method == "setChatTitle":
+            cid = int(params["chat_id"])
+            if self.chat_titles.get(cid) == params["title"]:
+                return httpx.Response(400, json={
+                    "ok": False, "error_code": 400, "description": "Bad Request: chat title is not modified"
+                })
+            self.chat_titles[cid] = params["title"]
+            return httpx.Response(200, json={"ok": True, "result": True})
+        if method == "setChatPhoto":
+            return httpx.Response(200, json={"ok": True, "result": True})
+        if method in ("deleteMessage", "deleteMessages"):
+            return httpx.Response(200, json={"ok": True, "result": True})
+        if method == "editMessageText":
+            return httpx.Response(200, json={
+                "ok": True,
+                "result": {
+                    "message_id": int(params["message_id"]),
+                    "chat": {"id": int(params["chat_id"])},
+                    "text": params.get("text", ""),
+                },
+            })
+        if method in (
+            "sendMessage", "sendPhoto", "sendDocument", "sendVideo", "sendVoice", "sendSticker",
+            "sendVenue", "sendLocation",
+        ):
+            cid = int(params["chat_id"])
+            tid = params.get("message_thread_id")
+            if tid is not None and (cid, int(tid)) in self.deleted_topics:
+                return httpx.Response(400, json={
+                    "ok": False, "error_code": 400, "description": "Bad Request: message thread not found"
+                })
+            self.next_msg_id += 1
+            res: dict = {
+                "message_id": self.next_msg_id,
+                "chat": {"id": cid},
+            }
+            if tid is not None:
+                res["is_topic_message"] = True
+                res["message_thread_id"] = int(tid)
+            if method == "sendMessage":
+                res["text"] = params.get("text", "")
+            else:
+                if "caption" in params:
+                    res["caption"] = params["caption"]
+                media_key = method.removeprefix("send").lower()
+                res[media_key] = {"file_id": f"f-{self.next_msg_id}"}
+            return httpx.Response(200, json={"ok": True, "result": res})
+        if method == "getFile":
+            fid = params["file_id"]
+            if fid in self.too_big_file_ids:
+                return httpx.Response(400, json={
+                    "ok": False, "error_code": 400, "description": "Bad Request: file is too big"
+                })
+            fpath, _ = self.files[fid]
+            return httpx.Response(200, json={"ok": True, "result": {"file_id": fid, "file_path": fpath}})
+        if method == "getUpdates":
+            if not self.updates_batches:
+                return httpx.Response(200, json={"ok": True, "result": []})
+            nxt = self.updates_batches.pop(0)
+            if isinstance(nxt, tuple):
+                code, desc = nxt
+                return httpx.Response(code, json={"ok": False, "error_code": code, "description": desc})
+            return httpx.Response(200, json={"ok": True, "result": nxt})
+        raise AssertionError(f"unexpected Bot API method {method}")
+
+
+class BotApiConfigTests(unittest.TestCase):
+    def test_bot_token_only_defaults_to_topics_and_validates(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = {"TG_BOT_TOKEN": "123:ABC", "WECHAT_TOKEN": "wx-sec", "BRIDGE_DATA_DIR": str(Path(tmp) / "d")}
+            cfg = load_config(Path(tmp) / "missing.toml", base)
+            self.assertFalse(cfg.telegram.has_mtproto)
+            self.assertEqual(cfg.bridge.mode, "topics")
+            self.assertEqual(cfg.telegram.api_url, "https://api.telegram.org")
+
+            # Explicit topics mode also works.
+            cfg2 = load_config(Path(tmp) / "missing.toml", {**base, "BRIDGE_MODE": "topics"})
+            self.assertEqual(cfg2.bridge.mode, "topics")
+
+            # Explicit groups mode without TG_API_ID / TG_API_HASH is rejected with a clear message.
+            with self.assertRaisesRegex(ValueError, "BRIDGE_MODE=groups requires TG_API_ID and TG_API_HASH"):
+                load_config(Path(tmp) / "missing.toml", {**base, "BRIDGE_MODE": "groups"})
+
+            # Partial MTProto credentials (only one of TG_API_ID / TG_API_HASH) are rejected.
+            with self.assertRaisesRegex(ValueError, "TG_API_HASH"):
+                load_config(Path(tmp) / "missing.toml", {**base, "TG_API_ID": "12345"})
+            with self.assertRaisesRegex(ValueError, "TG_API_ID"):
+                load_config(Path(tmp) / "missing.toml", {**base, "TG_API_HASH": "hash_only"})
+
+            # Custom self-hosted Bot API URL disables official 20/50 MB limits.
+            cfg_local = load_config(Path(tmp) / "missing.toml", {**base, "TG_BOT_API_URL": "http://127.0.0.1:8081/"})
+            self.assertEqual(cfg_local.telegram.api_url, "http://127.0.0.1:8081")
+            bot_local = BotApiClient("123:ABC", base_url=cfg_local.telegram.api_url)
+            self.assertIsNone(bot_local.max_upload_bytes)
+            self.assertIsNone(bot_local.max_download_bytes)
+
+            # Bridge(cfg) wires BotApiClient automatically when api_id/api_hash are absent.
+            b = Bridge(cfg)
+            try:
+                self.assertIsNone(b.user)
+                self.assertIsInstance(b.bot, BotApiClient)
+                self.assertEqual(b.bot.max_upload_bytes, 50 * 1024 * 1024)
+                self.assertEqual(b.bot.max_download_bytes, 20 * 1024 * 1024)
+            finally:
+                b.store.close()
+                asyncio.run(b.wx.close())
+
+
+class BotApiBridgeIntegrationTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.daemon = FakeDaemon()
+        self.tg_server = FakeTelegramBotApiServer()
+        self.tg_http = httpx.AsyncClient(transport=httpx.MockTransport(self.tg_server.handler))
+        await self._build_bridge(forum_chat=0)
+
+    async def _build_bridge(self, *, forum_chat: int = FORUM, api_url: str = "https://api.telegram.org"):
+        cfg = Config(
+            WeChatConfig(token="secret-token"),
+            TelegramConfig(bot_token=self.tg_server.token, api_url=api_url),
+            BridgeConfig(mode="topics", forum_chat=forum_chat, create_interval_seconds=0, sync_avatar=True),
+            Path(self.tmp.name) / "config.toml",
+        )
+        bot = BotApiClient(
+            cfg.telegram.bot_token,
+            base_url=api_url,
+            state_dir=cfg.data_dir,
+            http_client=self.tg_http,
+            poll_timeout=0,
+        )
+        self.b = Bridge(cfg, bot_client=bot)
+        bot._resolve_reply = self.b._resolve_bot_api_reply
+        await self.b.wx.http.aclose()
+        self.b.wx.http = httpx.AsyncClient(
+            transport=httpx.MockTransport(self.daemon.handler),
+            headers={"Authorization": "Bearer secret-token"},
+        )
+        self.b.wx._poll_initial_delay = 0.0
+        self.b.wx._avatar_poll_interval = 0.0
+        await self.b.wx.resolve_account()
+        self.b.wx_ready = True
+
+        await self.b.bot.start()
+        self.b.bot_me = await self.b.bot.get_me()
+        await self.b.sync_bot_commands()
+        self.b.bot.add_event_handler(
+            self.b.on_bot_private, events.NewMessage(incoming=True, func=lambda e: e.is_private)
+        )
+        self.b.bot.add_event_handler(self.b.on_bot_callback, events.CallbackQuery())
+        self.b.bot.add_event_handler(
+            self.b.on_forum_message,
+            events.NewMessage(incoming=True, func=lambda e: not e.is_private and e.sender_id == self.b.owner_id),
+        )
+        self.b.bot.add_event_handler(self.b.on_raw_update, events.Raw())
+
+    async def asyncTearDown(self):
+        await self.b.bot.disconnect()
+        await self.b.close()
+        self.b.store.db.close()
+        await self.tg_http.aclose()
+        self.tmp.cleanup()
+
+    async def _flush_handlers(self):
+        while self.b.bot._handler_tasks:
+            await asyncio.gather(*list(self.b.bot._handler_tasks))
+
+    async def _wx_event(self, mid: str, tid: str, direction: str = "incoming"):
+        await self.b.handle_event({
+            "cursor": "1",
+            "kind": "message.committed",
+            "data": {"messageId": mid, "threadId": tid, "origin": "live", "direction": direction},
+        })
+
+    async def test_pairing_forum_topics_restart_reply_routing_recall_and_topic_recreate(self):
+        # 1) Commands registered across all 3 Bot API scopes on startup.
+        cmd_scopes = [p["scope"]["type"] for m, p, _ in self.tg_server.calls if m == "setMyCommands"]
+        self.assertEqual(cmd_scopes, ["default", "all_private_chats", "all_group_chats"])
+
+        # 2) Pairing via /login CODE in private chat sets owner without personal Telegram login.
+        self.b.start_pairing()
+        code = self.b.pairing_code
+        await self.b.bot.process_update({
+            "update_id": 1,
+            "message": {
+                "message_id": 10,
+                "from": {"id": OWNER},
+                "chat": {"id": OWNER, "type": "private"},
+                "text": f"/login {code}",
+            },
+        })
+        await self._flush_handlers()
+        self.assertTrue(self.b.tg_ready.is_set())
+        self.assertEqual(self.b.owner_id, OWNER)
+
+        # 3) /forum inside the forum supergroup configures forum_chat.
+        await self.b.bot.process_update({
+            "update_id": 2,
+            "message": {
+                "message_id": 11,
+                "from": {"id": OWNER},
+                "chat": {"id": FORUM, "type": "supergroup", "title": "WeChat Hub", "is_forum": True},
+                "text": "/forum",
+            },
+        })
+        await self._flush_handlers()
+        self.assertEqual(self.b.forum_chat, FORUM)
+
+        # 4) Incoming WeChat message creates topic via createForumTopic and posts with message_thread_id (no reply_parameters).
+        self.daemon.add_thread("wxid_bob", "Bob")
+        self.daemon.add_message("m1", "wxid_bob", "hello from wechat", server="701")
+        await self._wx_event("m1", "wxid_bob")
+        topic_id = self.b.store.topic_for_thread("wxid_bob")[1]
+        self.assertEqual(self.tg_server.topics[(FORUM, topic_id)], ("Bob", 0x6FB9F0))
+        m1_send = [p for m, p, _ in self.tg_server.calls if m == "sendMessage" and p.get("text") == "hello from wechat"][-1]
+        self.assertEqual(m1_send.get("message_thread_id"), topic_id)
+        self.assertNotIn("reply_parameters", m1_send)
+        bridged_msg_id = self.b.store.tg_for_wx("wxid_bob", "m1", "701", tg_chat=FORUM)[1]
+
+        # 5) Simulate container restart: clear BotApiClient's in-memory topic caches and verify DB-backed routing.
+        self.b.bot._known_topics.clear()
+        self.b.bot._msg_threads.clear()
+        self.daemon.add_message("m2", "wxid_bob", "after restart", server="702")
+        await self._wx_event("m2", "wxid_bob")
+        m2_send = [p for m, p, _ in self.tg_server.calls if m == "sendMessage" and p.get("text") == "after restart"][-1]
+        self.assertEqual(m2_send.get("message_thread_id"), topic_id)
+        self.assertNotIn("reply_parameters", m2_send)
+
+        # WeChat quote reply after restart resolves BOTH message_thread_id AND reply_parameters.message_id!
+        self.daemon.add_message(
+            "m3", "wxid_bob", "quoting m1", type_=49, appMessageType=57, server="703",
+            quote={"messageId": "m1", "serverId": "701", "embeddedText": "hello from wechat"},
+        )
+        await self._wx_event("m3", "wxid_bob")
+        m3_send = [p for m, p, _ in self.tg_server.calls if m == "sendMessage" and p.get("text") == "quoting m1"][-1]
+        self.assertEqual(m3_send.get("message_thread_id"), topic_id)
+        self.assertEqual(m3_send["reply_parameters"]["message_id"], bridged_msg_id)
+
+        # 6) Owner posts in topic (Telegram attaches forum_topic_created root in reply_to_message: must NOT become quote),
+        #    then replies to bridged_msg_id (MUST become quote), then runs /recall.
+        await self.b.bot.process_update({
+            "update_id": 3,
+            "message": {
+                "message_id": 201,
+                "from": {"id": OWNER},
+                "chat": {"id": FORUM, "type": "supergroup", "is_forum": True},
+                "is_topic_message": True,
+                "message_thread_id": topic_id,
+                "reply_to_message": {"message_id": topic_id, "forum_topic_created": {"name": "Bob"}},
+                "text": "plain topic msg",
+            },
+        })
+        await self._flush_handlers()
+        self.assertEqual(self.daemon.sends[-1][0]["text"], "plain topic msg")
+        self.assertNotIn("quote", self.daemon.sends[-1][0])
+
+        await self.b.bot.process_update({
+            "update_id": 4,
+            "message": {
+                "message_id": 202,
+                "from": {"id": OWNER},
+                "chat": {"id": FORUM, "type": "supergroup", "is_forum": True},
+                "is_topic_message": True,
+                "message_thread_id": topic_id,
+                "reply_to_message": {"message_id": bridged_msg_id, "text": "hello from wechat"},
+                "text": "my reply",
+            },
+        })
+        await self._flush_handlers()
+        self.assertEqual(self.daemon.sends[-1][0]["quote"], {"messageId": "m1", "serverId": "701"})
+
+        # Echo links localMessageId so /recall works in Bot API mode.
+        sent_server = self.b.store.wx_for_tg(FORUM, 201, side="bot")[1]
+        self.daemon.add_message("wx_local_201", "wxid_bob", "plain topic msg", direction="outgoing", server=sent_server)
+        await self._wx_event("wx_local_201", "wxid_bob", direction="outgoing")
+        await self.b.bot.process_update({
+            "update_id": 5,
+            "message": {
+                "message_id": 203,
+                "from": {"id": OWNER},
+                "chat": {"id": FORUM, "type": "supergroup", "is_forum": True},
+                "is_topic_message": True,
+                "message_thread_id": topic_id,
+                "reply_to_message": {"message_id": 201, "text": "plain topic msg"},
+                "text": "/recall",
+            },
+        })
+        await self._flush_handlers()
+        self.assertEqual(self.daemon.recalls[-1][0], "wx_local_201")
+
+        # 7) Deleted topic in Telegram triggers TopicDeletedError and recreates a fresh topic.
+        self.tg_server.deleted_topics.add((FORUM, topic_id))
+        self.daemon.add_message("m4", "wxid_bob", "recreated topic msg")
+        await self._wx_event("m4", "wxid_bob")
+        new_topic = self.b.store.topic_for_thread("wxid_bob")[1]
+        self.assertNotEqual(new_topic, topic_id)
+
+        # 8) /rename calls editForumTopic and handles TOPIC_NOT_MODIFIED; /status shows Bot API.
+        self.daemon.threads["wxid_bob"]["displayName"] = "Bobby"
+        await self.b.bot.process_update({
+            "update_id": 6,
+            "message": {
+                "message_id": 204,
+                "from": {"id": OWNER},
+                "chat": {"id": FORUM, "type": "supergroup", "is_forum": True},
+                "is_topic_message": True,
+                "message_thread_id": new_topic,
+                "text": "/rename",
+            },
+        })
+        await self._flush_handlers()
+        self.assertEqual(self.tg_server.topics[(FORUM, new_topic)][0], "Bobby")
+
+        await self.b.bot.process_update({
+            "update_id": 7,
+            "message": {
+                "message_id": 205,
+                "from": {"id": OWNER},
+                "chat": {"id": OWNER, "type": "private"},
+                "text": "/status",
+            },
+        })
+        await self._flush_handlers()
+        status_text = [p["text"] for m, p, _ in self.tg_server.calls if m == "sendMessage" and p["chat_id"] == OWNER][-1]
+        self.assertIn("Bot API", status_text)
+
+    async def test_standalone_group_callback_avatar_rename_and_supergroup_migration(self):
+        self.b.owner_id = OWNER
+        self.b.tg_ready.set()
+        self.b.forum_chat = FORUM
+        self.daemon.add_thread("wxid_bob", "Bob")
+        self.tg_server.is_admin = False
+
+        # /link Bob in standalone group -605 shows inline picker; tapping callback binds and warns non-admin.
+        await self.b.bot.process_update({
+            "update_id": 10,
+            "message": {
+                "message_id": 301,
+                "from": {"id": OWNER},
+                "chat": {"id": -605, "type": "group", "title": "Bob Standalone", "is_forum": False},
+                "text": "/link Bob",
+            },
+        })
+        await self._flush_handlers()
+        picker_call = [p for m, p, _ in self.tg_server.calls if m == "sendMessage" and p["chat_id"] == -605][-1]
+        cb_data = picker_call["reply_markup"]["inline_keyboard"][0][0]["callback_data"]
+
+        await self.b.bot.process_update({
+            "update_id": 11,
+            "callback_query": {
+                "id": "cbq-1",
+                "from": {"id": OWNER},
+                "message": {"message_id": self.tg_server.next_msg_id, "chat": {"id": -605, "type": "group"}},
+                "data": cb_data,
+            },
+        })
+        await self._flush_handlers()
+        self.assertEqual(self.b.store.topic_for_thread("wxid_bob"), (-605, 0))
+        edit_call = [p for m, p, _ in self.tg_server.calls if m == "editMessageText"][-1]
+        self.assertIn("设为本群<b>管理员</b>", edit_call["text"])
+        self.assertTrue(any(m == "answerCallbackQuery" for m, _, _ in self.tg_server.calls))
+
+        # /rename and /avatar in standalone group call setChatTitle and setChatPhoto.
+        self.daemon.threads["wxid_bob"]["displayName"] = "Bob Renamed"
+        await self.b.bot.process_update({
+            "update_id": 12,
+            "message": {
+                "message_id": 302,
+                "from": {"id": OWNER},
+                "chat": {"id": -605, "type": "group"},
+                "text": "/rename",
+            },
+        })
+        await self.b.bot.process_update({
+            "update_id": 13,
+            "message": {
+                "message_id": 303,
+                "from": {"id": OWNER},
+                "chat": {"id": -605, "type": "group"},
+                "text": "/avatar",
+            },
+        })
+        await self._flush_handlers()
+        self.assertEqual(self.tg_server.chat_titles[-605], "Bob Renamed")
+        self.assertTrue(any(m == "setChatPhoto" and f == "photo" for m, f, _ in self.tg_server.uploaded_files))
+
+        # Group migration update (`migrate_to_chat_id`) updates SQLite bindings automatically.
+        super_id = -1006050000000
+        await self.b.bot.process_update({
+            "update_id": 14,
+            "message": {
+                "message_id": 304,
+                "from": {"id": OWNER},
+                "chat": {"id": -605, "type": "group"},
+                "migrate_to_chat_id": super_id,
+            },
+        })
+        await self._flush_handlers()
+        self.assertEqual(self.b.store.topic_for_thread("wxid_bob"), (super_id, 0))
+
+    async def test_media_both_directions_venue_dice_and_bot_api_size_limits(self):
+        self.b.owner_id = OWNER
+        self.b.tg_ready.set()
+        self.b.forum_chat = FORUM
+        self.daemon.add_thread("wxid_bob", "Bob")
+
+        # 1) WeChat -> Telegram: image (sendPhoto), location (sendVenue), link card (multipart reply_markup),
+        #    and >50 MB file rejected cleanly before downloading on official Bot API.
+        self.daemon.add_message("img1", "wxid_bob", None, type_=3)
+        self.daemon.media["img1"] = [{
+            "id": "a_img1", "state": "available", "variant": "original", "actualVariant": "original",
+            "contentType": "image/png", "byteLength": 100, "filename": "pic.png",
+        }]
+        self.daemon.media_bytes["a_img1"] = (_png(64, 64), "image/png")
+        await self._wx_event("img1", "wxid_bob")
+        self.assertTrue(any(m == "sendPhoto" for m, _, _ in self.tg_server.calls))
+
+        self.daemon.add_message(
+            "loc1", "wxid_bob", "故宫", type_=48,
+            location={"latitude": 39.9163, "longitude": 116.3972, "name": "故宫博物院", "address": "北京市东城区"},
+        )
+        await self._wx_event("loc1", "wxid_bob")
+        venue_call = [p for m, p, _ in self.tg_server.calls if m == "sendVenue"][-1]
+        self.assertEqual(venue_call["title"], "故宫博物院")
+
+        self.daemon.add_message("big1", "wxid_bob", None, type_=49, appMessageType=6,
+                                link={"title": "huge.zip"})
+        self.daemon.media["big1"] = [{
+            "id": "a_big1", "state": "available", "byteLength": 60 * 1024 * 1024,
+            "contentType": "application/zip", "filename": "huge.zip",
+        }]
+        await self._wx_event("big1", "wxid_bob")
+        last_txt = [p["text"] for m, p, _ in self.tg_server.calls if m == "sendMessage"][-1]
+        self.assertIn("50 MB", last_txt)
+
+        # 2) Telegram -> WeChat: photo, sticker, dice, and >20 MB file rejected with Bot API download limit notice.
+        topic_id = self.b.store.topic_for_thread("wxid_bob")[1]
+        self.tg_server.add_file("tg_photo_1", "photos/1.jpg", _png(80, 80))
+        self.tg_server.add_file("tg_stk_1", "stickers/1.webp", _webp())
+
+        await self.b.bot.process_update({
+            "update_id": 20,
+            "message": {
+                "message_id": 401,
+                "from": {"id": OWNER},
+                "chat": {"id": FORUM, "type": "supergroup", "is_forum": True},
+                "is_topic_message": True,
+                "message_thread_id": topic_id,
+                "photo": [{"file_id": "tg_photo_1", "file_unique_id": "u1", "file_size": 200}],
+                "caption": "look at this",
+            },
+        })
+        await self.b.bot.process_update({
+            "update_id": 21,
+            "message": {
+                "message_id": 402,
+                "from": {"id": OWNER},
+                "chat": {"id": FORUM, "type": "supergroup", "is_forum": True},
+                "is_topic_message": True,
+                "message_thread_id": topic_id,
+                "sticker": {"file_id": "tg_stk_1", "file_unique_id": "u2", "is_animated": False, "is_video": False},
+            },
+        })
+        await self.b.bot.process_update({
+            "update_id": 22,
+            "message": {
+                "message_id": 403,
+                "from": {"id": OWNER},
+                "chat": {"id": FORUM, "type": "supergroup", "is_forum": True},
+                "is_topic_message": True,
+                "message_thread_id": topic_id,
+                "dice": {"emoji": "🎲", "value": 5},
+            },
+        })
+        await self.b.bot.process_update({
+            "update_id": 23,
+            "message": {
+                "message_id": 404,
+                "from": {"id": OWNER},
+                "chat": {"id": FORUM, "type": "supergroup", "is_forum": True},
+                "is_topic_message": True,
+                "message_thread_id": topic_id,
+                "document": {
+                    "file_id": "tg_huge_doc",
+                    "file_name": "big.bin",
+                    "mime_type": "application/octet-stream",
+                    "file_size": 25 * 1024 * 1024,
+                },
+            },
+        })
+        await self._flush_handlers()
+
+        kinds = [b.get("kind") for b, _ in self.daemon.sends]
+        self.assertIn("image", kinds)
+        self.assertIn("sticker", kinds)
+        texts = [b.get("text") for b, _ in self.daemon.sends if "text" in b]
+        self.assertIn("look at this", texts)
+        self.assertIn("🎲 5", texts)
+        err_reply = [p["text"] for m, p, _ in self.tg_server.calls if m == "sendMessage" and "20 MB" in p.get("text", "")]
+        self.assertTrue(err_reply)
+
+    async def test_poller_offset_persistence_webhook_conflict_and_socks_client(self):
+        # Verify SOCKS5 client builder succeeds (via socksio or python-socks fallback).
+        socks_client = _make_http_client("socks5://127.0.0.1:7890", httpx.Timeout(5.0))
+        await socks_client.aclose()
+
+        seen_texts: list[str] = []
+        with tempfile.TemporaryDirectory() as tmp:
+            server = FakeTelegramBotApiServer("999:POLL")
+            http = httpx.AsyncClient(transport=httpx.MockTransport(server.handler))
+            bot = BotApiClient("999:POLL", state_dir=tmp, http_client=http, poll_timeout=0)
+            bot._poll_error_delay = 0.01
+
+            async def on_msg(ev):
+                seen_texts.append(ev.raw_text)
+                if ev.raw_text == "stop":
+                    await bot.disconnect()
+
+            bot.add_event_handler(on_msg, events.NewMessage(incoming=True))
+            server.updates_batches = [
+                (409, "Conflict: can't use getUpdates method while webhook is active"),
+                [
+                    {"update_id": 50, "message": {"message_id": 1, "from": {"id": 7}, "chat": {"id": 7, "type": "private"}, "text": "one"}},
+                    {"update_id": 51, "message": {"message_id": 2, "from": {"id": 7}, "chat": {"id": 7, "type": "private"}, "text": "stop"}},
+                ],
+            ]
+            await bot.start()
+            clears_before = server.webhook_clears
+            await bot.run_until_disconnected()
+            self.assertGreater(server.webhook_clears, clears_before)
+            self.assertEqual(seen_texts, ["one", "stop"])
+            self.assertEqual((Path(tmp) / "botapi.offset").read_text(encoding="utf-8").strip(), "52")
+
+            # A new BotApiClient on the same state_dir resumes from offset 52 and skips stale update_id < 52.
+            bot2 = BotApiClient("999:POLL", state_dir=tmp, http_client=http, poll_timeout=0)
+            self.assertEqual(bot2._offset, 52)
+            await http.aclose()
+
+
+if __name__ == "__main__":
+    unittest.main()

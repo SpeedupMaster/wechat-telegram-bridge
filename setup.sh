@@ -1,6 +1,6 @@
 #!/usr/bin/env sh
-# One-step setup on the VPS: asks for the three Telegram values, starts everything,
-# and prints the pairing code to send to your bot.
+# One-step setup on the VPS: asks for Telegram credentials (only TG_BOT_TOKEN is required
+# for topics mode), starts everything, and prints the pairing code to send to your bot.
 set -eu
 cd "$(dirname "$0")"
 
@@ -20,18 +20,29 @@ ask() {  # ask VAR "prompt"
 
 if [ ! -f .env ]; then
   echo "== 填写 Telegram 信息（只需一次，保存在 .env）=="
-  echo "api_id / api_hash：在 https://my.telegram.org → API development tools 申请"
-  ask TG_API_ID "TG_API_ID: "
-  ask TG_API_HASH "TG_API_HASH: "
   echo "bot_token：找 @BotFather 发 /newbot 创建机器人得到"
   ask TG_BOT_TOKEN "TG_BOT_TOKEN: "
-  printf 'TG_PROXY（海外 VPS 直接回车跳过）: '
-  read -r TG_PROXY || TG_PROXY=""
-  echo "使用方式：1) 每个微信会话一个 Telegram 群（需登录你的 Telegram 账号）"
-  echo "          2) 一个话题群，每个微信会话一个话题（只用机器人）"
+  echo "使用方式：1) 群组模式：每个微信会话自动建一个 Telegram 群（需 api_id/api_hash 并登录个人 TG 账号）"
+  echo "          2) 话题模式：一个话题群内每会话一话题，只用机器人（可不填 api_id/api_hash，仅用 TG_BOT_TOKEN）"
   printf '选择 1 或 2（回车 = 1）: '
   read -r mode_choice || mode_choice=""
   case "$mode_choice" in 2) BRIDGE_MODE=topics ;; *) BRIDGE_MODE=groups ;; esac
+  if [ "$BRIDGE_MODE" = "groups" ]; then
+    echo "api_id / api_hash：在 https://my.telegram.org → API development tools 申请"
+    ask TG_API_ID "TG_API_ID: "
+    ask TG_API_HASH "TG_API_HASH: "
+  else
+    echo "api_id / api_hash（可选：直接回车跳过则走官方 Bot API，无需申请 my.telegram.org；填写则走 MTProto 支持大文件）"
+    printf 'TG_API_ID（直接回车跳过）: '
+    read -r TG_API_ID || TG_API_ID=""
+    if [ -n "$TG_API_ID" ]; then
+      ask TG_API_HASH "TG_API_HASH: "
+    else
+      TG_API_HASH=""
+    fi
+  fi
+  printf 'TG_PROXY（海外 VPS 直接回车跳过）: '
+  read -r TG_PROXY || TG_PROXY=""
   (
     umask 077
     {

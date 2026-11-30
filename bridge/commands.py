@@ -634,7 +634,8 @@ class CommandsMixin:
                 mode = ""
                 if self.topics:
                     forum = f"<code>{self.forum_chat}</code>" if self.forum_chat else "未设置（在群里发 /forum）"
-                    mode = f"\n模式：话题群 {forum}"
+                    proto = "" if self.cfg.telegram.has_mtproto else " · Bot API"
+                    mode = f"\n模式：话题群 {forum}{proto}"
                     standalone = sum(1 for _, c, _, _ in self.store.list_topic_groups() if not self._is_forum_chat(c))
                     if standalone:
                         mode += f"（另含 {standalone} 个独立群）"
