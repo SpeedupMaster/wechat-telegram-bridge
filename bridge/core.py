@@ -1093,8 +1093,30 @@ class Bridge(ContactsMixin, GroupsMixin, CallsMixin, CommandsMixin, LoginMixin):
         return name
 
 
+    def _cached_display_name(self, thread_id: str, wx_id: str) -> str:
+        if not wx_id:
+            return ""
+        if self._self_wxid and wx_id == self._self_wxid:
+            return "我"
+        if thread_id and (cached := self.names.get((thread_id, wx_id))) and cached != wx_id:
+            return cached
+        if remark := self._known_remark(wx_id):
+            return remark
+        hit = self._contact_name_cache.get(wx_id)
+        return hit[1] if hit and hit[1] != wx_id else ""
+
+    async def _warm_summary_names(self, msg: dict) -> None:
+        summary = msg.get("summary")
+        if not isinstance(summary, dict):
+            return
+        rid = summary.get("recipientId")
+        tid = msg.get("threadId") or ""
+        if isinstance(rid, str) and rid.strip() and tid and rid.strip() != self._self_wxid:
+            await self._sender_name({"threadId": tid, "senderId": rid.strip()})
+
     def _body(self, msg: dict) -> str:
-        return format_wx_body(msg)
+        tid = msg.get("threadId") or ""
+        return format_wx_body(msg, resolve_name=lambda uid: self._cached_display_name(tid, uid))
 
     @staticmethod
     def _quote_inline_text(q: dict) -> str:
@@ -1183,6 +1205,7 @@ class Bridge(ContactsMixin, GroupsMixin, CallsMixin, CommandsMixin, LoginMixin):
     async def forward_to_tg(self, chat: int, thread: dict, msg: dict) -> None:
         outgoing = msg.get("direction") == "outgoing"
         header = await self._msg_header(thread, msg)
+        await self._warm_summary_names(msg)
         reply_to, prefix = await self._resolve_quote(chat, msg)
 
         media: Media | str | None = None
@@ -1700,6 +1723,7 @@ class Bridge(ContactsMixin, GroupsMixin, CallsMixin, CommandsMixin, LoginMixin):
         except WeChatError:
             thread = {"id": thread_id, "kind": "group" if is_group_id(thread_id) else "direct"}
         header = await self._msg_header(thread, msg)
+        await self._warm_summary_names(msg)
         _, prefix = await self._resolve_quote(chat_id, msg)
         parts = _chunks(header + prefix + self._body(msg))
         for msg_id, part in zip(msg_ids, parts):

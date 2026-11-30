@@ -644,6 +644,7 @@ WX_TYPE_NAMES = {
     42: "名片",
     50: "语音/视频通话",
     66: "企业微信名片",
+    67: "企业微信客服名片",
     10002: "系统通知",
 }
 
@@ -976,7 +977,294 @@ def _tg_text_to_wx(text: str, mention_spans: list[tuple[int, int]]) -> str:
     return "".join(out)
 
 
-def format_wx_body(msg: dict) -> str:
+_CONTACT_CARD_KINDS = {
+    "personal": ("🪪", "个人名片"),
+    "official_account": ("📰", "公众号名片"),
+    "wecom": ("🏢", "企业微信名片"),
+    "customer_support": ("🎧", "企业微信客服名片"),
+    "photo_account": ("🖼️", "图片号名片"),
+}
+
+_SUMMARY_CALL_OUTCOMES = {
+    "not_connected": "未接通",
+    "canceled": "已取消",
+    "canceled_by_peer": "对方已取消",
+    "declined": "已拒绝",
+    "declined_by_peer": "对方已拒绝",
+    "busy": "忙线未接听",
+    "busy_peer": "对方忙线中",
+    "not_answered": "未应答",
+    "not_answered_by_peer": "对方无应答",
+    "answered_elsewhere": "已在其他设备接听",
+    "declined_elsewhere": "已在其他设备拒绝",
+    "ended": "通话已结束",
+    "unsupported_by_peer": "对方客户端不支持通话",
+}
+
+
+def _clean_summary_str(val: object) -> str:
+    return val.strip() if isinstance(val, str) else ""
+
+
+def _call_summary_detail(summary: dict) -> str:
+    display = _clean_summary_str(summary.get("displayText"))
+    outcome = _clean_summary_str(summary.get("outcome"))
+    dur = _format_duration(summary.get("durationSeconds"))
+    if outcome == "connected":
+        return f"通话时长 {dur}" if dur else (display or "通话已结束")
+    if outcome == "ended":
+        return f"通话已结束（{dur}）" if dur else (display or "通话已结束")
+    if outcome in _SUMMARY_CALL_OUTCOMES:
+        return _SUMMARY_CALL_OUTCOMES[outcome]
+    if display:
+        return display
+    if dur:
+        return f"通话时长 {dur}"
+    return ""
+
+
+def _transfer_status_label(status: str, *, outgoing: bool = False) -> str:
+    if status == "pending":
+        return "待对方收款" if outgoing else "待收款"
+    if status == "pending_delayed":
+        return "延迟到账 · 待对方收款" if outgoing else "延迟到账 · 待确认收款"
+    if status == "accepted":
+        return "已收款"
+    if status == "accepted_delayed":
+        return "已收款" if outgoing else "已收款 · 延迟到账处理中"
+    if status == "rejected":
+        return "已退还"
+    if status == "expired":
+        return "已过期"
+    return ""
+
+
+def format_wx_summary(summary: object, *, direction: str | None = None, resolve_name=None) -> str:
+    """Render an agent-wechat >= 3.4.0 structured `MessageSummary` into localized Telegram HTML.
+
+    Returns "" when `summary` is absent or carries an unknown future `kind` so callers fall back cleanly.
+    """
+    if not isinstance(summary, dict):
+        return ""
+    kind = _clean_summary_str(summary.get("kind"))
+    if not kind:
+        return ""
+
+    if kind == "contact_card":
+        card_kind = _clean_summary_str(summary.get("cardKind"))
+        icon, kind_label = _CONTACT_CARD_KINDS.get(card_kind, ("🪪", "名片"))
+        nickname = _clean_summary_str(summary.get("nickname"))
+        username = _clean_summary_str(summary.get("username"))
+        alias = _clean_summary_str(summary.get("alias"))
+        org = _clean_summary_str(summary.get("organization"))
+        cert = _clean_summary_str(summary.get("certInfo"))
+        verified = summary.get("verified") is True
+        head = f"{icon} <b>{kind_label}</b>" + (" · 已认证" if verified else "")
+        lines = [head]
+        if name := (nickname or alias or username):
+            lines.append(f"<b>{_fmt_wx_text(name)}</b>")
+        if org:
+            lines.append(f"企业：{_fmt_wx_text(org)}")
+        if cert:
+            lines.append(f"认证：{_fmt_wx_text(cert)}")
+        if alias:
+            lines.append(f"微信号：<code>{_esc(alias)}</code>")
+        elif username:
+            lines.append(f"账号：<code>{_esc(username)}</code>")
+        return "\n".join(lines)
+
+    if kind == "call":
+        media = _clean_summary_str(summary.get("media"))
+        icon, label = ("📹", "视频通话") if media == "video" else (
+            ("📞", "语音通话") if media == "voice" else ("📞", "通话")
+        )
+        detail = _call_summary_detail(summary)
+        return f"{icon} <b>{label}</b>：{_fmt_wx_text(detail)}" if detail else f"{icon} <b>{label}</b>"
+
+    if kind == "note":
+        title = _clean_summary_str(summary.get("title"))
+        excerpt = _clean_summary_str(summary.get("excerpt"))
+        lines = ["📝 <b>收藏笔记</b>"]
+        if title:
+            lines.append(f"<b>{_fmt_wx_text(title)}</b>")
+        if excerpt and excerpt != title:
+            lines.append(_fmt_wx_text(excerpt))
+        return "\n".join(lines)
+
+    if kind == "mini_program":
+        title = _clean_summary_str(summary.get("title"))
+        desc = _clean_summary_str(summary.get("description"))
+        app_name = _clean_summary_str(summary.get("appName"))
+        base = "小程序名片" if summary.get("isProfileCard") is True else "小程序"
+        head = f"🧩 <b>{base} · {_fmt_wx_text(app_name)}</b>" if app_name else f"🧩 <b>{base}</b>"
+        lines = [head]
+        if title and title != app_name:
+            lines.append(_fmt_wx_text(title))
+        if desc and desc not in (title, app_name):
+            lines.append(_fmt_wx_text(desc))
+        return "\n".join(lines)
+
+    if kind == "channels_live":
+        title = _clean_summary_str(summary.get("title"))
+        host = _clean_summary_str(summary.get("hostName"))
+        live_status = _clean_summary_str(summary.get("liveStatus"))
+        icon = "🔴" if live_status == "live" else "📺"
+        badge = {"live": "直播中", "ended": "直播已结束"}.get(live_status, "")
+        head = f"{icon} <b>视频号直播 · {_fmt_wx_text(host)}</b>" if host else f"{icon} <b>视频号直播</b>"
+        if badge:
+            head += f"（{badge}）"
+        lines = [head]
+        if title and title != host:
+            lines.append(_fmt_wx_text(title))
+        return "\n".join(lines)
+
+    if kind == "transfer":
+        status = _clean_summary_str(summary.get("status"))
+        amount = _clean_summary_str(summary.get("amountText"))
+        memo = _clean_summary_str(summary.get("memo"))
+        recipient_id = _clean_summary_str(summary.get("recipientId"))
+        status_label = _transfer_status_label(status, outgoing=(direction == "outgoing"))
+        head = f"💸 <b>微信转账 · {_esc(amount)}</b>" if amount else "💸 <b>微信转账</b>"
+        if status_label:
+            head += f"（{status_label}）"
+        lines = [head]
+        if summary.get("isGroup") is True and recipient_id and callable(resolve_name):
+            if rname := _clean_summary_str(resolve_name(recipient_id)):
+                lines.append(f"收款人：{_esc(rname)}")
+        if memo:
+            lines.append(f"说明：{_fmt_wx_text(memo)}")
+        return "\n".join(lines)
+
+    if kind == "red_packet":
+        scene = _clean_summary_str(summary.get("scene"))
+        status = _clean_summary_str(summary.get("status"))
+        greeting = _clean_summary_str(summary.get("greeting"))
+        desc = _clean_summary_str(summary.get("description"))
+        recipient_id = _clean_summary_str(summary.get("recipientId"))
+        label = "专属红包" if recipient_id else ("企业微信红包" if scene == "enterprise" else "微信红包")
+        status_label = {
+            "unopened": "待领取",
+            "opened": "已领取",
+            "all_opened": "已领完",
+            "expired": "已过期",
+        }.get(status, "")
+        head = f"🧧 <b>{label}</b>" + (f"（{status_label}）" if status_label else "")
+        lines = [head]
+        if greeting:
+            lines.append(_fmt_wx_text(greeting))
+        if desc and desc != greeting:
+            lines.append(_fmt_wx_text(desc))
+        if recipient_id and callable(resolve_name):
+            if rname := _clean_summary_str(resolve_name(recipient_id)):
+                lines.append(f"仅限 {_esc(rname)} 领取")
+        return "\n".join(lines)
+
+    if kind == "split_bill":
+        title = _clean_summary_str(summary.get("title"))
+        involvement = _clean_summary_str(summary.get("involvement"))
+        inv_label = {
+            "creator": "我发起的",
+            "payer": "需我支付",
+            "not_involved": "无需我支付",
+        }.get(involvement, "")
+        head = "🧾 <b>群收款</b>" + (f"（{inv_label}）" if inv_label else "")
+        lines = [head]
+        if title:
+            lines.append(_fmt_wx_text(title))
+        return "\n".join(lines)
+
+    if kind == "location_sharing":
+        title = _clean_summary_str(summary.get("title"))
+        return f"📍 <b>实时位置共享</b>\n{_fmt_wx_text(title)}" if title else "📍 <b>实时位置共享</b>"
+
+    if kind == "file_upload":
+        filename = _clean_summary_str(summary.get("filename"))
+        return f"📎 <b>文件上传中</b>：{_fmt_wx_text(filename)}" if filename else "📎 <b>文件上传中</b>"
+
+    if kind == "group_announcement":
+        text = _clean_summary_str(summary.get("text"))
+        return f"📢 <b>群公告</b>\n{_fmt_wx_text(text)}" if text else "📢 <b>群公告</b>"
+
+    return ""
+
+
+def format_summary_quote(summary: object, *, direction: str | None = None) -> str:
+    """Render a one-line Chinese quote excerpt from `MessageSummary` / `embeddedSummary`."""
+    if not isinstance(summary, dict):
+        return ""
+    kind = _clean_summary_str(summary.get("kind"))
+    if not kind:
+        return ""
+
+    def _bracket(label: str, detail: str = "") -> str:
+        one_line = " ".join(detail.split())
+        return f"[{label}] {one_line}" if one_line else f"[{label}]"
+
+    if kind == "contact_card":
+        _, kind_label = _CONTACT_CARD_KINDS.get(_clean_summary_str(summary.get("cardKind")), ("🪪", "名片"))
+        name = (
+            _clean_summary_str(summary.get("nickname"))
+            or _clean_summary_str(summary.get("alias"))
+            or _clean_summary_str(summary.get("username"))
+        )
+        org = _clean_summary_str(summary.get("organization"))
+        detail = f"{name} ({org})" if (name and org) else (name or org)
+        return _bracket(kind_label, detail)
+
+    if kind == "call":
+        media = _clean_summary_str(summary.get("media"))
+        label = "视频通话" if media == "video" else ("语音通话" if media == "voice" else "通话")
+        return _bracket(label, _call_summary_detail(summary))
+
+    if kind == "note":
+        detail = _clean_summary_str(summary.get("title")) or _clean_summary_str(summary.get("excerpt"))
+        return _bracket("收藏笔记", detail)
+
+    if kind == "mini_program":
+        label = "小程序名片" if summary.get("isProfileCard") is True else "小程序"
+        detail = (
+            _clean_summary_str(summary.get("title"))
+            or _clean_summary_str(summary.get("appName"))
+            or _clean_summary_str(summary.get("description"))
+        )
+        return _bracket(label, detail)
+
+    if kind == "channels_live":
+        host = _clean_summary_str(summary.get("hostName"))
+        title = _clean_summary_str(summary.get("title"))
+        detail = "：".join(p for p in (host, title if title != host else "") if p)
+        return _bracket("视频号直播", detail)
+
+    if kind == "transfer":
+        amount = _clean_summary_str(summary.get("amountText"))
+        status_label = _transfer_status_label(
+            _clean_summary_str(summary.get("status")), outgoing=(direction == "outgoing"),
+        )
+        memo = _clean_summary_str(summary.get("memo"))
+        detail = " · ".join(p for p in (amount, status_label or memo) if p)
+        return _bracket("转账", detail)
+
+    if kind == "red_packet":
+        label = "专属红包" if _clean_summary_str(summary.get("recipientId")) else "红包"
+        detail = _clean_summary_str(summary.get("greeting")) or _clean_summary_str(summary.get("description"))
+        return _bracket(label, detail)
+
+    if kind == "split_bill":
+        return _bracket("群收款", _clean_summary_str(summary.get("title")))
+
+    if kind == "location_sharing":
+        return _bracket("实时位置共享", _clean_summary_str(summary.get("title")))
+
+    if kind == "file_upload":
+        return _bracket("文件", _clean_summary_str(summary.get("filename")))
+
+    if kind == "group_announcement":
+        return _bracket("群公告", _clean_summary_str(summary.get("text")))
+
+    return ""
+
+
+def format_wx_body(msg: dict, *, resolve_name=None) -> str:
     t, body = msg.get("type"), msg.get("body") or ""
     if t == TEXT:
         if link := cards.extract_text_link(body):
@@ -1009,10 +1297,16 @@ def format_wx_body(msg: dict) -> str:
         return "📜 聊天记录\n" + _fmt_wx_text(raw)
     if t == STICKER:
         return "[表情]"
+    if summary_html := format_wx_summary(
+        msg.get("summary"), direction=msg.get("direction"), resolve_name=resolve_name,
+    ):
+        return summary_html
     return _fmt_wx_text(body) or _unsupported_label(t, msg.get("appMessageType"))
 
 
 def quote_inline_text(q: dict) -> str:
+    if summary_quote := format_summary_quote(q.get("embeddedSummary"), direction=q.get("direction")):
+        return summary_quote
     el = q.get("embeddedLink") or {}
     el_title = el.get("title") or ""
     if _is_channels_placeholder(el_title) or (
@@ -1059,6 +1353,8 @@ def quote_inline_text(q: dict) -> str:
 
 
 def quote_msg_summary(orig: dict) -> str:
+    if summary_quote := format_summary_quote(orig.get("summary"), direction=orig.get("direction")):
+        return summary_quote
     t, sub, body = orig.get("type"), orig.get("appMessageType"), (orig.get("body") or "").strip()
     if t == TEXT:
         if link := cards.extract_text_link(body):

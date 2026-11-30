@@ -123,6 +123,30 @@ OP_OK = {"succeeded", "completed"}
 STICKER_PREP_TTL_SECONDS = 20 * 3600
 STICKER_PREP_MAX_ENTRIES = 512
 _EXPIRED_PREP_CODES = {"sticker_preparation_expired", "sticker_preparation_not_found"}
+_TERMINAL_ASSET_STATES = {"expired", "unsupported", "recalled", "cancelled", "available"}
+_TRANSIENT_MEDIA_JOB_REASONS = {
+    "cdn_download_failed",
+    "tp_media_fetch_failed",
+    "sticker_dns_failed",
+    "tp_media_dns_failed",
+    "transport_unavailable",
+    "channels_download_failed",
+}
+
+
+def _asset_can_fetch(asset: dict) -> bool:
+    """True when an asset can still be requested through POST /media-transfers.
+
+    In agent-wechat >= 3.4.1, failed image/voice/sticker assets report `state == "failed"` with
+    `retryable == True` (a new transfer request starts a fresh download), whereas non-renewable
+    failed assets explicitly report `retryable == False`.
+    """
+    state = asset.get("state")
+    if state in _TERMINAL_ASSET_STATES:
+        return False
+    if state == "failed" and asset.get("retryable") is False:
+        return False
+    return True
 
 
 class WeChatError(Exception):
@@ -897,6 +921,33 @@ class WeChatClient:
         async def assets() -> list[dict]:
             return (await self._req("GET", self._a(f"messages/{_id(mid)}/media"))).get("items", [])
 
+        async def transfer_and_refresh(payload: dict, match_fn) -> tuple[dict, list[dict]]:
+            job = await self._start_media_transfer(mid, payload)
+            job = await self._wait(job, lambda j: f"jobs/{_id(j['id'])}", JOB_DONE, 300)
+            refreshed = await assets()
+            if any(a.get("state") == "available" and match_fn(a) for a in refreshed):
+                return job, refreshed
+            reason = job.get("reason")
+            transient = job.get("state") == "failed" and (
+                reason in _TRANSIENT_MEDIA_JOB_REASONS or job.get("retryable") is True
+            )
+            renewable = job.get("retryable") is True or any(
+                match_fn(a) and a.get("state") == "failed" and a.get("retryable") is True
+                for a in refreshed
+            )
+            if transient and renewable and self._read_retry_delays:
+                delay = self._read_retry_delays[0]
+                log.warning(
+                    "WeChat media download job %s for %s failed transiently (%s); retrying once in %.1fs",
+                    job.get("id"), mid, reason or "failed", delay,
+                )
+                if delay > 0:
+                    await asyncio.sleep(delay)
+                job = await self._start_media_transfer(mid, payload)
+                job = await self._wait(job, lambda j: f"jobs/{_id(j['id'])}", JOB_DONE, 300)
+                refreshed = await assets()
+            return job, refreshed
+
         items = await assets()
         if channels and not any(eligible(a) for a in items):
             return None
@@ -925,21 +976,22 @@ class WeChatClient:
                     break
                 fetchable = [
                     a for a in cands
-                    if a.get("state") not in ("expired", "unsupported", "recalled", "cancelled", "available")
-                    and (a.get("advertisedByteLength") or 0) <= max_bytes
+                    if _asset_can_fetch(a) and (a.get("advertisedByteLength") or 0) <= max_bytes
                 ]
                 if not fetchable:
                     continue
                 cand = fetchable[0]
-                last_job = await self._start_media_transfer(
-                    mid, {"messageId": mid, "assetId": cand.get("id"), "quality": variant},
+                cand_id = cand.get("id")
+                last_job, items = await transfer_and_refresh(
+                    {"messageId": mid, "assetId": cand_id, "quality": variant},
+                    lambda a, cid=cand_id, v=variant: eligible(a) and (
+                        a.get("id") == cid or (a.get("actualVariant") or a.get("variant")) == v
+                    ),
                 )
-                last_job = await self._wait(last_job, lambda j: f"jobs/{_id(j['id'])}", JOB_DONE, 300)
-                items = await assets()
                 avail = [
                     a for a in items
                     if eligible(a)
-                    and (a.get("id") == cand.get("id") or (a.get("actualVariant") or a.get("variant")) == variant)
+                    and (a.get("id") == cand_id or (a.get("actualVariant") or a.get("variant")) == variant)
                     and a.get("state") == "available" and (a.get("byteLength") or 0) <= max_bytes
                 ]
                 if avail:
@@ -953,13 +1005,15 @@ class WeChatClient:
         if not asset:
             eligible_items = [a for a in items if eligible(a)]
             states = {a.get("state") for a in eligible_items}
-            if states & {"expired", "unsupported", "recalled", "cancelled"} and not states & {"pending", "not_cached"}:
+            if eligible_items and not any(_asset_can_fetch(a) for a in eligible_items):
                 reasons = [a["reason"] for a in eligible_items if a.get("reason")]
                 if reasons:
                     return reasons[0]
                 if "cancelled" in states:
                     return "voice_cancelled" if mtype == VOICE else "media_cancelled"
-                return "已过期" if "expired" in states else "不支持"
+                if "expired" in states:
+                    return "已过期"
+                return "下载失败" if "failed" in states else "不支持"
             big = [
                 a for a in eligible_items
                 if (a.get("advertisedByteLength") or 0) > max_bytes or (a.get("byteLength") or 0) > max_bytes
@@ -969,11 +1023,10 @@ class WeChatClient:
             if last_job:
                 reason = last_job.get("reason") or last_job.get("state")
                 return reason if reason and reason != "available" else "下载失败"
-            job = await self._start_media_transfer(
-                mid, {"messageId": mid, "assetId": None, "quality": quality},
+            job, items = await transfer_and_refresh(
+                {"messageId": mid, "assetId": None, "quality": quality},
+                eligible,
             )
-            job = await self._wait(job, lambda j: f"jobs/{_id(j['id'])}", JOB_DONE, 300)
-            items = await assets()
             asset = _pick([a for a in items if eligible(a)], mtype)
             if not asset:
                 if mtype == VOICE:
@@ -1028,8 +1081,7 @@ class WeChatClient:
         if not asset:
             fetchable = [
                 a for a in cands
-                if a.get("state") not in ("expired", "unsupported", "recalled", "cancelled", "available")
-                and (a.get("advertisedByteLength") or 0) <= max_bytes
+                if _asset_can_fetch(a) and (a.get("advertisedByteLength") or 0) <= max_bytes
             ]
             if not fetchable:
                 return None
