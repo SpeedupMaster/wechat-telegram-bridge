@@ -1552,6 +1552,55 @@ class CallConcurrencyAndCrashHardeningTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("call.hangup", [c["type"] for c in self.sock.commands])
         self.assertTrue(any("媒体中转异常中断" in m.text for m in self.b.bot.sent))
 
+    async def test_media_capacity_error_names_reason_when_call_drops(self):
+        from unittest import mock
+        import bridge.callweb as callweb
+        from tests.fakes import _FakeMediaSocket
+        self.daemon.add_thread("wxid_alice", "Alice")
+        media = _FakeMediaSocket()
+
+        async def call_media(call_id, client_id, owner_token, timeout=10.0):
+            fmt = {"sampleRate": 16000, "channels": 1, "frameMs": 20}
+            return media, {"type": "media.ready", "protocolVersion": 3,
+                           "sendTracks": [{"media": "audio", "id": 1, "generation": 1, "direction": "send",
+                                           "format": fmt}],
+                           "receiveTracks": [{"media": "audio", "id": 2, "generation": 1, "direction": "receive",
+                                              "format": fmt}]}
+
+        self.b.wx.call_media = call_media
+
+        async def until(cond):
+            for _ in range(200):
+                if cond():
+                    return
+                await asyncio.sleep(0.01)
+            raise AssertionError("condition not met")
+
+        async def on_cmd(cmd):
+            if cmd["type"] == "call.answer":
+                async def connected():
+                    await asyncio.sleep(0.01)
+                    await self.b.handle_call_event({"type": "call.state", "call": {
+                        "callId": "cap-1", "revision": 3, "kind": "direct", "callType": "voice",
+                        "direction": "incoming", "state": "connected", "ownedByThisClient": True}})
+                asyncio.create_task(connected())
+                return {"type": "command.result", "status": "accepted", "callId": "cap-1", "ownerToken": "own-cap"}
+            return {"type": "command.result", "status": "accepted"}
+
+        self.sock.on_command = on_cmd
+        await self.b.handle_call_event({"type": "call.offered", "offer": {
+            "callId": "cap-1", "revision": 2, "kind": "direct", "callType": "voice", "callerId": "wxid_alice"}})
+        entry = self.b._active_calls["cap-1"]
+        with mock.patch.object(callweb, "MEDIA_CLOSE_GRACE_SECONDS", 0):
+            await self.b.call_web.answer(entry, None)
+            await until(lambda: bool(media.sent))  # track.start sent: media attached
+            with self.assertLogs("bridge.callweb", level="WARNING") as logs:
+                media.queue.put_nowait({"type": "call.error", "code": "capacity"})
+                media.queue.put_nowait(None)  # daemon closes the socket
+                await until(lambda: any(c["type"] == "call.hangup" for c in self.sock.commands))
+        self.assertTrue(any("media error from agent-wechat: capacity" in line for line in logs.output))
+        self.assertTrue(any("通话音频连接已断开：发往微信的音频积压" in m.text for m in self.b.bot.sent))
+
     async def test_same_origin_worklet_csp_and_page_audio_diag_logged_on_no_mic(self):
         import bridge.callweb as callweb
         from tests.fakes import _FakeMediaSocket, _button_urls, _init_data
