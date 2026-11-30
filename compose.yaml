@@ -1,6 +1,6 @@
 # WeChat <-> Telegram on one Linux VPS.
 #
-#   cp .env.example .env    # fill in TG_BOT_TOKEN (plus TG_API_ID & TG_API_HASH for groups mode)
+#   cp .env.example .env    # fill in TG_BOT_TOKEN (TG_API_ID & TG_API_HASH are optional)
 #   docker compose up -d
 #   docker compose logs telegram-bridge     # shows the pairing code; send "/login CODE" to your bot
 #

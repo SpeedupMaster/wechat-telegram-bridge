@@ -133,8 +133,12 @@ class LoginMixin:
     def start_pairing(self) -> None:
         self.pairing_code = secrets.token_hex(4)
         banner = "=" * 64
-        why = ("The bridge has no owner yet (topics mode)." if getattr(self, "topics", False)
-               else "Telegram account is not logged in.")
+        if getattr(self, "topics", False):
+            why = "The bridge has no owner yet (topics mode)."
+        elif getattr(self, "bot_only", False):
+            why = "The bridge has no owner yet (bot-only groups mode)."
+        else:
+            why = "Telegram account is not logged in."
         log.warning("\n%s\n  %s\n  Open a private chat with @%s and send:\n\n"
                     "      /login %s\n\n  PAIRING CODE: %s\n%s",
                     banner, why, self.bot_me.username, self.pairing_code, self.pairing_code, banner)
@@ -154,7 +158,7 @@ class LoginMixin:
                 await event.reply("配对码不对。请在服务器日志中查看（docker compose logs telegram-bridge）。")
                 return
             self.login_owner = sender
-            if getattr(self, "topics", False):
+            if getattr(self, "bot_only", False):
                 await self._pair_topics_owner(event)
                 return
             await self._ask_method(event)

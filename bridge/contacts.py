@@ -566,6 +566,14 @@ class ContactsMixin:
                 log.exception("Could not open a Telegram %s for %s", noun, peer)
                 chat = None
             if chat is None:
+                if getattr(self, "_needs_manual_group_bind", lambda _t: False)(thread):
+                    title_hint = self._title(await self._named_thread(thread))
+                    await self._edit_ui_msg(
+                        event,
+                        text + f"\n\n➕ 请为「<b>{_esc(title_hint)}</b>」新建或选择一个 Telegram 群：",
+                        self._bind_group_buttons(peer, title_hint),
+                    )
+                    return
                 text += f"\n⚠️ 无法建立 Telegram {noun}，请查看我刚发的提示。"
             else:
                 text += f"\n💬 已建立 Telegram {noun}：<b>{_esc(self._link_title(peer) or self._title(thread))}</b>"

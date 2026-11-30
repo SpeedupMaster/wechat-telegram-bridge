@@ -176,6 +176,10 @@ class CallsMixin:
     async def _send_call_tg_msg(self, thread: dict, text: str, buttons=None) -> tuple[int, int] | None:
         chat = await self.ensure_chat(thread)
         if chat is None:
+            if getattr(self, "bot_only", False) and not getattr(self, "topics", False) and self.owner_id:
+                sent = await self._rich_call_msg(self.bot.send_message, self.owner_id, text, buttons=buttons,
+                                                 link_preview=False)
+                return self.owner_id, sent.id
             return None
         for retry in (False, True):
             topic = self._topic_for(chat, thread["id"])
