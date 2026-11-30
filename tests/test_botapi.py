@@ -133,7 +133,7 @@ class FakeTelegramBotApiServer:
         if method == "deleteWebhook":
             self.webhook_clears += 1
             return httpx.Response(200, json={"ok": True, "result": True})
-        if method == "setMyCommands":
+        if method in ("setMyCommands", "setMyDefaultAdministratorRights"):
             return httpx.Response(200, json={"ok": True, "result": True})
         if method == "answerCallbackQuery":
             return httpx.Response(200, json={"ok": True, "result": True})
@@ -236,21 +236,20 @@ class FakeTelegramBotApiServer:
 
 
 class BotApiConfigTests(unittest.TestCase):
-    def test_bot_token_only_defaults_to_topics_and_validates(self):
+    def test_bot_token_only_supports_both_groups_and_topics(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = {"TG_BOT_TOKEN": "123:ABC", "WECHAT_TOKEN": "wx-sec", "BRIDGE_DATA_DIR": str(Path(tmp) / "d")}
+            # Default mode with TG_BOT_TOKEN alone is groups (bot-only groups mode).
             cfg = load_config(Path(tmp) / "missing.toml", base)
             self.assertFalse(cfg.telegram.has_mtproto)
-            self.assertEqual(cfg.bridge.mode, "topics")
+            self.assertEqual(cfg.bridge.mode, "groups")
             self.assertEqual(cfg.telegram.api_url, "https://api.telegram.org")
 
-            # Explicit topics mode also works.
-            cfg2 = load_config(Path(tmp) / "missing.toml", {**base, "BRIDGE_MODE": "topics"})
-            self.assertEqual(cfg2.bridge.mode, "topics")
-
-            # Explicit groups mode without TG_API_ID / TG_API_HASH is rejected with a clear message.
-            with self.assertRaisesRegex(ValueError, "BRIDGE_MODE=groups requires TG_API_ID and TG_API_HASH"):
-                load_config(Path(tmp) / "missing.toml", {**base, "BRIDGE_MODE": "groups"})
+            # Explicit groups and topics modes both work without TG_API_ID / TG_API_HASH.
+            cfg_g = load_config(Path(tmp) / "missing.toml", {**base, "BRIDGE_MODE": "groups"})
+            self.assertEqual(cfg_g.bridge.mode, "groups")
+            cfg_t = load_config(Path(tmp) / "missing.toml", {**base, "BRIDGE_MODE": "topics"})
+            self.assertEqual(cfg_t.bridge.mode, "topics")
 
             # Partial MTProto credentials (only one of TG_API_ID / TG_API_HASH) are rejected.
             with self.assertRaisesRegex(ValueError, "TG_API_HASH"):
@@ -265,10 +264,12 @@ class BotApiConfigTests(unittest.TestCase):
             self.assertIsNone(bot_local.max_upload_bytes)
             self.assertIsNone(bot_local.max_download_bytes)
 
-            # Bridge(cfg) wires BotApiClient automatically when api_id/api_hash are absent.
+            # Bridge(cfg) in groups mode wires BotApiClient with user=None and bot_only=True.
             b = Bridge(cfg)
             try:
                 self.assertIsNone(b.user)
+                self.assertTrue(b.bot_only)
+                self.assertFalse(b.topics)
                 self.assertIsInstance(b.bot, BotApiClient)
                 self.assertEqual(b.bot.max_upload_bytes, 50 * 1024 * 1024)
                 self.assertEqual(b.bot.max_download_bytes, 20 * 1024 * 1024)
@@ -285,11 +286,12 @@ class BotApiBridgeIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.tg_http = httpx.AsyncClient(transport=httpx.MockTransport(self.tg_server.handler))
         await self._build_bridge(forum_chat=0)
 
-    async def _build_bridge(self, *, forum_chat: int = FORUM, api_url: str = "https://api.telegram.org"):
+    async def _build_bridge(self, *, mode: str = "topics", forum_chat: int = FORUM,
+                            api_url: str = "https://api.telegram.org"):
         cfg = Config(
             WeChatConfig(token="secret-token"),
             TelegramConfig(bot_token=self.tg_server.token, api_url=api_url),
-            BridgeConfig(mode="topics", forum_chat=forum_chat, create_interval_seconds=0, sync_avatar=True),
+            BridgeConfig(mode=mode, forum_chat=forum_chat, create_interval_seconds=0, sync_avatar=True),
             Path(self.tmp.name) / "config.toml",
         )
         bot = BotApiClient(
@@ -705,6 +707,169 @@ class BotApiBridgeIntegrationTests(unittest.IsolatedAsyncioTestCase):
             bot2 = BotApiClient("999:POLL", state_dir=tmp, http_client=http, poll_timeout=0)
             self.assertEqual(bot2._offset, 52)
             await http.aclose()
+
+    async def test_bot_only_groups_mode_buffering_request_chat_startgroup_and_messaging(self):
+        await self.b.bot.disconnect()
+        await self.b.close()
+        self.b.store.db.close()
+        self.tg_server.calls.clear()
+        self.tg_server.uploaded_files.clear()
+        await self._build_bridge(mode="groups", forum_chat=0)
+
+        # 1) Pairing in bot-only groups mode sets owner without personal Telegram login.
+        self.b.start_pairing()
+        code = self.b.pairing_code
+        await self.b.bot.process_update({
+            "update_id": 100,
+            "message": {
+                "message_id": 500,
+                "from": {"id": OWNER},
+                "chat": {"id": OWNER, "type": "private"},
+                "text": f"/login {code}",
+            },
+        })
+        await self._flush_handlers()
+        self.assertTrue(self.b.tg_ready.is_set())
+        self.assertEqual(self.b.owner_id, OWNER)
+        pair_reply = [p["text"] for m, p, _ in self.tg_server.calls if m == "sendMessage" and p["chat_id"] == OWNER][-1]
+        self.assertIn("群组模式 · 仅机器人", pair_reply)
+
+        # 2) Unbound WeChat friend sends 3 messages (one recalled before bind):
+        #    1st creates private card, 2nd & 3rd edit the SAME card in place (no spam!).
+        self.daemon.add_thread("wxid_bob", "Bob")
+        self.daemon.add_message("b1", "wxid_bob", "hello 1", server="801")
+        self.daemon.add_message("b2", "wxid_bob", "to be recalled", server="802")
+        self.daemon.add_message("b3", "wxid_bob", "hello 2", server="803")
+
+        priv_sends_before = sum(1 for m, p, _ in self.tg_server.calls if m == "sendMessage" and p["chat_id"] == OWNER)
+        await self._wx_event("b1", "wxid_bob")
+        await self._wx_event("b2", "wxid_bob")
+        await self._wx_event("b3", "wxid_bob")
+        await self.b.handle_event({
+            "cursor": "2",
+            "kind": "message.recalled",
+            "data": {"threadId": "wxid_bob", "messageId": "b2", "serverId": "802"},
+        })
+        priv_sends_after = sum(1 for m, p, _ in self.tg_server.calls if m == "sendMessage" and p["chat_id"] == OWNER)
+        self.assertEqual(priv_sends_after - priv_sends_before, 1, "only one card sent; subsequent messages edit in place")
+
+        card_edit = [p for m, p, _ in self.tg_server.calls if m == "editMessageText" and p["chat_id"] == OWNER][-1]
+        self.assertIn("已暂存 3 条消息", card_edit["text"])
+        bind_cb = card_edit["reply_markup"]["inline_keyboard"][0][0]["callback_data"]
+
+        # 3) Tapping "新建 / 选择群组绑定" sends RequestChatButton (`request_chat`), and `chat_shared` binds -701,
+        #    renames the group to "Bob", sets WeChat avatar, and flushes b1 & b3 (skipping recalled b2)!
+        await self.b.bot.process_update({
+            "update_id": 101,
+            "callback_query": {
+                "id": "cb-bind-1",
+                "from": {"id": OWNER},
+                "message": {"message_id": card_edit["message_id"], "chat": {"id": OWNER, "type": "private"}},
+                "data": bind_cb,
+            },
+        })
+        await self._flush_handlers()
+        prompt_call = [
+            p for m, p, _ in self.tg_server.calls
+            if m == "sendMessage" and p["chat_id"] == OWNER and "keyboard" in (p.get("reply_markup") or {})
+        ][-1]
+        req_chat_Spec = prompt_call["reply_markup"]["keyboard"][0][0]["request_chat"]
+        self.assertFalse(req_chat_Spec["chat_is_channel"])
+        self.assertTrue(req_chat_Spec["bot_administrator_rights"]["can_change_info"])
+        req_id = req_chat_Spec["request_id"]
+
+        await self.b.bot.process_update({
+            "update_id": 102,
+            "message": {
+                "message_id": 502,
+                "from": {"id": OWNER},
+                "chat": {"id": OWNER, "type": "private"},
+                "chat_shared": {"request_id": req_id, "chat_id": -701},
+            },
+        })
+        await self._flush_handlers()
+        await asyncio.sleep(0.05)  # let background sync_avatar complete
+
+        self.assertEqual(self.b.store.chat_for_thread("wxid_bob"), -701)
+        self.assertEqual(self.tg_server.chat_titles[-701], "Bob")
+        self.assertTrue(any(m == "setChatPhoto" for m, _, _ in self.tg_server.uploaded_files))
+        group_texts = [p["text"] for m, p, _ in self.tg_server.calls if m == "sendMessage" and p["chat_id"] == -701]
+        self.assertIn("hello 1", group_texts)
+        self.assertIn("hello 2", group_texts)
+        self.assertNotIn("to be recalled", group_texts)
+
+        # 4) Bidirectional messaging, quotes, and /recall inside bound group -701 work via bot-side IDs.
+        b1_tg_id = self.b.store.tg_for_wx("wxid_bob", "b1", "801", tg_chat=-701)[1]
+        await self.b.bot.process_update({
+            "update_id": 103,
+            "message": {
+                "message_id": 601,
+                "from": {"id": OWNER},
+                "chat": {"id": -701, "type": "group"},
+                "reply_to_message": {"message_id": b1_tg_id, "text": "hello 1"},
+                "text": "reply in group",
+            },
+        })
+        await self._flush_handlers()
+        self.assertEqual(self.daemon.sends[-1][0]["text"], "reply in group")
+        self.assertEqual(self.daemon.sends[-1][0]["quote"], {"messageId": "b1", "serverId": "801"})
+
+        sent_srv = self.b.store.wx_for_tg(-701, 601, side="bot")[1]
+        self.daemon.add_message("wx_echo_601", "wxid_bob", "reply in group", direction="outgoing", server=sent_srv)
+        await self._wx_event("wx_echo_601", "wxid_bob", direction="outgoing")
+        await self.b.bot.process_update({
+            "update_id": 104,
+            "message": {
+                "message_id": 602,
+                "from": {"id": OWNER},
+                "chat": {"id": -701, "type": "group"},
+                "reply_to_message": {"message_id": 601, "text": "reply in group"},
+                "text": "/recall",
+            },
+        })
+        await self._flush_handlers()
+        self.assertEqual(self.daemon.recalls[-1][0], "wx_echo_601")
+
+        # 5) Binding a WeChat group via `?startgroup=wx_<tok>` (`/start@mybot wx_<tok>`) in group -702.
+        self.daemon.add_thread("999@chatroom", "Family", kind="group")
+        self.daemon.add_message("g1", "999@chatroom", "dinner ready", sender="wxid_alice")
+        await self._wx_event("g1", "999@chatroom")
+        fam_card = [p for m, p, _ in self.tg_server.calls if m == "sendMessage" and p["chat_id"] == OWNER][-1]
+        sg_url = fam_card["reply_markup"]["inline_keyboard"][1][0]["url"]
+        sg_param = sg_url.split("startgroup=", 1)[1]
+
+        await self.b.bot.process_update({
+            "update_id": 105,
+            "message": {
+                "message_id": 610,
+                "from": {"id": OWNER},
+                "chat": {"id": -702, "type": "group", "title": "1"},
+                "text": f"/start@mybot {sg_param}",
+            },
+        })
+        await self._flush_handlers()
+        self.assertEqual(self.b.store.chat_for_thread("999@chatroom"), -702)
+        self.assertEqual(self.tg_server.chat_titles[-702], "👥 Family")
+        fam_texts = [p["text"] for m, p, _ in self.tg_server.calls if m == "sendMessage" and p["chat_id"] == -702]
+        self.assertTrue(any("dinner ready" in t for t in fam_texts))
+
+        # 6) Incoming WeChat call from an unbound contact is delivered to private chat so user can reject immediately.
+        self.daemon.add_thread("wxid_caller", "Caller")
+        await self.b.handle_call_event({
+            "type": "call.offered",
+            "offer": {
+                "callId": "call-unbound-1",
+                "revision": 1,
+                "kind": "direct",
+                "callType": "voice",
+                "callerId": "wxid_caller",
+            },
+        })
+        call_cards = [
+            p for m, p, _ in self.tg_server.calls
+            if m == "sendMessage" and p["chat_id"] == OWNER and "微信语音来电" in p.get("text", "")
+        ]
+        self.assertEqual(len(call_cards), 1)
 
 
 if __name__ == "__main__":

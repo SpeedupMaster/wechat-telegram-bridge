@@ -17,7 +17,7 @@
 # consumer = "telegram-bridge"
 
 [telegram]
-# 一般写在 .env 里。若不填 api_id / api_hash，只填 bot_token，则自动以 topics 模式走 HTTP Bot API 运行
+# 一般写在 .env 里。api_id / api_hash 可留空，只填 bot_token 即可通过 HTTP Bot API 运行（groups / topics 均支持）
 # api_id = 0
 # api_hash = ""
 # bot_token = ""

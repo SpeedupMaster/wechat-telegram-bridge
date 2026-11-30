@@ -86,13 +86,13 @@
 
 通过 `.env` 中的 `BRIDGE_MODE`（或 `config.toml` 中的 `bridge.mode`）切换：
 
-| 对比维度 | `groups`（群组模式） | `topics`（话题模式） |
+| 对比维度 | `groups`（群组模式，默认） | `topics`（话题模式） |
 | :--- | :--- | :--- |
 | **展现形式** | 每个微信私聊/群聊对应一个独立的 Telegram 群 | 默认集中在同一个话题群内（每会话一话题），也可按需用 `/link` 把个别会话单独绑到独立普通群 |
-| **所需凭证** | `TG_BOT_TOKEN` + `TG_API_ID` + `TG_API_HASH` + **登录个人 Telegram 账号** | **仅需 `TG_BOT_TOKEN`**（免申请 `TG_API_ID` / `TG_API_HASH`，无需登录个人 Telegram 账号；也可额外填 `api_id`/`api_hash` 走 MTProto 突破大文件限制） |
+| **所需凭证** | **仅需 `TG_BOT_TOKEN`**（私聊卡片一键新建/选群绑定，暂存消息不丢失）；若额外填写 `TG_API_ID` + `TG_API_HASH` 并登录个人 TG 账号，则可后台静默全自动建群 | **仅需 `TG_BOT_TOKEN`**（无需登录个人 TG 账号，全自动静默创建话题；也可额外填 `api_id`/`api_hash` 走 MTProto 突破大文件限制） |
 | **头像与标识** | 自动将微信好友/群聊头像同步为 Telegram 群头像 | 话题不支持自定义头像，使用话题图标颜色区分（蓝色 = 私聊，绿色 = 群聊） |
 | **使用体验** | 最接近原生聊天软件，可独立设置每个会话的通知、置顶与归档 | 聊天列表集中在单群内，列表清爽，但会话间切换需进入话题列表 |
-| **平台限制** | 短时间大量建群受 Telegram `FLOOD_WAIT` 频率限制（内置间隔保护） | 几乎无建群风控风险；需将 Bot 设为话题群管理员并授予「管理话题」权限；纯 `TG_BOT_TOKEN`（官方 Bot API）下载上限 20 MB、上传上限 50 MB |
+| **平台限制** | 个人账号自动建群受 `FLOOD_WAIT` 频率限制；纯 `TG_BOT_TOKEN` 首次建群需点按一次确认（受限于 Telegram 禁止机器人凭空静默建群） | 几乎无建群风控风险；需将 Bot 设为话题群管理员并授予「管理话题」权限 |
 
 > 修改 `.env` 中的 `BRIDGE_MODE` 后，执行 `docker compose up -d --no-deps telegram-bridge` 即可切换生效。
 
@@ -108,8 +108,8 @@
 
 1. **`TG_BOT_TOKEN`（必填）**：在 Telegram 中私聊 [@BotFather](https://t.me/BotFather) 发送 `/newbot` 创建机器人获取。
 2. **`TG_API_ID` 与 `TG_API_HASH`（可选）**：
-   - **不填（极简模式）**：只需 `TG_BOT_TOKEN` 即可直接启动，自动以 `topics`（话题模式）通过官方 HTTP Bot API 运行，**完全不需要注册 `my.telegram.org`**（注：官方 Bot API 单文件下载上限 20 MB、上传上限 50 MB，撤回微信消息需回复消息发送 `/recall`）。
-   - **填写（完整 MTProto 模式）**：登录 [https://my.telegram.org](https://my.telegram.org) → 进入 *API development tools* 创建应用获取；填写后可使用 `groups` 自动建群模式，并在两种模式下均支持最高 2 GB 大文件并发收发与删除消息联动撤回。
+   - **不填（极简模式）**：只需 `TG_BOT_TOKEN` 即可直接启动，`groups`（群组模式）与 `topics`（话题模式）均完整支持，通过官方 HTTP Bot API 运行，**完全不需要注册 `my.telegram.org`**（注：官方 Bot API 单文件下载上限 20 MB、上传上限 50 MB，撤回微信消息需回复消息发送 `/recall`；`groups` 模式下首次收到新联系人消息会推送一键新建/选群卡片并自动暂存补发）。
+   - **填写（完整 MTProto 模式）**：登录 [https://my.telegram.org](https://my.telegram.org) → 进入 *API development tools* 创建应用获取；填写后可在 `groups` 模式下登录个人 Telegram 账号实现后台零交互静默建群，并在两种模式下均支持最高 2 GB 大文件并发收发与删除消息联动撤回。
 
 ### 第二步：一键初始化与启动
 
@@ -140,7 +140,7 @@ sh setup.sh
 
 ```bash
 cp .env.example .env
-# 编辑 .env：话题模式只需填 TG_BOT_TOKEN；群组模式还需填 TG_API_ID 和 TG_API_HASH
+# 编辑 .env：最少只需填入 TG_BOT_TOKEN（TG_API_ID 和 TG_API_HASH 可留空）
 docker compose up -d
 # 从日志中获取配对码
 docker compose logs telegram-bridge | grep "PAIRING CODE"
@@ -154,7 +154,8 @@ docker compose logs telegram-bridge | grep "PAIRING CODE"
 #### 方式 A：群组模式（`BRIDGE_MODE=groups`，默认）
 
 1. **安全配对**：向机器人发送 `/login 配对码`（仅能查看服务器日志的人可完成配对）。
-2. **登录个人 Telegram 账号**（二选一，可随时点击按钮切换）：
+   - **若仅填写了 `TG_BOT_TOKEN`（未填 `TG_API_ID`/`TG_API_HASH`）**：无需登录个人 Telegram 账号，发送配对码后直接进入第 3 步登录微信。此后收到未绑群会话的消息（或发 `/open`）时，机器人会暂存消息并在私聊发出一键「**📂 新建 / 选择群组绑定**」按钮，新建群组时群名随便填 1 个字即可，选定后机器人会自动进群、改好微信群名、同步微信头像并补发暂存消息。
+2. **登录个人 Telegram 账号**（仅在填写了 `TG_API_ID`/`TG_API_HASH` 时需要，二选一，可随时点击按钮切换）：
    - **💬 验证码登录（单设备推荐）**：
      1. 点击底部「**📱 一键使用当前手机号**」按钮授权号码（或手动输入带国家码的手机号，如 `+8613800000000`）。
      2. 收到验证码后，直接在机器人消息下方的**内联数字键盘**上逐位点按并点击「**✅ 确认登录**」——全程不通过聊天框发送明文验证码，防止被 Telegram 判定为验证码泄露而强制注销。
@@ -329,11 +330,11 @@ docker compose logs telegram-bridge | grep "PAIRING CODE"
 | 变量名 | 必填 | 默认值 | 说明 |
 | :--- | :---: | :--- | :--- |
 | `TG_BOT_TOKEN` | 是 | — | Telegram 机器人 Token（在 `@BotFather` 申请） |
-| `TG_API_ID` | 否 | 空 | Telegram API ID（`groups` 模式必填；留空则仅用 `TG_BOT_TOKEN` 以 `topics` 模式走 HTTP Bot API 运行） |
+| `TG_API_ID` | 否 | 空 | Telegram API ID（留空则仅用 `TG_BOT_TOKEN` 走 HTTP Bot API 运行，`groups` 和 `topics` 均支持） |
 | `TG_API_HASH` | 否 | 空 | Telegram API Hash（同上，与 `TG_API_ID` 同时填写或同时留空） |
 | `TG_PROXY` | 否 | 空 | 连接 Telegram 的代理地址，如 `socks5://127.0.0.1:7890`（海外 VPS 留空） |
 | `TG_BOT_API_URL` | 否 | `https://api.telegram.org` | 自建 Local Bot API Server 地址（仅在未填 `TG_API_ID`/`TG_API_HASH` 时生效） |
-| `BRIDGE_MODE` | 否 | 自动 | 运行模式：填了 `TG_API_ID`/`TG_API_HASH` 时默认 `groups`，未填时自动设为 `topics` |
+| `BRIDGE_MODE` | 否 | `groups` | 运行模式：`groups`（一会话一群）或 `topics`（单群多话题） |
 | `TG_FORUM_CHAT` | 否 | `0` | `topics` 模式下的话题群 ID（`-100...`），留空可在群内发 `/forum` 指定 |
 | `BRIDGE_OFFICIAL_ACCOUNTS` | 否 | `true` | 是否桥接微信公众号/服务号推送 |
 | `TG_OA_FORUM_CHAT` | 否 | `0` | 可选：将公众号/服务号单独收进指定话题群（`-100...`，每个公众号一个独立话题），留空也可在话题群里发 `/oaforum` 指定 |

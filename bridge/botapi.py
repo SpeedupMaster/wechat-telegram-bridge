@@ -13,6 +13,7 @@ import mimetypes
 import os
 import shutil
 from collections import OrderedDict
+from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Callable, Iterable
@@ -56,10 +57,32 @@ _SERVICE_MESSAGE_KEYS = frozenset({
     "video_chat_started",
     "video_chat_ended",
     "video_chat_participants_invited",
+    "chat_shared",
 })
 
 _PHOTO_EXTS = frozenset({".jpg", ".jpeg", ".png", ".bmp", ".webp"})
 _PHOTO_MIMES = frozenset({"image/jpeg", "image/jpg", "image/png", "image/bmp", "image/webp"})
+
+_GROUP_ADMIN_RIGHTS: dict[str, bool] = {
+    "is_anonymous": False,
+    "can_manage_chat": True,
+    "can_delete_messages": True,
+    "can_manage_video_chats": False,
+    "can_restrict_members": False,
+    "can_promote_members": False,
+    "can_change_info": True,
+    "can_invite_users": True,
+}
+
+
+@dataclass
+class RequestChatButton:
+    """Reply-keyboard button opening Telegram's native 'Select or Create Group' picker (`request_chat`)."""
+
+    text: str
+    request_id: int
+    resize: bool = True
+    single_use: bool = True
 
 
 class BotApiFileTooBigError(errors.BadRequestError):
@@ -192,6 +215,13 @@ def serialize_buttons(buttons: Any) -> dict[str, Any] | None:
         return None
     if isinstance(buttons, types.ReplyKeyboardHide):
         return {"remove_keyboard": True}
+    if isinstance(buttons, types.ReplyKeyboardForceReply):
+        out_fr: dict[str, Any] = {"force_reply": True}
+        if getattr(buttons, "selective", False):
+            out_fr["selective"] = True
+        if ph := getattr(buttons, "placeholder", None):
+            out_fr["input_field_placeholder"] = str(ph)
+        return out_fr
     if not isinstance(buttons, (list, tuple)):
         buttons = [[buttons]]
     elif buttons and not isinstance(buttons[0], (list, tuple)):
@@ -206,25 +236,57 @@ def serialize_buttons(buttons: Any) -> dict[str, Any] | None:
         cur_inline: list[dict[str, Any]] = []
         cur_reply: list[dict[str, Any]] = []
         for btn in row:
-            btype = getattr(btn, "type", None)
+            if isinstance(btn, RequestChatButton):
+                if btn.resize:
+                    resize = True
+                if btn.single_use:
+                    single_use = True
+                cur_reply.append({
+                    "text": btn.text,
+                    "request_chat": {
+                        "request_id": int(btn.request_id),
+                        "chat_is_channel": False,
+                        "user_administrator_rights": dict(_GROUP_ADMIN_RIGHTS),
+                        "bot_administrator_rights": dict(_GROUP_ADMIN_RIGHTS),
+                    },
+                })
+                continue
             inner = getattr(btn, "button", None)
-            text = getattr(btn, "text", None) or getattr(inner, "text", None) or ""
-            url = getattr(btype, "url", None) or getattr(btn, "url", None)
-            has_cb = (btype is not None and hasattr(btype, "data")) or hasattr(btn, "data")
-            if url:
-                cur_inline.append({"text": text, "url": str(url)})
-            elif has_cb:
-                raw_data = getattr(btype, "data", None) if (btype is not None and hasattr(btype, "data")) else btn.data
-                cur_inline.append({"text": text, "callback_data": _decode_cb_data(raw_data)})
-            elif inner is not None:
+            if inner is not None and not callable(inner):
                 if getattr(btn, "resize", False):
                     resize = True
                 if getattr(btn, "single_use", False):
                     single_use = True
-                entry: dict[str, Any] = {"text": text}
-                if isinstance(inner, types.KeyboardButtonRequestPhone):
+                inner_text = getattr(inner, "text", None)
+                entry: dict[str, Any] = {"text": inner_text if isinstance(inner_text, str) else ""}
+                inner_type = getattr(inner, "type", None)
+                cls_names = {type(inner).__name__, type(inner_type).__name__}
+                if cls_names & {"KeyboardButtonRequestPhone", "ButtonTypeRequestPhone"}:
                     entry["request_contact"] = True
+                elif cls_names & {"KeyboardButtonRequestGeoLocation", "ButtonTypeRequestGeoLocation"}:
+                    entry["request_location"] = True
                 cur_reply.append(entry)
+                continue
+            btype = getattr(btn, "type", None)
+            raw_text = getattr(btn, "text", None)
+            text = raw_text if isinstance(raw_text, str) else ""
+            raw_url = getattr(btype, "url", None) if btype is not None else None
+            if not isinstance(raw_url, str):
+                raw_url = getattr(btn, "url", None)
+            url = raw_url if isinstance(raw_url, str) and raw_url else None
+            has_cb = (btype is not None and hasattr(btype, "data")) or (
+                hasattr(btn, "data") and not callable(getattr(btn, "data", None))
+            )
+            if url:
+                cur_inline.append({"text": text, "url": url})
+            elif has_cb:
+                raw_data = getattr(btype, "data", None) if (btype is not None and hasattr(btype, "data")) else btn.data
+                cur_inline.append({"text": text, "callback_data": _decode_cb_data(raw_data)})
+            elif btype is not None and hasattr(btype, "query"):
+                key = "switch_inline_query_current_chat" if getattr(btype, "same_peer", False) else "switch_inline_query"
+                cur_inline.append({"text": text, key: str(getattr(btype, "query", "") or "")})
+            elif text:
+                cur_reply.append({"text": text})
         if cur_inline:
             inline_rows.append(cur_inline)
         if cur_reply:
@@ -395,6 +457,12 @@ class BotIncomingMessage:
         self.contact = (
             SimpleNamespace(phone_number=str(contact.get("phone_number") or ""))
             if isinstance(contact, dict) else None
+        )
+        cs = raw.get("chat_shared")
+        self.chat_shared = (
+            SimpleNamespace(request_id=int(cs["request_id"]), chat_id=int(cs["chat_id"]))
+            if isinstance(cs, dict) and cs.get("request_id") is not None and cs.get("chat_id") is not None
+            else None
         )
 
         is_topic = bool(raw.get("is_topic_message")) and bool(raw.get("message_thread_id"))
@@ -741,6 +809,13 @@ class BotApiClient:
             await self._api("deleteWebhook", json_body={"drop_pending_updates": False})
         except _RETRYABLE_HTTP_ERRORS as e:
             log.warning("Could not clear webhook on startup (%s); continuing with getUpdates", e)
+        try:
+            await self._api("setMyDefaultAdministratorRights", json_body={
+                "rights": {**_GROUP_ADMIN_RIGHTS, "can_pin_messages": True, "can_manage_topics": True},
+                "for_channels": False,
+            })
+        except Exception as e:
+            log.debug("Could not set default admin rights: %s", e)
         self._connected = True
         return self
 

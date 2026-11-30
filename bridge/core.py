@@ -5,19 +5,20 @@ import asyncio
 import io
 import logging
 import os
+import secrets
 import shutil
 import tempfile
 import time
-from collections import defaultdict
+from collections import OrderedDict, defaultdict
 from datetime import datetime
 from typing import TYPE_CHECKING
 from urllib.parse import urlparse
 
 import httpx
-from telethon import TelegramClient, errors, events, functions, types, utils
+from telethon import Button, TelegramClient, errors, events, functions, types, utils
 
 from . import cards, stickers, tgtransfer, wechat
-from .botapi import BotApiClient, BotApiFileTooBigError
+from .botapi import BotApiClient, BotApiFileTooBigError, RequestChatButton
 from .calls import CallsMixin, _callweb
 from .commands import CommandsMixin
 from .config import Config
@@ -169,19 +170,16 @@ class Bridge(ContactsMixin, GroupsMixin, CallsMixin, CommandsMixin, LoginMixin):
         self.topics = cfg.bridge.mode == "topics"
         tg = cfg.telegram
         proxy = _proxy(tg.proxy)
-        if not self.topics and not tg.has_mtproto and user_client is _UNSET:
-            raise ValueError(
-                "BRIDGE_MODE=groups requires TG_API_ID and TG_API_HASH; "
-                "set BRIDGE_MODE=topics to run with TG_BOT_TOKEN alone"
-            )
         if user_client is _UNSET:
-            self.user = None if self.topics else TelegramClient(
+            self.user = TelegramClient(
                 str(data / "user"), tg.api_id, tg.api_hash, proxy=proxy,
                 flood_sleep_threshold=120, entity_cache_limit=TG_ENTITY_CACHE_LIMIT,
-            )
+            ) if (not self.topics and tg.has_mtproto) else None
             _tune_tg_session(self.user)
         else:
             self.user = user_client
+        # True when running with the bot alone (topics mode, or groups mode without TG_API_ID/TG_API_HASH).
+        self.bot_only: bool = self.topics or not tg.has_mtproto
         if bot_client is _UNSET:
             if tg.has_mtproto:
                 self.bot = TelegramClient(
@@ -243,6 +241,10 @@ class Bridge(ContactsMixin, GroupsMixin, CallsMixin, CommandsMixin, LoginMixin):
             if b.call_web_url and b.call_notifications else None)
         self._ui_tokens: dict[str, dict] = {}
         self._link_wait: dict | None = None
+        self._pending_group_msgs: OrderedDict[str, list[dict]] = OrderedDict()
+        self._pending_group_cards: dict[str, int] = {}
+        self._chat_share_reqs: OrderedDict[int, dict] = OrderedDict()
+        self._next_chat_req_id: int = (int(time.time() * 1000) & 0x3FFFFFFF) or 1
         self._recall_notice_ttl: float = 5.0
         self._notice_tasks: set[asyncio.Task] = set()
         self._bg_tasks: set[asyncio.Task] = set()
@@ -283,7 +285,7 @@ class Bridge(ContactsMixin, GroupsMixin, CallsMixin, CommandsMixin, LoginMixin):
         if not self.bot_me.username:
             raise SystemExit("The bot has no username; check TG_BOT_TOKEN")
         await self.sync_bot_commands()
-        if not self.topics:  # topics mode never uses your Telegram account
+        if not self.bot_only:  # bot-only modes never log into your personal Telegram account
             await self.user.connect()
         self.bot.add_event_handler(self.on_bot_private, events.NewMessage(incoming=True, func=lambda e: e.is_private))
         self.bot.add_event_handler(self.on_bot_callback, events.CallbackQuery())
@@ -292,7 +294,7 @@ class Bridge(ContactsMixin, GroupsMixin, CallsMixin, CommandsMixin, LoginMixin):
         await asyncio.gather(self.main(), self.bot.run_until_disconnected())
 
     async def main(self) -> None:
-        if self.topics:
+        if self.bot_only:
             await self._main_topics()
             return
         if await self.user.is_user_authorized():
@@ -342,25 +344,35 @@ class Bridge(ContactsMixin, GroupsMixin, CallsMixin, CommandsMixin, LoginMixin):
             await self.tg_ready.wait()
         self.store.set("owner", str(self.owner_id))
         transport = "MTProto" if self.cfg.telegram.has_mtproto else "Bot API"
-        log.info("Topics mode: bot @%s (%s), owner %s, forum group %s", self.bot_me.username, transport, self.owner_id,
-                 self.forum_chat or "not set yet (send /forum in the group)")
+        if self.topics:
+            log.info("Topics mode: bot @%s (%s), owner %s, forum group %s", self.bot_me.username, transport,
+                     self.owner_id, self.forum_chat or "not set yet (send /forum in the group)")
+        else:
+            log.info("Groups mode (bot-only, %s): bot @%s, owner %s", transport, self.bot_me.username, self.owner_id)
         self.bot.add_event_handler(self.on_forum_message, events.NewMessage(
             incoming=True, func=lambda e: not e.is_private and e.sender_id == self.owner_id))
         self.bot.add_event_handler(self.on_tg_delete, events.MessageDeleted())
         self.bot.add_event_handler(self.on_raw_update, events.Raw(types.UpdateNewMessage))
-        if not self.forum_chat:
+        if self.topics and not self.forum_chat:
             await self.notify(forum_setup_text(self.bot_me.username), parse_mode="html")
         await self.wechat_side()
 
     async def _pair_topics_owner(self, event) -> None:
-        """Topics mode: a correct pairing code is all the setup the Telegram side needs."""
+        """Bot-only mode (topics, or groups without TG_API_ID/TG_API_HASH): pairing sets the owner."""
         self.owner_id = event.sender_id
         self.store.set("owner", str(self.owner_id))
         self.pairing_code = None
         self.login_step = None
-        text = "✅ <b>配对成功</b>（话题模式：只使用机器人，无需登录 Telegram 账号）。"
-        if not self.forum_chat:
-            text += "\n\n" + forum_setup_text(self.bot_me.username)
+        if self.topics:
+            text = "✅ <b>配对成功</b>（话题模式：只使用机器人，无需登录 Telegram 账号）。"
+            if not self.forum_chat:
+                text += "\n\n" + forum_setup_text(self.bot_me.username)
+        else:
+            text = (
+                "✅ <b>配对成功</b>（群组模式 · 仅机器人：无需申请 API ID，也无需登录 Telegram 账号）。\n\n"
+                "💡 收到未绑群联系人的新消息或发送 <code>/open</code> 时，我会推送<b>一键新建/选群卡片</b>；"
+                "选定群组后会自动修改群名、同步微信头像并补发暂存消息。"
+            )
         text += "\n\n接下来会自动发起微信登录（支持手机确认或扫码）。"
         await event.reply(text, parse_mode="html")
         self.tg_ready.set()
@@ -400,7 +412,13 @@ class Bridge(ContactsMixin, GroupsMixin, CallsMixin, CommandsMixin, LoginMixin):
             return
         if event.sender_id != self.owner_id:
             return
+        if chat_shared := getattr(getattr(event, "message", None), "chat_shared", None):
+            await self._on_bot_chat_shared(event, chat_shared)
+            return
         raw = event.raw_text or ""
+        if raw.strip() == "❌ 取消选群":
+            await self.bot.send_message(event.chat_id, "已取消选群。", buttons=Button.clear())
+            return
         if raw.startswith("/"):
             self._link_wait = None
             await self.on_bot_command(event)
@@ -700,6 +718,8 @@ class Bridge(ContactsMixin, GroupsMixin, CallsMixin, CommandsMixin, LoginMixin):
             return
         chat = await self.ensure_chat(thread)
         if chat is None:
+            if self._needs_manual_group_bind(thread):
+                await self._queue_pending_group_msg(thread, msg)
             return
         await self.forward_to_tg(chat, thread, msg)
         log.info("Forwarded WeChat message %s from %s to Telegram %s", msg["id"], thread_id, chat)
@@ -746,6 +766,193 @@ class Bridge(ContactsMixin, GroupsMixin, CallsMixin, CommandsMixin, LoginMixin):
     def _uses_topic_for_thread(self, thread: dict | str | None) -> bool:
         """True when this WeChat thread should be created/resolved as a forum topic."""
         return self.topics or (_is_official_account(thread) and bool(self.oa_forum_chat))
+
+    def _needs_manual_group_bind(self, thread: dict | str | None) -> bool:
+        """True in bot-only groups mode: bots cannot call CreateChatRequest without a user tap."""
+        return not self.topics and self.bot_only and not self._uses_topic_for_thread(thread)
+
+    def _startgroup_url(self, tid: str) -> str:
+        tok = self.store.get(f"sg_for:{tid}")
+        if not tok:
+            tok = secrets.token_hex(8)
+            self.store.set(f"sg:{tok}", tid)
+            self.store.set(f"sg_for:{tid}", tok)
+        return f"https://t.me/{self.bot_me.username}?startgroup=wx_{tok}"
+
+    def _bind_group_buttons(self, tid: str, name: str, *, include_dismiss: bool = False) -> list[list]:
+        short_name = name[:18]
+        rows: list[list] = [[
+            Button.inline(
+                f"📂 新建 / 选择群组绑定「{short_name}」",
+                self._make_ui_token({"action": "bind_req_chat", "wx_id": tid, "wx_name": name}),
+            )
+        ]]
+        second = [Button.url("🔗 拉入已有群绑定", self._startgroup_url(tid))]
+        if include_dismiss:
+            second.append(Button.inline("🔕 暂不提醒", self._make_ui_token({"action": "bind_dismiss", "wx_id": tid})))
+        rows.append(second)
+        return rows
+
+    async def _prompt_request_chat(self, chat_id: int, tid: str, name: str,
+                                   thread: dict | None = None) -> None:
+        req_id = (self._next_chat_req_id % 0x70000000) + 1
+        self._next_chat_req_id = req_id
+        self._chat_share_reqs[req_id] = {"wx_id": tid, "wx_name": name, "thread": thread}
+        while len(self._chat_share_reqs) > 100:
+            self._chat_share_reqs.popitem(last=False)
+        await self.bot.send_message(
+            chat_id,
+            f"👇 请点击屏幕底部的「<b>📂 点此新建或选择群组</b>」为 <b>{_esc(name)}</b> 指定群组：\n"
+            "• 新建群组时<b>群名随便填 1 个字即可</b>，选定后我会自动进群并把群名改为对应微信名称、同步微信头像。",
+            parse_mode="html",
+            buttons=[
+                [RequestChatButton(f"📂 点此新建或选择群组 → {name[:18]}", req_id)],
+                [Button.text("❌ 取消选群", resize=True, single_use=True)],
+            ],
+        )
+
+    async def _queue_pending_group_msg(self, thread: dict, msg: dict) -> None:
+        tid = thread["id"]
+        q = self._pending_group_msgs.get(tid)
+        if q is None:
+            q = []
+            self._pending_group_msgs[tid] = q
+            while len(self._pending_group_msgs) > 100:
+                dropped_tid, _ = self._pending_group_msgs.popitem(last=False)
+                self._pending_group_cards.pop(dropped_tid, None)
+        else:
+            self._pending_group_msgs.move_to_end(tid)
+        if all(m.get("id") != msg.get("id") for m in q):
+            q.append(msg)
+            if len(q) > 50:
+                del q[0]
+        if not self.owner_id:
+            return
+        named = await self._named_thread(thread)
+        title = self._title(named)
+        previews: list[str] = []
+        for m in q[-4:]:
+            if m.get("recall"):
+                continue
+            sender_prefix = ""
+            if thread.get("kind") == "group" and m.get("senderId") and m.get("direction") != "outgoing":
+                sender_prefix = f"{_esc(await self._sender_name(m))}："
+            snippet = _clip_text(self._body(m).replace("\n", " "), 80)
+            previews.append(f"{sender_prefix}{snippet}")
+        quote_block = "\n<blockquote>" + "\n".join(previews) + "</blockquote>" if previews else ""
+        card_text = (
+            f"💬 <b>新微信会话待绑群：{_esc(title)}</b>（已暂存 {len(q)} 条消息）\n"
+            f"<code>{_esc(tid)}</code>{quote_block}\n"
+            "点下方按钮新建或选择一个 Telegram 群，绑定后会自动改群名、同步微信头像并补发暂存消息："
+        )
+        btns = self._bind_group_buttons(tid, title, include_dismiss=True)
+        if card_id := self._pending_group_cards.get(tid):
+            try:
+                await self.bot.edit_message(
+                    self.owner_id, card_id, card_text, parse_mode="html", buttons=btns, link_preview=False
+                )
+                return
+            except errors.MessageNotModifiedError:
+                return
+            except Exception:
+                self._pending_group_cards.pop(tid, None)
+        sent = await self.notify(card_text, parse_mode="html", buttons=btns, link_preview=False)
+        if sent is not None and getattr(sent, "id", None) is not None:
+            self._pending_group_cards[tid] = sent.id
+
+    async def _finish_bot_group_bind(
+        self,
+        tid: str,
+        chat_id: int,
+        *,
+        wx_name: str = "",
+        thread: dict | None = None,
+        init_chat: bool = True,
+    ) -> tuple[str, int]:
+        if thread is None:
+            if self.wx_ready:
+                try:
+                    thread = await self.wx.thread(tid)
+                except WeChatError:
+                    thread = None
+            if thread is None:
+                thread = {
+                    "id": tid,
+                    "kind": "group" if is_group_id(tid) else "direct",
+                    "displayName": wx_name or tid,
+                }
+        named = await self._named_thread(thread)
+        title = self._title(named)
+        self.store.link(tid, chat_id, title)
+        await self.sync_title(chat_id, tid)
+        if init_chat:
+            try:
+                await self._init_chat(chat_id, None, named)
+            except Exception as e:
+                log.info("Could not initialize bound group %s for %s: %s", chat_id, tid, e)
+        if (card_id := self._pending_group_cards.pop(tid, None)) and self.owner_id:
+            try:
+                await self.bot.edit_message(
+                    self.owner_id,
+                    card_id,
+                    f"✅ 已将 <b>{_esc(title)}</b>（<code>{_esc(tid)}</code>）绑定到群组 <code>{chat_id}</code>。",
+                    parse_mode="html",
+                    buttons=None,
+                )
+            except Exception:
+                pass
+        queued = [m for m in self._pending_group_msgs.pop(tid, []) if not m.get("recall")]
+        flushed = 0
+        for m in queued:
+            if self.store.seen_wx_msg(m["id"]):
+                continue
+            try:
+                await self.forward_to_tg(chat_id, named, m)
+                flushed += 1
+            except Exception:
+                log.exception("Failed to flush buffered WeChat message %s into %s", m.get("id"), chat_id)
+        return title, flushed
+
+    async def _on_bot_chat_shared(self, event, chat_shared) -> None:
+        info = self._chat_share_reqs.pop(chat_shared.request_id, None)
+        chat_id = int(chat_shared.chat_id)
+        if not info:
+            await self.bot.send_message(event.chat_id, "这个选群请求已过期，请重新操作。", buttons=Button.clear())
+            return
+        if self._is_forum_chat(chat_id):
+            await self.bot.send_message(
+                event.chat_id,
+                f"⚠️ <code>{chat_id}</code> 是当前话题群，请选择或新建一个未开启话题的普通群。",
+                parse_mode="html",
+                buttons=Button.clear(),
+            )
+            return
+        get_entity = getattr(self.bot, "get_entity", None)
+        if callable(get_entity):
+            try:
+                ent = await get_entity(chat_id)
+            except Exception:
+                ent = None
+            if getattr(ent, "forum", False):
+                await self.bot.send_message(
+                    event.chat_id,
+                    f"⚠️ 群组 <code>{chat_id}</code> 开启了「话题」，群组模式请选择未开启话题的普通群。",
+                    parse_mode="html",
+                    buttons=Button.clear(),
+                )
+                return
+        tid = info["wx_id"]
+        title, flushed = await self._finish_bot_group_bind(
+            tid, chat_id, wx_name=info.get("wx_name") or "", thread=info.get("thread")
+        )
+        extra = f"\n📨 已补发暂存的 {flushed} 条消息。" if flushed else ""
+        extra += await self._bot_group_read_warning(chat_id)
+        await self.bot.send_message(
+            event.chat_id,
+            f"✅ 已绑定群组：<b>{_esc(title)}</b>\n<code>{_esc(tid)}</code> ↔ <code>{chat_id}</code>{extra}",
+            parse_mode="html",
+            buttons=Button.clear(),
+        )
 
     def _thread_noun(self, tid: str, thread: dict | str | None = None) -> str:
         """'话题' or '群' for this WeChat thread (follows its active binding if linked, else default)."""
@@ -955,6 +1162,8 @@ class Bridge(ContactsMixin, GroupsMixin, CallsMixin, CommandsMixin, LoginMixin):
             return await self._ensure_topic(thread)
         if (chat := self.store.chat_for_thread(tid)) is not None:
             return chat
+        if self.bot_only:
+            return None
         async with self.create_lock:
             if (chat := self.store.chat_for_thread(tid)) is not None:
                 return chat
@@ -986,7 +1195,7 @@ class Bridge(ContactsMixin, GroupsMixin, CallsMixin, CommandsMixin, LoginMixin):
                 log.info("No WeChat avatar for %s: %s", thread_id, why)
                 return why
             data = await asyncio.to_thread(_avatar_photo, data)
-            client = self.bot if self.topics else self.user
+            client = self.bot if self.bot_only else self.user
             f = await client.upload_file(io.BytesIO(data), file_name="avatar.jpg")
             peer = utils.resolve_id(chat_id)[0]
             if chat_id < -1000000000000:  # upgraded to a supergroup
@@ -1024,7 +1233,7 @@ class Bridge(ContactsMixin, GroupsMixin, CallsMixin, CommandsMixin, LoginMixin):
                     return title, "unchanged"
                 self.store.update_topic_title(thread_id, title)
                 return title, ""
-            client = self.bot if self.topics else self.user
+            client = self.bot if self.bot_only else self.user
             save_title = self.store.update_topic_title if self.topics else self.store.update_title
             try:
                 if chat_id < -1000000000000:
@@ -1336,7 +1545,7 @@ class Bridge(ContactsMixin, GroupsMixin, CallsMixin, CommandsMixin, LoginMixin):
             self.store.map_message(chat, "bot", m.id, msg["threadId"], msg["id"], msg.get("serverId"))
             if chat < -1000000000000:
                 self.store.map_message(chat, "user", m.id, msg["threadId"], msg["id"], msg.get("serverId"))
-            if not self.topics:
+            if not self.bot_only:
                 self._pair(chat, _fingerprint(m), bot=(msg["threadId"], msg["id"], msg.get("serverId")))
         if t == VOICE:
             if voice_failed_reason and sent:
@@ -1432,7 +1641,7 @@ class Bridge(ContactsMixin, GroupsMixin, CallsMixin, CommandsMixin, LoginMixin):
     async def _bot_reply_id(self, chat_id: int, user_msg_id: int | None, *, wait: bool = True) -> int | None:
         if user_msg_id is None:
             return None
-        if self.topics or chat_id < -1000000000000:
+        if self.bot_only or chat_id < -1000000000000:
             return user_msg_id
         key = (chat_id, user_msg_id)
         if (bid := self._user_to_bot_msg.get(key)) is not None:
@@ -1744,6 +1953,8 @@ class Bridge(ContactsMixin, GroupsMixin, CallsMixin, CommandsMixin, LoginMixin):
                 raise
             new_chat = await self.ensure_chat(thread)
             if not new_chat:
+                if self._needs_manual_group_bind(thread):
+                    await self._queue_pending_group_msg(thread, msg)
                 return []
             reply_to = None  # the message it replied to went away with the old group/topic
             return await go(new_chat)
@@ -1871,7 +2082,7 @@ class Bridge(ContactsMixin, GroupsMixin, CallsMixin, CommandsMixin, LoginMixin):
             self.store.map_message(chat_id, "bot", m.id, thread_id, msg["id"], msg.get("serverId"))
             if chat_id < -1000000000000:
                 self.store.map_message(chat_id, "user", m.id, thread_id, msg["id"], msg.get("serverId"))
-            if not self.topics:
+            if not self.bot_only:
                 self._pair(chat_id, _fingerprint(m), bot=(thread_id, msg["id"], msg.get("serverId")))
 
     async def on_wx_recall(self, data: dict) -> None:
@@ -1880,6 +2091,11 @@ class Bridge(ContactsMixin, GroupsMixin, CallsMixin, CommandsMixin, LoginMixin):
         if sid and (tid, str(sid)) in self.tg_recalls:
             self.tg_recalls.discard((tid, str(sid)))
             return
+        if queued := self._pending_group_msgs.get(tid):
+            mid = data.get("messageId")
+            for qm in queued:
+                if (mid and qm.get("id") == mid) or (sid and str(qm.get("serverId")) == str(sid)):
+                    qm["recall"] = True
         dest = self._dest_for_thread(tid)
         hit = self.store.tg_for_wx(tid, data.get("messageId"), sid, tg_chat=dest[0] if dest else None)
         if not hit:
@@ -1906,11 +2122,11 @@ class Bridge(ContactsMixin, GroupsMixin, CallsMixin, CommandsMixin, LoginMixin):
             return
         is_topic = self._is_forum_chat(chat_id)
         noun = "话题" if is_topic else "群"
-        tg_side = "bot" if self.topics else "user"
+        tg_side = "bot" if self.bot_only else "user"
         text = msg.message or ""
         if text.startswith("//"):
             return
-        if not self.topics:
+        if not self.bot_only:
             self._pair_tg_user_msg(chat_id, _tg_msg_fingerprint(msg), user_id=msg.id)
         cmd, _, arg = text.strip().partition(" ")
         cmd_name, _, at_bot = cmd.partition("@")
@@ -2140,7 +2356,7 @@ class Bridge(ContactsMixin, GroupsMixin, CallsMixin, CommandsMixin, LoginMixin):
 
     def _map_tg_wx(self, chat_id: int, tg_msg: int, thread_id: str, wx_msg: str | None,
                    wx_server: str | None) -> None:
-        if self.topics:
+        if self.bot_only:
             self.store.map_message(chat_id, "bot", tg_msg, thread_id, wx_msg, wx_server)
             if chat_id < -1000000000000:
                 self.store.map_message(chat_id, "user", tg_msg, thread_id, wx_msg, wx_server)
@@ -2165,7 +2381,7 @@ class Bridge(ContactsMixin, GroupsMixin, CallsMixin, CommandsMixin, LoginMixin):
             self.store.add_sent(thread_id, server)
         # One Telegram message may become two WeChat sends (media + caption); quotes point at the first.
         if server or local:
-            if self.topics:
+            if self.bot_only:
                 if self.store.wx_for_tg(chat_id, tg_msg, side="bot") is None:
                     self.store.map_message(chat_id, "bot", tg_msg, thread_id, local, server)
                 if chat_id < -1000000000000 and self.store.wx_for_tg(chat_id, tg_msg, side="user") is None:
@@ -2363,7 +2579,7 @@ class Bridge(ContactsMixin, GroupsMixin, CallsMixin, CommandsMixin, LoginMixin):
             return
         tg_msg = deleted[0]
         row = self.store.lookup_tg_delete(getattr(event, "chat_id", None), tg_msg,
-                                          side="bot" if self.topics else "user")
+                                          side="bot" if self.bot_only else "user")
         if not row:
             return
         chat_id, thread_id, wx_msg, wx_server = row

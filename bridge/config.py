@@ -310,14 +310,9 @@ def load_config(path: str | Path, environ: dict | None = None) -> Config:
             else:
                 parsed = value
             raw.setdefault(section, {})[key] = parsed
-    telegram_cfg = _section(TelegramConfig, raw.get("telegram"))
-    explicit_mode = "mode" in (raw.get("bridge") or {})
-    if not telegram_cfg.has_mtproto and not explicit_mode:
-        # Without TG_API_ID / TG_API_HASH, run with TG_BOT_TOKEN alone in topics mode over HTTP Bot API.
-        raw.setdefault("bridge", {})["mode"] = "topics"
     cfg = Config(
         wechat=_section(WeChatConfig, raw.get("wechat")),
-        telegram=telegram_cfg,
+        telegram=_section(TelegramConfig, raw.get("telegram")),
         bridge=_section(BridgeConfig, raw.get("bridge")),
         path=path,
     )
@@ -333,10 +328,5 @@ def load_config(path: str | Path, environ: dict | None = None) -> Config:
         raise ValueError(
             f"Missing settings: {which} (set both TG_API_ID and TG_API_HASH for MTProto, "
             "or leave both empty to run with TG_BOT_TOKEN alone)"
-        )
-    if cfg.bridge.mode == "groups" and not cfg.telegram.has_mtproto:
-        raise ValueError(
-            "BRIDGE_MODE=groups requires TG_API_ID and TG_API_HASH (needed to log into your Telegram account "
-            "and auto-create groups); set BRIDGE_MODE=topics (or omit BRIDGE_MODE) to run with TG_BOT_TOKEN alone"
         )
     return cfg
