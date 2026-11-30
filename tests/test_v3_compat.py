@@ -1089,5 +1089,481 @@ class VoiceAndMediaV31Tests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("微信媒体服务拒绝请求（media_service_rejected）", alert)
 
 
+class MessageSummaryV34Tests(unittest.IsolatedAsyncioTestCase):
+    """Tests for agent-wechat 3.4.0 structured MessageSummary and embeddedSummary rendering."""
+
+    async def asyncSetUp(self):
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        cfg = Config(
+            WeChatConfig(token="secret-token"),
+            TelegramConfig(api_id=1, api_hash="x", bot_token="123:abc"),
+            BridgeConfig(create_interval_seconds=0, sync_avatar=False),
+            Path(self.tmp.name) / "config.toml",
+        )
+        self.daemon = GroupDaemon()
+        self.b = Bridge(cfg, user_client=FakeUser(), bot_client=FakeBot())
+        await self.b.wx.http.aclose()
+        self.b.wx.http = httpx.AsyncClient(
+            transport=httpx.MockTransport(self.daemon.handler),
+            headers={"Authorization": "Bearer secret-token"},
+        )
+        self.b.wx._poll_initial_delay = 0.0
+        self.b.wx._avatar_poll_interval = 0.0
+        self.b._bot_pair_wait = 0.0
+        self.b.bot_input = object()
+        self.b.bot_me = SimpleNamespace(username="mybot")
+        self.b.tg_ready.set()
+        self.b.wx_ready = True
+        self.b.owner_id = 999
+        await self.b.wx.resolve_account()
+
+    async def asyncTearDown(self):
+        await self.b.close()
+        self.b.store.db.close()
+        self.tmp.cleanup()
+
+    def test_contact_card_call_and_readonly_app_summaries_override_english_fallbacks(self):
+        from bridge.formatting import format_wx_body
+
+        # 1) All 5 contact card kinds (42, 66, 67)
+        personal = format_wx_body({
+            "type": 42,
+            "body": "[Shared contact]\nAlice",
+            "summary": {
+                "kind": "contact_card",
+                "cardKind": "personal",
+                "nickname": "Alice",
+                "username": "wxid_alice",
+                "alias": "alice_wx",
+            },
+        })
+        self.assertIn("🪪 <b>个人名片</b>", personal)
+        self.assertIn("<b>Alice</b>", personal)
+        self.assertIn("微信号：<code>alice_wx</code>", personal)
+        self.assertNotIn("[Shared contact]", personal)
+        self.assertNotIn("wxid_alice", personal)
+
+        oa = format_wx_body({
+            "type": 42,
+            "body": "[Shared contact]\n微信安全中心",
+            "summary": {
+                "kind": "contact_card",
+                "cardKind": "official_account",
+                "nickname": "微信安全中心",
+                "username": "gh_123456",
+                "verified": True,
+                "certInfo": "腾讯科技（深圳）有限公司",
+            },
+        })
+        self.assertIn("📰 <b>公众号名片</b> · 已认证", oa)
+        self.assertIn("认证：腾讯科技（深圳）有限公司", oa)
+        self.assertIn("账号：<code>gh_123456</code>", oa)
+
+        wecom = format_wx_body({
+            "type": 66,
+            "body": "[Shared contact]\n张三",
+            "summary": {
+                "kind": "contact_card",
+                "cardKind": "wecom",
+                "nickname": "张三",
+                "username": "25984@openim",
+                "organization": "腾讯科技",
+            },
+        })
+        self.assertIn("🏢 <b>企业微信名片</b>", wecom)
+        self.assertIn("企业：腾讯科技", wecom)
+        self.assertIn("账号：<code>25984@openim</code>", wecom)
+
+        kefu = format_wx_body({
+            "type": 67,
+            "body": "[Shared contact]\n官方客服",
+            "summary": {
+                "kind": "contact_card",
+                "cardKind": "customer_support",
+                "nickname": "官方客服",
+                "username": "kf_01@kefu.openim",
+            },
+        })
+        self.assertIn("🎧 <b>企业微信客服名片</b>", kefu)
+        self.assertIn("<b>官方客服</b>", kefu)
+
+        photo_acc = format_wx_body({
+            "type": 42,
+            "body": "[Shared contact]\n光影集",
+            "summary": {"kind": "contact_card", "cardKind": "photo_account", "nickname": "光影集"},
+        })
+        self.assertIn("🖼️ <b>图片号名片</b>", photo_acc)
+
+        # Legacy < 3.4.0 fallback for type 67 without body/summary
+        self.assertEqual(format_wx_body({"type": 67, "body": ""}), "[暂不支持的微信消息：企业微信客服名片 (67)]")
+
+        # 2) VoIP call records (50)
+        vcall = format_wx_body({
+            "type": 50,
+            "body": "[Video call]\nDuration 02:14",
+            "summary": {"kind": "call", "media": "video", "outcome": "connected", "durationSeconds": 134},
+        })
+        self.assertEqual(vcall, "📹 <b>视频通话</b>：通话时长 2:14")
+
+        acall_cancel = format_wx_body({
+            "type": 50,
+            "body": "[Voice call]\nCall canceled by other user",
+            "summary": {"kind": "call", "media": "voice", "outcome": "canceled_by_peer"},
+        })
+        self.assertEqual(acall_cancel, "📞 <b>语音通话</b>：对方已取消")
+
+        acall_display = format_wx_body({
+            "type": 50,
+            "body": "[Voice call]\n通话中断",
+            "summary": {"kind": "call", "media": "voice", "outcome": "unknown", "displayText": "通话中断"},
+        })
+        self.assertEqual(acall_display, "📞 <b>语音通话</b>：通话中断")
+
+        # 3) Note (49/24), Mini Program (49/33 & 36), Channels Live (49/63)
+        note = format_wx_body({
+            "type": 49, "appMessageType": 24,
+            "body": "[Note]\n采购清单\n牛奶、面包[微笑]",
+            "summary": {"kind": "note", "title": "采购清单", "excerpt": "牛奶、面包[微笑]"},
+        })
+        self.assertIn("📝 <b>收藏笔记</b>", note)
+        self.assertIn("<b>采购清单</b>", note)
+        self.assertIn("牛奶、面包🙂", note)
+        self.assertNotIn("[Note]", note)
+
+        mp_card = format_wx_body({
+            "type": 49, "appMessageType": 33,
+            "body": "[Mini Program]\n顺丰速运",
+            "summary": {"kind": "mini_program", "appName": "顺丰速运", "title": "顺丰速运", "isProfileCard": True},
+        })
+        self.assertEqual(mp_card, "🧩 <b>小程序名片 · 顺丰速运</b>")
+
+        mp_page = format_wx_body({
+            "type": 49, "appMessageType": 36,
+            "body": "[Mini Program]\n美团外卖\n点餐立减",
+            "summary": {
+                "kind": "mini_program",
+                "appName": "美团外卖",
+                "title": "周末拼好饭",
+                "description": "点餐立减",
+                "isProfileCard": False,
+            },
+        })
+        self.assertEqual(mp_page, "🧩 <b>小程序 · 美团外卖</b>\n周末拼好饭\n点餐立减")
+
+        live = format_wx_body({
+            "type": 49, "appMessageType": 63,
+            "body": "[Channels Live]\n央视新闻\n晚间播报",
+            "summary": {"kind": "channels_live", "hostName": "央视新闻", "title": "晚间播报", "liveStatus": "live"},
+        })
+        self.assertEqual(live, "🔴 <b>视频号直播 · 央视新闻</b>（直播中）\n晚间播报")
+
+        # 4) Transfer (49/2000), Red Packet & Split Bill (49/2001), Notices (17/74/87), Unknown kind
+        tx_in = format_wx_body({
+            "type": 49, "appMessageType": 2000, "direction": "incoming",
+            "body": "[Transfer]\n￥88.00 · Pending\nLunch",
+            "summary": {
+                "kind": "transfer", "status": "pending", "amountText": "￥88.00", "memo": "Lunch", "isGroup": False,
+            },
+        })
+        self.assertEqual(tx_in, "💸 <b>微信转账 · ￥88.00</b>（待收款）\n说明：Lunch")
+
+        tx_out = format_wx_body({
+            "type": 49, "appMessageType": 2000, "direction": "outgoing",
+            "body": "[Transfer]\n￥88.00 · Pending",
+            "summary": {"kind": "transfer", "status": "pending", "amountText": "￥88.00", "isGroup": False},
+        })
+        self.assertEqual(tx_out, "💸 <b>微信转账 · ￥88.00</b>（待对方收款）")
+
+        rp = format_wx_body({
+            "type": 49, "appMessageType": 2001,
+            "body": "[Red Packet]\n恭喜发财",
+            "summary": {"kind": "red_packet", "scene": "enterprise", "status": "unopened", "greeting": "恭喜发财"},
+        })
+        self.assertEqual(rp, "🧧 <b>企业微信红包</b>（待领取）\n恭喜发财")
+
+        aa = format_wx_body({
+            "type": 49, "appMessageType": 2001,
+            "body": "[Split Bill]\n聚餐人均 50",
+            "summary": {"kind": "split_bill", "title": "聚餐人均 50", "involvement": "payer"},
+        })
+        self.assertEqual(aa, "🧾 <b>群收款</b>（需我支付）\n聚餐人均 50")
+
+        loc_share = format_wx_body({
+            "type": 49, "appMessageType": 17,
+            "body": "[Location sharing notice]\n我发起了位置共享",
+            "summary": {"kind": "location_sharing", "title": "我发起了位置共享"},
+        })
+        self.assertEqual(loc_share, "📍 <b>实时位置共享</b>\n我发起了位置共享")
+
+        ann = format_wx_body({
+            "type": 49, "appMessageType": 87,
+            "body": "[Group announcement]\n明天下午三点开会",
+            "summary": {"kind": "group_announcement", "text": "明天下午三点开会"},
+        })
+        self.assertEqual(ann, "📢 <b>群公告</b>\n明天下午三点开会")
+
+        unknown = format_wx_body({
+            "type": 49, "appMessageType": 9999,
+            "body": "[Future widget]\nHello",
+            "summary": {"kind": "future_widget", "title": "Hello"},
+        })
+        self.assertEqual(unknown, "[Future widget]\nHello")
+
+    async def test_group_targeted_payment_names_message_updated_and_embedded_summary_quotes(self):
+        room = "room_pay@chatroom"
+        self.b._self_wxid = "wxid_me"
+        self.daemon.add_thread(room, "聚餐群", kind="group")
+        self.daemon.group_members[room] = [
+            {"id": "wxid_alice", "displayName": "Alice"},
+            {"id": "wxid_bob", "displayName": "Bob群昵称"},
+        ]
+
+        # 1) Exclusive red packet targeting me -> resolves "我"
+        self.daemon.add_message(
+            "rp_me", room, "[Red Packet]\n大吉大利",
+            type_=49, appMessageType=2001, sender="wxid_alice", server="9501",
+            summary={
+                "kind": "red_packet", "scene": "ordinary", "status": "unopened",
+                "greeting": "大吉大利", "recipientId": "wxid_me",
+            },
+        )
+        await self.b.handle_event({
+            "cursor": "1", "kind": "message.committed",
+            "data": {"messageId": "rp_me", "threadId": room, "origin": "live", "direction": "incoming"},
+        })
+        rp_msg = self.b.bot.sent[-1]
+        self.assertIn("🧧 <b>专属红包</b>（待领取）", rp_msg.text)
+        self.assertIn("仅限 我 领取", rp_msg.text)
+
+        # 2) Group transfer targeting Bob -> pre-warms Bob's group display name; then message.updated settles it
+        self.daemon.add_message(
+            "tx_bob", room, "[Transfer]\n￥50.00 · Pending",
+            type_=49, appMessageType=2000, sender="wxid_alice", server="9502",
+            summary={
+                "kind": "transfer", "status": "pending", "amountText": "￥50.00",
+                "memo": "AA", "isGroup": True, "recipientId": "wxid_bob",
+            },
+        )
+        await self.b.handle_event({
+            "cursor": "2", "kind": "message.committed",
+            "data": {"messageId": "tx_bob", "threadId": room, "origin": "live", "direction": "incoming"},
+        })
+        tx_msg = self.b.bot.sent[-1]
+        self.assertIn("💸 <b>微信转账 · ￥50.00</b>（待收款）", tx_msg.text)
+        self.assertIn("收款人：Bob群昵称", tx_msg.text)
+        self.assertIn("说明：AA", tx_msg.text)
+
+        # Transfer status updates to accepted -> edits existing Telegram message in place
+        self.daemon.messages["tx_bob"]["summary"] = {
+            "kind": "transfer", "status": "accepted", "amountText": "￥50.00",
+            "memo": "AA", "isGroup": True, "recipientId": "wxid_bob",
+        }
+        await self.b.handle_event({
+            "cursor": "3", "kind": "message.updated",
+            "data": {"messageId": "tx_bob", "threadId": room, "origin": "live", "direction": "incoming"},
+        })
+        self.assertIn("💸 <b>微信转账 · ￥50.00</b>（已收款）", tx_msg.text)
+        self.assertIn("收款人：Bob群昵称", tx_msg.text)
+
+        # 3) Quote with embeddedSummary renders localized Chinese instead of English embeddedText
+        self.daemon.add_message(
+            "q_unmapped", room, "我收一下",
+            type_=49, appMessageType=57, sender="wxid_bob", server="9503",
+            quote={
+                "senderName": "Alice",
+                "messageId": "unknown_old_msg",
+                "embeddedText": "[Transfer]\n￥66.00 · Pending",
+                "embeddedSummary": {
+                    "kind": "transfer", "status": "pending", "amountText": "￥66.00", "isGroup": True,
+                },
+            },
+        )
+        await self.b.handle_event({
+            "cursor": "4", "kind": "message.committed",
+            "data": {"messageId": "q_unmapped", "threadId": room, "origin": "live", "direction": "incoming"},
+        })
+        quoted_msg = self.b.bot.sent[-1]
+        self.assertIn("<blockquote>Alice：[转账] ￥66.00 · 待收款</blockquote>", quoted_msg.text)
+        self.assertNotIn("[Transfer]", quoted_msg.text)
+
+        # Looked-up orig message with `summary` also formats in Chinese via quote_msg_summary
+        self.assertEqual(
+            self.b._quote_msg_summary({
+                "type": 66,
+                "body": "[Shared contact]\n张三",
+                "summary": {
+                    "kind": "contact_card", "cardKind": "wecom", "nickname": "张三", "organization": "腾讯",
+                },
+            }),
+            "[企业微信名片] 张三 (腾讯)",
+        )
+
+
+class MediaRetryV341Tests(unittest.IsolatedAsyncioTestCase):
+    """Tests for agent-wechat 3.4.1 retryable media asset renewal and non-retryable failed fast-path."""
+
+    async def asyncSetUp(self):
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        cfg = Config(
+            WeChatConfig(token="secret-token"),
+            TelegramConfig(api_id=1, api_hash="x", bot_token="123:abc"),
+            BridgeConfig(create_interval_seconds=0, sync_avatar=False),
+            Path(self.tmp.name) / "config.toml",
+        )
+        self.daemon = GroupDaemon()
+        self.b = Bridge(cfg, user_client=FakeUser(), bot_client=FakeBot())
+        await self.b.wx.http.aclose()
+        self.b.wx.http = httpx.AsyncClient(
+            transport=httpx.MockTransport(self.daemon.handler),
+            headers={"Authorization": "Bearer secret-token"},
+        )
+        self.b.wx._read_retry_delays = (0.0, 0.0)
+        self.b.wx._poll_initial_delay = 0.0
+        self.b.wx._avatar_poll_interval = 0.0
+        self.b._bot_pair_wait = 0.0
+        self.b.bot_input = object()
+        self.b.bot_me = SimpleNamespace(username="mybot")
+        self.b.tg_ready.set()
+        self.b.wx_ready = True
+        self.b.owner_id = 999
+        await self.b.wx.resolve_account()
+
+    async def asyncTearDown(self):
+        await self.b.close()
+        self.b.store.db.close()
+        self.tmp.cleanup()
+
+    async def test_v341_transient_sticker_and_image_failures_retry_once_when_asset_retryable(self):
+        from tests.fakes import _png
+
+        png = _png(160, 160, (20, 180, 90))
+        self.daemon.add_thread("wxid_bob", "Bob")
+        self.daemon.add_message("st_flaky", "wxid_bob", None, type_=47)
+        self.daemon.media["st_flaky"] = [{
+            "id": "ast_flaky", "kind": "sticker", "variant": "original", "state": "pending",
+            "retryable": True, "advertisedByteLength": len(png),
+        }]
+        self.daemon.media_bytes["ast_flaky"] = (png, "image/png")
+
+        self.daemon.add_message("img_flaky", "wxid_bob", None, type_=3)
+        self.daemon.media["img_flaky"] = [
+            {
+                "id": "aimg_orig", "kind": "image", "variant": "original", "state": "pending",
+                "retryable": True, "advertisedByteLength": len(png),
+            },
+            {
+                "id": "aimg_thumb", "kind": "image", "variant": "thumbnail", "state": "available",
+                "actualVariant": "thumbnail", "retryable": False, "byteLength": 4, "contentType": "image/png",
+            },
+        ]
+        self.daemon.media_bytes["aimg_orig"] = (png, "image/png")
+
+        attempts: dict[str, int] = {"st_flaky": 0, "img_flaky": 0}
+        orig_handler = self.daemon.handler
+
+        def flaky_v341(request: httpx.Request) -> httpx.Response:
+            for mid, aid in (("st_flaky", "ast_flaky"), ("img_flaky", "aimg_orig")):
+                if request.method == "POST" and request.url.path.endswith(f"/messages/{mid}/media-transfers"):
+                    attempts[mid] += 1
+                    if attempts[mid] == 1:
+                        self.daemon.media_transfers.append((mid, json.loads(request.content)))
+                        jid = f"flaky-{mid}-1"
+                        self.daemon.transfer_jobs[jid] = {
+                            "id": jid, "state": "failed", "reason": "cdn_download_failed", "retryable": False,
+                        }
+                        for a in self.daemon.media[mid]:
+                            if a["id"] == aid:
+                                a["state"] = "failed"
+                                a["reason"] = "cdn_download_failed"
+                                a["retryable"] = True
+                        return httpx.Response(202, json={"id": jid, "state": "queued"})
+                    for a in self.daemon.media[mid]:
+                        if a["id"] == aid:
+                            a.update(state="available", actualVariant="original", contentType="image/png",
+                                     byteLength=len(png), reason=None, retryable=False)
+            return orig_handler(request)
+
+        await self.b.wx.http.aclose()
+        self.b.wx.http = httpx.AsyncClient(
+            transport=httpx.MockTransport(flaky_v341),
+            headers={"Authorization": "Bearer secret-token"},
+        )
+
+        # Sticker renews once on transient cdn_download_failed and downloads cleanly
+        st_res = await self.b.wx.download_media(self.daemon.messages["st_flaky"], 10 * 1024 * 1024)
+        self.assertNotIsInstance(st_res, str)
+        self.assertEqual(attempts["st_flaky"], 2)
+
+        # Image renews `original` once and keeps full resolution instead of degrading to `thumbnail`
+        img_res = await self.b.wx.download_media(self.daemon.messages["img_flaky"], 10 * 1024 * 1024)
+        self.assertNotIsInstance(img_res, str)
+        self.assertEqual(attempts["img_flaky"], 2)
+        self.assertEqual(img_res.size, len(png))
+
+    async def test_non_transient_or_non_retryable_failures_do_not_retry(self):
+        self.daemon.add_thread("wxid_bob", "Bob")
+
+        # 1) Permanent failure reason (media_integrity_failed) is NOT retried even when asset.retryable is True
+        self.daemon.add_message("st_bad_md5", "wxid_bob", None, type_=47)
+        self.daemon.media["st_bad_md5"] = [{
+            "id": "ast_md5", "kind": "sticker", "variant": "original", "state": "pending", "retryable": True,
+        }]
+        # 2) Older hub (< 3.4.1) sets asset.retryable = False on cdn_download_failed -> NOT retried
+        self.daemon.add_message("st_old_hub", "wxid_bob", None, type_=47)
+        self.daemon.media["st_old_hub"] = [{
+            "id": "ast_old", "kind": "sticker", "variant": "original", "state": "pending", "retryable": False,
+        }]
+        # 3) Already-failed non-retryable asset skips POST /media-transfers altogether
+        self.daemon.add_message("vid_dead", "wxid_bob", None, type_=43)
+        self.daemon.media["vid_dead"] = [{
+            "id": "avid_dead", "kind": "video", "variant": "normal", "state": "failed",
+            "retryable": False, "reason": "media_integrity_failed",
+        }]
+
+        calls: dict[str, int] = {"st_bad_md5": 0, "st_old_hub": 0, "vid_dead": 0}
+        orig_handler = self.daemon.handler
+
+        def strict_handler(request: httpx.Request) -> httpx.Response:
+            for mid, reason, retryable in (
+                ("st_bad_md5", "media_integrity_failed", True),
+                ("st_old_hub", "cdn_download_failed", False),
+                ("vid_dead", "media_integrity_failed", False),
+            ):
+                if request.method == "POST" and request.url.path.endswith(f"/messages/{mid}/media-transfers"):
+                    calls[mid] += 1
+                    jid = f"strict-{mid}-{calls[mid]}"
+                    self.daemon.transfer_jobs[jid] = {
+                        "id": jid, "state": "failed", "reason": reason, "retryable": False,
+                    }
+                    self.daemon.media[mid][0].update(state="failed", reason=reason, retryable=retryable)
+                    return httpx.Response(202, json={"id": jid, "state": "queued"})
+            return orig_handler(request)
+
+        await self.b.wx.http.aclose()
+        self.b.wx.http = httpx.AsyncClient(
+            transport=httpx.MockTransport(strict_handler),
+            headers={"Authorization": "Bearer secret-token"},
+        )
+
+        self.assertEqual(
+            await self.b.wx.download_media(self.daemon.messages["st_bad_md5"], 10 * 1024 * 1024),
+            "media_integrity_failed",
+        )
+        self.assertEqual(calls["st_bad_md5"], 1)
+
+        self.assertEqual(
+            await self.b.wx.download_media(self.daemon.messages["st_old_hub"], 10 * 1024 * 1024),
+            "cdn_download_failed",
+        )
+        self.assertEqual(calls["st_old_hub"], 1)
+
+        self.assertEqual(
+            await self.b.wx.download_media(self.daemon.messages["vid_dead"], 10 * 1024 * 1024),
+            "media_integrity_failed",
+        )
+        self.assertEqual(calls["vid_dead"], 0)
+
+
+
 
 
