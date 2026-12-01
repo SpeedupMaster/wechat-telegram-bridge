@@ -1564,6 +1564,200 @@ class MediaRetryV341Tests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls["vid_dead"], 0)
 
 
+class PaymentExpiryV370Tests(unittest.IsolatedAsyncioTestCase):
+    """Tests for agent-wechat 3.7.0 payment expiry notices, pending-group buffer updates, and red-packet quotes."""
+
+    async def asyncSetUp(self):
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        cfg = Config(
+            WeChatConfig(token="secret-token"),
+            TelegramConfig(api_id=1, api_hash="x", bot_token="123:abc"),
+            BridgeConfig(create_interval_seconds=0, sync_avatar=False, forward_outgoing=True),
+            Path(self.tmp.name) / "config.toml",
+        )
+        self.daemon = FakeDaemon()
+        self.b = Bridge(cfg, user_client=FakeUser(), bot_client=FakeBot())
+        await self.b.wx.http.aclose()
+        self.b.wx.http = httpx.AsyncClient(
+            transport=httpx.MockTransport(self.daemon.handler),
+            headers={"Authorization": "Bearer secret-token"},
+        )
+        self.b.wx._poll_initial_delay = 0.0
+        self.b.wx._avatar_poll_interval = 0.0
+        self.b._bot_pair_wait = 0.0
+        self.b.bot_input = object()
+        self.b.bot_me = SimpleNamespace(username="mybot")
+        self.b.tg_ready.set()
+        self.b.wx_ready = True
+        self.b.owner_id = 999
+        await self.b.wx.resolve_account()
+
+    async def asyncTearDown(self):
+        await self.b.close()
+        self.b.store.db.close()
+        self.tmp.cleanup()
+
+    async def test_payment_expiry_system_notices_and_in_place_updates(self):
+        self.daemon.add_thread("wxid_bob", "Bob")
+
+        # 1) Outgoing transfer starts pending, then settles to expired via message.updated
+        self.daemon.add_message(
+            "tx_out_1", "wxid_bob", "[Transfer]\n￥0.01 · Pending",
+            type_=49, appMessageType=2000, direction="outgoing", sender="wxid_me", server="11",
+            summary={"kind": "transfer", "status": "pending", "amountText": "￥0.01", "isGroup": False},
+        )
+        await self.b.handle_event({
+            "cursor": "1", "kind": "message.committed",
+            "data": {"messageId": "tx_out_1", "threadId": "wxid_bob", "origin": "live", "direction": "outgoing"},
+        })
+        tx_tg = self.b.bot.sent[-1]
+        self.assertEqual(tx_tg.text, "<b>我</b>（手机端）：\n💸 <b>微信转账 · ￥0.01</b>（待对方收款）")
+
+        # 2) Receiver's type-45 reminder shares one messageId across reminders -> expiry notice
+        self.daemon.add_message(
+            "pay_rem_12", "wxid_bob", "你有一笔待接收的转账",
+            type_=10000, direction="incoming", sender=None, server="12",
+        )
+        await self.b.handle_event({
+            "cursor": "2", "kind": "message.committed",
+            "data": {"messageId": "pay_rem_12", "threadId": "wxid_bob", "origin": "live", "direction": "incoming"},
+        })
+        rem_tg = self.b.bot.sent[-1]
+        self.assertEqual(rem_tg.text, "<i>你有一笔待接收的转账</i>")
+
+        self.daemon.messages["pay_rem_12"]["body"] = "你的转账将于2小时后过期"
+        await self.b.handle_event({
+            "cursor": "3", "kind": "message.updated",
+            "data": {"messageId": "pay_rem_12", "threadId": "wxid_bob", "origin": "live", "direction": "incoming"},
+        })
+        self.assertEqual(rem_tg.text, "<i>你的转账将于2小时后过期</i>")
+
+        self.daemon.messages["pay_rem_12"]["body"] = "转账已过期"
+        self.daemon.messages["tx_out_1"]["body"] = "[Transfer]\n￥0.01 · Expired"
+        self.daemon.messages["tx_out_1"]["summary"]["status"] = "expired"
+        await self.b.handle_event({
+            "cursor": "4", "kind": "message.updated",
+            "data": {"messageId": "pay_rem_12", "threadId": "wxid_bob", "origin": "live", "direction": "incoming"},
+        })
+        await self.b.handle_event({
+            "cursor": "5", "kind": "message.updated",
+            "data": {"messageId": "tx_out_1", "threadId": "wxid_bob", "origin": "live", "direction": "outgoing"},
+        })
+        self.assertEqual(rem_tg.text, "<i>转账已过期</i>")
+        self.assertEqual(tx_tg.text, "<b>我</b>（手机端）：\n💸 <b>微信转账 · ￥0.01</b>（已过期）")
+
+        # 3) Payer's type-10000 payment system notice with direction="outgoing" must NOT get "我（手机端）："
+        #    header, must NOT be skipped when forward_outgoing=False, and must NOT stall on pending_sends.
+        self.b.cfg.bridge.forward_outgoing = False
+        self.b.pending_sends["wxid_bob"] = 1
+        try:
+            self.daemon.add_message(
+                "pay_exp_13", "wxid_bob", "转账过期未收款，已退还",
+                type_=10000, direction="outgoing", sender=None, server="13",
+            )
+            await self.b.handle_event({
+                "cursor": "6", "kind": "message.committed",
+                "data": {"messageId": "pay_exp_13", "threadId": "wxid_bob", "origin": "live", "direction": "outgoing"},
+            })
+            exp_tg = self.b.bot.sent[-1]
+            self.assertEqual(exp_tg.text, "<i>转账过期未收款，已退还</i>")
+
+            self.daemon.messages["pay_exp_13"]["body"] = "转账过期未收款，已退回零钱"
+            await self.b.handle_event({
+                "cursor": "7", "kind": "message.updated",
+                "data": {"messageId": "pay_exp_13", "threadId": "wxid_bob", "origin": "live", "direction": "outgoing"},
+            })
+            self.assertEqual(exp_tg.text, "<i>转账过期未收款，已退回零钱</i>")
+        finally:
+            self.b.pending_sends.pop("wxid_bob", None)
+
+    async def test_pending_group_buffer_refreshes_on_message_updated_before_bind(self):
+        self.b.bot_only = True
+        self.b.topics = False
+        self.daemon.add_thread("wxid_new", "Charlie")
+
+        self.daemon.add_message(
+            "tx_buf", "wxid_new", "[Transfer]\n￥88.00 · Pending",
+            type_=49, appMessageType=2000, direction="incoming", sender="wxid_new", server="201",
+            summary={"kind": "transfer", "status": "pending", "amountText": "￥88.00", "isGroup": False},
+        )
+        self.daemon.add_message(
+            "rem_buf", "wxid_new", "你有一笔待接收的转账",
+            type_=10000, direction="incoming", sender=None, server="202",
+        )
+        await self.b.handle_event({
+            "cursor": "1", "kind": "message.committed",
+            "data": {"messageId": "tx_buf", "threadId": "wxid_new", "origin": "live", "direction": "incoming"},
+        })
+        await self.b.handle_event({
+            "cursor": "2", "kind": "message.committed",
+            "data": {"messageId": "rem_buf", "threadId": "wxid_new", "origin": "live", "direction": "incoming"},
+        })
+        priv_cards = [m for m in self.b.bot.sent if m.chat == 999]
+        self.assertEqual(len(priv_cards), 1)
+        self.assertIn("待收款", priv_cards[0].text)
+        self.assertIn("你有一笔待接收的转账", priv_cards[0].text)
+
+        # Transfer expires before the user binds a Telegram group -> updates buffered messages & card in place
+        self.daemon.messages["tx_buf"]["summary"]["status"] = "expired"
+        self.daemon.messages["tx_buf"]["body"] = "[Transfer]\n￥88.00 · Expired"
+        self.daemon.messages["rem_buf"]["body"] = "转账已过期"
+        await self.b.handle_event({
+            "cursor": "3", "kind": "message.updated",
+            "data": {"messageId": "tx_buf", "threadId": "wxid_new", "origin": "live", "direction": "incoming"},
+        })
+        await self.b.handle_event({
+            "cursor": "4", "kind": "message.updated",
+            "data": {"messageId": "rem_buf", "threadId": "wxid_new", "origin": "live", "direction": "incoming"},
+        })
+        priv_cards_after = [m for m in self.b.bot.sent if m.chat == 999]
+        self.assertEqual(len(priv_cards_after), 1)
+        self.assertIn("已过期", priv_cards[0].text)
+        self.assertIn("转账已过期", priv_cards[0].text)
+        self.assertNotIn("待收款", priv_cards[0].text)
+
+        # Binding the group flushes the updated messages rather than stale pending ones
+        _, flushed = await self.b._finish_bot_group_bind("wxid_new", -5001, init_chat=False)
+        self.assertEqual(flushed, 2)
+        group_msgs = [m.text for m in self.b.bot.sent if m.chat == -5001]
+        self.assertEqual(group_msgs, [
+            "💸 <b>微信转账 · ￥88.00</b>（已过期）",
+            "<i>转账已过期</i>",
+        ])
+
+    def test_red_packet_summary_quote_includes_status(self):
+        from bridge.formatting import quote_inline_text, quote_msg_summary
+
+        self.assertEqual(
+            quote_inline_text({
+                "embeddedSummary": {
+                    "kind": "red_packet", "scene": "ordinary", "status": "expired", "greeting": "恭喜发财",
+                },
+            }),
+            "[红包] 恭喜发财 · 已过期",
+        )
+        self.assertEqual(
+            quote_msg_summary({
+                "type": 49, "appMessageType": 2001,
+                "summary": {
+                    "kind": "red_packet", "scene": "ordinary", "status": "opened",
+                    "greeting": "大吉大利", "recipientId": "wxid_me",
+                },
+            }),
+            "[专属红包] 大吉大利 · 已领取",
+        )
+        self.assertEqual(
+            quote_msg_summary({
+                "type": 49, "appMessageType": 2001,
+                "summary": {
+                    "kind": "red_packet", "scene": "ordinary", "status": "unknown", "greeting": "新年快乐",
+                },
+            }),
+            "[红包] 新年快乐",
+        )
+
+
+
 
 
 

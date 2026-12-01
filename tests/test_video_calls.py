@@ -3366,3 +3366,204 @@ const vm = require('vm');
         res = subprocess.run([node, "-"], input=harness, capture_output=True, text=True, encoding="utf-8", timeout=15)
         self.assertEqual(res.returncode, 0, res.stderr or res.stdout)
         self.assertIn("VISIBILITY_WATCH_SYNC_OK", res.stdout)
+
+    def test_h264_mid_call_size_and_rotation_sps_reconfigures_decoder(self):
+        import re
+        import shutil
+        import subprocess
+
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node not installed")
+
+        web_dir = Path(__file__).resolve().parent.parent / "bridge" / "web"
+        html = (web_dir / "call.html").read_text(encoding="utf-8")
+        worklet = (web_dir / "worklet.js").read_text(encoding="utf-8")
+        rendered = (
+            html.replace("__NONCE__", "testnonce")
+            .replace("__CFG__", json.dumps({"base": "/wxcall"}))
+            .replace("__WORKLET__", json.dumps(worklet))
+        )
+        main_js = re.findall(r'<script nonce="testnonce">([\s\S]*?)</script>', rendered)[1]
+
+        harness = f"""
+const vm = require('vm');
+
+function makeClassList(el) {{
+  const set = new Set();
+  return {{
+    add: (...cs) => cs.forEach((c) => set.add(c)),
+    remove: (...cs) => cs.forEach((c) => set.delete(c)),
+    toggle: (c, f) => {{ const on = f === undefined ? !set.has(c) : !!f; if (on) set.add(c); else set.delete(c); return on; }},
+    contains: (c) => set.has(c),
+  }};
+}}
+
+async function runCase(mode) {{
+  const els = {{}};
+  const sockets = [];
+  const configureCalls = [];
+  let drawnDims = [];
+
+  function makeEl(tag) {{
+    const el = {{
+      tagName: (tag || 'div').toUpperCase(), id: '', className: '', textContent: '', innerHTML: '',
+      hidden: false, disabled: false, style: {{}}, children: [], parentNode: null, width: 0, height: 0,
+      addEventListener: () => {{}}, setAttribute: () => {{}}, removeAttribute: () => {{}},
+      appendChild(ch) {{ ch.parentNode = el; el.children.push(ch); return ch; }},
+      removeChild(ch) {{ const i = el.children.indexOf(ch); if (i >= 0) el.children.splice(i, 1); ch.parentNode = null; return ch; }},
+      getContext: () => ({{
+        save() {{}}, restore() {{}}, setTransform() {{}}, translate() {{}}, rotate() {{}},
+        drawImage() {{ drawnDims.push([el.width, el.height]); }},
+      }}),
+    }};
+    el.classList = makeClassList(el);
+    return el;
+  }}
+  ['stage', 'pip', 'selfVideo', 'main', 'avatar', 'title', 'name', 'status', 'timer', 'peers', 'hint', 'actions'].forEach((id) => {{
+    els[id] = makeEl(id === 'selfVideo' ? 'video' : 'div'); els[id].id = id;
+  }});
+
+  class FakeWS {{
+    static OPEN = 1;
+    constructor(url) {{ this.url = url; this.readyState = 0; this.bufferedAmount = 0; this.sent = []; sockets.push(this); }}
+    send(d) {{ this.sent.push(d); }}
+    close() {{ this.readyState = 3; }}
+  }}
+
+  // SPS marker byte at desc[14] (last byte of our synthetic 7-byte SPS): 0x20 -> 320x176, 0x40 -> 640x352
+  function dimsFromSpsByte(b) {{
+    return b === 0x40 ? [640, 352] : [320, 176];
+  }}
+
+  class StrictAvccVideoDecoder {{
+    static isConfigSupported(cfg) {{ return Promise.resolve({{supported: true, config: cfg}}); }}
+    constructor(init) {{ this._out = init.output; this._err = init.error; this.state = 'unconfigured'; this._cfg = null; this._spsMarker = 0; }}
+    configure(cfg) {{
+      this._cfg = cfg;
+      this._spsMarker = cfg.description ? cfg.description[8 + 6] : 0;
+      configureCalls.push({{codec: cfg.codec, hasDesc: !!cfg.description, spsMarker: this._spsMarker}});
+      this.state = 'configured';
+    }}
+    decode(chunk) {{
+      const cfg = this._cfg;
+      const spsMarker = this._spsMarker;
+      const sliceMarker = chunk.data[chunk.data.byteLength - 1];
+      Promise.resolve().then(() => {{
+        if (this.state === 'closed') return;
+        if (mode === 'avcc') {{
+          if (cfg.codec.endsWith('33') || !cfg.description || spsMarker !== sliceMarker) {{
+            this.state = 'closed';
+            this._err(new Error('EncodingError: AVCC parameter set mismatch'));
+            return;
+          }}
+        }} else {{
+          // Annex-B works at 320 wide (0x20), but hardware rejects mid-stream jump to 640 wide (0x40) unless AVCC description is supplied
+          if (sliceMarker === 0x40 && !cfg.description) {{
+            this.state = 'closed';
+            this._err(new Error('EncodingError: Mid-stream Annex-B resize unsupported'));
+            return;
+          }}
+          if (cfg.codec.endsWith('33') && cfg.description) {{
+            this.state = 'closed';
+            this._err(new Error('EncodingError: Level 5.1 rejected'));
+            return;
+          }}
+        }}
+        const [w, h] = dimsFromSpsByte(sliceMarker);
+        this._out({{displayWidth: w, displayHeight: h, codedWidth: w, codedHeight: h, close() {{}}}});
+      }});
+    }}
+    close() {{ this.state = 'closed'; }}
+  }}
+  class FakeEncodedVideoChunk {{
+    constructor(init) {{ this.type = init.type; this.timestamp = init.timestamp; this.data = init.data; }}
+  }}
+
+  const sandbox = {{
+    window: null, document: null,
+    navigator: {{ userAgent: 'Mozilla/5.0 (Linux; Android 14) Chrome/131.0', mediaDevices: {{}} }},
+    location: {{ protocol: 'https:', host: 'call.example.com', origin: 'https://call.example.com',
+      pathname: '/wxcall/call/tokresize1', search: '', hash: '' }},
+    sessionStorage: {{ getItem: () => '', setItem: () => {{}} }},
+    URL: {{ createObjectURL: () => 'blob:w', revokeObjectURL: () => {{}} }},
+    Blob: class {{}}, WebSocket: FakeWS, VideoDecoder: StrictAvccVideoDecoder, EncodedVideoChunk: FakeEncodedVideoChunk,
+    DataView, Uint8Array, Int16Array, Float32Array, ArrayBuffer, Math, Number, JSON, Date, String,
+    Promise, Set, Map, Array, Object, Error, URLSearchParams, encodeURIComponent, decodeURIComponent,
+    performance: {{now: () => 0}},
+    setTimeout: () => 1, clearTimeout: () => {{}}, setInterval: () => 1, clearInterval: () => {{}},
+  }};
+  sandbox.window = Object.assign(sandbox, {{ isSecureContext: true, innerWidth: 390, innerHeight: 844, addEventListener: () => {{}} }});
+  sandbox.window.parent = sandbox.window;
+  sandbox.document = {{
+    body: makeEl('body'), getElementById: (id) => els[id] || makeEl(id),
+    createElement: (tag) => makeEl(tag), createTextNode: (t) => ({{textContent: t}}),
+    addEventListener: () => {{}}, hidden: false,
+  }};
+
+  function wxv1Frame(trackId, kind, flags, ts, payloadBytes) {{
+    const out = new Uint8Array(20 + payloadBytes.length);
+    out.set([0x57, 0x58, 0x56, 0x31, kind, flags, 0, 0], 0);
+    const dv = new DataView(out.buffer);
+    dv.setUint32(8, trackId, false);
+    dv.setUint32(16, ts, false);
+    out.set(payloadBytes, 20);
+    return out.buffer;
+  }}
+
+  vm.runInNewContext({json.dumps(main_js)}, sandbox);
+  const ws = sockets[0]; ws.readyState = 1; await ws.onopen();
+  for (let i = 0; i < 6; i++) await new Promise((r) => setImmediate(r));
+
+  ws.onmessage({{data: JSON.stringify({{
+    type: 'state', phase: 'active', title: '微信视频通话', name: 'Alice', status: '🟢 通话中',
+    mine: true, muted: false, camera: false, watching: true, elapsed: 2, videoCall: true, videoEnabled: true,
+    videoTracks: [{{id: 65538, codec: 'h264', name: 'Alice', active: true, watching: true}}],
+  }})}});
+
+  // Same avc1.4d4033 profile/level header on both keyframes (matching Vcodec1Converter), differing in SPS body (0x20 vs 0x40)
+  const kf320 = [
+    0, 0, 0, 1, 0x67, 0x4d, 0x40, 0x33, 0x9a, 0x74, 0x20,
+    0, 0, 0, 1, 0x68, 0xee, 0x3c, 0x80,
+    0, 0, 0, 1, 0x65, 0x88, 0x20,
+  ];
+  const kf640 = [
+    0, 0, 0, 1, 0x67, 0x4d, 0x40, 0x33, 0x9a, 0x74, 0x40,
+    0, 0, 0, 1, 0x68, 0xee, 0x3c, 0x80,
+    0, 0, 0, 1, 0x65, 0x88, 0x40,
+  ];
+
+  // 1) Initial 320x176 rotated 90 deg CW (flags = 0x05 -> canvas 176x320)
+  ws.onmessage({{data: wxv1Frame(65538, 3, 0x05, 10000, kf320)}});
+  for (let i = 0; i < 25; i++) await new Promise((r) => setImmediate(r));
+  if (drawnDims.length !== 1 || drawnDims[0][0] !== 176 || drawnDims[0][1] !== 320) {{
+    throw new Error(mode + ': expected initial 176x320 draw, got ' + JSON.stringify(drawnDims));
+  }}
+
+  // 2) Periodic keyframe with identical SPS/PPS must NOT reconfigure the decoder
+  const cfgCountAfterFirst = configureCalls.length;
+  ws.onmessage({{data: wxv1Frame(65538, 3, 0x05, 20000, kf320)}});
+  for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
+  if (configureCalls.length !== cfgCountAfterFirst || drawnDims.length !== 2) {{
+    throw new Error(mode + ': identical SPS keyframe should decode without reconfigure, cfgCalls=' + configureCalls.length + ' vs ' + cfgCountAfterFirst);
+  }}
+
+  // 3) Mid-call jump to 640x352 unrotated (flags = 0x01 -> canvas 640x352) with same avc1.4d4033 prefix
+  ws.onmessage({{data: wxv1Frame(65538, 3, 0x01, 30000, kf640)}});
+  for (let i = 0; i < 25; i++) await new Promise((r) => setImmediate(r));
+  const last = drawnDims[drawnDims.length - 1];
+  if (drawnDims.length !== 3 || !last || last[0] !== 640 || last[1] !== 352) {{
+    throw new Error(mode + ': expected mid-call 640x352 draw without dropping keyframe, got ' + JSON.stringify(drawnDims));
+  }}
+}}
+
+(async () => {{
+  await runCase('avcc');
+  await runCase('annexb_fallback');
+  console.log('H264_MID_CALL_RESIZE_OK');
+}})().catch((e) => {{ console.error(e); process.exit(1); }});
+"""
+        res = subprocess.run([node, "-"], input=harness, capture_output=True, text=True, encoding="utf-8", timeout=15)
+        self.assertEqual(res.returncode, 0, res.stderr or res.stdout)
+        self.assertIn("H264_MID_CALL_RESIZE_OK", res.stdout)
+

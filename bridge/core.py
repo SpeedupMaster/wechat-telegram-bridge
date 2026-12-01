@@ -103,6 +103,7 @@ from .wechat import (
     LOCATION,
     SEND_OK,
     STICKER,
+    SYSTEM,
     VIDEO,
     VOICE,
     CursorExpired,
@@ -683,12 +684,17 @@ class Bridge(ContactsMixin, GroupsMixin, CallsMixin, CommandsMixin, LoginMixin):
         self._self_wxid = sender
         self.store.set("self_wxid", sender)
 
+    @staticmethod
+    def _is_user_outgoing(msg: dict) -> bool:
+        """True for messages sent by our own account (never WeChat type-10000 system notices)."""
+        return msg.get("direction") == "outgoing" and msg.get("type") != SYSTEM
+
     async def on_wx_message(self, message_id: str, origin: str | None) -> None:
         if self.store.seen_wx_msg(message_id):
             return
         msg = await self.wx.message(message_id)
         thread_id = msg["threadId"]
-        outgoing = msg.get("direction") == "outgoing"
+        outgoing = self._is_user_outgoing(msg)
         if outgoing:
             self._note_self_id(msg.get("senderId"), thread_id)
             # Our own sends from Telegram come back as outgoing messages: drop the echo.
@@ -702,7 +708,7 @@ class Bridge(ContactsMixin, GroupsMixin, CallsMixin, CommandsMixin, LoginMixin):
     async def _maybe_forward(self, msg: dict, origin: str | None) -> None:
         thread_id = msg["threadId"]
         skip = None
-        if msg.get("direction") == "outgoing" and not self.cfg.bridge.forward_outgoing:
+        if self._is_user_outgoing(msg) and not self.cfg.bridge.forward_outgoing:
             skip = "outgoing (forward_outgoing = false)"
         elif not self._is_new(msg, origin):
             skip = f"history (origin {origin}, created {msg.get('createdAt')})"
@@ -813,6 +819,28 @@ class Bridge(ContactsMixin, GroupsMixin, CallsMixin, CommandsMixin, LoginMixin):
             ],
         )
 
+    async def _render_pending_group_card(self, thread: dict, q: list[dict]) -> tuple[str, list[list]]:
+        tid = thread["id"]
+        named = await self._named_thread(thread)
+        title = self._title(named)
+        previews: list[str] = []
+        for m in q[-4:]:
+            if m.get("recall"):
+                continue
+            await self._warm_summary_names(m)
+            sender_prefix = ""
+            if thread.get("kind") == "group" and m.get("senderId") and not self._is_user_outgoing(m):
+                sender_prefix = f"{_esc(await self._sender_name(m))}："
+            snippet = _clip_text(self._body(m).replace("\n", " "), 80)
+            previews.append(f"{sender_prefix}{snippet}")
+        quote_block = "\n<blockquote>" + "\n".join(previews) + "</blockquote>" if previews else ""
+        card_text = (
+            f"💬 <b>新微信会话待绑群：{_esc(title)}</b>（已暂存 {len(q)} 条消息）\n"
+            f"<code>{_esc(tid)}</code>{quote_block}\n"
+            "点下方按钮新建或选择一个 Telegram 群，绑定后会自动改群名、同步微信头像并补发暂存消息："
+        )
+        return card_text, self._bind_group_buttons(tid, title, include_dismiss=True)
+
     async def _queue_pending_group_msg(self, thread: dict, msg: dict) -> None:
         tid = thread["id"]
         q = self._pending_group_msgs.get(tid)
@@ -830,24 +858,7 @@ class Bridge(ContactsMixin, GroupsMixin, CallsMixin, CommandsMixin, LoginMixin):
                 del q[0]
         if not self.owner_id:
             return
-        named = await self._named_thread(thread)
-        title = self._title(named)
-        previews: list[str] = []
-        for m in q[-4:]:
-            if m.get("recall"):
-                continue
-            sender_prefix = ""
-            if thread.get("kind") == "group" and m.get("senderId") and m.get("direction") != "outgoing":
-                sender_prefix = f"{_esc(await self._sender_name(m))}："
-            snippet = _clip_text(self._body(m).replace("\n", " "), 80)
-            previews.append(f"{sender_prefix}{snippet}")
-        quote_block = "\n<blockquote>" + "\n".join(previews) + "</blockquote>" if previews else ""
-        card_text = (
-            f"💬 <b>新微信会话待绑群：{_esc(title)}</b>（已暂存 {len(q)} 条消息）\n"
-            f"<code>{_esc(tid)}</code>{quote_block}\n"
-            "点下方按钮新建或选择一个 Telegram 群，绑定后会自动改群名、同步微信头像并补发暂存消息："
-        )
-        btns = self._bind_group_buttons(tid, title, include_dismiss=True)
+        card_text, btns = await self._render_pending_group_card(thread, q)
         if card_id := self._pending_group_cards.get(tid):
             try:
                 await self.bot.edit_message(
@@ -861,6 +872,40 @@ class Bridge(ContactsMixin, GroupsMixin, CallsMixin, CommandsMixin, LoginMixin):
         sent = await self.notify(card_text, parse_mode="html", buttons=btns, link_preview=False)
         if sent is not None and getattr(sent, "id", None) is not None:
             self._pending_group_cards[tid] = sent.id
+
+    async def _refresh_pending_group_msg(self, thread_id: str, msg: dict) -> bool:
+        """Replace a buffered unbound-group message in place on `message.updated` and edit its pending bind card."""
+        q = self._pending_group_msgs.get(thread_id)
+        if not q:
+            return False
+        mid = Store._norm_id(msg.get("id"))
+        sid = Store._norm_id(msg.get("serverId"))
+        matched = False
+        for i, qm in enumerate(q):
+            if (mid and Store._norm_id(qm.get("id")) == mid) or (sid and Store._norm_id(qm.get("serverId")) == sid):
+                if qm.get("recall"):
+                    msg = {**msg, "recall": True}
+                q[i] = msg
+                matched = True
+        if not matched:
+            return False
+        card_id = self._pending_group_cards.get(thread_id)
+        if not (card_id and self.owner_id):
+            return True
+        try:
+            thread = await self.wx.thread(thread_id)
+        except WeChatError:
+            thread = {"id": thread_id, "kind": "group" if is_group_id(thread_id) else "direct"}
+        card_text, btns = await self._render_pending_group_card(thread, q)
+        try:
+            await self.bot.edit_message(
+                self.owner_id, card_id, card_text, parse_mode="html", buttons=btns, link_preview=False
+            )
+        except errors.MessageNotModifiedError:
+            pass
+        except Exception:
+            self._pending_group_cards.pop(thread_id, None)
+        return True
 
     async def _finish_bot_group_bind(
         self,
@@ -1406,6 +1451,8 @@ class Bridge(ContactsMixin, GroupsMixin, CallsMixin, CommandsMixin, LoginMixin):
         return f"<blockquote>{_esc(who + '：' if who else '')}{_esc(_clip_text(_normalize_wx_text(text), 200))}</blockquote>"
 
     async def _msg_header(self, thread: dict, msg: dict) -> str:
+        if msg.get("type") == SYSTEM:
+            return ""
         if msg.get("direction") == "outgoing":
             return "<b>我</b>（手机端）：\n"
         if thread.get("kind") == "group" and msg.get("senderId"):
@@ -1456,7 +1503,7 @@ class Bridge(ContactsMixin, GroupsMixin, CallsMixin, CommandsMixin, LoginMixin):
 
     # --- sending to Telegram ----------------------------------------------
     async def forward_to_tg(self, chat: int, thread: dict, msg: dict) -> None:
-        outgoing = msg.get("direction") == "outgoing"
+        outgoing = self._is_user_outgoing(msg)
         header = await self._msg_header(thread, msg)
         await self._warm_summary_names(msg)
         reply_to, prefix = await self._resolve_quote(chat, msg)
@@ -1975,13 +2022,15 @@ class Bridge(ContactsMixin, GroupsMixin, CallsMixin, CommandsMixin, LoginMixin):
         if msg.get("recall"):
             self._failed_voice_msgs.pop(message_id, None)
             return
+        thread_id = msg.get("threadId") or data.get("threadId") or ""
+        if thread_id and thread_id in self._pending_group_msgs:
+            await self._refresh_pending_group_msg(thread_id, msg)
         t = msg.get("type")
         if t == VOICE:
             await self._on_wx_voice_updated(msg, data)
             return
         if t in (IMAGE, VIDEO, STICKER) or (t == APP and msg.get("appMessageType") == APP_FILE):
             return
-        thread_id = msg.get("threadId") or data.get("threadId") or ""
         if not thread_id:
             return
         dest = self._dest_for_thread(thread_id)

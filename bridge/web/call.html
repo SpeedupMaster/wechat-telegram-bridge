@@ -751,14 +751,29 @@ border-top-color:#fff;animation:spin .8s linear infinite}
     requestKeyframe(tile);
   }
 
+  function sameBytes(a, b) {
+    if (!a || !b || a.byteLength !== b.byteLength) return false;
+    for (let i = 0; i < a.byteLength; i++) {
+      if (a[i] !== b[i]) return false;
+    }
+    return true;
+  }
+
   function decodeCompressedVideo(tile, f, isReplay) {
     if (typeof VideoDecoder !== 'function' || typeof EncodedVideoChunk !== 'function') return;
-    let nalus = null;
+    let nalus = null, avccChanged = false;
     if (f.kind === 3 && f.keyframe && !isReplay) {
       const sps = parseH264SpsCodec(f.payload);
       nalus = splitAnnexBNalus(f.payload);
       const desc = buildAvcCDescription(nalus);
-      if (desc) tile.avccDesc = desc;
+      if (desc) {
+        if (tile.avccDesc && !sameBytes(desc, tile.avccDesc)) {
+          avccChanged = true;
+          tile.decodedOk = false;
+          if (!tile.useAvcc) tile.triedAvcc = false;
+        }
+        tile.avccDesc = desc;
+      }
       tile.lastKf = {ts: f.ts, rot: tile.rot, payload: new Uint8Array(f.payload)};
       tile.retryCount = 0;
       if (sps && sps !== tile.spsCodec) {
@@ -783,7 +798,7 @@ border-top-color:#fff;animation:spin .8s linear infinite}
       }
     }
     const wantModeKey = (tile.useAvcc ? 'avcc:' : 'annexb:') + wantCodec;
-    if (!tile.decoder || tile.decoder.state === 'closed' || (f.keyframe && tile.modeKey !== wantModeKey)) {
+    if (!tile.decoder || tile.decoder.state === 'closed' || (f.keyframe && (tile.modeKey !== wantModeKey || avccChanged))) {
       let configured = false;
       for (let attempt = 0; attempt < 8 && wantCodec; attempt++) {
         if (!tile.decoder || tile.decoder.state === 'closed') {
