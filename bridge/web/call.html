@@ -251,7 +251,7 @@ border-top-color:#fff;animation:spin .8s linear infinite}
   let ws = null, wsOpen = false, st = null, audio = null, audioStarting = null, ended = false, fatal = false, retry = 0, reattach = false;
   let browserHandoff = findHandoff();
   let timerBase = null, timerId = null, wakeLock = null, pending = null, lastPhase = null, micGranted = false;
-  let closingConfirm = null, speakerOn = false, speakerSinkId = '', lastWorkletSpeaker = null;
+  let closingConfirm = null, speakerOn = false, speakerSinkId = '', lastWorkletSpeaker = null, lastSentVisible = null;
 
   const IS_IOS_OR_SAFARI = (function () {
     const ua = (navigator && navigator.userAgent) || '';
@@ -853,6 +853,14 @@ border-top-color:#fff;animation:spin .8s linear infinite}
     }
   }
 
+  function isPageVisible() {
+    return !document.hidden;
+  }
+
+  function markTilesAwaitingKeyframe() {
+    for (const tile of remoteTiles.values()) tile.awaitingKf = true;
+  }
+
   function handleVideoFrame(buf) {
     const f = unpackWxv1(buf);
     const meta = (st && st.videoTracks || []).find((t) => t.id === f.trackId);
@@ -861,6 +869,10 @@ border-top-color:#fff;animation:spin .8s linear infinite}
     updateStageLayout();
     if ($('stage').hidden && st && st.phase === 'active') render();
     tile.rot = f.rot;
+    if (!isPageVisible()) {
+      if (f.kind !== 4) tile.awaitingKf = true;
+      return;
+    }
     if (f.kind === 4) {  // JPEG
       if (tile.decodingJpeg) return;
       tile.decodingJpeg = true;
@@ -2169,7 +2181,15 @@ border-top-color:#fff;animation:spin .8s linear infinite}
       }, 350);
     }
   }, true));
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) checkAudio(); });
+  function syncVisibility() {
+    const vis = isPageVisible();
+    if (!vis) markTilesAwaitingKeyframe();
+    else checkAudio();
+    if (!wsOpen || vis === lastSentVisible) return;
+    if (send({type: 'watch', enabled: vis, visibility: true})) lastSentVisible = vis;
+  }
+  document.addEventListener('visibilitychange', syncVisibility);
+  if (window.addEventListener) window.addEventListener('pageshow', syncVisibility);
 
   function stopAudio() {
     stopRingback();
@@ -2247,9 +2267,10 @@ border-top-color:#fff;animation:spin .8s linear infinite}
     const caps = await videoCapsReady;
     let camOk = false;
     if (early) {
-      const payload = {type: action, videoCaps: caps};
+      const vis = isPageVisible();
+      const payload = {type: action, videoCaps: caps, visible: vis};
       if (st.videoEnabled || st.videoCall) payload.cameraEnabled = false;
-      send(payload);
+      if (send(payload)) lastSentVisible = vis;
     }
     try {
       await audioP;
@@ -2272,10 +2293,12 @@ border-top-color:#fff;animation:spin .8s linear infinite}
       if (!camOk) hint('未能开启摄像头，将以仅语音方式接入', false);
     }
     if (!early) {
-      const payload = {type: action, videoCaps: caps};
+      const vis = isPageVisible();
+      const payload = {type: action, videoCaps: caps, visible: vis};
       if (wantVideo || st.videoEnabled || st.videoCall) payload.cameraEnabled = camOk;
       if (action === 'dial' && wantVideo) payload.callType = 'video';
       if (!send(payload)) { wsOpen = false; pending = null; render(); }
+      else lastSentVisible = vis;
     }
   }
 
@@ -2585,11 +2608,15 @@ border-top-color:#fff;animation:spin .8s linear infinite}
     ws.onopen = async () => {
       wsOpen = true;
       retry = 0;
+      lastSentVisible = null;
       const caps = await videoCapsReady;
       if (ws && ws.readyState === 1) {
-        const auth = {type: 'auth', token: token, initData: tg ? tg.initData : '', videoCaps: caps};
+        const vis = isPageVisible();
+        const auth = {type: 'auth', token: token, initData: tg ? tg.initData : '', videoCaps: caps, visible: vis};
         if (browserHandoff) auth.handoff = browserHandoff;
         ws.send(JSON.stringify(auth));
+        lastSentVisible = vis;
+        if (vis !== isPageVisible()) syncVisibility();
       }
     };
     ws.onmessage = (e) => {
@@ -2620,9 +2647,10 @@ border-top-color:#fff;animation:spin .8s linear infinite}
           pending = {action: 'attach', phase: m.phase, at: Date.now()};
           const mine = pending;
           setTimeout(() => { if (pending === mine) { pending = null; render(); } }, PENDING_MS);
-          const payload = {type: 'attach', videoCaps: videoCaps};
+          const vis = isPageVisible();
+          const payload = {type: 'attach', videoCaps: videoCaps, visible: vis};
           if (m.videoCall || m.videoEnabled || camStream) payload.cameraEnabled = !!camStream;
-          send(payload);
+          if (send(payload)) lastSentVisible = vis;
         } else {
           settle();
         }
@@ -2646,6 +2674,7 @@ border-top-color:#fff;animation:spin .8s linear infinite}
     };
     ws.onclose = () => {
       wsOpen = false;
+      lastSentVisible = null;
       stopRingback();
       if (fatal || ended) return;
       if (audio && (reattach || (st && st.mine))) reattach = true;

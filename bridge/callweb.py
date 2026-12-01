@@ -30,6 +30,7 @@ from . import article as articles
 from . import bilibili, douyin, xhs
 from .web import load_text
 from .wechat import (
+    CALL_WATCH_MIN_VERSION,
     WXCM_KIND_H264,
     WXCM_KIND_H265,
     WXCM_KIND_JPEG,
@@ -305,7 +306,8 @@ def _find_video_send_track(ready: dict) -> dict | None:
 class CallSession:
     """One call answered/joined from Telegram: owns the media socket and the page that plays its audio/video."""
 
-    def __init__(self, web_: CallWeb, entry: dict, owner_token: str, readied: bool, *, camera_enabled: bool = False):
+    def __init__(self, web_: CallWeb, entry: dict, owner_token: str, readied: bool, *,
+                 camera_enabled: bool = False, video_receive: bool = False):
         self.web = web_
         self.entry = entry
         self.call_id: str = entry["call_id"]
@@ -321,6 +323,14 @@ class CallSession:
         self._tx_last_ts = -1
         # Video tracks (Calls Protocol v3)
         self.camera_enabled: bool = bool(camera_enabled)
+        self.video_receive: bool = bool(video_receive)
+        self.watching: bool = True
+        self.unwatched_tracks: set[int] = set()
+        self._local_watching: bool = True
+        self._daemon_watching: bool = True
+        self._daemon_unwatched_tracks: set[int] = set()
+        self._watch_lock = asyncio.Lock()
+        self._ever_unwatched: bool = False
         self.video_send_track: int | None = None
         self.video_send_gen: int | None = None
         self.video_send_format: dict | None = None
@@ -357,6 +367,17 @@ class CallSession:
     @property
     def attached(self) -> bool:
         return self.media is not None and not self.closed
+
+    def effective_watching(self) -> bool:
+        """True when an attached, visible page wants incoming video."""
+        if self.closed or self.entry["terminal"] or self.active_ws is None or self.active_ws.closed:
+            return False
+        if not self.web.is_ws_visible(self.active_ws):
+            return False
+        return self.watching
+
+    def watches_track(self, track_id: int) -> bool:
+        return self.effective_watching() and track_id not in self.unwatched_tracks
 
     async def _participant_name(self, participant_id: str | None) -> str:
         if not participant_id:
@@ -407,6 +428,7 @@ class CallSession:
         tid = track.get("id")
         if not isinstance(tid, int) or tid <= 0:
             return
+        self.video_receive = True
         fmt = track.get("format") or {}
         pid = track.get("participantId")
         name = await self._participant_name(str(pid) if pid else None)
@@ -436,7 +458,11 @@ class CallSession:
         }
 
     def video_tracks_state(self) -> list[dict]:
-        return [dict(t) for t in self.video_rx_tracks.values() if t.get("active", True)]
+        return [
+            {**t, "watching": self.watches_track(tid)}
+            for tid, t in self.video_rx_tracks.items()
+            if t.get("active", True)
+        ]
 
     async def run(self) -> None:
         bridge = self.web.bridge
@@ -486,8 +512,9 @@ class CallSession:
             await self._start_send()
             if self.video_send_active and self.camera_enabled:
                 await self._start_video_send()
+            await self.web.sync_watch(self)
             for tid, meta in list(self.video_rx_tracks.items()):
-                if meta.get("active", True) and meta.get("codec") in ("h264", "h265"):
+                if meta.get("active", True) and meta.get("codec") in ("h264", "h265") and self.watches_track(tid):
                     self._schedule_initial_keyframe(tid)
             await self.web.push_state(self.entry)
             log.info("Call %s media attached: %d Hz, frame %d, send track %s, video send %s%s",
@@ -585,7 +612,7 @@ class CallSession:
     async def _watch_video(self) -> None:
         """Warn (and nudge a keyframe) if an active video receive track has delivered no frames yet."""
         active = [tid for tid, meta in self.video_rx_tracks.items() if meta.get("active", True)]
-        if self.rx_video_frames or not active:
+        if self.rx_video_frames or not active or self._ever_unwatched or not self.effective_watching():
             return
         log.warning("Call %s: no video from WeChat %ds after the media socket attached (receive tracks: %s); "
                     "agent-wechat produced no frames -- set WX_CALL_VIDEO_TRACE=1 on agent-wechat to see why "
@@ -617,13 +644,15 @@ class CallSession:
         })
 
     def _schedule_initial_keyframe(self, track_id: int) -> None:
-        if self.closed or track_id <= 0 or track_id in self._rx_seen_kf or track_id in self._initial_kf_tasks:
+        if (self.closed or track_id <= 0 or track_id in self._rx_seen_kf
+                or track_id in self._initial_kf_tasks or not self.watches_track(track_id)):
             return
 
         async def _wait_and_req() -> None:
             try:
                 await asyncio.sleep(INITIAL_KEYFRAME_WAIT_SECONDS)
                 if (not self.closed and not self.entry["terminal"] and track_id not in self._rx_seen_kf
+                        and self.watches_track(track_id)
                         and self.video_rx_tracks.get(track_id, {}).get("active", True)):
                     await self._maybe_request_keyframe(track_id)
             finally:
@@ -634,6 +663,8 @@ class CallSession:
     async def _on_track_removed(self, track_id) -> None:
         if isinstance(track_id, int) and track_id in self.video_rx_tracks:
             self.video_rx_tracks.pop(track_id, None)
+            self.unwatched_tracks.discard(track_id)
+            self._daemon_unwatched_tracks.discard(track_id)
             self._rx_seen_kf.discard(track_id)
             self._rx_need_kf.discard(track_id)
             self._rx_last_kf_req.pop(track_id, None)
@@ -677,8 +708,12 @@ class CallSession:
                         if kf_task := self._initial_kf_tasks.pop(tid, None):
                             kf_task.cancel()
                     await self._send_page_json({"type": "video_drop", "trackId": tid})
-                elif not was_active and isinstance(tid, int) and self.video_rx_tracks.get(tid, {}).get("codec") in ("h264", "h265"):
-                    self._schedule_initial_keyframe(tid)
+                elif isinstance(tid, int):
+                    if tid in self.unwatched_tracks:
+                        await self.web.sync_watch(self)
+                    elif (not was_active and self.watches_track(tid)
+                          and self.video_rx_tracks.get(tid, {}).get("codec") in ("h264", "h265")):
+                        self._schedule_initial_keyframe(tid)
                 await self.web.push_state(self.entry)
             return
         await self.on_track_updated(track)
@@ -726,6 +761,10 @@ class CallSession:
         if not isinstance(payload, (bytes, bytearray)) or not payload:
             return
         track_id = int(ev.get("trackId") or 0)
+        if not self.watches_track(track_id):
+            self._rx_seen_kf.discard(track_id)
+            self._rx_need_kf.discard(track_id)
+            return
         kind = int(ev.get("kind") or WXCM_KIND_JPEG)
         flags = int(ev.get("flags") or 0)
         inter_coded = kind in (WXCM_KIND_H264, WXCM_KIND_H265)
@@ -859,7 +898,7 @@ class CallSession:
             pass
 
     async def request_keyframe(self, track_id: int) -> None:
-        if self.media is None or track_id <= 0:
+        if self.media is None or track_id <= 0 or not self.watches_track(track_id):
             return
         try:
             await self.media.send_json({"type": "video.request_keyframe", "trackId": int(track_id)})
@@ -956,6 +995,7 @@ class CallWeb:
         # web token -> ("call", call_id) | ("invite", invitation_id) | ("dial", dial_id)
         self.tokens: dict[str, tuple[str, str]] = {}
         self.clients: dict[str, set[web.WebSocketResponse]] = {}  # web token -> open pages
+        self._ws_visible: dict[web.WebSocketResponse, bool] = {}  # page ws -> !document.hidden
         self.sessions: dict[str, CallSession] = {}  # call_id -> session
         self.page_diags: dict[str, dict[str, object]] = {}  # web token -> latest client audio diag
         self._ready_holds: int = 0
@@ -1046,6 +1086,20 @@ class CallWeb:
     def can_video(self, conference: bool = False) -> bool:
         caps = self.bridge._calls_caps
         return bool(caps.get("conferenceVideo") if conference else caps.get("directVideo"))
+
+    def is_ws_visible(self, ws: web.WebSocketResponse | None) -> bool:
+        return bool(ws is not None and not ws.closed and self._ws_visible.get(ws, True))
+
+    async def can_watch_video(self) -> bool:
+        """True when the connected agent-wechat daemon supports call.watch (>= 3.6.0)."""
+        sock = self.bridge._calls_sock
+        if sock is None or sock.closed:
+            return False
+        if self.bridge._calls_version_sock is not sock:
+            self.bridge._calls_daemon_version = await self.bridge.wx.daemon_version()
+            self.bridge._calls_version_sock = sock
+        ver = self.bridge._calls_daemon_version
+        return ver is not None and ver >= CALL_WATCH_MIN_VERSION
 
     def can_dial(self, conference: bool = False, *, video: bool = False) -> bool:
         caps = self.bridge._calls_caps
@@ -1247,7 +1301,8 @@ class CallWeb:
             entry["status_text"] = "🟡 正在接通…"
             if entry["stage"] == "offered":
                 entry["stage"] = "connecting"
-            self._start_session(entry, owner_token, readied, ws, camera_enabled=want_cam)
+            self._start_session(entry, owner_token, readied, ws, camera_enabled=want_cam,
+                                video_receive=ready_video is not None)
         finally:
             entry["answering"] = False
             self._ready_holds = max(0, self._ready_holds - 1)
@@ -1297,7 +1352,8 @@ class CallWeb:
             entry["web_token"] = token
             self.tokens[token] = ("call", call_id)
             inv["joined_call"] = call_id
-            self._start_session(entry, owner_token, readied, ws, camera_enabled=want_cam)
+            self._start_session(entry, owner_token, readied, ws, camera_enabled=want_cam,
+                                video_receive=ready_video is not None)
             await self.bridge._replay_orphan_call_state(call_id)
         finally:
             inv["joining"] = False
@@ -1374,7 +1430,8 @@ class CallWeb:
                     self.tokens[other] = ("call", call_id)
             req["call_id"] = call_id
             self.bridge._finish_dial_request(req)
-            self._start_session(entry, owner_token, readied, ws, camera_enabled=want_cam)
+            self._start_session(entry, owner_token, readied, ws, camera_enabled=want_cam,
+                                video_receive=ready_video is not None)
             await self.bridge._replay_orphan_call_state(call_id)
         finally:
             req["dialing"] = False
@@ -1384,8 +1441,9 @@ class CallWeb:
         await self.bridge._sync_call_msg(entry)
 
     def _start_session(self, entry: dict, owner_token: str, readied: bool, ws, *,
-                       camera_enabled: bool = False) -> CallSession:
-        sess = CallSession(self, entry, owner_token, readied, camera_enabled=camera_enabled)
+                       camera_enabled: bool = False, video_receive: bool = False) -> CallSession:
+        sess = CallSession(self, entry, owner_token, readied,
+                           camera_enabled=camera_enabled, video_receive=video_receive)
         if tok := entry.get("web_token"):
             if cached_diag := self.page_diags.get(tok):
                 sess.page_diag.update(cached_diag)
@@ -1447,6 +1505,99 @@ class CallWeb:
                 pass
         await self.push_state(sess.entry)
 
+    async def _watch_command(self, sess: CallSession, enabled: bool, *, track_id: int | None = None) -> dict | None:
+        sock = self.bridge._calls_sock
+        if sock is None or sock.closed or sess.closed or sess.entry["terminal"]:
+            return None
+        payload: dict = {"type": "call.watch", "callId": sess.call_id, "enabled": bool(enabled)}
+        if track_id is not None:
+            payload["trackId"] = int(track_id)
+        try:
+            res = await sock.command(payload)
+        except (OSError, WeChatError, asyncio.TimeoutError) as e:
+            log.debug("call.watch failed for %s: %s", sess.call_id, e)
+            return None
+        if res.get("status") in ("accepted", "replayed"):
+            return res
+        code = res.get("code")
+        if code == "unsupported" and track_id is None:
+            sess.video_receive = False
+        elif code not in ("stale", "invalid_request", "not_owner"):
+            log.debug("call.watch rejected for %s: %s", sess.call_id, code)
+        return None
+
+    async def sync_watch(self, sess: CallSession) -> None:
+        """Sync desired incoming-video watching state with agent-wechat (>= 3.6.0), or nudge keyframes on older builds."""
+        async with sess._watch_lock:
+            if sess.closed or sess.entry["terminal"] or sess.entry.get("stage") != "connected" or not sess.attached:
+                return
+            want_global = sess.effective_watching()
+            prev_local = sess._local_watching
+            sess._local_watching = want_global
+            if not want_global:
+                for tid in list(sess._initial_kf_tasks):
+                    if kf_task := sess._initial_kf_tasks.pop(tid, None):
+                        kf_task.cancel()
+                sess._rx_seen_kf.clear()
+                sess._rx_need_kf.clear()
+            else:
+                for tid in list(sess.unwatched_tracks):
+                    if kf_task := sess._initial_kf_tasks.pop(tid, None):
+                        kf_task.cancel()
+                    sess._rx_seen_kf.discard(tid)
+                    sess._rx_need_kf.discard(tid)
+
+            if not sess.video_receive:
+                return
+            if not await self.can_watch_video():
+                if want_global and not prev_local:
+                    now = time.monotonic()
+                    for tid, meta in list(sess.video_rx_tracks.items()):
+                        if meta.get("active", True) and meta.get("codec") in ("h264", "h265") and sess.watches_track(tid):
+                            sess._rx_last_kf_req[tid] = now
+                            await sess.request_keyframe(tid)
+                return
+
+            if not want_global:
+                sess._ever_unwatched = True
+            want_unwatched = (
+                {tid for tid in sess.unwatched_tracks if tid in sess.video_rx_tracks}
+                if want_global else set()
+            )
+            if want_global != sess._daemon_watching:
+                if await self._watch_command(sess, want_global) is None:
+                    return
+                sess._daemon_watching = want_global
+                sess._daemon_unwatched_tracks.clear()
+            if want_global:
+                for tid in sorted(sess._daemon_unwatched_tracks - want_unwatched):
+                    if tid in sess.video_rx_tracks:
+                        if await self._watch_command(sess, True, track_id=tid) is None:
+                            return
+                    sess._daemon_unwatched_tracks.discard(tid)
+                for tid in sorted(want_unwatched - sess._daemon_unwatched_tracks):
+                    if await self._watch_command(sess, False, track_id=tid) is None:
+                        return
+                    sess._daemon_unwatched_tracks.add(tid)
+
+    async def set_watching(self, sess: CallSession, enabled: bool, *, track_id: int | None = None) -> None:
+        was_unwatched = track_id in sess.unwatched_tracks if track_id is not None else False
+        if track_id is not None:
+            if enabled:
+                sess.unwatched_tracks.discard(track_id)
+            else:
+                sess.unwatched_tracks.add(track_id)
+        else:
+            sess.watching = bool(enabled)
+            sess.unwatched_tracks.clear()
+        await self.sync_watch(sess)
+        if (track_id is not None and enabled and was_unwatched and sess.watches_track(track_id)
+                and sess.video_rx_tracks.get(track_id, {}).get("codec") in ("h264", "h265")
+                and not await self.can_watch_video()):
+            sess._rx_last_kf_req[track_id] = time.monotonic()
+            await sess.request_keyframe(track_id)
+        await self.push_state(sess.entry)
+
     # ------------------------------------------------------------------ page state
     def _sync_participant_name(self, entry: dict, p: dict) -> str:
         cid = str(p.get("contactId") or "").strip()
@@ -1471,7 +1622,7 @@ class CallWeb:
         kind, ref = self.tokens.get(token, ("", ""))
         st: dict = {
             "type": "state", "phase": "ended", "title": "微信通话", "name": "", "status": "通话已结束或链接已失效",
-            "mine": False, "muted": False, "camera": False, "elapsed": None, "rate": 16000, "frame": 320,
+            "mine": False, "muted": False, "camera": False, "watching": False, "elapsed": None, "rate": 16000, "frame": 320,
             "answerable": False, "joinable": False, "dialable": False, "group": False,
             "videoCall": False, "videoEnabled": False, "videoSend": None, "videoTracks": [],
             "remoteCamera": None, "remoteMuted": None, "participants": [],
@@ -1556,7 +1707,8 @@ class CallWeb:
             phase = "calling" if self._ringing_out(entry) else ("active" if sess.attached else "connecting")
             st.update(
                 phase=phase, mine=ws is not None and sess.active_ws is ws,
-                muted=sess.muted, camera=sess.camera_enabled, rate=sess.rate, frame=sess.frame,
+                muted=sess.muted, camera=sess.camera_enabled, watching=sess.effective_watching(),
+                rate=sess.rate, frame=sess.frame,
                 videoSend=sess.video_send_state(), videoTracks=sess.video_tracks_state(),
                 videoCall=bool(is_video or sess.camera_enabled or sess.video_send_track is not None or sess.video_rx_tracks),
             )
@@ -1783,6 +1935,8 @@ class CallWeb:
             hello_dict = hello if isinstance(hello, dict) else {}
             if isinstance(hello_dict.get("videoCaps"), dict):
                 client_video_caps = hello_dict["videoCaps"]
+            if "visible" in hello_dict:
+                self._ws_visible[ws] = bool(hello_dict["visible"])
             token, why = self._authorize(hello_dict)
             if token is None:
                 await _safe_send(ws, {"type": "fatal", "message": why})
@@ -1813,6 +1967,7 @@ class CallWeb:
                 elif msg.type in (WSMsgType.ERROR, WSMsgType.CLOSE):
                     break
         finally:
+            self._ws_visible.pop(ws, None)
             if token is not None:
                 conns = self.clients.get(token)
                 if conns is not None:
@@ -1821,7 +1976,10 @@ class CallWeb:
                         self.clients.pop(token, None)
                 sess = self._session_for(token)
                 if sess is not None:
+                    was_active = sess.active_ws is ws
                     sess.detach(ws)
+                    if was_active:
+                        await self.sync_watch(sess)
         return ws
 
     def _session_for(self, token: str) -> CallSession | None:
@@ -1837,6 +1995,8 @@ class CallWeb:
     async def _action(self, token: str, ws: web.WebSocketResponse, cmd: dict,
                       client_video_caps: dict | None = None) -> None:
         action = cmd.get("type")
+        if "visible" in cmd:
+            self._ws_visible[ws] = bool(cmd["visible"])
         if action == "diag":
             clean_diag = _sanitize_page_diag(cmd)
             if clean_diag:
@@ -1846,6 +2006,13 @@ class CallWeb:
                     sess.page_diag.update(clean_diag)
                 if clean_diag.get("err"):
                     log.warning("Call page (%s) reported audio issue: %s", token[:8], _format_page_diag(clean_diag))
+            return
+        if action == "watch" and cmd.get("visibility"):
+            self._ws_visible[ws] = bool(cmd.get("enabled", True))
+            sess = self._session_for(token)
+            if sess is not None and sess.active_ws is ws:
+                await self.sync_watch(sess)
+                await self.push_state(sess.entry)
             return
         kind, ref = self.tokens.get(token, ("", ""))
         vcaps = cmd.get("videoCaps") if isinstance(cmd.get("videoCaps"), dict) else client_video_caps
@@ -1882,13 +2049,15 @@ class CallWeb:
                 if sess is None:
                     raise CallActionError("通话未由 Telegram 接管或已结束")
                 prev = sess.active_ws
+                was_daemon_watching = sess._daemon_watching
                 sess.attach(ws)
+                await self.sync_watch(sess)
                 if prev is not None and prev is not ws:
                     await _safe_send(prev, self._state(token, prev))
-                if prev is not ws:
+                if prev is not ws and sess.effective_watching() and was_daemon_watching:
                     now = time.monotonic()
                     for tid, meta in list(sess.video_rx_tracks.items()):
-                        if meta.get("active", True) and meta.get("codec") in ("h264", "h265"):
+                        if meta.get("active", True) and meta.get("codec") in ("h264", "h265") and sess.watches_track(tid):
                             sess._rx_last_kf_req[tid] = now
                             await sess.request_keyframe(tid)
                 if (cam_opt is not None and cam_opt != sess.camera_enabled
@@ -1915,6 +2084,12 @@ class CallWeb:
                 if sess is None:
                     raise CallActionError("通话未由 Telegram 接管或已结束")
                 await self.set_camera(sess, bool(cmd.get("enabled")))
+            elif action == "watch":
+                if sess is None or sess.active_ws is not ws:
+                    return
+                raw_tid = cmd.get("trackId")
+                tid = raw_tid if isinstance(raw_tid, int) and not isinstance(raw_tid, bool) else None
+                await self.set_watching(sess, bool(cmd.get("enabled", True)), track_id=tid)
             elif action == "request_keyframe":
                 if sess is not None and isinstance(cmd.get("trackId"), int):
                     await sess.request_keyframe(cmd["trackId"])

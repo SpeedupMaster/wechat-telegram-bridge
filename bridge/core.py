@@ -233,6 +233,8 @@ class Bridge(ContactsMixin, GroupsMixin, CallsMixin, CommandsMixin, LoginMixin):
         self._calls_client_id: str = ""
         self._calls_caps: dict = {}
         self._calls_video_caps: dict = {}
+        self._calls_daemon_version: tuple[int, int, int] | None = None
+        self._calls_version_sock: object = None
         self._orphan_call_states: dict[str, dict] = {}
         self._reject_ready_holds: int = 0
         b = cfg.bridge

@@ -115,6 +115,7 @@ class FakeDaemon:
         self.contact_syncs = 0
         self.contact_searches: list[dict] = []
         self.media_errors: dict[str, str] = {}  # message id -> 409 error code for its media list
+        self.daemon_version: str = "3.6.0"
 
     def add_thread(self, tid, name, kind="direct"):
         self.threads[tid] = {"id": tid, "accountId": ACC, "peerId": tid, "kind": kind, "displayName": name,
@@ -139,6 +140,17 @@ class FakeDaemon:
         path = request.url.path.removeprefix("/v1/")
         parts = path.split("/")
         m = request.method
+        if path == "status" and m == "GET":
+            return httpx.Response(200, json={
+                "state": "ready",
+                "version": {
+                    "product": "agent-wechat",
+                    "version": self.daemon_version,
+                    "apiVersion": 1,
+                    "backend": "native",
+                    "capabilities": [],
+                },
+            })
         if path == "accounts":
             return httpx.Response(200, json={"items": [{"id": ACC, "alias": "me"}]})
         assert parts[:2] == ["accounts", ACC], path
