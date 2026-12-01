@@ -28,8 +28,20 @@ _MAX_WS_FRAME = 4 * 1024 * 1024
 _WS_IDLE_PING_SECONDS = 45.0
 _WS_PONG_TIMEOUT_SECONDS = 15.0
 
-# Calls Protocol v3 (agent-wechat >= 3.0).
+# Calls Protocol v3 (agent-wechat >= 3.0); call.watch requires agent-wechat >= 3.6.0.
 CALL_PROTOCOL_VERSIONS = (3,)
+CALL_WATCH_MIN_VERSION = (3, 6, 0)
+_SEMVER_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)")
+
+
+def parse_daemon_version(raw: Any) -> tuple[int, int, int] | None:
+    """Parse an agent-wechat semver string (e.g. '3.6.0' or '3.6.0-rc.1') into (major, minor, patch)."""
+    if not isinstance(raw, str):
+        return None
+    m = _SEMVER_RE.match(raw.strip())
+    return (int(m.group(1)), int(m.group(2)), int(m.group(3))) if m else None
+
+
 WXCM_MAGIC = b"WXCM"
 WXCM_VERSION = 3
 WXCM_HEADER_STRUCT = struct.Struct("!4sBBHIIQQI")  # 36-byte big-endian header
@@ -406,6 +418,16 @@ class WeChatClient:
             raise
 
     # --- account ------------------------------------------------------------
+    async def daemon_version(self) -> tuple[int, int, int] | None:
+        """Read the daemon's semver from GET /v1/status, or None if unavailable."""
+        try:
+            st = await self._req("GET", "status")
+        except (WeChatError, httpx.HTTPError, OSError):
+            return None
+        ver = st.get("version") if isinstance(st, dict) else None
+        raw = ver.get("version") if isinstance(ver, dict) else ver
+        return parse_daemon_version(raw)
+
     async def resolve_account(self) -> str:
         data = await self._req("GET", "accounts")
         items = data.get("items", []) if isinstance(data, dict) else data

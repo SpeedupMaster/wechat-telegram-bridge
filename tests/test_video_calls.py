@@ -980,6 +980,209 @@ class CallWebVideoTests(unittest.IsolatedAsyncioTestCase):
         finally:
             await ws.close()
 
+    async def test_call_watch_visibility_detach_reattach_and_per_track_on_v360(self):
+        from unittest import mock
+        from bridge import callweb
+        from bridge.callweb import decode_wxv1_frame
+
+        self.daemon.daemon_version = "3.6.0"
+        self.daemon.add_thread("wxid_alice", "Alice")
+        self.ready_payload["receiveTracks"][1]["format"]["codec"] = "h264"
+
+        async def on_cmd(cmd):
+            if cmd["type"] == "call.answer":
+                async def connected():
+                    await asyncio.sleep(0.01)
+                    await self.b.handle_call_event({"type": "call.state", "call": {
+                        "callId": "vid-watch", "revision": 3, "kind": "direct", "callType": "video",
+                        "direction": "incoming", "state": "connected", "ownedByThisClient": True}})
+                asyncio.create_task(connected())
+                return {"type": "command.result", "status": "accepted", "callId": "vid-watch", "ownerToken": "own-w"}
+            return None
+
+        self.sock.on_command = on_cmd
+        with mock.patch.object(callweb, "AUDIO_CHECK_SECONDS", 0.08), \
+                self.assertLogs("bridge.callweb", level="INFO") as logs:
+            await self.b.handle_call_event({"type": "call.offered", "offer": {
+                "callId": "vid-watch", "revision": 2, "kind": "direct", "callType": "video", "callerId": "wxid_alice"}})
+            token = _button_urls(self.b.bot.sent[-1])[0].rsplit("/", 1)[1]
+            ws1 = await self._page(token)
+            ws2 = await self._page(token)
+            try:
+                await self._next_json(ws1)
+                await self._next_json(ws2)
+                await ws1.send_json({"type": "answer", "cameraEnabled": True, "visible": True,
+                                     "videoCaps": {"sendCodecs": ["h264", "jpeg"], "receiveCodecs": ["h264", "jpeg"]}})
+                st = await self._next_json(ws1, pred=lambda m: m.get("phase") == "active")
+                self.assertTrue(st["watching"])
+                self.assertTrue(st["videoTracks"][0]["watching"])
+                # Watching defaults to True on connect: no redundant call.watch sent initially
+                self.assertEqual([c for c in self.sock.commands if c["type"] == "call.watch"], [])
+
+                # Passive non-owning tab ws2 going hidden must NOT pause video for active ws1
+                await ws2.send_json({"type": "watch", "enabled": False, "visibility": True})
+                await asyncio.sleep(0.02)
+                self.assertEqual([c for c in self.sock.commands if c["type"] == "call.watch"], [])
+
+                # Active tab ws1 goes to background -> call.watch(enabled=False) sent; in-flight frames dropped
+                await ws1.send_json({"type": "watch", "enabled": False, "visibility": True})
+                st_off = await self._next_json(ws1, pred=lambda m: m.get("watching") is False)
+                self.assertFalse(st_off["videoTracks"][0]["watching"])
+                watch_cmds = [c for c in self.sock.commands if c["type"] == "call.watch"]
+                self.assertEqual(watch_cmds, [{"type": "call.watch", "callId": "vid-watch", "enabled": False}])
+
+                self.media.sent_json.clear()
+                self.media.queue.put_nowait({
+                    "type": "video.frame", "kind": WXCM_KIND_H264, "flags": 0x04,
+                    "trackId": 65538, "generation": 1, "sequence": 1, "timestampMicros": 20_000,
+                    "payload": b"\x00\x00\x00\x01\x41inflight_p",
+                })
+                await asyncio.sleep(0.1)
+                # No keyframe request while unwatched, and no false-positive "no video from WeChat" warning
+                self.assertNotIn({"type": "video.request_keyframe", "trackId": 65538}, self.media.sent_json)
+                self.assertFalse(any("no video from WeChat" in m for m in logs.output), logs.output)
+
+                # Foregrounding ws1 -> call.watch(enabled=True) sent; IDR keyframe resumes video cleanly
+                await ws1.send_json({"type": "watch", "enabled": True, "visibility": True})
+                st_on = await self._next_json(ws1, pred=lambda m: m.get("watching") is True)
+                self.assertTrue(st_on["videoTracks"][0]["watching"])
+                watch_cmds = [c for c in self.sock.commands if c["type"] == "call.watch"]
+                self.assertEqual(watch_cmds[-1], {"type": "call.watch", "callId": "vid-watch", "enabled": True})
+
+                self.media.queue.put_nowait({
+                    "type": "video.frame", "kind": WXCM_KIND_H264, "flags": 0x05,
+                    "trackId": 65538, "generation": 1, "sequence": 2, "timestampMicros": 40_000,
+                    "payload": b"\x00\x00\x00\x01\x65resumed_idr",
+                })
+                rx = decode_wxv1_frame(await self._next_bin(ws1))
+                assert rx is not None
+                self.assertEqual(rx["payload"], b"\x00\x00\x00\x01\x65resumed_idr")
+
+                # Per-track watch toggle forwards trackId to agent-wechat
+                await ws1.send_json({"type": "watch", "enabled": False, "trackId": 65538})
+                st_tr_off = await self._next_json(
+                    ws1, pred=lambda m: any(t.get("watching") is False for t in m.get("videoTracks") or []),
+                )
+                self.assertTrue(st_tr_off["watching"])
+                self.assertEqual(
+                    self.sock.commands[-1],
+                    {"type": "call.watch", "callId": "vid-watch", "enabled": False, "trackId": 65538},
+                )
+                await ws1.send_json({"type": "watch", "enabled": True, "trackId": 65538})
+                await self._next_json(
+                    ws1, pred=lambda m: all(t.get("watching") is True for t in m.get("videoTracks") or []),
+                )
+                self.assertEqual(
+                    self.sock.commands[-1],
+                    {"type": "call.watch", "callId": "vid-watch", "enabled": True, "trackId": 65538},
+                )
+
+                # Detaching ws1 during the 20 s grace window pauses watching; ws2 attaching resumes watching
+                await ws1.close()
+                await self._until(
+                    lambda: self.sock.commands[-1] == {"type": "call.watch", "callId": "vid-watch", "enabled": False},
+                )
+                await ws2.send_json({"type": "attach", "visible": True})
+                st2 = await self._next_json(ws2, pred=lambda m: m.get("mine") is True and m.get("watching") is True)
+                self.assertTrue(st2["watching"])
+                self.assertEqual(
+                    self.sock.commands[-1], {"type": "call.watch", "callId": "vid-watch", "enabled": True},
+                )
+            finally:
+                await ws1.close()
+                await ws2.close()
+
+    async def test_call_watch_omitted_on_pre_360_daemon_and_voice_only_calls(self):
+        from bridge.wechat import parse_daemon_version
+
+        self.assertEqual(parse_daemon_version("3.6.0"), (3, 6, 0))
+        self.assertEqual(parse_daemon_version("v3.6.1-rc.1"), (3, 6, 1))
+        self.assertEqual(parse_daemon_version("3.5.9"), (3, 5, 9))
+        self.assertIsNone(parse_daemon_version("invalid"))
+        self.assertIsNone(parse_daemon_version(None))
+
+        # 1) On agent-wechat < 3.6.0, call.watch must NEVER be sent (older daemons close /calls/socket on unknown cmd),
+        #    while returning to foreground still nudges a local video.request_keyframe for H.264 recovery.
+        self.daemon.daemon_version = "3.5.0"
+        self.b._calls_version_sock = None
+        self.daemon.add_thread("wxid_alice", "Alice")
+        self.ready_payload["receiveTracks"][1]["format"]["codec"] = "h264"
+
+        async def on_cmd(cmd):
+            if cmd["type"] == "call.watch":
+                raise AssertionError("call.watch must never be sent to agent-wechat < 3.6.0")
+            if cmd["type"] == "call.answer":
+                async def connected():
+                    await asyncio.sleep(0.01)
+                    await self.b.handle_call_event({"type": "call.state", "call": {
+                        "callId": "vid-350", "revision": 3, "kind": "direct", "callType": "video",
+                        "direction": "incoming", "state": "connected", "ownedByThisClient": True}})
+                asyncio.create_task(connected())
+                return {"type": "command.result", "status": "accepted", "callId": "vid-350", "ownerToken": "own-350"}
+            return None
+
+        self.sock.on_command = on_cmd
+        await self.b.handle_call_event({"type": "call.offered", "offer": {
+            "callId": "vid-350", "revision": 2, "kind": "direct", "callType": "video", "callerId": "wxid_alice"}})
+        token = _button_urls(self.b.bot.sent[-1])[0].rsplit("/", 1)[1]
+        ws = await self._page(token)
+        try:
+            await self._next_json(ws)
+            await ws.send_json({"type": "answer", "cameraEnabled": True,
+                                "videoCaps": {"sendCodecs": ["h264", "jpeg"], "receiveCodecs": ["h264", "jpeg"]}})
+            await self._next_json(ws, pred=lambda m: m.get("phase") == "active")
+            await ws.send_json({"type": "watch", "enabled": False, "visibility": True})
+            await self._next_json(ws, pred=lambda m: m.get("watching") is False)
+            self.media.sent_json.clear()
+            await ws.send_json({"type": "watch", "enabled": True, "visibility": True})
+            await self._next_json(ws, pred=lambda m: m.get("watching") is True)
+            self.assertIn({"type": "video.request_keyframe", "trackId": 65538}, self.media.sent_json)
+            self.assertEqual([c for c in self.sock.commands if c["type"] == "call.watch"], [])
+        finally:
+            await ws.close()
+        await self.b.handle_call_event({"type": "call.state", "call": {
+            "callId": "vid-350", "revision": 4, "kind": "direct", "callType": "video",
+            "direction": "incoming", "state": "ended", "ownedByThisClient": True}})
+
+        # 2) On agent-wechat 3.6.0, a pure voice call without video receive tracks never sends call.watch
+        self.daemon.daemon_version = "3.6.0"
+        self.b._calls_version_sock = None
+        self.ready_payload = {
+            "type": "media.ready",
+            "protocolVersion": 3,
+            "sendTracks": [{"media": "audio", "id": 1, "generation": 1, "direction": "send",
+                            "format": {"sampleRate": 16000, "channels": 1, "frameMs": 20}}],
+            "receiveTracks": [{"media": "audio", "id": 2, "generation": 1, "direction": "receive",
+                               "format": {"sampleRate": 16000, "channels": 1, "frameMs": 20}}],
+        }
+
+        async def on_voice_cmd(cmd):
+            if cmd["type"] == "call.answer":
+                async def connected():
+                    await asyncio.sleep(0.01)
+                    await self.b.handle_call_event({"type": "call.state", "call": {
+                        "callId": "voice-360", "revision": 3, "kind": "direct", "callType": "voice",
+                        "direction": "incoming", "state": "connected", "ownedByThisClient": True}})
+                asyncio.create_task(connected())
+                return {"type": "command.result", "status": "accepted", "callId": "voice-360", "ownerToken": "own-v36"}
+            return None
+
+        self.sock.on_command = on_voice_cmd
+        self.sock.commands.clear()
+        await self.b.handle_call_event({"type": "call.offered", "offer": {
+            "callId": "voice-360", "revision": 2, "kind": "direct", "callType": "voice", "callerId": "wxid_alice"}})
+        vtok = _button_urls(self.b.bot.sent[-1])[0].rsplit("/", 1)[1]
+        vws = await self._page(vtok)
+        try:
+            await self._next_json(vws)
+            await vws.send_json({"type": "answer", "visible": False})
+            await self._next_json(vws, pred=lambda m: m.get("phase") == "active")
+            await vws.send_json({"type": "watch", "enabled": True, "visibility": True})
+            await asyncio.sleep(0.03)
+            self.assertEqual([c for c in self.sock.commands if c["type"] == "call.watch"], [])
+        finally:
+            await vws.close()
+
 
 class BrowserAudioAndVideoJsTests(unittest.TestCase):
     def test_worklet_upsampling_downsampling_tx_gate_and_smooth_jitter_buffer(self):
@@ -3019,3 +3222,147 @@ const vm = require('vm');
         res = subprocess.run([node, "-"], input=harness, capture_output=True, text=True, encoding="utf-8", timeout=15)
         self.assertEqual(res.returncode, 0, res.stderr or res.stdout)
         self.assertIn("IOS_COMBINED_GUM_MIC_RECOVERY_OK", res.stdout)
+
+    def test_call_html_visibility_sync_and_hidden_frame_guard(self):
+        import re
+        import shutil
+        import subprocess
+
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node not installed")
+
+        web_dir = Path(__file__).resolve().parent.parent / "bridge" / "web"
+        html = (web_dir / "call.html").read_text(encoding="utf-8")
+        worklet = (web_dir / "worklet.js").read_text(encoding="utf-8")
+        rendered = (
+            html.replace("__NONCE__", "testnonce")
+            .replace("__CFG__", json.dumps({"base": "/wxcall"}))
+            .replace("__WORKLET__", json.dumps(worklet))
+        )
+        main_js = re.findall(r'<script nonce="testnonce">([\s\S]*?)</script>', rendered)[1]
+
+        harness = f"""
+const vm = require('vm');
+(async () => {{
+  function makeEl(id) {{
+    return {{
+      id: id || '', className: '', textContent: '', _html: '', hidden: false, disabled: false, width: 0, height: 0,
+      get innerHTML() {{ return this._html; }},
+      set innerHTML(v) {{ this._html = v; if (!v) this.children = []; }},
+      style: {{}}, children: [], listeners: {{}},
+      classList: {{ _set: new Set(), add(c) {{ this._set.add(c); }}, remove(c) {{ this._set.delete(c); }}, toggle() {{}}, contains(c) {{ return this._set.has(c); }} }},
+      appendChild(ch) {{ ch.parentNode = this; this.children.push(ch); return ch; }},
+      removeChild(ch) {{ this.children = this.children.filter((x) => x !== ch); }},
+      addEventListener() {{}}, setAttribute() {{}}, removeAttribute() {{}},
+      play() {{ return Promise.resolve(); }}, pause() {{}},
+      getBoundingClientRect() {{ return {{left: 0, top: 0, width: 100, height: 100}}; }},
+      getContext() {{ return {{save() {{}}, restore() {{}}, setTransform() {{}}, translate() {{}}, rotate() {{}}, drawImage() {{}}}}; }},
+    }};
+  }}
+  const els = {{}};
+  ['stage', 'pip', 'selfVideo', 'main', 'avatar', 'title', 'name', 'status', 'timer', 'peers', 'hint', 'actions'].forEach((id) => {{ els[id] = makeEl(id); }});
+  const sockets = [], docListeners = {{}}, winListeners = {{}}, decodedChunks = [];
+
+  class FakeWS {{
+    constructor() {{ this.readyState = 0; this.bufferedAmount = 0; this.sent = []; sockets.push(this); }}
+    send(d) {{ this.sent.push(d); }}
+    close() {{ this.readyState = 3; }}
+  }}
+  class FakeVideoDecoder {{
+    static isConfigSupported() {{ return Promise.resolve({{supported: true}}); }}
+    constructor(init) {{ this.state = 'unconfigured'; this.output = init.output; this.error = init.error; }}
+    configure() {{ this.state = 'configured'; }}
+    decode(chunk) {{
+      decodedChunks.push(chunk);
+      this.output({{displayWidth: 320, displayHeight: 240, close() {{}}}});
+    }}
+    close() {{ this.state = 'closed'; }}
+  }}
+  class FakeEncodedVideoChunk {{
+    constructor(init) {{ this.type = init.type; this.timestamp = init.timestamp; this.data = init.data; }}
+  }}
+
+  const sandbox = {{
+    window: null, document: null, navigator: {{ userAgent: 'Mozilla/5.0 (Linux; Android 14) Chrome/131.0', mediaDevices: {{}} }},
+    location: {{ protocol: 'https:', host: 'call.example.com', origin: 'https://call.example.com',
+      pathname: '/wxcall/call/tokvis123', search: '', hash: '' }},
+    sessionStorage: {{ getItem: () => '', setItem: () => {{}} }},
+    URL: {{ createObjectURL: () => 'blob:w', revokeObjectURL: () => {{}} }},
+    Blob: class {{}}, WebSocket: FakeWS, VideoDecoder: FakeVideoDecoder, EncodedVideoChunk: FakeEncodedVideoChunk,
+    DataView, Uint8Array, Int16Array, Float32Array, ArrayBuffer, Math, Number, JSON, Date, String,
+    Promise, Set, Map, Array, Object, Error, URLSearchParams, encodeURIComponent, decodeURIComponent,
+    performance: {{now: () => 0}},
+    setTimeout: () => 1, clearTimeout: () => {{}}, setInterval: () => 1, clearInterval: () => {{}},
+  }};
+  sandbox.window = Object.assign(sandbox, {{
+    isSecureContext: true, innerWidth: 390, innerHeight: 844,
+    addEventListener: (ev, fn) => {{ (winListeners[ev] = winListeners[ev] || []).push(fn); }},
+  }});
+  sandbox.window.parent = sandbox.window;
+  sandbox.document = {{
+    body: makeEl('body'), getElementById: (id) => els[id] || makeEl(id),
+    createElement: (tag) => makeEl(tag), createTextNode: (t) => ({{textContent: t}}),
+    addEventListener: (ev, fn) => {{ (docListeners[ev] = docListeners[ev] || []).push(fn); }},
+    hidden: false,
+  }};
+
+  function packWxv1(trackId, kind, flags, payload) {{
+    const out = new Uint8Array(20 + payload.length);
+    out[0] = 0x57; out[1] = 0x58; out[2] = 0x56; out[3] = 0x31;
+    out[4] = kind; out[5] = flags;
+    const dv = new DataView(out.buffer);
+    dv.setUint32(8, trackId, false);
+    out.set(payload, 20);
+    return out.buffer;
+  }}
+
+  vm.runInNewContext({json.dumps(main_js)}, sandbox);
+  const ws = sockets[0]; ws.readyState = 1; await ws.onopen();
+  await new Promise((r) => setImmediate(r));
+  const sentJson = () => ws.sent.filter((s) => typeof s === 'string').map((s) => JSON.parse(s));
+
+  const auth = sentJson().find((m) => m.type === 'auth');
+  if (!auth || auth.visible !== true) throw new Error('Expected auth.visible=true, got ' + JSON.stringify(auth));
+
+  ws.onmessage({{data: JSON.stringify({{
+    type: 'state', phase: 'active', title: '微信视频通话', name: 'Alice', status: '🟢 通话中',
+    mine: true, muted: false, camera: false, watching: true, elapsed: 2, videoCall: true, videoEnabled: true,
+    videoTracks: [{{id: 65538, codec: 'h264', name: 'Alice', active: true, watching: true}}],
+  }})}});
+
+  // Visible keyframe + delta decode normally
+  const idr = new Uint8Array([0, 0, 0, 1, 0x67, 0x42, 0x00, 0x1e, 0, 0, 0, 1, 0x68, 0xce, 0x3c, 0x80, 0, 0, 0, 1, 0x65, 0x88]);
+  const delta = new Uint8Array([0, 0, 0, 1, 0x41, 0x9a]);
+  ws.onmessage({{data: packWxv1(65538, 3, 1, idr)}});
+  ws.onmessage({{data: packWxv1(65538, 3, 0, delta)}});
+  if (decodedChunks.length !== 2) throw new Error('Expected 2 decoded chunks while visible, got ' + decodedChunks.length);
+
+  // Hide document -> sends watch(enabled=false, visibility=true) once, skips background decoding, marks awaitingKf
+  sandbox.document.hidden = true;
+  docListeners.visibilitychange.forEach((fn) => fn());
+  docListeners.visibilitychange.forEach((fn) => fn());  // duplicate firing debounced
+  const watchOff = sentJson().filter((m) => m.type === 'watch');
+  if (watchOff.length !== 1 || watchOff[0].enabled !== false || watchOff[0].visibility !== true) {{
+    throw new Error('Expected single watch(false) on hide, got ' + JSON.stringify(watchOff));
+  }}
+  ws.onmessage({{data: packWxv1(65538, 3, 0, delta)}});
+  if (decodedChunks.length !== 2) throw new Error('Hidden page must skip decoding in-flight frames');
+
+  // Show document again -> sends watch(enabled=true, visibility=true), ignores delta before keyframe, resumes on keyframe
+  sandbox.document.hidden = false;
+  winListeners.pageshow.forEach((fn) => fn());
+  const watchAll = sentJson().filter((m) => m.type === 'watch');
+  if (watchAll.length !== 2 || watchAll[1].enabled !== true || watchAll[1].visibility !== true) {{
+    throw new Error('Expected watch(true) on show, got ' + JSON.stringify(watchAll));
+  }}
+  ws.onmessage({{data: packWxv1(65538, 3, 0, delta)}});
+  if (decodedChunks.length !== 2) throw new Error('Delta before resumed keyframe must be dropped');
+  ws.onmessage({{data: packWxv1(65538, 3, 1, new Uint8Array([0, 0, 0, 1, 0x65, 0x88]))}});
+  if (decodedChunks.length !== 3) throw new Error('Bare IDR keyframe after resume must decode cleanly');
+  console.log('VISIBILITY_WATCH_SYNC_OK');
+}})().catch((e) => {{ console.error(e); process.exit(1); }});
+"""
+        res = subprocess.run([node, "-"], input=harness, capture_output=True, text=True, encoding="utf-8", timeout=15)
+        self.assertEqual(res.returncode, 0, res.stderr or res.stdout)
+        self.assertIn("VISIBILITY_WATCH_SYNC_OK", res.stdout)
