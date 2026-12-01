@@ -1023,6 +1023,14 @@ def _call_summary_detail(summary: dict) -> str:
     return ""
 
 
+_RED_PACKET_STATUS_LABELS = {
+    "unopened": "待领取",
+    "opened": "已领取",
+    "all_opened": "已领完",
+    "expired": "已过期",
+}
+
+
 def _transfer_status_label(status: str, *, outgoing: bool = False) -> str:
     if status == "pending":
         return "待对方收款" if outgoing else "待收款"
@@ -1142,12 +1150,7 @@ def format_wx_summary(summary: object, *, direction: str | None = None, resolve_
         desc = _clean_summary_str(summary.get("description"))
         recipient_id = _clean_summary_str(summary.get("recipientId"))
         label = "专属红包" if recipient_id else ("企业微信红包" if scene == "enterprise" else "微信红包")
-        status_label = {
-            "unopened": "待领取",
-            "opened": "已领取",
-            "all_opened": "已领完",
-            "expired": "已过期",
-        }.get(status, "")
+        status_label = _RED_PACKET_STATUS_LABELS.get(status, "")
         head = f"🧧 <b>{label}</b>" + (f"（{status_label}）" if status_label else "")
         lines = [head]
         if greeting:
@@ -1246,7 +1249,9 @@ def format_summary_quote(summary: object, *, direction: str | None = None) -> st
 
     if kind == "red_packet":
         label = "专属红包" if _clean_summary_str(summary.get("recipientId")) else "红包"
-        detail = _clean_summary_str(summary.get("greeting")) or _clean_summary_str(summary.get("description"))
+        greeting = _clean_summary_str(summary.get("greeting")) or _clean_summary_str(summary.get("description"))
+        status_label = _RED_PACKET_STATUS_LABELS.get(_clean_summary_str(summary.get("status")), "")
+        detail = " · ".join(p for p in (greeting, status_label) if p)
         return _bracket(label, detail)
 
     if kind == "split_bill":
