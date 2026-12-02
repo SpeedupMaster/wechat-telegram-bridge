@@ -608,7 +608,7 @@ class CallWebVideoTests(unittest.IsolatedAsyncioTestCase):
             cws = web.WebSocketResponse()
             await cws.prepare(request)
             hello_req = await cws.receive_json()
-            self.assertEqual(hello_req["supportedProtocolVersions"], [3])
+            self.assertEqual(hello_req["supportedProtocolVersions"], [3, 4])
             await cws.send_json({"type": "hello", "protocolVersion": 2, "clientId": "ctl-v2"})
             await cws.close()
             return cws
@@ -699,6 +699,9 @@ class CallWebVideoTests(unittest.IsolatedAsyncioTestCase):
         # iOS Safari requires startAudio() (AudioContext creation) synchronously before awaiting videoCapsReady
         wm = body[body.index("async function withMedia"):body.index("async function toggleCamera")]
         self.assertLess(wm.index("startAudio("), wm.index("await videoCapsReady"))
+        # flipCamera() flushes queued outgoing video via clear_video (v4+) without toggling camera off
+        fc = body[body.index("async function flipCamera"):body.index("let pipDrag")]
+        self.assertIn("clear_video", fc)
 
     async def test_video_backpressure_drops_pframes_and_recovers_on_keyframe(self):
         from bridge.callweb import VIDEO_WS_MAX_BUFFER, decode_wxv1_frame, encode_wxv1_frame
@@ -770,6 +773,194 @@ class CallWebVideoTests(unittest.IsolatedAsyncioTestCase):
             kf_msg = await self._next_json(ws, mtype="keyframe_requested")
             self.assertEqual(kf_msg["trackId"], 65537)
             self.assertEqual(len(self.media.sent_bytes), tx_before)
+            # On v3 control socket, congestion must never send call.clear_video
+            self.assertFalse(any(c.get("type") == "call.clear_video" for c in self.sock.commands))
+
+            # After write buffer drains, post-congestion delta P-frame is STILL dropped until an IDR keyframe arrives
+            self.media.write_buffer_size = lambda: 0
+            await ws.send_bytes(encode_wxv1_frame(1, WXCM_KIND_H264, 0x04, 120_000, b"\x00\x00\x00\x01\x41trunc_p"))
+            await ws.send_bytes(encode_wxv1_frame(1, WXCM_KIND_H264, 0x05, 140_000, b"\x00\x00\x00\x01\x65clean_up"))
+            await self._until(lambda: len(self.media.sent_bytes) == tx_before + 1)
+            up_kf = decode_wxcm_frame(self.media.sent_bytes[-1])
+            assert up_kf is not None
+            self.assertEqual(up_kf["payload"], b"\x00\x00\x00\x01\x65clean_up")
+            # Subsequent P-frame after the clean keyframe flows normally
+            await ws.send_bytes(encode_wxv1_frame(1, WXCM_KIND_H264, 0x04, 160_000, b"\x00\x00\x00\x01\x41next_p"))
+            await self._until(lambda: len(self.media.sent_bytes) == tx_before + 2)
+            up_p = decode_wxcm_frame(self.media.sent_bytes[-1])
+            assert up_p is not None
+            self.assertEqual(up_p["payload"], b"\x00\x00\x00\x01\x41next_p")
+        finally:
+            await ws.close()
+
+    async def test_clear_video_v4_advances_generation_and_restarts_video_send_track(self):
+        from bridge.callweb import encode_wxv1_frame
+
+        self.daemon.add_thread("wxid_alice", "Alice")
+        self.sock.protocol_version = 4
+        self.ready_payload["protocolVersion"] = 4
+
+        async def on_cmd(cmd):
+            if cmd["type"] == "call.answer":
+                async def connected():
+                    await asyncio.sleep(0.01)
+                    await self.b.handle_call_event({"type": "call.state", "call": {
+                        "callId": "vid-clr-v4", "revision": 3, "kind": "direct", "callType": "video",
+                        "direction": "incoming", "state": "connected", "ownedByThisClient": True}})
+                asyncio.create_task(connected())
+                return {"type": "command.result", "status": "accepted", "callId": "vid-clr-v4", "ownerToken": "own-cv4"}
+            if cmd["type"] == "call.clear_video":
+                async def advance_gen():
+                    await asyncio.sleep(0.01)
+                    self.media.queue.put_nowait({
+                        "type": "track.updated",
+                        "callId": "vid-clr-v4",
+                        "track": {
+                            "media": "video", "id": 65537, "generation": 2, "direction": "send", "active": True,
+                            "format": {"codec": "h264", "mode": "passthrough", "maxWidth": 640, "maxHeight": 480,
+                                       "maxFps": 15, "bitrateKbps": 600},
+                        },
+                    })
+                    self.media.queue.put_nowait({
+                        "type": "video.keyframe_requested", "trackId": 65537, "generation": 2,
+                    })
+                asyncio.create_task(advance_gen())
+                return {"type": "command.result", "status": "accepted"}
+            return None
+
+        self.sock.on_command = on_cmd
+        await self.b.handle_call_event({"type": "call.offered", "offer": {
+            "callId": "vid-clr-v4", "revision": 2, "kind": "direct", "callType": "video", "callerId": "wxid_alice"}})
+        token = _button_urls(self.b.bot.sent[-1])[0].rsplit("/", 1)[1]
+        ws = await self._page(token)
+        try:
+            await self._next_json(ws)
+            await ws.send_json({"type": "answer", "cameraEnabled": True,
+                                "videoCaps": {"sendCodecs": ["h264", "jpeg"], "receiveCodecs": ["jpeg"]}})
+            st0 = await self._next_json(ws, pred=lambda m: m.get("phase") == "active")
+            self.assertEqual(st0["videoSend"]["generation"], 1)
+
+            # Page flips camera -> sends clear_video -> daemon receives call.clear_video, advances gen to 2
+            await ws.send_json({"type": "clear_video"})
+            st2 = await self._next_json(
+                ws, pred=lambda m: (m.get("videoSend") or {}).get("generation") == 2,
+            )
+            self.assertEqual(st2["videoSend"]["generation"], 2)
+            self.assertIn({"type": "call.clear_video", "callId": "vid-clr-v4"}, self.sock.commands)
+            self.assertIn({"type": "track.start", "trackId": 65537, "generation": 2}, self.media.sent_json)
+
+            # Stale gen-1 frame is dropped while gen-2 keyframe is forwarded with WXCM v3 header
+            before = len(self.media.sent_bytes)
+            await ws.send_bytes(encode_wxv1_frame(1, WXCM_KIND_H264, 0x01, 10_000, b"\x00\x00\x00\x01\x65old"))
+            await ws.send_bytes(encode_wxv1_frame(2, WXCM_KIND_H264, 0x05, 20_000, b"\x00\x00\x00\x01\x65new"))
+            await self._until(lambda: len(self.media.sent_bytes) == before + 1)
+            raw = self.media.sent_bytes[-1]
+            self.assertEqual(raw[4], 3)  # WXCM binary version stays 3
+            parsed = decode_wxcm_frame(raw)
+            assert parsed is not None
+            self.assertEqual(parsed["generation"], 2)
+            self.assertEqual(parsed["sequence"], 1)
+            self.assertEqual(parsed["payload"], b"\x00\x00\x00\x01\x65new")
+        finally:
+            await ws.close()
+
+    async def test_clear_video_on_v3_socket_never_sends_command_and_falls_back_to_keyframe(self):
+        self.daemon.add_thread("wxid_alice", "Alice")
+        self.sock.protocol_version = 3
+
+        async def on_cmd(cmd):
+            if cmd["type"] == "call.answer":
+                async def connected():
+                    await asyncio.sleep(0.01)
+                    await self.b.handle_call_event({"type": "call.state", "call": {
+                        "callId": "vid-clr-v3", "revision": 3, "kind": "direct", "callType": "video",
+                        "direction": "incoming", "state": "connected", "ownedByThisClient": True}})
+                asyncio.create_task(connected())
+                return {"type": "command.result", "status": "accepted", "callId": "vid-clr-v3", "ownerToken": "own-cv3"}
+            return None
+
+        self.sock.on_command = on_cmd
+        await self.b.handle_call_event({"type": "call.offered", "offer": {
+            "callId": "vid-clr-v3", "revision": 2, "kind": "direct", "callType": "video", "callerId": "wxid_alice"}})
+        token = _button_urls(self.b.bot.sent[-1])[0].rsplit("/", 1)[1]
+        ws = await self._page(token)
+        try:
+            await self._next_json(ws)
+            await ws.send_json({"type": "answer", "cameraEnabled": True,
+                                "videoCaps": {"sendCodecs": ["h264", "jpeg"], "receiveCodecs": ["jpeg"]}})
+            await self._next_json(ws, pred=lambda m: m.get("phase") == "active")
+
+            await ws.send_json({"type": "clear_video"})
+            kf_msg = await self._next_json(ws, mtype="keyframe_requested")
+            self.assertEqual(kf_msg["trackId"], 65537)
+            self.assertEqual(kf_msg["generation"], 1)
+            # Must NEVER send call.clear_video on a v3 control socket (would drop /calls/socket)
+            self.assertFalse(any(c.get("type") == "call.clear_video" for c in self.sock.commands))
+        finally:
+            await ws.close()
+
+    async def test_uplink_video_congestion_triggers_throttled_clear_video_on_v4_only(self):
+        from bridge.callweb import VIDEO_WS_MAX_BUFFER, encode_wxv1_frame
+
+        self.daemon.add_thread("wxid_alice", "Alice")
+        self.sock.protocol_version = 4
+        self.ready_payload["protocolVersion"] = 4
+
+        async def on_cmd(cmd):
+            if cmd["type"] == "call.answer":
+                async def connected():
+                    await asyncio.sleep(0.01)
+                    await self.b.handle_call_event({"type": "call.state", "call": {
+                        "callId": "vid-cong-v4", "revision": 3, "kind": "direct", "callType": "video",
+                        "direction": "incoming", "state": "connected", "ownedByThisClient": True}})
+                asyncio.create_task(connected())
+                return {"type": "command.result", "status": "accepted", "callId": "vid-cong-v4", "ownerToken": "own-cg4"}
+            return None
+
+        self.sock.on_command = on_cmd
+        await self.b.handle_call_event({"type": "call.offered", "offer": {
+            "callId": "vid-cong-v4", "revision": 2, "kind": "direct", "callType": "video", "callerId": "wxid_alice"}})
+        token = _button_urls(self.b.bot.sent[-1])[0].rsplit("/", 1)[1]
+        ws = await self._page(token)
+        try:
+            await self._next_json(ws)
+            await ws.send_json({"type": "answer", "cameraEnabled": True,
+                                "videoCaps": {"sendCodecs": ["h264", "jpeg"], "receiveCodecs": ["jpeg"]}})
+            await self._next_json(ws, pred=lambda m: m.get("phase") == "active")
+
+            self.media.write_buffer_size = lambda: VIDEO_WS_MAX_BUFFER * 3
+            tx_before = len(self.media.sent_bytes)
+            # First congested H.264 frame drops, pushes keyframe_requested, and spawns call.clear_video
+            await ws.send_bytes(encode_wxv1_frame(1, WXCM_KIND_H264, 0x04, 100_000, b"\x00\x00\x00\x01\x41up1"))
+            kf_msg = await self._next_json(ws, mtype="keyframe_requested")
+            self.assertEqual(kf_msg["trackId"], 65537)
+            await self._until(lambda: any(c.get("type") == "call.clear_video" for c in self.sock.commands))
+            self.assertEqual(len(self.media.sent_bytes), tx_before)
+
+            # Immediate subsequent congested frames within KEYFRAME_REQ_COOLDOWN must NOT spam call.clear_video
+            await ws.send_bytes(encode_wxv1_frame(1, WXCM_KIND_H264, 0x04, 120_000, b"\x00\x00\x00\x01\x41up2"))
+            await ws.send_bytes(encode_wxv1_frame(1, WXCM_KIND_JPEG, 0x01, 140_000, b"\xff\xd8\xff\xd9"))
+            await asyncio.sleep(0.05)
+            clears = [c for c in self.sock.commands if c.get("type") == "call.clear_video"]
+            self.assertEqual(clears, [{"type": "call.clear_video", "callId": "vid-cong-v4"}])
+
+            # After buffer recovers, delta P-frame stays dropped until an H.264 keyframe arrives
+            self.media.write_buffer_size = lambda: 0
+            await ws.send_bytes(encode_wxv1_frame(1, WXCM_KIND_H264, 0x04, 160_000, b"\x00\x00\x00\x01\x41stale_p"))
+            await ws.send_bytes(encode_wxv1_frame(1, WXCM_KIND_H264, 0x05, 180_000, b"\x00\x00\x00\x01\x65fresh_idr"))
+            await self._until(lambda: len(self.media.sent_bytes) == tx_before + 1)
+            parsed = decode_wxcm_frame(self.media.sent_bytes[-1])
+            assert parsed is not None
+            self.assertEqual(parsed["payload"], b"\x00\x00\x00\x01\x65fresh_idr")
+
+            # Detached /media must refuse call.clear_video
+            sess = self.b.call_web.sessions["vid-cong-v4"]
+            orig_media = sess.media
+            sess.media = None
+            try:
+                self.assertFalse(await self.b.call_web.clear_video(sess))
+            finally:
+                sess.media = orig_media
         finally:
             await ws.close()
 

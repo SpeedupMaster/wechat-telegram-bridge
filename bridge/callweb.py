@@ -342,6 +342,7 @@ class CallSession:
         self._rx_need_kf: set[int] = set()
         self._rx_last_kf_req: dict[int, float] = {}
         self._initial_kf_tasks: dict[int, asyncio.Task] = {}
+        self._tx_need_kf: bool = False
         self._tx_last_kf_req: float = 0.0
         self.active_ws: web.WebSocketResponse | None = None
         self.muted = False
@@ -636,6 +637,7 @@ class CallSession:
         if self._video_started_key == key:
             return
         self._vtx_seq = 0
+        self._tx_need_kf = False
         self._video_started_key = key
         await self.media.send_json({
             "type": "track.start",
@@ -860,6 +862,24 @@ class CallSession:
         self._tx_backlog += n
         return False
 
+    async def _maybe_recover_tx_video(self, *, inter_coded: bool) -> None:
+        sock = self.web.bridge._calls_sock
+        can_clear = sock is not None and not sock.closed and getattr(sock, "protocol_version", 3) >= 4
+        if not (inter_coded or can_clear):
+            return
+        now = time.monotonic()
+        if now - self._tx_last_kf_req < KEYFRAME_REQ_COOLDOWN:
+            return
+        self._tx_last_kf_req = now
+        if inter_coded:
+            await self._send_page_json({
+                "type": "keyframe_requested",
+                "trackId": self.video_send_track,
+                "generation": self.video_send_gen,
+            })
+        if can_clear:
+            self.web._spawn(self.web.clear_video(self))
+
     async def from_page_video(self, ws: web.WebSocketResponse, data: bytes) -> None:
         if (ws is not self.active_ws or not self.camera_enabled or not self.video_send_active
                 or self.closed or self.entry["terminal"]
@@ -870,17 +890,18 @@ class CallSession:
             return
         if parsed["id"] and parsed["id"] != self.video_send_gen:
             return  # drop frame encoded for an older generation
+        inter_coded = parsed["kind"] in (WXCM_KIND_H264, WXCM_KIND_H265)
+        is_keyframe = bool(parsed["flags"] & 0x01)
         if getattr(self.media, "write_buffer_size", lambda: 0)() > VIDEO_WS_MAX_BUFFER * 2:
-            if parsed["kind"] in (WXCM_KIND_H264, WXCM_KIND_H265):
-                now = time.monotonic()
-                if now - self._tx_last_kf_req >= KEYFRAME_REQ_COOLDOWN:
-                    self._tx_last_kf_req = now
-                    await self._send_page_json({
-                        "type": "keyframe_requested",
-                        "trackId": self.video_send_track,
-                        "generation": self.video_send_gen,
-                    })
+            if inter_coded:
+                self._tx_need_kf = True
+            await self._maybe_recover_tx_video(inter_coded=inter_coded)
             return
+        if inter_coded and self._tx_need_kf:
+            if not is_keyframe:
+                await self._maybe_recover_tx_video(inter_coded=True)
+                return
+            self._tx_need_kf = False
         self._vtx_seq += 1
         self.tx_video_frames += 1
         try:
@@ -1505,6 +1526,24 @@ class CallWeb:
                 pass
         await self.push_state(sess.entry)
 
+    async def clear_video(self, sess: CallSession) -> bool:
+        """Discard queued outgoing video in agent-wechat (Calls Protocol v4+) without toggling the camera."""
+        sock = self.bridge._calls_sock
+        if (sock is None or sock.closed or getattr(sock, "protocol_version", 3) < 4
+                or sess.closed or sess.entry["terminal"] or sess.entry.get("stage") != "connected"
+                or not sess.attached or not sess.camera_enabled
+                or sess.video_send_track is None or not sess.video_send_active):
+            return False
+        try:
+            res = await sock.command({"type": "call.clear_video", "callId": sess.call_id})
+        except (OSError, WeChatError, asyncio.TimeoutError) as e:
+            log.debug("call.clear_video failed for %s: %s", sess.call_id, e)
+            return False
+        if res.get("status") in ("accepted", "replayed"):
+            return True
+        log.debug("call.clear_video rejected for %s: %s", sess.call_id, res.get("code"))
+        return False
+
     async def _watch_command(self, sess: CallSession, enabled: bool, *, track_id: int | None = None) -> dict | None:
         sock = self.bridge._calls_sock
         if sock is None or sock.closed or sess.closed or sess.entry["terminal"]:
@@ -2084,6 +2123,17 @@ class CallWeb:
                 if sess is None:
                     raise CallActionError("通话未由 Telegram 接管或已结束")
                 await self.set_camera(sess, bool(cmd.get("enabled")))
+            elif action == "clear_video":
+                if sess is None or sess.active_ws is not ws:
+                    return
+                if not await self.clear_video(sess):
+                    if (not sess.closed and not sess.entry["terminal"]
+                            and sess.video_send_track is not None and sess.video_send_gen is not None):
+                        await sess._send_page_json({
+                            "type": "keyframe_requested",
+                            "trackId": sess.video_send_track,
+                            "generation": sess.video_send_gen,
+                        })
             elif action == "watch":
                 if sess is None or sess.active_ws is not ws:
                     return
