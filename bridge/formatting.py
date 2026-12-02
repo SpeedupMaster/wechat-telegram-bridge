@@ -1031,6 +1031,11 @@ def _call_time_line(entry: dict) -> str:
     return f"接通：{at}"
 
 
+_MENTION_SEP = "\u2005"  # U+2005 FOUR-PER-EM SPACE required by agent-wechat inline mention positions
+_MAX_MENTION_USERS = 128
+_MAX_MENTION_POSITIONS = 256
+
+
 def _is_mention_boundary(name: str, after: str) -> bool:
     if not after:
         return True
@@ -1040,12 +1045,31 @@ def _is_mention_boundary(name: str, after: str) -> bool:
     return name[-1].isascii() and not ch.isascii()
 
 
-def _match_mentions_with_spans(text: str, members: list[dict]) -> tuple[dict | None, list[tuple[int, int]]]:
-    """Resolve @all/@所有人 and @memberName occurrences in `text` and return matched character spans."""
+def _utf16_len(text: str) -> int:
+    return len(text.encode("utf-16-le")) // 2
+
+
+def _safe_mention_label(label: str, fallback: str) -> str:
+    """Keep mention labels within agent-wechat's safe_label constraints (<=1024 UTF-8 bytes, no controls/U+2005)."""
+    def _clean(raw: str) -> str:
+        s = "".join(ch for ch in raw if not (ord(ch) <= 0x1F or 0x7F <= ord(ch) <= 0x9F or ch == _MENTION_SEP))
+        while len(s.encode("utf-8")) > 1024:
+            s = s[:-1]
+        return s
+
+    cleaned = _clean(label)
+    if cleaned.strip():
+        return cleaned
+    cleaned_fb = _clean(fallback)
+    return cleaned_fb if cleaned_fb.strip() else "member"
+
+
+def _find_mention_hits(text: str, members: list[dict]) -> list[tuple[int, int, bool, list[str]]]:
+    """Scan `text` for @all/@所有人 and @memberName occurrences -> [(start, end, is_all, uids)]."""
     candidates: list[tuple[str, str]] = []
     for m in members:
         uid = m.get("id")
-        if not uid:
+        if not uid or uid == "notify@all":
             continue
         for key in ("mentionName", "roomDisplayName", "displayName", "nickname", "alias"):
             name = (m.get(key) or "").strip()
@@ -1053,9 +1077,7 @@ def _match_mentions_with_spans(text: str, members: list[dict]) -> tuple[dict | N
                 candidates.append((name, uid))
     candidates.sort(key=lambda item: len(item[0]), reverse=True)
 
-    mention_all = False
-    user_ids: list[str] = []
-    spans: list[tuple[int, int]] = []
+    hits: list[tuple[int, int, bool, list[str]]] = []
     i = 0
     while (pos := text.find("@", i)) != -1:
         if pos > 0 and text[pos - 1].isalnum():
@@ -1063,28 +1085,135 @@ def _match_mentions_with_spans(text: str, members: list[dict]) -> tuple[dict | N
             continue
         rest = text[pos + 1:]
         if rest.startswith("所有人") and _is_mention_boundary("所有人", rest[3:]):
-            mention_all = True
-            spans.append((pos, pos + 4))
+            hits.append((pos, pos + 4, True, []))
             i = pos + 4
             continue
         if rest[:3].lower() == "all" and _is_mention_boundary("all", rest[3:]):
-            mention_all = True
-            spans.append((pos, pos + 4))
+            hits.append((pos, pos + 4, True, []))
             i = pos + 4
             continue
         matched_len = 0
+        hit_uids: list[str] = []
         for name, uid in candidates:
             if len(name) < matched_len:
                 break
             if rest[:len(name)].lower() == name.lower() and _is_mention_boundary(name, rest[len(name):]):
                 matched_len = len(name)
-                if uid not in user_ids:
-                    user_ids.append(uid)
+                if uid not in hit_uids:
+                    hit_uids.append(uid)
         if matched_len:
-            spans.append((pos, pos + 1 + matched_len))
+            hits.append((pos, pos + 1 + matched_len, False, hit_uids))
         i = pos + 1 + (matched_len or 0)
-    if not mention_all and not user_ids:
+    return hits
+
+
+def _prepare_wx_mentions(
+    text: str,
+    members: list[dict],
+    *,
+    emoji_to_wechat: bool = False,
+) -> tuple[str, dict | None]:
+    """Prepare WeChat text and agent-wechat inline `mentions` (with UTF-16 `positions`) from Telegram text.
+
+    Without `positions`, agent-wechat prepends `@name\\u2005` in front of `text`, duplicating mentions
+    already present in the user's message. Emitting `@label\\u2005` tokens with exact UTF-16 `positions`
+    tells agent-wechat to replace those inline spans in place.
+    """
+    hits = _find_mention_hits(text, members)
+    if not hits:
+        return (unicode_to_wx_emojis(text) if emoji_to_wechat else text), None
+
+    mention_all = any(is_all for _, _, is_all, _ in hits)
+    user_ids: list[str] = []
+    uid_to_idx: dict[str, int] = {}
+    positions: list[dict[str, int]] = []
+    out: list[str] = []
+    utf16_pos = 0
+    src_pos = 0
+
+    def _emit_plain(segment: str) -> None:
+        nonlocal utf16_pos
+        if not segment:
+            return
+        rendered = unicode_to_wx_emojis(segment) if emoji_to_wechat else segment
+        out.append(rendered)
+        utf16_pos += _utf16_len(rendered)
+
+    for start, end, is_all, hit_uids in hits:
+        if start > src_pos:
+            _emit_plain(text[src_pos:start])
+
+        if mention_all and not is_all:
+            raw_seg = text[start:end]
+            out.append(raw_seg)
+            utf16_pos += _utf16_len(raw_seg)
+            src_pos = end
+            continue
+
+        if mention_all:
+            if len(positions) < _MAX_MENTION_POSITIONS:
+                label = _safe_mention_label(text[start + 1:end], "all")
+                token = f"@{label}{_MENTION_SEP}"
+                tok_len = _utf16_len(token)
+                positions.append({"start": utf16_pos, "end": utf16_pos + tok_len, "index": 0})
+                out.append(token)
+                utf16_pos += tok_len
+                src_pos = end + 1 if end < len(text) and text[end] in (" ", _MENTION_SEP) else end
+            else:
+                raw_seg = text[start:end]
+                out.append(raw_seg)
+                utf16_pos += _utf16_len(raw_seg)
+                src_pos = end
+        else:
+            emitted_any = False
+            for uid in hit_uids:
+                if len(positions) >= _MAX_MENTION_POSITIONS:
+                    break
+                if uid in uid_to_idx:
+                    idx = uid_to_idx[uid]
+                elif len(user_ids) < _MAX_MENTION_USERS:
+                    idx = len(user_ids)
+                    uid_to_idx[uid] = idx
+                    user_ids.append(uid)
+                else:
+                    continue
+                label = _safe_mention_label(text[start + 1:end], uid)
+                token = f"@{label}{_MENTION_SEP}"
+                tok_len = _utf16_len(token)
+                positions.append({"start": utf16_pos, "end": utf16_pos + tok_len, "index": idx})
+                out.append(token)
+                utf16_pos += tok_len
+                emitted_any = True
+            if emitted_any:
+                src_pos = end + 1 if end < len(text) and text[end] in (" ", _MENTION_SEP) else end
+            else:
+                raw_seg = text[start:end]
+                out.append(raw_seg)
+                utf16_pos += _utf16_len(raw_seg)
+                src_pos = end
+
+    if src_pos < len(text):
+        _emit_plain(text[src_pos:])
+
+    wx_text = "".join(out)
+    if not positions:
+        return wx_text, None
+    return wx_text, {"all": mention_all, "userIds": [] if mention_all else user_ids, "positions": positions}
+
+
+def _match_mentions_with_spans(text: str, members: list[dict]) -> tuple[dict | None, list[tuple[int, int]]]:
+    """Resolve @all/@所有人 and @memberName occurrences in `text` and return matched character spans."""
+    hits = _find_mention_hits(text, members)
+    if not hits:
         return None, []
+    mention_all = any(is_all for _, _, is_all, _ in hits)
+    user_ids: list[str] = []
+    if not mention_all:
+        for _, _, _, hit_uids in hits:
+            for uid in hit_uids:
+                if uid not in user_ids and len(user_ids) < _MAX_MENTION_USERS:
+                    user_ids.append(uid)
+    spans = [(start, end) for start, end, _, _ in hits]
     return {"all": mention_all, "userIds": user_ids}, spans
 
 
