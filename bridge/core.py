@@ -1520,10 +1520,14 @@ class Bridge(ContactsMixin, GroupsMixin, CallsMixin, CommandsMixin, LoginMixin):
             t_dl0 = time.monotonic()
             try:
                 # Animated wxgf stickers keep their frames only in the original bytes (decoding needs ffmpeg).
-                raw_wxgf = t == STICKER and stickers.find_ffmpeg() is not None
+                has_ffmpeg = stickers.find_ffmpeg() is not None
+                raw_wxgf = t == STICKER and has_ffmpeg
                 eff_cap = self.max_media if t == STICKER else dl_cap
                 async with self._media_dl_sem:
-                    media = await self.wx.download_media(msg, eff_cap, raw_wxgf=raw_wxgf)
+                    media = await self.wx.download_media(
+                        msg, eff_cap, raw_wxgf=raw_wxgf,
+                        preview_only=(t in (STICKER, IMAGE) and not has_ffmpeg),
+                    )
             except WeChatError as e:
                 media = e.code
             wx_dl_s = time.monotonic() - t_dl0
@@ -1771,18 +1775,53 @@ class Bridge(ContactsMixin, GroupsMixin, CallsMixin, CommandsMixin, LoginMixin):
                     send_media = None
 
                 sticker = None
+                wxgf_still_err: str | None = None
                 if t == STICKER and isinstance(send_media, Media):
                     sticker = await stickers.run_in_media_executor(
                         stickers.from_wechat_sticker, send_media.read(), send_media.mime
                     )
                     if sticker is None and send_media.mime == "image/x-wxgf":
                         # The original wxgf could not be decoded: use agent-wechat's still preview instead.
-                        send_media = await self._wxgf_still(msg)
-                        if isinstance(send_media, Media):
-                            extra_media.append(send_media)
+                        still = await self._wxgf_still(msg)
+                        if isinstance(still, Media) and still.mime != "image/x-wxgf":
+                            extra_media.append(still)
+                            send_media = still
                             sticker = await stickers.run_in_media_executor(
                                 stickers.from_wechat_sticker, send_media.read(), send_media.mime
                             )
+                        else:
+                            if isinstance(still, Media):
+                                still.close()
+                                wxgf_still_err = "wxgf_decoder_unavailable"
+                            else:
+                                wxgf_still_err = still
+                            send_media = wxgf_still_err
+                elif t != STICKER and isinstance(send_media, Media) and send_media.mime == "image/x-wxgf":
+                    ffmpeg = stickers.find_ffmpeg()
+                    if not ffmpeg:
+                        send_media = "wxgf_decoder_unavailable"
+                    else:
+                        raw_wxgf = send_media.read()
+                        stem = (
+                            send_media.filename.rsplit(".", 1)[0]
+                            if "." in send_media.filename
+                            else send_media.filename
+                        )
+
+                        def _decode_wxgf_jpg(data: bytes = raw_wxgf, ff: str = ffmpeg) -> bytes:
+                            im = stickers.wxgf_to_image(data, ff)
+                            buf = io.BytesIO()
+                            stickers.on_white(im).save(buf, "JPEG", quality=92)
+                            return buf.getvalue()
+
+                        try:
+                            jpg_bytes = await stickers.run_in_media_executor(_decode_wxgf_jpg)
+                            decoded = Media(jpg_bytes, "image/jpeg", f"{stem}.jpg")
+                            extra_media.append(decoded)
+                            send_media = decoded
+                        except Exception as e:
+                            log.info("Could not decode wxgf media of WeChat message %s: %s", msg["id"], e)
+                            send_media = "wxgf_decode_failed"
                 if isinstance(send_media, Media):
                     caption = (
                         header + prefix
@@ -1828,7 +1867,10 @@ class Bridge(ContactsMixin, GroupsMixin, CallsMixin, CommandsMixin, LoginMixin):
                                     caption = ""
                                     reply = top
                         if send_media.mime == "image/x-wxgf":  # Telegram can't show wxgf itself
-                            still = await self._wxgf_still(msg)
+                            still = wxgf_still_err if wxgf_still_err is not None else await self._wxgf_still(msg)
+                            if isinstance(still, Media) and still.mime == "image/x-wxgf":
+                                still.close()
+                                still = "wxgf_decoder_unavailable"
                             if not isinstance(still, Media):
                                 text = ("" if out else header + prefix) + _media_failure_text(msg, still)
                                 out.append(await self.bot.send_message(chat_id, text, parse_mode="html", reply_to=reply,
@@ -2447,9 +2489,12 @@ class Bridge(ContactsMixin, GroupsMixin, CallsMixin, CommandsMixin, LoginMixin):
     async def _wxgf_still(self, msg: dict) -> Media | str:
         """agent-wechat's still JPEG/PNG preview of a wxgf attachment, or why it could not be fetched."""
         try:
-            still = await self.wx.download_media(msg, self.max_media)
+            still = await self.wx.download_media(msg, self.max_media, preview_only=True)
         except WeChatError as e:
             still = e.code
+        if isinstance(still, Media) and still.mime == "image/x-wxgf":
+            still.close()
+            still = "wxgf_decoder_unavailable"
         if isinstance(still, str):
             log.info("Could not fetch the preview of wxgf sticker %s: %s", msg["id"], still)
         return still

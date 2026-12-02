@@ -208,13 +208,14 @@ class CallsProtocolV3SocketTests(unittest.IsolatedAsyncioTestCase):
             ctl_sock, hello = await wx.calls_socket()
             self.assertEqual(hello["protocolVersion"], 3)
             self.assertEqual(ctl_sock.protocol_version, 3)
-            self.assertEqual(control_seen[0]["supportedProtocolVersions"], [3])
+            self.assertEqual(control_seen[0]["supportedProtocolVersions"], [3, 4])
             await ctl_sock.close()
 
             msock, ready = await wx.call_media("c1", "ctl-v3", "own-1")
             self.assertEqual(ready["protocolVersion"], 3)
             self.assertEqual(msock.protocol_version, 3)
-            self.assertEqual(media_seen_json[0]["supportedProtocolVersions"], [3])
+            self.assertEqual(media_seen_json[0]["supportedProtocolVersions"], [3, 4])
+            self.assertNotIn("mediaSync", media_seen_json[0])
             await msock.send_json({"type": "track.start", "trackId": 1, "generation": 1})
             pcm = bytes(range(256)) * 5  # 1280 bytes (> 125-byte WS header threshold)
             await msock.send_bytes(encode_wxcm_frame(1, 1, pcm, sequence=1, timestamp_micros=0))
@@ -226,6 +227,112 @@ class CallsProtocolV3SocketTests(unittest.IsolatedAsyncioTestCase):
             audio_evs = [e for e in events if e.get("type") == "audio.chunk"]
             self.assertEqual(len(audio_evs), 1)
             self.assertEqual(audio_evs[0]["trackId"], 2)
+            self.assertEqual(audio_evs[0]["pcm"], pcm)
+        finally:
+            await wx.close()
+            await runner.cleanup()
+
+    async def test_control_and_media_socket_v4_negotiation_keeps_wxcm_v3_and_omits_media_sync(self):
+        from bridge.wechat import (
+            WXCM_KIND_H264,
+            WXCM_KIND_PCM_S16LE,
+            WXCM_VERSION,
+            decode_wxcm_frame,
+            encode_wxcm_frame,
+        )
+
+        self.assertEqual(WXCM_VERSION, 3)
+        control_seen: list[dict] = []
+        media_seen_json: list[dict] = []
+        media_seen_bin: list[bytes] = []
+
+        async def control(request):
+            ws = web.WebSocketResponse()
+            await ws.prepare(request)
+            hello = await ws.receive_json()
+            control_seen.append(hello)
+            versions = hello.get("supportedProtocolVersions") or []
+            picked = 4 if 4 in versions else 3
+            await ws.send_json({
+                "type": "hello",
+                "protocolVersion": picked,
+                "clientId": "ctl-v4",
+                "capabilities": {"directAudio": True, "directVideo": True},
+                "audioFormat": {"sampleRate": 16000, "channels": 1, "frameMs": 20},
+            })
+            await ws.close()
+            return ws
+
+        async def media(request):
+            ws = web.WebSocketResponse()
+            await ws.prepare(request)
+            attach = await ws.receive_json()
+            media_seen_json.append(attach)
+            versions = attach.get("supportedProtocolVersions") or []
+            picked = 4 if 4 in versions else 3
+            await ws.send_json({
+                "type": "media.ready",
+                "protocolVersion": picked,
+                "sendTracks": [
+                    {"media": "audio", "id": 1, "generation": 1, "direction": "send",
+                     "format": {"sampleRate": 16000, "channels": 1, "frameMs": 20}},
+                    {"media": "video", "id": 65537, "generation": 1, "direction": "send", "active": True,
+                     "format": {"codec": "h264", "mode": "passthrough"}},
+                ],
+                "receiveTracks": [
+                    {"media": "audio", "id": 2, "generation": 1, "direction": "receive",
+                     "format": {"sampleRate": 16000, "channels": 1, "frameMs": 20}},
+                ],
+            })
+            async for msg in ws:
+                if msg.type == WSMsgType.TEXT:
+                    media_seen_json.append(json.loads(msg.data))
+                elif msg.type == WSMsgType.BINARY:
+                    media_seen_bin.append(msg.data)
+                    frame = decode_wxcm_frame(msg.data)
+                    assert frame is not None
+                    await ws.send_bytes(encode_wxcm_frame(
+                        2, 1, frame["payload"], kind=WXCM_KIND_PCM_S16LE, sequence=1, timestamp_micros=20_000,
+                    ))
+                    await ws.close()
+            return ws
+
+        app = web.Application()
+        app.router.add_get("/v1/accounts/acc1/calls/socket", control)
+        app.router.add_get("/v1/accounts/acc1/calls/{call}/media", media)
+        runner = web.AppRunner(app)
+        await runner.setup()
+        site = web.TCPSite(runner, "127.0.0.1", 0)
+        await site.start()
+        port = runner.addresses[0][1]
+        wx = WeChatClient(f"http://127.0.0.1:{port}", "tok", "acc1")
+        try:
+            ctl_sock, hello = await wx.calls_socket()
+            self.assertEqual(control_seen[0]["supportedProtocolVersions"], [3, 4])
+            self.assertEqual(hello["protocolVersion"], 4)
+            self.assertEqual(ctl_sock.protocol_version, 4)
+            await ctl_sock.close()
+
+            msock, ready = await wx.call_media("c1", "ctl-v4", "own-1")
+            self.assertEqual(media_seen_json[0]["supportedProtocolVersions"], [3, 4])
+            self.assertNotIn("mediaSync", media_seen_json[0])
+            self.assertEqual(ready["protocolVersion"], 4)
+            self.assertEqual(msock.protocol_version, 4)
+
+            await msock.send_json({"type": "track.start", "trackId": 1, "generation": 1})
+            raw_v = encode_wxcm_frame(65537, 1, b"\x00\x00\x00\x01\x65idr", kind=WXCM_KIND_H264, flags=1, sequence=1)
+            self.assertEqual(raw_v[4], 3)  # WXCM binary framing version stays 3 on protocol v4
+            pcm = b"\x01\x02" * 320
+            raw_a = encode_wxcm_frame(1, 1, pcm, sequence=1, timestamp_micros=0)
+            self.assertEqual(raw_a[4], 3)
+            await msock.send_bytes(raw_a)
+
+            events = [ev async for ev in msock.events()]
+            await msock.close()
+            self.assertEqual(len(media_seen_bin), 1)
+            self.assertEqual(media_seen_bin[0][4], 3)
+            audio_evs = [e for e in events if e.get("type") == "audio.chunk"]
+            self.assertEqual(len(audio_evs), 1)
             self.assertEqual(audio_evs[0]["pcm"], pcm)
         finally:
             await wx.close()

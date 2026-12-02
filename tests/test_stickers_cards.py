@@ -281,6 +281,362 @@ class StickerForwardingTests(BridgeTestMixin, unittest.IsolatedAsyncioTestCase):
         self.assertIn("自定义", text)
         self.assertTrue(any("unsupported_sticker_source" in line for line in logs.output))
 
+    async def test_previewless_wxgf_sticker_no_ffmpeg_does_not_loop_or_leak_raw_wxgf(self):
+        from unittest import mock
+        from bridge.formatting import MEDIA_REASONS
+
+        self.daemon.add_thread("wxid_bob", "Bob")
+        raw_wxgf = b"wxgf" + bytes([19, 0, 2]) + bytes(40)
+
+        # 1) Local ffmpeg unavailable + preview is None -> never re-fetches raw .wxgf on fallback,
+        #    never uploads raw .wxgf to Telegram, and sends localized wxgf_decoder_unavailable text.
+        self.daemon.add_message("st_noprev", "wxid_bob", None, type_=47)
+        self.daemon.media["st_noprev"] = [{
+            "id": "asset-st_noprev", "kind": "sticker", "state": "available",
+            "variant": "original", "actualVariant": "original",
+            "contentType": "image/x-wxgf", "byteLength": len(raw_wxgf),
+            "preview": None,
+        }]
+        self.daemon.media_bytes["asset-st_noprev"] = (raw_wxgf, "image/x-wxgf")
+
+        with mock.patch("bridge.stickers.find_ffmpeg", return_value=None):
+            await self.event("st_noprev", "wxid_bob")
+
+        self.assertEqual(self.daemon.content_requests, [])
+        sent = self.b.bot.sent[-1]
+        self.assertIsNone(sent.file)
+        self.assertEqual(sent.text, f"[表情，无法获取：{MEDIA_REASONS['wxgf_decoder_unavailable']}]")
+
+        # 2) Direct preview_only=True with preview=None or preview={} makes zero /content requests.
+        self.daemon.content_requests.clear()
+        res_none = await self.b.wx.download_media(self.daemon.messages["st_noprev"], 10 * 1024 * 1024, preview_only=True)
+        self.assertEqual(res_none, "wxgf_decoder_unavailable")
+        self.assertEqual(self.daemon.content_requests, [])
+
+        self.daemon.media["st_noprev"][0]["preview"] = {}
+        res_empty = await self.b.wx.download_media(self.daemon.messages["st_noprev"], 10 * 1024 * 1024, preview_only=True)
+        self.assertEqual(res_empty, "wxgf_decoder_unavailable")
+        self.assertEqual(self.daemon.content_requests, [])
+
+        # 3) Even when local ffmpeg IS present and WXGF decode fails (or Telegram rejects the sticker RPC),
+        #    fallback never fetches raw .wxgf again or leaks raw .wxgf to Telegram.
+        self.daemon.media["st_noprev"][0]["preview"] = None
+        self.daemon.add_message("st_bad_noprev", "wxid_bob", None, type_=47)
+        self.daemon.media["st_bad_noprev"] = [{
+            "id": "asset-st_bad_noprev", "kind": "sticker", "state": "available",
+            "variant": "original", "actualVariant": "original",
+            "contentType": "image/x-wxgf", "byteLength": len(raw_wxgf),
+            "preview": None,
+        }]
+        self.daemon.media_bytes["asset-st_bad_noprev"] = (raw_wxgf, "image/x-wxgf")
+
+        with mock.patch("bridge.stickers.find_ffmpeg", return_value="/usr/bin/ffmpeg"), \
+             mock.patch("bridge.stickers.from_wechat_sticker", return_value=None):
+            await self.event("st_bad_noprev", "wxid_bob")
+
+        self.assertEqual(self.daemon.content_requests, [("asset-st_bad_noprev", None)])
+        sent2 = self.b.bot.sent[-1]
+        self.assertIsNone(sent2.file)
+        self.assertEqual(sent2.text, f"[表情，无法获取：{MEDIA_REASONS['wxgf_decoder_unavailable']}]")
+
+        # 4) If sticker conversion succeeds on raw wxgf but Telegram refuses the sticker via RPCError,
+        #    the fallback still refuses to leak raw .wxgf when preview is absent.
+        self.daemon.content_requests.clear()
+        self.daemon.add_message("st_rpc_noprev", "wxid_bob", None, type_=47)
+        self.daemon.media["st_rpc_noprev"] = [{
+            "id": "asset-st_rpc_noprev", "kind": "sticker", "state": "available",
+            "variant": "original", "actualVariant": "original",
+            "contentType": "image/x-wxgf", "byteLength": len(raw_wxgf),
+            "preview": None,
+        }]
+        self.daemon.media_bytes["asset-st_rpc_noprev"] = (raw_wxgf, "image/x-wxgf")
+
+        orig_send_file = self.b.bot.send_file
+
+        async def refuse_sticker(chat, file, **kw):
+            if getattr(file, "name", "") == "sticker.webm":
+                raise errors.RPCError(None, "STICKER_INVALID", 400)
+            return await orig_send_file(chat, file, **kw)
+
+        with mock.patch("bridge.stickers.find_ffmpeg", return_value="/usr/bin/ffmpeg"), \
+             mock.patch("bridge.stickers.from_wechat_sticker",
+                        return_value=("video", b"webm-bytes", {"w": 512, "h": 512, "duration": 1.0})), \
+             mock.patch.object(self.b.bot, "send_file", side_effect=refuse_sticker):
+            await self.event("st_rpc_noprev", "wxid_bob")
+
+        self.assertEqual(self.daemon.content_requests, [("asset-st_rpc_noprev", None)])
+        sent3 = self.b.bot.sent[-1]
+        self.assertIsNone(sent3.file)
+        self.assertEqual(sent3.text, f"[表情，无法获取：{MEDIA_REASONS['wxgf_decoder_unavailable']}]")
+
+    async def test_previewless_wxgf_image_decodes_with_ffmpeg_or_fails_cleanly_without_leak(self):
+        import io
+        from unittest import mock
+        from PIL import Image
+        from bridge.formatting import MEDIA_REASONS
+
+        self.daemon.add_thread("wxid_bob", "Bob")
+        raw_wxgf = b"wxgf" + bytes([19, 0, 2]) + bytes(40)
+
+        # 1) IMAGE with image/x-wxgf and preview=None when ffmpeg is unavailable -> localized failure, no .wxgf upload
+        self.daemon.add_message("img_wxgf_noff", "wxid_bob", None, type_=3)
+        self.daemon.media["img_wxgf_noff"] = [{
+            "id": "asset-img_wxgf_noff", "kind": "image", "state": "available",
+            "variant": "original", "actualVariant": "original",
+            "contentType": "image/x-wxgf", "byteLength": len(raw_wxgf),
+            "filename": "photo.wxgf", "preview": None,
+        }]
+        self.daemon.media_bytes["asset-img_wxgf_noff"] = (raw_wxgf, "image/x-wxgf")
+
+        with mock.patch("bridge.stickers.find_ffmpeg", return_value=None):
+            await self.event("img_wxgf_noff", "wxid_bob")
+
+        self.assertEqual(self.daemon.content_requests, [])
+        sent_noff = self.b.bot.sent[-1]
+        self.assertIsNone(sent_noff.file)
+        self.assertEqual(sent_noff.text, f"[图片，无法获取：{MEDIA_REASONS['wxgf_decoder_unavailable']}]")
+
+        # 2) IMAGE with image/x-wxgf and preview=None when ffmpeg IS available -> decoded to JPEG photo
+        self.daemon.add_message("img_wxgf_ok", "wxid_bob", None, type_=3)
+        self.daemon.media["img_wxgf_ok"] = [{
+            "id": "asset-img_wxgf_ok", "kind": "image", "state": "available",
+            "variant": "original", "actualVariant": "original",
+            "contentType": "image/x-wxgf", "byteLength": len(raw_wxgf),
+            "filename": "photo.wxgf", "preview": None,
+        }]
+        self.daemon.media_bytes["asset-img_wxgf_ok"] = (raw_wxgf, "image/x-wxgf")
+
+        decoded_im = Image.new("RGBA", (120, 80), (30, 140, 220, 255))
+        with mock.patch("bridge.stickers.find_ffmpeg", return_value="/usr/bin/ffmpeg"), \
+             mock.patch("bridge.stickers.wxgf_to_image", return_value=decoded_im) as m_dec:
+            await self.event("img_wxgf_ok", "wxid_bob")
+
+        m_dec.assert_called_once_with(raw_wxgf, "/usr/bin/ffmpeg")
+        sent_ok = self.b.bot.sent[-1]
+        self.assertIsNotNone(sent_ok.file)
+        self.assertEqual(sent_ok.file.name, "photo.jpg")
+        im_out = Image.open(io.BytesIO(sent_ok.file.read()))
+        self.assertEqual((im_out.format, im_out.size), ("JPEG", (120, 80)))
+
+        # 3) IMAGE with image/x-wxgf and preview=None when ffmpeg decode raises -> localized failure, no .wxgf upload
+        self.daemon.add_message("img_wxgf_err", "wxid_bob", None, type_=3)
+        self.daemon.media["img_wxgf_err"] = [{
+            "id": "asset-img_wxgf_err", "kind": "image", "state": "available",
+            "variant": "original", "actualVariant": "original",
+            "contentType": "image/x-wxgf", "byteLength": len(raw_wxgf),
+            "filename": "broken.wxgf", "preview": None,
+        }]
+        self.daemon.media_bytes["asset-img_wxgf_err"] = (raw_wxgf, "image/x-wxgf")
+
+        with mock.patch("bridge.stickers.find_ffmpeg", return_value="/usr/bin/ffmpeg"), \
+             mock.patch("bridge.stickers.wxgf_to_image", side_effect=RuntimeError("corrupt wxgf")):
+            await self.event("img_wxgf_err", "wxid_bob")
+
+        sent_err = self.b.bot.sent[-1]
+        self.assertIsNone(sent_err.file)
+        self.assertEqual(sent_err.text, f"[图片，无法获取：{MEDIA_REASONS['wxgf_decode_failed']}]")
+
+    async def test_download_link_thumbnail_rejects_previewless_wxgf_and_uses_preview(self):
+        raw_wxgf = b"wxgf" + bytes([19, 0, 2]) + bytes(40)
+        preview_png = _png(64, 64, (20, 200, 120))
+
+        # 1) preview=None -> returns None without fetching /content
+        self.daemon.media["link_wxgf_none"] = [{
+            "id": "asset-link-none", "kind": "image", "variant": "thumbnail",
+            "state": "available", "contentType": "image/x-wxgf",
+            "byteLength": len(raw_wxgf), "preview": None,
+        }]
+        self.daemon.media_bytes["asset-link-none"] = (raw_wxgf, "image/x-wxgf")
+        self.assertIsNone(await self.b.wx.download_link_thumbnail({"id": "link_wxgf_none"}))
+        self.assertEqual(self.daemon.content_requests, [])
+
+        # 2) preview={} (no contentType) -> returns None without fetching /content
+        self.daemon.media["link_wxgf_empty"] = [{
+            "id": "asset-link-empty", "kind": "image", "variant": "thumbnail",
+            "state": "available", "contentType": "image/x-wxgf",
+            "byteLength": len(raw_wxgf), "preview": {},
+        }]
+        self.daemon.media_bytes["asset-link-empty"] = (raw_wxgf, "image/x-wxgf")
+        self.assertIsNone(await self.b.wx.download_link_thumbnail({"id": "link_wxgf_empty"}))
+        self.assertEqual(self.daemon.content_requests, [])
+
+        # 3) valid preview -> fetches ?representation=preview and returns preview image bytes
+        self.daemon.media["link_wxgf_prev"] = [{
+            "id": "asset-link-prev", "kind": "image", "variant": "thumbnail",
+            "state": "available", "contentType": "image/x-wxgf",
+            "byteLength": len(raw_wxgf), "preview": {"contentType": "image/png"},
+        }]
+        self.daemon.media_bytes["asset-link-prev"] = (raw_wxgf, "image/x-wxgf")
+        self.daemon.media_bytes["asset-link-prev#preview"] = (preview_png, "image/png")
+        got = await self.b.wx.download_link_thumbnail({"id": "link_wxgf_prev"})
+        self.assertEqual(got, preview_png)
+        self.assertEqual(self.daemon.content_requests, [("asset-link-prev", "preview")])
+
+    async def test_wxgf_sticker_with_jpeg_preview_no_ffmpeg_sends_static_webp_sticker(self):
+        import io
+        from unittest import mock
+        from PIL import Image
+
+        self.daemon.add_thread("wxid_bob", "Bob")
+        jpg_buf = io.BytesIO()
+        Image.new("RGB", (200, 200), (40, 180, 90)).save(jpg_buf, "JPEG")
+        jpeg_preview = jpg_buf.getvalue()
+        raw_wxgf = b"wxgf" + bytes([19, 0, 2]) + bytes(40)
+
+        self.daemon.add_message("st_prev_jpg", "wxid_bob", None, type_=47)
+        self.daemon.media["st_prev_jpg"] = [{
+            "id": "asset-st_prev_jpg", "kind": "sticker", "state": "available",
+            "variant": "original", "actualVariant": "original",
+            "contentType": "image/x-wxgf", "byteLength": len(raw_wxgf),
+            "preview": {"contentType": "image/jpeg"},
+        }]
+        self.daemon.media_bytes["asset-st_prev_jpg"] = (raw_wxgf, "image/x-wxgf")
+        self.daemon.media_bytes["asset-st_prev_jpg#preview"] = (jpeg_preview, "image/jpeg")
+
+        with mock.patch("bridge.stickers.find_ffmpeg", return_value=None):
+            await self.event("st_prev_jpg", "wxid_bob")
+
+        self.assertEqual(self.daemon.content_requests, [("asset-st_prev_jpg", "preview")])
+        s = self.b.bot.sent[-1]
+        self.assertIsNotNone(s.file)
+        self.assertEqual((s.file.name, s.kwargs["mime_type"]), ("sticker.webp", "image/webp"))
+        self.assertTrue(any(isinstance(a, types.DocumentAttributeSticker) for a in s.kwargs["attributes"]))
+        im = Image.open(io.BytesIO(s.file.read()))
+        self.assertEqual((im.format, im.size), ("WEBP", (512, 512)))
+
+    def test_v38_media_reasons_map_to_localized_chinese(self):
+        import re
+        from bridge.formatting import MEDIA_REASONS, _media_failure_text
+
+        v38_codes = (
+            # WXGF & image validation/decode
+            "wxgf_invalid", "wxgf_partition_missing", "wxgf_partition_limit", "wxgf_decode_failed",
+            "wxgf_decoder_unavailable", "wxgf_decode_timeout", "wxgf_preview_limit", "source_size_limit",
+            "image_size_limit", "image_decode_limit", "image_decode_failed", "image_no_frames",
+            "jpeg_trailer_missing", "png_trailer_missing", "gif_trailer_missing", "webp_length_invalid",
+            # Sticker source / send / preparation / sync / pack
+            "unsupported_sticker_send_format", "sticker_source_unavailable", "sticker_source_size_limit",
+            "sticker_source_changed", "sticker_source_message_mismatch", "sticker_preview_size_limit",
+            "sticker_projection_conflict", "sticker_archive_expansion_limit", "sticker_archive_pair_missing",
+            "sticker_response_too_large", "sticker_content_encoding_refused", "sticker_preparation_not_available",
+            "sticker_preparation_expired", "sticker_preparation_not_found", "sticker_adjustment_required",
+            "sticker_input_unsupported", "sticker_output_size_limit", "sticker_decoded_size_limit",
+            "sticker_frame_limit", "sticker_timing_invalid", "sticker_trim_invalid", "sticker_duration_changed",
+            "sticker_encoder_unavailable", "sticker_encoder_timeout", "sticker_encoder_failed",
+            "sticker_encoder_output_limit", "sticker_send_rejected", "sticker_send_reply_mismatch",
+            "sticker_send_final_id_missing", "invalid_sticker_send_source", "invalid_sticker_send_identity",
+            "invalid_sticker_cache_month", "sticker_upload_rejected", "sticker_upload_item_rejected",
+            "sticker_upload_reply_invalid", "sticker_upload_identity_mismatch", "sticker_upload_progress_invalid",
+            "sticker_upload_offset_invalid", "sticker_cache_unreadable", "sticker_submission_needs_review",
+            "sticker_revision_mismatch", "sticker_readback_mismatch", "sticker_version_unavailable",
+            "custom_stickers_rejected", "custom_sticker_mutation_rejected", "custom_sticker_not_found",
+            "custom_sticker_anchor_not_found", "invalid_sticker_id", "invalid_sticker_ids",
+            "invalid_sticker_cursor", "invalid_sticker_completion", "invalid_sticker_metadata",
+            "invalid_sticker_placement", "invalid_sticker_source", "invalid_sticker_consumer",
+            "sticker_cursor_limit", "sticker_cursor_missing", "sticker_cursor_not_advancing",
+            "sticker_page_limit", "sticker_receipt_limit", "sticker_request_limit", "sticker_list_invalid",
+            "sticker_metadata_limit", "sticker_metadata_incomplete", "unrequested_sticker_metadata",
+            "sticker_pack_not_eligible", "sticker_pack_membership_rejected", "sticker_pack_readback_mismatch",
+            "sticker_pack_list_restarted", "sticker_pack_list_invalid", "sticker_pack_list_rejected",
+            "sticker_pack_detail_rejected", "sticker_pack_captions_rejected", "sticker_pack_acquisition_rejected",
+            "sticker_pack_identity_mismatch", "sticker_pack_duplicate_item", "sticker_pack_item_limit",
+            "sticker_pack_item_not_found", "sticker_pack_not_added", "sticker_caption_duplicate_language",
+            "invalid_sticker_pack_id", "invalid_sticker_pack_record", "invalid_sticker_pack_scalar",
+            "invalid_sticker_pack_locator",
+            # ProfileError codes
+            "profile_invalid", "profile_snapshot_required", "profile_snapshot_unavailable",
+            "profile_source_changed", "profile_file_unsupported", "profile_resource_limit",
+            "profile_keys_missing", "profile_keys_insecure", "profile_keys_invalid",
+            "profile_account_mismatch", "profile_key_unavailable", "profile_key_mismatch",
+            "profile_database_open_failed", "profile_sqlcipher_unavailable", "profile_schema_unsupported",
+            "profile_writes_unsupported", "profile_invalid_cursor", "profile_cursor_expired",
+            "profile_invalid_query", "profile_not_cached", "profile_image_quality_unavailable",
+            "profile_image_key_unavailable", "profile_invalid_dat", "profile_invalid_metadata",
+            "profile_io_failed", "profile_database_failed",
+            # Other media codes
+            "file_reservation_needs_review", "media_authorization_changed",
+        )
+        cjk_re = re.compile(r"[\u4e00-\u9fff]")
+        msg = {"type": 47, "threadId": "wxid_bob", "senderId": "wxid_bob"}
+        for code in v38_codes:
+            self.assertIn(code, MEDIA_REASONS, f"missing MEDIA_REASONS entry for {code}")
+            desc = MEDIA_REASONS[code]
+            self.assertTrue(desc and cjk_re.search(desc), f"non-Chinese MEDIA_REASONS[{code!r}] = {desc!r}")
+            rendered = _media_failure_text(msg, code)
+            self.assertTrue(rendered.startswith("[表情，无法获取："), rendered)
+            self.assertNotIn(code, rendered, f"raw snake_case fallback leaked for {code}: {rendered}")
+
+    async def test_media_transfer_failure_logs_v38_diagnostics(self):
+        self.daemon.add_thread("wxid_bob", "Bob")
+        # 1) Variant-order path (IMAGE) with profileFailure, failureCodes, serviceStage, serviceCode
+        self.daemon.add_message("img_v38", "wxid_bob", "", type_=3)
+        self.daemon.media["img_v38"] = [{
+            "id": "asset-img_v38", "kind": "image", "variant": "original",
+            "state": "not_cached", "contentType": "image/jpeg", "advertisedByteLength": 4096,
+        }]
+        # 2) Fallback transfer_and_refresh path (STICKER) with failureCodes, serviceStage, serviceCode, cdnDownloadFailure
+        self.daemon.add_message("st_v38", "wxid_bob", "", type_=47)
+        self.daemon.media["st_v38"] = [{
+            "id": "asset-st_v38", "kind": "sticker", "variant": "original",
+            "state": "not_cached", "contentType": "image/gif", "advertisedByteLength": 2048,
+        }]
+
+        orig_handler = self.daemon.handler
+
+        def wrapped(request: httpx.Request) -> httpx.Response:
+            if request.method == "POST" and request.url.path.endswith("/messages/img_v38/media-transfers"):
+                self.daemon.transfer_jobs["dljob-img38"] = {
+                    "id": "dljob-img38",
+                    "state": "failed",
+                    "reason": "profile_key_unavailable",
+                    "result": {
+                        "failureCodes": ["profile_key_unavailable", "profile_database_open_failed"],
+                        "profileFailure": {"code": "profile_key_unavailable", "database": "message_0.db"},
+                        "serviceStage": "profile_decrypt",
+                        "serviceCode": -401,
+                    },
+                }
+                return httpx.Response(202, json={"id": "dljob-img38", "state": "queued"})
+            if request.method == "POST" and request.url.path.endswith("/messages/st_v38/media-transfers"):
+                self.daemon.transfer_jobs["dljob-st38"] = {
+                    "id": "dljob-st38",
+                    "state": "failed",
+                    "reason": "sticker_send_rejected",
+                    "serviceStage": "sticker_download",
+                    "serviceCode": -302,
+                    "result": {
+                        "failureCodes": ["sticker_send_rejected"],
+                        "cdnDownloadFailure": {"stage": "cdn_fetch", "ret": -21003},
+                    },
+                }
+                return httpx.Response(202, json={"id": "dljob-st38", "state": "queued"})
+            return orig_handler(request)
+
+        await self.b.wx.http.aclose()
+        self.b.wx.http = httpx.AsyncClient(
+            transport=httpx.MockTransport(wrapped),
+            headers={"Authorization": "Bearer secret-token"},
+        )
+
+        with self.assertLogs("wechat", level="INFO") as img_logs:
+            res_img = await self.b.wx.download_media(self.daemon.messages["img_v38"], 10 * 1024 * 1024)
+        self.assertEqual(res_img, "profile_key_unavailable")
+        joined_img = "\n".join(img_logs.output)
+        self.assertIn("profileFailure", joined_img)
+        self.assertIn("message_0.db", joined_img)
+        self.assertIn("failureCodes", joined_img)
+        self.assertIn("serviceStage=profile_decrypt", joined_img)
+        self.assertIn("serviceCode=-401", joined_img)
+
+        with self.assertLogs("wechat", level="INFO") as st_logs:
+            res_st = await self.b.wx.download_media(self.daemon.messages["st_v38"], 10 * 1024 * 1024)
+        self.assertEqual(res_st, "sticker_send_rejected")
+        joined_st = "\n".join(st_logs.output)
+        self.assertIn("serviceStage=sticker_download", joined_st)
+        self.assertIn("serviceCode=-302", joined_st)
+        self.assertIn("failureCodes", joined_st)
+        self.assertIn("cdnDownloadFailure", joined_st)
+
 
 class StickerTests(unittest.IsolatedAsyncioTestCase):
     """Telegram stickers become a white-background JPEG or a short MP4 (WeChat stickers can't be sent)."""

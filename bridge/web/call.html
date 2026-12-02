@@ -2336,7 +2336,15 @@ border-top-color:#fff;animation:spin .8s linear infinite}
   async function flipCamera() {
     if (!camStream) return;
     const next = camFacing === 'user' ? 'environment' : 'user';
-    try { await startCamera(next); haptic('light'); } catch (e) {
+    try {
+      const stream = await startCamera(next);
+      if (stream && camFacing === next) {
+        haptic('light');
+        if (st && st.mine && st.phase === 'active' && isCameraOn() && st.videoSend && st.videoSend.active) {
+          send({type: 'clear_video'});
+        }
+      }
+    } catch (e) {
       hint('当前设备不支持切换前后摄像头', false);
     }
   }

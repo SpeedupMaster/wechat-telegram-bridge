@@ -28,8 +28,9 @@ _MAX_WS_FRAME = 4 * 1024 * 1024
 _WS_IDLE_PING_SECONDS = 45.0
 _WS_PONG_TIMEOUT_SECONDS = 15.0
 
-# Calls Protocol v3 (agent-wechat >= 3.0); call.watch requires agent-wechat >= 3.6.0.
-CALL_PROTOCOL_VERSIONS = (3,)
+# Calls Protocol v3 (agent-wechat >= 3.0) and v4 (agent-wechat >= 3.8.0, adds call.clear_video);
+# call.watch requires agent-wechat >= 3.6.0.
+CALL_PROTOCOL_VERSIONS = (3, 4)
 CALL_WATCH_MIN_VERSION = (3, 6, 0)
 _SEMVER_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)")
 
@@ -43,7 +44,7 @@ def parse_daemon_version(raw: Any) -> tuple[int, int, int] | None:
 
 
 WXCM_MAGIC = b"WXCM"
-WXCM_VERSION = 3
+WXCM_VERSION = 3  # binary WXCM framing version (stays 3 across JSON protocol v3 and v4)
 WXCM_HEADER_STRUCT = struct.Struct("!4sBBHIIQQI")  # 36-byte big-endian header
 WXCM_KIND_PCM_S16LE = 1
 WXCM_KIND_H265 = 2
@@ -920,17 +921,21 @@ class WeChatClient:
         """Fetch a Channels card's playable video if present, returning None when none is offered."""
         return await self._download_media(message, max_bytes, channels=True)
 
-    async def download_media(self, message: dict, max_bytes: int, *, raw_wxgf: bool = False) -> Media | str:
+    async def download_media(self, message: dict, max_bytes: int, *, raw_wxgf: bool = False,
+                             preview_only: bool = False) -> Media | str:
         """Fetch the best available copy of a message attachment, or return a reason string.
 
         WeChat's own HEVC "wxgf" images are swapped for agent-wechat's still JPEG/PNG preview unless
-        `raw_wxgf` asks for the original bytes (animated stickers keep their frames only there)."""
-        res = await self._download_media(message, max_bytes, channels=False, raw_wxgf=raw_wxgf)
+        `raw_wxgf` asks for the original bytes (animated stickers keep their frames only there).
+        When `preview_only` is True and a wxgf asset has no usable preview, return
+        `"wxgf_decoder_unavailable"` without streaming the raw wxgf bytes."""
+        res = await self._download_media(message, max_bytes, channels=False, raw_wxgf=raw_wxgf,
+                                         preview_only=preview_only)
         assert res is not None
         return res
 
     async def _download_media(self, message: dict, max_bytes: int, *, channels: bool,
-                              raw_wxgf: bool = False) -> Media | str | None:
+                              raw_wxgf: bool = False, preview_only: bool = False) -> Media | str | None:
         mid = message["id"]
         mtype = VIDEO if channels else message["type"]
         quality = "normal" if mtype in (VOICE, VIDEO) else "best"
@@ -1019,8 +1024,7 @@ class WeChatClient:
                 if avail:
                     asset = avail[0]
                     break
-                if mtype == VOICE:
-                    _log_voice_download_failure(mid, last_job)
+                _log_media_download_failure(mid, last_job)
         if not asset:
             pool = [a for a in items if eligible(a)]
             asset = _pick(pool, mtype)
@@ -1051,18 +1055,22 @@ class WeChatClient:
             )
             asset = _pick([a for a in items if eligible(a)], mtype)
             if not asset:
-                if mtype == VOICE:
-                    _log_voice_download_failure(mid, job)
+                _log_media_download_failure(mid, job)
                 reason = job.get("reason") or job.get("state")
                 return reason if reason and reason != "available" else "下载失败"
         if (asset.get("byteLength") or 0) > max_bytes:
             return "文件太大"
         mime = (asset.get("contentType") or "application/octet-stream").split(";")[0].strip().lower()
         params = {}
-        if mime == "image/x-wxgf" and asset.get("preview") and not raw_wxgf:
-            # WeChat's own image format: use the JPEG/PNG preview (its first frame only)
-            params = {"representation": "preview"}
-            mime = asset["preview"]["contentType"]
+        if mime == "image/x-wxgf" and not raw_wxgf:
+            preview = asset.get("preview")
+            preview_ct = (preview.get("contentType") or "").split(";")[0].strip().lower() if isinstance(preview, dict) else ""
+            if preview_ct and preview_ct != "image/x-wxgf":
+                # WeChat's own image format: use the JPEG/PNG preview (its first frame only)
+                params = {"representation": "preview"}
+                mime = preview_ct
+            elif preview_only:
+                return "wxgf_decoder_unavailable"
         try:
             sink, headers = await self._stream_content(self._a(f"media/{_id(asset['id'])}/content"), params,
                                                        max_bytes, MEDIA_SPILL_BYTES)
@@ -1127,9 +1135,17 @@ class WeChatClient:
             return None
         mime = (asset.get("contentType") or "").split(";")[0].strip().lower()
         params = {}
-        if mime == "image/x-wxgf" and asset.get("preview"):
+        if mime == "image/x-wxgf":
+            preview = asset.get("preview")
+            preview_ct = (
+                (preview.get("contentType") or "").split(";")[0].strip().lower()
+                if isinstance(preview, dict)
+                else ""
+            )
+            if not preview_ct or preview_ct == "image/x-wxgf":
+                return None
             params = {"representation": "preview"}
-            mime = (asset["preview"].get("contentType") or "").split(";")[0].strip().lower()
+            mime = preview_ct
         if mime and not mime.startswith("image/"):
             return None
         try:
@@ -1177,6 +1193,38 @@ def _log_send_failure(kind: str, label: str, key: str, res: Any) -> None:
     if result := res.get("result"):
         parts.append(f"result={json.dumps(result, ensure_ascii=False, separators=(',', ':'))}")
     log.warning("WeChat %s send failed (%s): %s", kind, label, ", ".join(parts))
+
+
+def _log_media_download_failure(mid: str, job: dict) -> None:
+    """Log non-secret media download failure diagnostics attached by agent-wechat."""
+    if not isinstance(job, dict):
+        return
+    res = job.get("result") if isinstance(job.get("result"), dict) else {}
+    parts: list[str] = []
+    if reason := job.get("reason"):
+        parts.append(f"reason={reason}")
+    service_stage = job.get("serviceStage") or res.get("serviceStage")
+    if service_stage:
+        parts.append(f"serviceStage={service_stage}")
+    service_code = job.get("serviceCode")
+    if service_code is None:
+        service_code = res.get("serviceCode")
+    if service_code is not None:
+        parts.append(f"serviceCode={service_code}")
+    has_diag = bool(service_stage or service_code is not None)
+    for key in (
+        "failureCodes",
+        "profileFailure",
+        "cdnDownloadFailure",
+        "channelsDownloadFailure",
+        "voiceDownloadFailure",
+    ):
+        val = res.get(key)
+        if val:
+            has_diag = True
+            parts.append(f"{key}={json.dumps(val, ensure_ascii=False, separators=(',', ':'))}")
+    if has_diag:
+        log.info("WeChat media download failure diagnostics for %s: %s", mid, ", ".join(parts))
 
 
 def _log_voice_download_failure(mid: str, job: dict) -> None:
