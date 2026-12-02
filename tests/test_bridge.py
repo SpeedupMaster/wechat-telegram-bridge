@@ -1122,8 +1122,12 @@ class BridgeTests(BridgeTestMixin, unittest.IsolatedAsyncioTestCase):
 
         await self.b.on_tg_message(tg_event(gchat, 304, "@Bob🐶 来看下😁"))
         sent_body = self.daemon.sends[-1][0]
-        self.assertEqual(sent_body.get("mentions"), {"all": False, "userIds": ["wxid_bob"]})
-        self.assertEqual(sent_body["text"], "@Bob🐶 来看下[呲牙]")
+        self.assertEqual(sent_body.get("mentions"), {
+            "all": False,
+            "userIds": ["wxid_bob"],
+            "positions": [{"start": 0, "end": 7, "index": 0}],
+        })
+        self.assertEqual(sent_body["text"], "@Bob🐶\u2005来看下[呲牙]")
 
     async def test_telegram_recall_via_command_and_delete(self):
         self.daemon.add_thread("wxid_alice", "Alice")

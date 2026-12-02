@@ -76,6 +76,7 @@ from .formatting import (
     _msg_topic,
     _normalize_wx_text,
     _plain_sender,
+    _prepare_wx_mentions,
     _reply_target,
     _short,  # noqa: F401
     _tg_msg_fingerprint,
@@ -2337,8 +2338,7 @@ class Bridge(ContactsMixin, GroupsMixin, CallsMixin, CommandsMixin, LoginMixin):
         if dice_text and not text:
             text = dice_text
 
-        mentions, mention_spans = await self._resolve_mentions_with_spans(thread_id, text) if text else (None, [])
-        wx_text = _tg_text_to_wx(text, mention_spans) if (text and self.cfg.bridge.emoji_to_wechat) else text
+        wx_text, mentions = await self._prepare_text_for_wx(thread_id, text) if text else (text, None)
 
         label = _describe_tg_msg(msg)
         fail_prefix = f"发送{label}到微信失败：" if label.startswith("「") else f"发送[{label}]到微信失败："
@@ -2425,6 +2425,27 @@ class Bridge(ContactsMixin, GroupsMixin, CallsMixin, CommandsMixin, LoginMixin):
             await self._report(chat_id, await self._bot_reply_id(chat_id, msg.id), f"{fail_prefix}{err_detail}")
         finally:
             self.pending_sends[thread_id] -= 1
+
+    async def _prepare_text_for_wx(self, thread_id: str, text: str) -> tuple[str, dict | None]:
+        emoji = self.cfg.bridge.emoji_to_wechat
+        if not text:
+            return text, None
+        if not is_group_id(thread_id) or "@" not in text:
+            return (_tg_text_to_wx(text, []) if emoji else text), None
+        wx_text, mentions = _prepare_wx_mentions(text, [], emoji_to_wechat=emoji)
+        if mentions and not any(
+            (pos := i) >= 0 and (pos == 0 or not text[pos - 1].isalnum())
+            and not (text[pos + 1:].startswith("所有人") and _is_mention_boundary("所有人", text[pos + 4:]))
+            and not (text[pos + 1:pos + 4].lower() == "all" and _is_mention_boundary("all", text[pos + 4:]))
+            for i, ch in enumerate(text) if ch == "@"
+        ):
+            return wx_text, mentions
+        try:
+            members = await self.wx.group_members(thread_id)
+        except WeChatError as e:
+            log.info("Could not load group members for %s (%s); sending without mentions", thread_id, e.code)
+            return wx_text, mentions
+        return _prepare_wx_mentions(text, members, emoji_to_wechat=emoji)
 
     async def _resolve_mentions_with_spans(self, thread_id: str, text: str) -> tuple[dict | None, list[tuple[int, int]]]:
         if not is_group_id(thread_id) or "@" not in text:

@@ -603,7 +603,12 @@ class WeComExternalGroupAndMediaTests(unittest.IsolatedAsyncioTestCase):
 
         # @mention in Telegram resolves against @im.chatroom members
         await self.b.on_tg_message(tg_event(chat, 10, "@Alice群名 收到"))
-        self.assertEqual(self.daemon.sends[-1][0]["mentions"], {"all": False, "userIds": ["wxid_alice"]})
+        self.assertEqual(self.daemon.sends[-1][0]["text"], "@Alice群名\u2005收到")
+        self.assertEqual(self.daemon.sends[-1][0]["mentions"], {
+            "all": False,
+            "userIds": ["wxid_alice"],
+            "positions": [{"start": 0, "end": 9, "index": 0}],
+        })
 
         # /members works in @im.chatroom
         await self.b.on_tg_message(tg_event(chat, 11, "/members"))
