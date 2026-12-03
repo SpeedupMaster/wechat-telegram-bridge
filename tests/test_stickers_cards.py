@@ -788,14 +788,24 @@ class StickerTests(unittest.IsolatedAsyncioTestCase):
 
         def fake_ffmpeg(frames, w, h, fps, ffmpeg, *, max_colors=256, stats_mode="full", dither="none"):
             seen_calls.append((w, h, len(frames), max_colors, dither))
-            # All 256-color attempts return 700KB (> 550KB fast budget, <= 1MB max):
-            # must try lower FPS at 384px/256-colors, then stop BEFORE dropping to 192 colors.
             return b"GIF89a" + (b"x" * (700 * 1024))
 
+        # Default 1 MB fast budget stops immediately on the 1st HQ attempt, keeping full FPS smoothness.
         with mock.patch.object(self.stickers, "find_ffmpeg", return_value="ffmpeg"), \
              mock.patch.object(self.stickers, "find_gifsicle", return_value=None), \
              mock.patch.object(self.stickers, "_ffmpeg_rgba_to_gif", side_effect=fake_ffmpeg):
-            out = self.stickers.webp_to_wechat_gif(webp_data, "ffmpeg")
+            out_default = self.stickers.webp_to_wechat_gif(webp_data, "ffmpeg")
+
+        self.assertEqual(len(out_default), 6 + 700 * 1024)
+        self.assertEqual(len(seen_calls), 1)
+        self.assertEqual((seen_calls[0][0], seen_calls[0][1], seen_calls[0][3]), (384, 384, 256))
+
+        # Explicit tighter fast_bytes (550 KB) tries lower FPS at 384px/256-colors and stops before 192 colors.
+        seen_calls.clear()
+        with mock.patch.object(self.stickers, "find_ffmpeg", return_value="ffmpeg"), \
+             mock.patch.object(self.stickers, "find_gifsicle", return_value=None), \
+             mock.patch.object(self.stickers, "_ffmpeg_rgba_to_gif", side_effect=fake_ffmpeg):
+            out = self.stickers.webp_to_wechat_gif(webp_data, "ffmpeg", fast_bytes=550 * 1024)
 
         self.assertEqual(len(out), 6 + 700 * 1024)
         self.assertEqual(len(seen_calls), 3)
@@ -1227,6 +1237,137 @@ class StickerTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(im.format, "JPEG")
                 self.assertLessEqual(max(im.size), 320)
                 self.assertEqual(im.size, (180, 320))
+
+    def test_optimize_gif_skips_compliant_and_unrecoverable_inputs(self) -> None:
+        import os
+        import subprocess
+        from unittest import mock
+
+        max_b = self.stickers.WX_STICKER_MAX_BYTES
+        calls: list[list[str]] = []
+
+        def fake_run(cmd, **kw):
+            calls.append(cmd)
+            out_path = cmd[-1]
+            # Lossless -O2 shrinks by 8%; --lossy=30 shrinks by 20%
+            src_len = os.path.getsize(cmd[-3])
+            ratio = 0.80 if any(a.startswith("--lossy=") for a in cmd) else 0.92
+            Path(out_path).write_bytes(b"GIF89a" + b"y" * max(1, int(src_len * ratio) - 6))
+            return subprocess.CompletedProcess(cmd, 0)
+
+        with mock.patch.object(subprocess, "run", side_effect=fake_run):
+            # 1) Already <= 1 MB -> zero gifsicle subprocesses
+            ok_gif = b"GIF89a" + b"x" * (750 * 1024)
+            self.assertEqual(self.stickers._optimize_gif(ok_gif, max_b, "gifsicle"), ok_gif)
+            self.assertEqual(calls, [])
+
+            # 2) Far above gifsicle reach (> 1.32 MB) -> zero wasted gifsicle subprocesses
+            huge_gif = b"GIF89a" + b"x" * (1600 * 1024)
+            self.assertEqual(self.stickers._optimize_gif(huge_gif, max_b, "gifsicle"), huge_gif)
+            self.assertEqual(calls, [])
+
+            # 3) Slight overshoot (1.05 MB) -> lossless -O2 brings it <= 1 MB without touching --lossy
+            near_gif = b"GIF89a" + b"x" * (1070 * 1024)
+            out_near = self.stickers._optimize_gif(near_gif, max_b, "gifsicle")
+            self.assertLessEqual(len(out_near), max_b)
+            self.assertEqual(len(calls), 1)
+            self.assertNotIn("--lossy=30", calls[0])
+
+            # 4) Moderate overshoot (1.20 MB) -> skips -O2 and runs a single --lossy=30 pass
+            calls.clear()
+            mid_gif = b"GIF89a" + b"x" * (1220 * 1024)
+            out_mid = self.stickers._optimize_gif(mid_gif, max_b, "gifsicle")
+            self.assertLessEqual(len(out_mid), max_b)
+            self.assertEqual(len(calls), 1)
+            self.assertIn("--lossy=30", calls[0])
+
+            # 5) Explicit custom target_bytes < 1 MB on an already <= 1 MB GIF never triggers --lossy
+            calls.clear()
+            soft_gif = b"GIF89a" + b"x" * (600 * 1024)
+            out_soft = self.stickers._optimize_gif(soft_gif, 550 * 1024, "gifsicle")
+            self.assertLessEqual(len(out_soft), 600 * 1024)
+            self.assertTrue(all(not any(a.startswith("--lossy=") for a in c) for c in calls))
+
+    def test_tgs_prerenders_once_and_overshoot_skips_doomed_attempts(self) -> None:
+        import gzip
+        from unittest import mock
+
+        # 3s 60fps animated Lottie (180 frames -> 50 base frames at 16.67fps)
+        still = lambda v: {"a": 0, "k": v}
+        lottie = {"v": "5.5.2", "fr": 60, "ip": 0, "op": 180, "w": 512, "h": 512, "layers": [{
+            "ty": 4, "ip": 0, "op": 180, "st": 0,
+            "ks": {"o": still(100),
+                   "p": {"a": 1, "k": [{"t": 0, "s": [80, 256, 0], "e": [432, 256, 0],
+                                        "i": {"x": [1], "y": [1]}, "o": {"x": [0], "y": [0]}},
+                                       {"t": 180, "s": [432, 256, 0]}]},
+                   "a": still([0, 0, 0]), "s": still([100, 100, 100]), "r": still(0)},
+            "shapes": [{"ty": "rc", "p": still([0, 0]), "s": still([160, 160]), "r": still(0)},
+                       {"ty": "fl", "c": still([1, 0.2, 0.2, 1]), "o": still(100)}],
+        }]}
+        tgs_bytes = gzip.compress(json.dumps(lottie).encode())
+
+        rendered_fnums: list[int] = []
+        seen_encodes: list[tuple[int, int, int]] = []
+        orig_render = self.stickers._render_tgs_rgba
+
+        def spy_render(anim, frame_num, width, height):
+            rendered_fnums.append(frame_num)
+            return orig_render(anim, frame_num, width, height)
+
+        def fake_heavy_ffmpeg(frames, w, h, fps, ffmpeg, *, max_colors=256, stats_mode="full", dither="none"):
+            seen_encodes.append((w, len(frames), max_colors))
+            # Huge 2.8 MB overshoot at 384px/50f/256c -> must skip doomed 38f/30f 256c encodes,
+            # and still evaluate 320px cleanly if 384px stays > 1 MB.
+            size = 2800 * 1024 if w >= 384 else 500 * 1024
+            return b"GIF89a" + (b"x" * size)
+
+        with mock.patch.object(self.stickers, "find_gifsicle", return_value=None), \
+             mock.patch.object(self.stickers, "_render_tgs_rgba", side_effect=spy_render), \
+             mock.patch.object(self.stickers, "_ffmpeg_rgba_to_gif", side_effect=fake_heavy_ffmpeg):
+            out = self.stickers.tgs_to_wechat_gif(tgs_bytes, "ffmpeg")
+
+        self.assertEqual(len(out), 6 + 500 * 1024)
+        # rlottie rendered only the 50 ascending base frames once (never re-rendered on 38f/30f/25f/320px)
+        self.assertEqual(len(rendered_fnums), 50)
+        self.assertEqual(rendered_fnums, sorted(rendered_fnums))
+        # Overshoot skipped doomed 384px/256c intermediate FPS steps, while 320px still succeeded
+        self.assertLess(len(seen_encodes), 5)
+        self.assertEqual(seen_encodes[-1][0], 320)
+
+    async def test_prepare_sticker_uses_fast_initial_poll_delay(self) -> None:
+        from unittest import mock
+        from bridge.wechat import Media, WeChatClient
+
+        sleeps: list[float] = []
+
+        async def fake_sleep(d: float) -> None:
+            sleeps.append(d)
+
+        calls = 0
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            nonlocal calls
+            path = request.url.path.removeprefix("/v1/accounts/acc1/")
+            if path == "uploads":
+                return httpx.Response(201, json={"id": "src1"})
+            if path == "sticker-preparations" and request.method == "POST":
+                return httpx.Response(202, json={"id": "prep1", "state": "queued"})
+            if path == "sticker-preparations/prep1":
+                calls += 1
+                st = "queued" if calls == 1 else "available"
+                return httpx.Response(200, json={"id": "prep1", "state": st})
+            raise AssertionError(f"unexpected {path}")
+
+        wx = WeChatClient("http://127.0.0.1:6174", "secret", account="acc1", poll_initial_delay=0.3)
+        await wx.http.aclose()
+        wx.http = httpx.AsyncClient(transport=httpx.MockTransport(handler), headers={"Authorization": "Bearer secret"})
+        try:
+            with mock.patch("bridge.wechat.asyncio.sleep", side_effect=fake_sleep):
+                res = await wx.prepare_sticker(Media(b"GIF89a", "image/gif", "s.gif"), "k1")
+            self.assertEqual(res["state"], "available")
+            self.assertEqual(sleeps[0], 0.05)
+        finally:
+            await wx.close()
 
 
 class LinkCardTests(unittest.IsolatedAsyncioTestCase):

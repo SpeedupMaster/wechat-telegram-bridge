@@ -88,7 +88,7 @@ STICKER_CACHE_MAX_BYTES = 100 * 1024 * 1024
 WX_STICKER_SIZE = 384
 WX_STICKER_STATIC_SIZE = 512
 WX_STICKER_MAX_BYTES = 1024 * 1024
-WX_STICKER_FAST_BYTES = 550 * 1024
+WX_STICKER_FAST_BYTES = WX_STICKER_MAX_BYTES
 WX_STICKER_MAX_FRAMES = 200
 WX_STICKER_MAX_SECONDS = 9.5
 
@@ -179,7 +179,7 @@ def _render_tgs_rgba(anim, frame_num: int, width: int, height: int) -> Image.Ima
 
 def _resize_rgba(im: Image.Image, width: int, height: int) -> Image.Image:
     _ensure_pil()
-    rgba = im.convert("RGBA")
+    rgba = im if im.mode == "RGBA" else im.convert("RGBA")
     if rgba.size == (width, height):
         return rgba
     # Premultiply before LANCZOS so transparent (0,0,0,0) pixels do not bleed dark fringes into edges.
@@ -474,18 +474,19 @@ def _rgba_to_transparent_gif_pillow(frames: list[tuple[Image.Image, int]], max_e
 
 _ALPHA_KEEP_LUT = [0 if a < 128 else 255 for a in range(256)]
 _OPAQUE_ALPHA_TABLE = bytes(range(128, 256))
-_GIFSICLE_FAST_SKIP_BYTES = 96 * 1024
+_GIFSICLE_MAX_INPUT_BYTES = int(WX_STICKER_MAX_BYTES * 1.32)
 
 
 def _clean_rgba_alpha(im: Image.Image) -> Image.Image:
     """Zero RGB on sub-128 alpha pixels so faint edge halos and invisible jitter vanish cleanly."""
     _ensure_pil()
-    rgba = im.convert("RGBA")
-    lo, _ = rgba.getchannel("A").getextrema()
+    rgba = im if im.mode == "RGBA" else im.convert("RGBA")
+    alpha = rgba.getchannel("A")
+    lo, _ = alpha.getextrema()
     if lo >= 128:
         return rgba
     clean = Image.new("RGBA", rgba.size, (0, 0, 0, 0))
-    clean.paste(rgba, mask=rgba.getchannel("A").point(_ALPHA_KEEP_LUT))
+    clean.paste(rgba, mask=alpha.point(_ALPHA_KEEP_LUT))
     return clean
 
 
@@ -613,14 +614,30 @@ def _set_gif_frame_delays(gif_bytes: bytes, delays_cs: list[int]) -> bytes:
     return bytes(out)
 
 
-def _gif_palette_vf(max_colors: int, stats_mode: str, dither: str, *, transparent: bool = True) -> str:
+def _gif_palette_vf(
+    max_colors: int,
+    stats_mode: str,
+    dither: str,
+    *,
+    transparent: bool = True,
+    width: int = 0,
+    height: int = 0,
+    n_frames: int = 1,
+) -> str:
     use_opts = f"dither={dither}" + (":alpha_threshold=128" if transparent else "")
     if stats_mode == "single":
         use_opts = "new=1:" + use_opts
     else:
         use_opts = "diff_mode=rectangle:" + use_opts
     reserve = 1 if transparent else 0
-    return (f"split[s0][s1];[s0]palettegen=max_colors={max_colors}:reserve_transparent={reserve}:stats_mode={stats_mode}[p];"
+    # Point-sample [s0] by 2x on multi-frame >=128px animations: nearest-neighbor keeps exact
+    # source RGB values (zero blended colors) while cutting palettegen histogram work ~4x.
+    s0_scale = (
+        "scale=iw/2:ih/2:flags=neighbor,"
+        if stats_mode != "single" and n_frames >= 8 and width >= 128 and height >= 128
+        else ""
+    )
+    return (f"split[s0][s1];[s0]{s0_scale}palettegen=max_colors={max_colors}:reserve_transparent={reserve}:stats_mode={stats_mode}[p];"
             f"[s1][p]paletteuse={use_opts}")
 
 
@@ -629,7 +646,10 @@ def _ffmpeg_rgba_to_gif(frames: Sequence[Image.Image | bytes], width: int, heigh
                         dither: str = "none") -> bytes:
     _ensure_pil()
     transparent = _rgba_frames_have_alpha(frames)
-    vf = _gif_palette_vf(max_colors, stats_mode, dither, transparent=transparent)
+    vf = _gif_palette_vf(
+        max_colors, stats_mode, dither, transparent=transparent,
+        width=width, height=height, n_frames=len(frames),
+    )
     with tempfile.TemporaryDirectory() as tmp:
         out = os.path.join(tmp, "out.gif")
         err_path = os.path.join(tmp, "ffmpeg.err")
@@ -684,18 +704,24 @@ def _ffmpeg_rgba_to_gif(frames: Sequence[Image.Image | bytes], width: int, heigh
 
 
 def _optimize_gif(data: bytes, target_bytes: int, gifsicle: str | None) -> bytes:
-    if not gifsicle or (len(data) <= _GIFSICLE_FAST_SKIP_BYTES and len(data) <= target_bytes):
+    goal = min(target_bytes, WX_STICKER_MAX_BYTES)
+    if not gifsicle or len(data) <= goal or len(data) > _GIFSICLE_MAX_INPUT_BYTES:
         return data
     best = data
+    passes: list[tuple[str, ...]] = []
+    if len(data) <= int(goal * 1.12):
+        passes.append(("-O2",))
+    if len(data) > WX_STICKER_MAX_BYTES:
+        passes.append(("-O2", "--lossy=30"))
+    if not passes:
+        return data
     with tempfile.TemporaryDirectory() as tmp:
         src = os.path.join(tmp, "in.gif")
         out = os.path.join(tmp, "out.gif")
         with open(src, "wb") as f:
             f.write(data)
-        for flags in (("-O2",), ("-O2", "--lossy=15"), ("-O2", "--lossy=35")):
-            if flags[-1].startswith("--lossy=") and len(best) <= target_bytes:
-                break
-            if flags[-1] == "--lossy=35" and len(best) <= WX_STICKER_MAX_BYTES:
+        for flags in passes:
+            if flags[-1].startswith("--lossy=") and len(best) <= WX_STICKER_MAX_BYTES:
                 break
             res = subprocess.run([gifsicle, *flags, src, "-o", out], capture_output=True, timeout=60)
             if res.returncode == 0 and os.path.exists(out):
@@ -703,7 +729,7 @@ def _optimize_gif(data: bytes, target_bytes: int, gifsicle: str | None) -> bytes
                     opt = f.read()
                 if 0 < len(opt) < len(best):
                     best = opt
-            if len(best) <= target_bytes:
+            if len(best) <= goal:
                 break
     return best
 
@@ -741,12 +767,14 @@ def _encode_rgba_attempts_to_gif(
     """Encode an RGBA animation using target-edge-first quality preservation, still-frame merging, and fast convergence."""
     pil_cache: dict[tuple[int, int, int], Image.Image] = {}
     cached_size: tuple[int, int] | None = None
+    edge_overshoot: tuple[int, int, int, int, int] | None = None
     seen: set[tuple] = set()
     best: bytes | None = None
     best_is_hq = False
     total_cs = max(2, round(duration * 100))
     target_edge = attempts[0][0]
     eff_fast_bytes = default_fast_bytes(target_edge) if fast_bytes is None else fast_bytes
+    reach_bytes = _GIFSICLE_MAX_INPUT_BYTES if gifsicle else WX_STICKER_MAX_BYTES
 
     def get_pil(idx: int, w: int, h: int) -> Image.Image:
         if precleaned_size is not None and (w, h) == precleaned_size:
@@ -756,7 +784,7 @@ def _encode_rgba_attempts_to_gif(
             pil_cache[key] = _clean_rgba_alpha(load_frame(idx, w, h))
         return pil_cache[key]
 
-    for edge, max_fps, colors, stats_mode, dither in attempts:
+    for attempt_idx, (edge, max_fps, colors, stats_mode, dither) in enumerate(attempts):
         is_hq = edge == target_edge and colors == 256
         if best is not None and best_is_hq and not is_hq:
             return best
@@ -764,6 +792,7 @@ def _encode_rgba_attempts_to_gif(
         if cached_size is not None and cached_size != (w, h):
             # Attempts step monotonically down in edge size; drop larger cached frames immediately.
             pil_cache.clear()
+            edge_overshoot = None
         cached_size = (w, h)
         target_fps = min(max_fps, src_fps, 180.0 / max(duration, 0.1))
         n_out = max(1, min(180, round(duration * target_fps)))
@@ -786,21 +815,29 @@ def _encode_rgba_attempts_to_gif(
         if spec in seen:
             continue
         seen.add(spec)
+        if best is None and edge_overshoot is not None and attempt_idx < len(attempts) - 1:
+            ow, oh, ref_bytes, ref_kept, ref_colors = edge_overshoot
+            if (w, h) == (ow, oh) and len(kept_pils) <= ref_kept and colors <= ref_colors:
+                est = ref_bytes * (len(kept_pils) / ref_kept) * ((colors / ref_colors) ** 0.65) * 0.85
+                if est > reach_bytes:
+                    continue
         if ffmpeg:
             actual_fps = max(1.0, len(kept_pils) / max(duration, 0.05))
-            out = _ffmpeg_rgba_to_gif(kept_pils, w, h, actual_fps, ffmpeg, max_colors=colors,
-                                      stats_mode=stats_mode, dither=dither)
+            raw_out = _ffmpeg_rgba_to_gif(kept_pils, w, h, actual_fps, ffmpeg, max_colors=colors,
+                                           stats_mode=stats_mode, dither=dither)
             if len(kept_cs) < len(indices) or len(set(kept_cs)) > 1:
-                out = _set_gif_frame_delays(out, kept_cs)
+                raw_out = _set_gif_frame_delays(raw_out, kept_cs)
         else:
             pil_frames = [(im, cs * 10) for im, cs in zip(kept_pils, kept_cs)]
-            out = _rgba_to_transparent_gif_pillow(pil_frames, max_edge=edge, max_colors=min(255, colors))
-        out = _optimize_gif(out, eff_fast_bytes, gifsicle)
+            raw_out = _rgba_to_transparent_gif_pillow(pil_frames, max_edge=edge, max_colors=min(255, colors))
+        out = _optimize_gif(raw_out, eff_fast_bytes, gifsicle)
         if len(out) <= WX_STICKER_MAX_BYTES:
             if best is None or len(out) < len(best):
                 best, best_is_hq = out, is_hq
             if len(best) <= eff_fast_bytes or not is_hq:
                 return best
+        else:
+            edge_overshoot = (w, h, len(raw_out), max(1, len(kept_pils)), colors)
     if best is not None:
         return best
     raise ValueError("sticker_output_size_limit")
@@ -895,17 +932,40 @@ def tgs_to_wechat_gif(
 
         duration = min(WX_STICKER_MAX_SECONDS, total / src_fps)
         usable_src_frames = max(1, min(total, round(duration * src_fps)))
+        attempts = _gif_attempts(duration, max_edge)
+        base_edge, base_max_fps = attempts[0][0], attempts[0][1]
+        base_w, base_h = _tgs_size(anim, base_edge)
+        base_fps = min(base_max_fps, src_fps, 180.0 / max(duration, 0.1))
+        base_n = max(1, min(180, round(duration * base_fps)))
+        lottie_indices = [min(usable_src_frames - 1, int(i * usable_src_frames / base_n)) for i in range(base_n)]
+        base_frames: list[Image.Image] = []
+        last_fnum = -1
+        for fnum in lottie_indices:
+            if fnum == last_fnum and base_frames:
+                base_frames.append(base_frames[-1])
+            else:
+                base_frames.append(_clean_rgba_alpha(_render_tgs_rgba(anim, fnum, base_w, base_h)))
+                last_fnum = fnum
+
+        def load_scaled(idx: int, w: int, h: int) -> Image.Image:
+            if (w, h) == (base_w, base_h):
+                return base_frames[idx]
+            if w > base_w or h > base_h:
+                return _render_tgs_rgba(anim, lottie_indices[idx], w, h)
+            return _resize_rgba(base_frames[idx], w, h)
+
         return _encode_rgba_attempts_to_gif(
-            _gif_attempts(duration, max_edge),
+            attempts,
             duration,
             src_fps,
             lambda edge: _tgs_size(anim, edge),
-            lambda n_out: [min(usable_src_frames - 1, int(i * usable_src_frames / n_out)) for i in range(n_out)],
-            lambda idx, w, h: _render_tgs_rgba(anim, idx, w, h),
+            lambda n_out: [min(len(base_frames) - 1, int(i * len(base_frames) / n_out)) for i in range(n_out)],
+            load_scaled,
             ffmpeg,
             gifsicle,
             fast_bytes=fast_bytes,
             static_max_edge=static_max_edge,
+            precleaned_size=(base_w, base_h),
         )
     finally:
         try:
