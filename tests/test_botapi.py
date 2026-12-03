@@ -6,6 +6,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 from urllib.parse import parse_qs
 
 import httpx
@@ -960,101 +961,104 @@ class BotApiBridgeIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.daemon.add_contact("wxid_demo_chen", "陈示例", nickname="星河", remark="陈示例", relation="friend")
         self.b.store.link("wxid_demo_chen", -702, "陈示例")
 
-        # 1) No invite link in getChat yet -> BotApiClient calls exportChatInviteLink once, attaches URL button
-        self.daemon.add_message(
-            "m_botapi_card1", "wxid_alice", "[Shared contact]\n星河", type_=42, sender="wxid_alice", server="8001",
-            summary={"kind": "contact_card", "cardKind": "personal", "nickname": "星河", "contactId": "wxid_demo_chen"},
-        )
-        await self._wx_event("m_botapi_card1", "wxid_alice")
-        card_call = [p for m, p, _ in self.tg_server.calls if m == "sendPhoto" and p["chat_id"] == -701][-1]
-        btn = card_call["reply_markup"]["inline_keyboard"][0][0]
-        self.assertEqual(btn, {"text": "💬 打开聊天", "url": "https://t.me/+botapi_702"})
-        export_calls = [p for m, p, _ in self.tg_server.calls if m == "exportChatInviteLink"]
-        self.assertEqual(len(export_calls), 1)
+        # Ubuntu CI runners have no CJK system fonts, so mock PNG contact-card rendering here
+        # (real font & no-CJK fallback rendering is tested directly in test_stickers_cards.py).
+        with mock.patch("bridge.cards.render_contact_card", return_value=_png(800, 220, (255, 255, 255))):
+            # 1) No invite link in getChat yet -> BotApiClient calls exportChatInviteLink once, attaches URL button
+            self.daemon.add_message(
+                "m_botapi_card1", "wxid_alice", "[Shared contact]\n星河", type_=42, sender="wxid_alice", server="8001",
+                summary={"kind": "contact_card", "cardKind": "personal", "nickname": "星河", "contactId": "wxid_demo_chen"},
+            )
+            await self._wx_event("m_botapi_card1", "wxid_alice")
+            card_call = [p for m, p, _ in self.tg_server.calls if m == "sendPhoto" and p["chat_id"] == -701][-1]
+            btn = card_call["reply_markup"]["inline_keyboard"][0][0]
+            self.assertEqual(btn, {"text": "💬 打开聊天", "url": "https://t.me/+botapi_702"})
+            export_calls = [p for m, p, _ in self.tg_server.calls if m == "exportChatInviteLink"]
+            self.assertEqual(len(export_calls), 1)
 
-        # 2) Another group that already has invite_link in getChat -> reuses it without calling exportChatInviteLink
-        self.daemon.add_contact("wxid_bob", "Bob", relation="friend")
-        self.b.store.link("wxid_bob", -703, "Bob")
-        self.tg_server.chat_invite_links[-703] = "https://t.me/+existing_bot_703"
-        self.daemon.add_message(
-            "m_botapi_card2", "wxid_alice", "[Shared contact]\nBob", type_=42, sender="wxid_alice", server="8002",
-            summary={"kind": "contact_card", "cardKind": "personal", "nickname": "Bob", "contactId": "wxid_bob"},
-        )
-        await self._wx_event("m_botapi_card2", "wxid_alice")
-        card_call2 = [p for m, p, _ in self.tg_server.calls if m == "sendPhoto" and p["chat_id"] == -701][-1]
-        self.assertEqual(
-            card_call2["reply_markup"]["inline_keyboard"][0][0],
-            {"text": "💬 打开聊天", "url": "https://t.me/+existing_bot_703"},
-        )
-        export_calls2 = [p for m, p, _ in self.tg_server.calls if m == "exportChatInviteLink"]
-        self.assertEqual(len(export_calls2), 1)
+            # 2) Another group that already has invite_link in getChat -> reuses it without calling exportChatInviteLink
+            self.daemon.add_contact("wxid_bob", "Bob", relation="friend")
+            self.b.store.link("wxid_bob", -703, "Bob")
+            self.tg_server.chat_invite_links[-703] = "https://t.me/+existing_bot_703"
+            self.daemon.add_message(
+                "m_botapi_card2", "wxid_alice", "[Shared contact]\nBob", type_=42, sender="wxid_alice", server="8002",
+                summary={"kind": "contact_card", "cardKind": "personal", "nickname": "Bob", "contactId": "wxid_bob"},
+            )
+            await self._wx_event("m_botapi_card2", "wxid_alice")
+            card_call2 = [p for m, p, _ in self.tg_server.calls if m == "sendPhoto" and p["chat_id"] == -701][-1]
+            self.assertEqual(
+                card_call2["reply_markup"]["inline_keyboard"][0][0],
+                {"text": "💬 打开聊天", "url": "https://t.me/+existing_bot_703"},
+            )
+            export_calls2 = [p for m, p, _ in self.tg_server.calls if m == "exportChatInviteLink"]
+            self.assertEqual(len(export_calls2), 1)
 
-        # 3) Unbound friend card in bot-only groups mode -> tapping "发起聊天（建群）" must NOT edit card caption;
-        #    it sends the group-bind prompt to the owner's private chat instead.
-        self.daemon.add_contact("wxid_unbound", "Unbound", relation="friend")
-        self.daemon.add_thread("wxid_unbound", "Unbound")
-        self.daemon.add_message(
-            "m_botapi_card3", "wxid_alice", "[Shared contact]\nUnbound", type_=42, sender="wxid_alice", server="8003",
-            summary={"kind": "contact_card", "cardKind": "personal", "nickname": "Unbound", "contactId": "wxid_unbound"},
-        )
-        await self._wx_event("m_botapi_card3", "wxid_alice")
-        card_call3 = [p for m, p, _ in self.tg_server.calls if m == "sendPhoto" and p["chat_id"] == -701][-1]
-        cb_data3 = card_call3["reply_markup"]["inline_keyboard"][0][0]["callback_data"]
-        edits_before = [c for c in self.tg_server.calls if c[0] in ("editMessageText", "editMessageCaption")]
-        await self.b.bot.process_update({
-            "update_id": 201,
-            "callback_query": {
-                "id": "cb_card_bind_1",
-                "from": {"id": OWNER},
-                "message": {"message_id": self.tg_server.next_msg_id, "chat": {"id": -701, "type": "group"}},
-                "data": cb_data3,
-            },
-        })
-        await self._flush_handlers()
-        edits_after = [c for c in self.tg_server.calls if c[0] in ("editMessageText", "editMessageCaption")]
-        self.assertEqual(len(edits_after), len(edits_before))
-        owner_msgs = [p["text"] for m, p, _ in self.tg_server.calls if m == "sendMessage" and p["chat_id"] == OWNER]
-        self.assertTrue(any("Unbound" in t and "绑定 Telegram 群" in t for t in owner_msgs))
+            # 3) Unbound friend card in bot-only groups mode -> tapping "发起聊天（建群）" must NOT edit card caption;
+            #    it sends the group-bind prompt to the owner's private chat instead.
+            self.daemon.add_contact("wxid_unbound", "Unbound", relation="friend")
+            self.daemon.add_thread("wxid_unbound", "Unbound")
+            self.daemon.add_message(
+                "m_botapi_card3", "wxid_alice", "[Shared contact]\nUnbound", type_=42, sender="wxid_alice", server="8003",
+                summary={"kind": "contact_card", "cardKind": "personal", "nickname": "Unbound", "contactId": "wxid_unbound"},
+            )
+            await self._wx_event("m_botapi_card3", "wxid_alice")
+            card_call3 = [p for m, p, _ in self.tg_server.calls if m == "sendPhoto" and p["chat_id"] == -701][-1]
+            cb_data3 = card_call3["reply_markup"]["inline_keyboard"][0][0]["callback_data"]
+            edits_before = [c for c in self.tg_server.calls if c[0] in ("editMessageText", "editMessageCaption")]
+            await self.b.bot.process_update({
+                "update_id": 201,
+                "callback_query": {
+                    "id": "cb_card_bind_1",
+                    "from": {"id": OWNER},
+                    "message": {"message_id": self.tg_server.next_msg_id, "chat": {"id": -701, "type": "group"}},
+                    "data": cb_data3,
+                },
+            })
+            await self._flush_handlers()
+            edits_after = [c for c in self.tg_server.calls if c[0] in ("editMessageText", "editMessageCaption")]
+            self.assertEqual(len(edits_after), len(edits_before))
+            owner_msgs = [p["text"] for m, p, _ in self.tg_server.calls if m == "sendMessage" and p["chat_id"] == OWNER]
+            self.assertTrue(any("Unbound" in t and "绑定 Telegram 群" in t for t in owner_msgs))
 
-        # 4) /card in bot-only groups mode deletes /card + confirm message and sends rendered card via bot with URL button
-        self.daemon.contacts["wxid_demo_chen"]["alias"] = "demo_chen_01"
-        await self.b.bot.process_update({
-            "update_id": 202,
-            "message": {
-                "message_id": 910,
-                "from": {"id": OWNER},
-                "chat": {"id": -701, "type": "group"},
-                "text": "/card 陈示例",
-            },
-        })
-        await self._flush_handlers()
-        confirm_call = [
-            p for m, p, _ in self.tg_server.calls
-            if m == "sendMessage" and p["chat_id"] == -701 and "确认向当前会话发送" in p.get("text", "")
-        ][-1]
-        confirm_msg_id = self.tg_server.next_msg_id
-        send_cb = confirm_call["reply_markup"]["inline_keyboard"][0][0]["callback_data"]
-        await self.b.bot.process_update({
-            "update_id": 203,
-            "callback_query": {
-                "id": "cb_card_send_botapi",
-                "from": {"id": OWNER},
-                "message": {"message_id": confirm_msg_id, "chat": {"id": -701, "type": "group"}},
-                "data": send_cb,
-            },
-        })
-        await self._flush_handlers()
-        deleted_ids = {
-            p["message_id"] for m, p, _ in self.tg_server.calls if m == "deleteMessage" and p["chat_id"] == -701
-        }
-        self.assertIn(910, deleted_ids)
-        self.assertIn(confirm_msg_id, deleted_ids)
-        bot_card_photo = [p for m, p, _ in self.tg_server.calls if m == "sendPhoto" and p["chat_id"] == -701][-1]
-        self.assertEqual(bot_card_photo.get("caption"), "微信号：<code>demo_chen_01</code>")
-        self.assertEqual(
-            bot_card_photo["reply_markup"]["inline_keyboard"][0][0],
-            {"text": "💬 打开聊天", "url": "https://t.me/+botapi_702"},
-        )
+            # 4) /card in bot-only groups mode deletes /card + confirm message and sends rendered card via bot with URL button
+            self.daemon.contacts["wxid_demo_chen"]["alias"] = "demo_chen_01"
+            await self.b.bot.process_update({
+                "update_id": 202,
+                "message": {
+                    "message_id": 910,
+                    "from": {"id": OWNER},
+                    "chat": {"id": -701, "type": "group"},
+                    "text": "/card 陈示例",
+                },
+            })
+            await self._flush_handlers()
+            confirm_call = [
+                p for m, p, _ in self.tg_server.calls
+                if m == "sendMessage" and p["chat_id"] == -701 and "确认向当前会话发送" in p.get("text", "")
+            ][-1]
+            confirm_msg_id = self.tg_server.next_msg_id
+            send_cb = confirm_call["reply_markup"]["inline_keyboard"][0][0]["callback_data"]
+            await self.b.bot.process_update({
+                "update_id": 203,
+                "callback_query": {
+                    "id": "cb_card_send_botapi",
+                    "from": {"id": OWNER},
+                    "message": {"message_id": confirm_msg_id, "chat": {"id": -701, "type": "group"}},
+                    "data": send_cb,
+                },
+            })
+            await self._flush_handlers()
+            deleted_ids = {
+                p["message_id"] for m, p, _ in self.tg_server.calls if m == "deleteMessage" and p["chat_id"] == -701
+            }
+            self.assertIn(910, deleted_ids)
+            self.assertIn(confirm_msg_id, deleted_ids)
+            bot_card_photo = [p for m, p, _ in self.tg_server.calls if m == "sendPhoto" and p["chat_id"] == -701][-1]
+            self.assertEqual(bot_card_photo.get("caption"), "微信号：<code>demo_chen_01</code>")
+            self.assertEqual(
+                bot_card_photo["reply_markup"]["inline_keyboard"][0][0],
+                {"text": "💬 打开聊天", "url": "https://t.me/+botapi_702"},
+            )
 
 
 if __name__ == "__main__":

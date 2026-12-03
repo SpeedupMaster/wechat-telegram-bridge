@@ -601,6 +601,9 @@ class ContactsTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self_sent.kwargs.get("buttons"))
 
     async def test_card_command_sends_self_friend_and_oa_cards_with_echo_suppression(self):
+        from unittest import mock
+        from tests.fakes import _png
+
         self.daemon.add_thread("9@chatroom", "Team", kind="group")
         self.daemon.add_contact(
             "wxid_bob", "Bob Remark", nickname="Bobby", remark="Bob Remark",
@@ -622,94 +625,97 @@ class ContactsTests(unittest.IsolatedAsyncioTestCase):
             ))
         self.b.user.on_send = echo_user_send
 
-        # 1) /card me -> sends contact card as self.user, deletes /card me, no bot "已发送" message, suppresses WeChat echo
-        bot_count_before = len(self.b.bot.sent)
-        await self.b.on_tg_message(tg_event(-710, 5000, "/card me"))
-        body, key = self.daemon.sends[-1]
-        self.assertEqual(body, {"kind": "contact_card", "threadId": "9@chatroom", "contactId": "self"})
-        self.assertTrue(key.startswith("tg-card-"))
-        self.assertEqual(len(self.daemon.sends), 1)
-        self.assertEqual(len(self.b.bot.sent), bot_count_before)
-        self.assertIn(5000, self.b.user.deleted)
-        self.assertEqual(self.b.user.sent[-1].chat, -710)
-        self.assertEqual(self.b.user.sent[-1].file.name, "contact-card.png")
-        sent_count_before = len(self.b.bot.sent)
+        # Ubuntu CI runners have no CJK system fonts, so mock PNG contact-card rendering here
+        # (real font & no-CJK fallback rendering is tested directly in test_stickers_cards.py).
+        with mock.patch("bridge.cards.render_contact_card", return_value=_png(800, 220, (255, 255, 255))):
+            # 1) /card me -> sends contact card as self.user, deletes /card me, no bot "已发送" message, suppresses WeChat echo
+            bot_count_before = len(self.b.bot.sent)
+            await self.b.on_tg_message(tg_event(-710, 5000, "/card me"))
+            body, key = self.daemon.sends[-1]
+            self.assertEqual(body, {"kind": "contact_card", "threadId": "9@chatroom", "contactId": "self"})
+            self.assertTrue(key.startswith("tg-card-"))
+            self.assertEqual(len(self.daemon.sends), 1)
+            self.assertEqual(len(self.b.bot.sent), bot_count_before)
+            self.assertIn(5000, self.b.user.deleted)
+            self.assertEqual(self.b.user.sent[-1].chat, -710)
+            self.assertEqual(self.b.user.sent[-1].file.name, "contact-card.png")
+            sent_count_before = len(self.b.bot.sent)
 
-        # Outgoing echo with matching serverId ("901") is dropped, not echoed back to Telegram
-        self.daemon.add_message(
-            "m_echo_1", "9@chatroom", body="[Shared contact]\nMe", type_=42,
-            direction="outgoing", sender="wxid_me", server="901", createdAt="2099-01-01T00:00:00+00:00",
-            summary={"kind": "contact_card", "cardKind": "personal", "nickname": "Me", "isSelf": True},
-        )
-        await self.b.handle_event({
-            "cursor": "30", "kind": "message.committed",
-            "data": {"messageId": "m_echo_1", "threadId": "9@chatroom", "origin": "local_send", "direction": "outgoing"},
-        })
-        self.assertEqual(len(self.b.bot.sent), sent_count_before)
+            # Outgoing echo with matching serverId ("901") is dropped, not echoed back to Telegram
+            self.daemon.add_message(
+                "m_echo_1", "9@chatroom", body="[Shared contact]\nMe", type_=42,
+                direction="outgoing", sender="wxid_me", server="901", createdAt="2099-01-01T00:00:00+00:00",
+                summary={"kind": "contact_card", "cardKind": "personal", "nickname": "Me", "isSelf": True},
+            )
+            await self.b.handle_event({
+                "cursor": "30", "kind": "message.committed",
+                "data": {"messageId": "m_echo_1", "threadId": "9@chatroom", "origin": "local_send", "direction": "outgoing"},
+            })
+            self.assertEqual(len(self.b.bot.sent), sent_count_before)
 
-        # 2) Direct /sharecard wxid_bob -> deletes /sharecard, sends card as self.user with alias + jump link,
-        #    maps the user card message for /recall, and does not loop back to WeChat!
-        self.b.user.ops.clear()
-        sends_before = len(self.daemon.sends)
-        await self.b.on_tg_message(tg_event(-710, 5001, "/sharecard wxid_bob"))
-        self.assertEqual(len(self.daemon.sends), sends_before + 1)
-        self.assertEqual(self.daemon.sends[-1][0],
-                         {"kind": "contact_card", "threadId": "9@chatroom", "contactId": "wxid_bob"})
-        self.assertEqual(len(self.b.bot.sent), bot_count_before)
-        self.assertIn(5001, self.b.user.deleted)
-        self.assertEqual([op for op, _ in self.b.user.ops], ["delete_messages", "send_file"])
-        bob_card = self.b.user.sent[-1]
-        self.assertEqual(bob_card.file.name, "contact-card.png")
-        self.assertIn("微信号：<code>bob_wx</code>", bob_card.kwargs["caption"])
-        self.assertIn('href="https://t.me/+bob720"', bob_card.kwargs["caption"])
-        self.assertNotIn("手机端", bob_card.kwargs["caption"])
-        self.assertIsNotNone(self.b.store.wx_for_tg(-710, bob_card.id))
+            # 2) Direct /sharecard wxid_bob -> deletes /sharecard, sends card as self.user with alias + jump link,
+            #    maps the user card message for /recall, and does not loop back to WeChat!
+            self.b.user.ops.clear()
+            sends_before = len(self.daemon.sends)
+            await self.b.on_tg_message(tg_event(-710, 5001, "/sharecard wxid_bob"))
+            self.assertEqual(len(self.daemon.sends), sends_before + 1)
+            self.assertEqual(self.daemon.sends[-1][0],
+                             {"kind": "contact_card", "threadId": "9@chatroom", "contactId": "wxid_bob"})
+            self.assertEqual(len(self.b.bot.sent), bot_count_before)
+            self.assertIn(5001, self.b.user.deleted)
+            self.assertEqual([op for op, _ in self.b.user.ops], ["delete_messages", "send_file"])
+            bob_card = self.b.user.sent[-1]
+            self.assertEqual(bob_card.file.name, "contact-card.png")
+            self.assertIn("微信号：<code>bob_wx</code>", bob_card.kwargs["caption"])
+            self.assertIn('href="https://t.me/+bob720"', bob_card.kwargs["caption"])
+            self.assertNotIn("手机端", bob_card.kwargs["caption"])
+            self.assertIsNotNone(self.b.store.wx_for_tg(-710, bob_card.id))
 
-        # 3) /card (no args) -> picker includes self + friend + OA, excludes WeCom & non_contact;
-        #    clicking an item deletes BOTH /card and the bot picker message, then sends card as self.user
-        await self.b.on_tg_message(tg_event(-710, 5002, "/card"))
-        picker = self.b.bot.sent[-1]
-        flat_labels = [lbl for row in self.labels(picker.kwargs["buttons"]) for lbl in row]
-        self.assertTrue(any("发送我的名片" in lbl for lbl in flat_labels))
-        self.assertTrue(any("Bob Remark" in lbl for lbl in flat_labels))
-        self.assertTrue(any("Tech News" in lbl for lbl in flat_labels))
-        self.assertFalse(any("Stranger" in lbl for lbl in flat_labels))
-        self.assertFalse(any("WeCom User" in lbl for lbl in flat_labels))
+            # 3) /card (no args) -> picker includes self + friend + OA, excludes WeCom & non_contact;
+            #    clicking an item deletes BOTH /card and the bot picker message, then sends card as self.user
+            await self.b.on_tg_message(tg_event(-710, 5002, "/card"))
+            picker = self.b.bot.sent[-1]
+            flat_labels = [lbl for row in self.labels(picker.kwargs["buttons"]) for lbl in row]
+            self.assertTrue(any("发送我的名片" in lbl for lbl in flat_labels))
+            self.assertTrue(any("Bob Remark" in lbl for lbl in flat_labels))
+            self.assertTrue(any("Tech News" in lbl for lbl in flat_labels))
+            self.assertFalse(any("Stranger" in lbl for lbl in flat_labels))
+            self.assertFalse(any("WeCom User" in lbl for lbl in flat_labels))
 
-        cb = await self.click(picker.kwargs["buttons"], "Tech News", chat_id=-710, msg_id=picker.id)
-        self.assertEqual(self.daemon.sends[-1][0],
-                         {"kind": "contact_card", "threadId": "9@chatroom", "contactId": "gh_news"})
-        self.assertEqual(cb.edits, [])
-        self.assertIn(5002, self.b.user.deleted)
-        self.assertIn(picker.id, self.b.bot.deleted)
-        self.assertEqual(self.b.user.sent[-1].file.name, "contact-card.png")
+            cb = await self.click(picker.kwargs["buttons"], "Tech News", chat_id=-710, msg_id=picker.id)
+            self.assertEqual(self.daemon.sends[-1][0],
+                             {"kind": "contact_card", "threadId": "9@chatroom", "contactId": "gh_news"})
+            self.assertEqual(cb.edits, [])
+            self.assertIn(5002, self.b.user.deleted)
+            self.assertIn(picker.id, self.b.bot.deleted)
+            self.assertEqual(self.b.user.sent[-1].file.name, "contact-card.png")
 
-        # 4) /card <keyword> single match -> confirmation button -> deletes BOTH /card and confirm message,
-        #    then posts card as self.user
-        await self.b.on_tg_message(tg_event(-710, 5003, "/card Bob"))
-        confirm_msg = self.b.bot.sent[-1]
-        self.assertIn("确认向当前会话发送 <b>Bob Remark</b>", confirm_msg.text)
-        cb2 = await self.click(confirm_msg.kwargs["buttons"], "发送 Bob Remark", chat_id=-710, msg_id=confirm_msg.id)
-        self.assertEqual(self.daemon.sends[-1][0],
-                         {"kind": "contact_card", "threadId": "9@chatroom", "contactId": "wxid_bob"})
-        self.assertEqual(cb2.edits, [])
-        self.assertIn(5003, self.b.user.deleted)
-        self.assertIn(confirm_msg.id, self.b.bot.deleted)
-        self.assertEqual(self.b.user.sent[-1].file.name, "contact-card.png")
-        self.assertIn("微信号：<code>bob_wx</code>", self.b.user.sent[-1].kwargs["caption"])
+            # 4) /card <keyword> single match -> confirmation button -> deletes BOTH /card and confirm message,
+            #    then posts card as self.user
+            await self.b.on_tg_message(tg_event(-710, 5003, "/card Bob"))
+            confirm_msg = self.b.bot.sent[-1]
+            self.assertIn("确认向当前会话发送 <b>Bob Remark</b>", confirm_msg.text)
+            cb2 = await self.click(confirm_msg.kwargs["buttons"], "发送 Bob Remark", chat_id=-710, msg_id=confirm_msg.id)
+            self.assertEqual(self.daemon.sends[-1][0],
+                             {"kind": "contact_card", "threadId": "9@chatroom", "contactId": "wxid_bob"})
+            self.assertEqual(cb2.edits, [])
+            self.assertIn(5003, self.b.user.deleted)
+            self.assertIn(confirm_msg.id, self.b.bot.deleted)
+            self.assertEqual(self.b.user.sent[-1].file.name, "contact-card.png")
+            self.assertIn("微信号：<code>bob_wx</code>", self.b.user.sent[-1].kwargs["caption"])
 
-        # 5) Text-only mode (`link_card_images = False`) falls back to blockquote text card sent as self.user
-        self.b.cfg.bridge.link_card_images = False
-        try:
-            await self.b.on_tg_message(tg_event(-710, 5006, "/card wxid_bob"))
-            self.assertIn(5006, self.b.user.deleted)
-            text_card = self.b.user.sent[-1]
-            self.assertIsNone(text_card.file)
-            self.assertIn("个人名片", text_card.text)
-            self.assertIn("Bobby", text_card.text)
-            self.assertIn('href="https://t.me/+bob720"', text_card.text)
-        finally:
-            self.b.cfg.bridge.link_card_images = True
+            # 5) Text-only mode (`link_card_images = False`) falls back to blockquote text card sent as self.user
+            self.b.cfg.bridge.link_card_images = False
+            try:
+                await self.b.on_tg_message(tg_event(-710, 5006, "/card wxid_bob"))
+                self.assertIn(5006, self.b.user.deleted)
+                text_card = self.b.user.sent[-1]
+                self.assertIsNone(text_card.file)
+                self.assertIn("个人名片", text_card.text)
+                self.assertIn("Bobby", text_card.text)
+                self.assertIn('href="https://t.me/+bob720"', text_card.text)
+            finally:
+                self.b.cfg.bridge.link_card_images = True
 
         # 6) Unsupported targets & < 3.9.0 daemon fallback hint (must NOT delete /card on failure) & private guidance
         await self.b.on_tg_message(tg_event(-710, 5004, "/card u1@openim"))
