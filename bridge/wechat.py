@@ -790,7 +790,10 @@ class WeChatClient:
         job = await self._req("POST", self._a("sticker-preparations"),
                               json={"sourceId": source["id"], "fit": fit, "trim": None},
                               headers={"Idempotency-Key": key}, timeout=_SEND_TIMEOUT)
-        return await self._wait(job, lambda j: f"sticker-preparations/{_id(j['id'])}", JOB_DONE, 300, max_delay=0.8)
+        return await self._wait(
+            job, lambda j: f"sticker-preparations/{_id(j['id'])}", JOB_DONE, 300,
+            initial_delay=min(self._poll_initial_delay, 0.05), max_delay=0.8,
+        )
 
     def _get_cached_prep(self, cache_key: tuple[str, str]) -> str | None:
         entry = self._sticker_preps.get(cache_key)
@@ -889,9 +892,11 @@ class WeChatClient:
             op = await self._wait(op, lambda o: f"operations/{_id(o['id'])}", done, self._recall_timeout)
         return op if isinstance(op, dict) else {}
 
-    async def _wait(self, item: dict, path, done: set[str], timeout: float, *, max_delay: float = 2.0) -> dict:
+    async def _wait(self, item: dict, path, done: set[str], timeout: float, *,
+                    initial_delay: float | None = None, max_delay: float = 2.0) -> dict:
         loop = asyncio.get_running_loop()
-        deadline, delay = loop.time() + timeout, self._poll_initial_delay
+        start_delay = self._poll_initial_delay if initial_delay is None else max(0.0, float(initial_delay))
+        deadline, delay = loop.time() + timeout, start_delay
         while item.get("state") not in done and loop.time() < deadline:
             await asyncio.sleep(delay)
             delay = min(delay * 1.5, max_delay) if delay > 0 else 0.0
