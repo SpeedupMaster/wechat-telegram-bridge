@@ -1,0 +1,1321 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <title>wechat-telegram-bridge — 基于 MTProto 协议的微信 ↔ Telegram 双向桥接</title>
+  <meta name="description" content="基于 agent-wechat 与 Telethon（MTProto 协议）构建的自托管微信 ↔ Telegram 双向桥接服务。自动建群同步头像、512 KiB×8 多连接并发大文件、真实微信风图文卡片、合并转发聊天记录与 Telegram Mini App 实时音视频通话。">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="wechat-telegram-bridge — 在 Telegram 里获得接近原生的微信体验">
+  <meta property="og:description" content="基于 Telethon MTProto 协议直连的自托管微信双向桥接：自动建群同步头像、2 GB 大文件多连接并发、微信风卡片、合并转发与 Mini App 音视频通话。">
+  <meta property="og:image" content="assets/og-cover.png">
+  <meta name="theme-color" content="#f6f8fa">
+  <link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="wrap nav-inner">
+      <a class="brand" href="#top">
+        <img src="assets/favicon.svg" alt="" width="28" height="28">
+        <span>wechat-telegram-bridge</span>
+      </a>
+      <nav class="nav-links" aria-label="主导航">
+        <a href="#mtproto">MTProto 架构</a>
+        <a href="#cards">卡片与聊天记录</a>
+        <a href="#calls">音视频通话</a>
+        <a href="#management">登录与群治理</a>
+        <a href="#deploy">部署与命令</a>
+      </nav>
+      <div class="nav-actions">
+        <a class="nav-cta" href="https://github.com/SpeedupMaster/wechat-telegram-bridge" target="_blank" rel="noopener noreferrer">
+          <span>GitHub<span class="hide-xs"> 仓库</span></span>
+          <svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7"/><path d="M7 7h10v10"/></svg>
+        </a>
+        <button class="menu-btn" id="menuBtn" type="button" aria-label="展开导航菜单" aria-expanded="false">
+          <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <nav class="mobile-drawer" id="mobileDrawer" aria-label="移动端导航">
+    <a href="#mtproto">1. MTProto 协议架构与大文件并发</a>
+    <a href="#cards">2. 微信风卡片、合并转发与 Mini App 阅读</a>
+    <a href="#calls">3. 手机端实时音视频通话</a>
+    <a href="#management">4. 零明文登录、好友管理与微信群治理</a>
+    <a href="#deploy">5. Docker 一键部署、模式对比与 FAQ</a>
+  </nav>
+
+  <main id="top">
+    <!-- ==================== HERO ==================== -->
+    <section class="hero-sec">
+      <div class="wrap">
+        <div class="hero-top">
+          <div>
+            <div class="hero-kicker">
+              <span class="wx">agent-wechat</span>
+              <span>/</span>
+              <span>Telethon MTProto</span>
+              <span>/</span>
+              <span>Self-Hosted Docker</span>
+            </div>
+            <h1>在 Telegram 里，获得<br>接近原生的微信体验</h1>
+            <p class="hero-lead">由 <strong>agent-wechat</strong> 与 <strong>Telethon（MTProto 协议）</strong>驱动的私有化双向桥接。每个微信私聊和群聊自动映射为独立 Telegram 群并同步头像，突破 Bot API 文件限制实现 512 KiB×8 多连接并发直传，内置微信风卡片、合并转发与 Mini App 实时音视频通话。</p>
+            <div class="hero-actions">
+              <a class="btn-primary" href="#deploy">
+                <span>5 分钟 Docker 部署</span>
+                <svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>
+              </a>
+              <a class="btn-secondary" href="#mtproto">
+                <span>了解 MTProto 架构</span>
+              </a>
+            </div>
+          </div>
+
+          <div class="hero-facts">
+            <div class="fact-row">
+              <div class="fact-ic tg">
+                <svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z"/></svg>
+              </div>
+              <div><strong>MTProto 多连接并发直连</strong> · 突破 Bot API 20 MB/50 MB 上限，512 KiB × 4–8 分片直传最高 2 GB，后台静默自动建群。</div>
+            </div>
+            <div class="fact-row">
+              <div class="fact-ic">
+                <svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/></svg>
+              </div>
+              <div><strong>手机端 Mini App 实景体验</strong> · 真实 Pillow 微信风卡片、仿微信合并转发聊天记录详情页、单聊与百人群实时音视频通话。</div>
+            </div>
+            <div class="fact-row">
+              <div class="fact-ic">
+                <svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+              </div>
+              <div><strong>本机回环私有部署</strong> · <code>agent-wechat</code> 仅监听 <code>127.0.0.1:6174</code> 不暴露公网端口，支持内联数字键盘零明文安全登录。</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Interactive Hero View Switcher -->
+        <div class="hero-switch-bar">
+          <div class="seg-group" role="tablist" aria-label="首屏实景预览切换">
+            <button class="seg-btn active" type="button" role="tab" aria-selected="true" data-hero-tab="mobile">📱 手机端实景<span class="hide-xs">预览（Telegram + Mini App）</span></button>
+            <button class="seg-btn" type="button" role="tab" aria-selected="false" data-hero-tab="desktop">🖥 桌面端<span class="hide-xs">桥接</span>预览</button>
+          </div>
+          <span class="hero-switch-hint">页面中的微信风卡片均由项目源码 <code>bridge/cards.py</code> 真实渲染 · 点击卡片可放大查看</span>
+        </div>
+
+        <!-- Hero View 1 (Default): Mobile Real-View Trio -->
+        <div class="hero-view hero-mobile-stage" data-hero-view="mobile">
+          <div class="hms-item">
+            <div class="hms-label"><span>微信风卡片与真实按钮</span><span class="hms-sub">cards.py</span></div>
+            <div class="iphone">
+              <div class="iphone-screen tg-wall">
+                <div class="ios-status light-bg"></div>
+                <div class="tgi-nav">
+                  <span class="tgi-back">‹ 12</span>
+                  <div class="tgi-nav-mid">
+                    <div class="tgi-nav-title">👥 产品研发群</div>
+                    <div class="tgi-nav-sub">28 位成员</div>
+                  </div>
+                  <div class="tgi-nav-av">研</div>
+                </div>
+                <div class="tgi-chat compact-chat">
+                  <div class="tgi-msg-wrap">
+                    <div class="tgi-bubble photo">
+                      <img src="assets/card-oa-link.png" alt="微信公众号卡片真实渲染" data-zoom="微信公众号横向链接卡片（由 bridge/cards.py 真实渲染）">
+                      <div class="tgi-cap"><span class="tgi-sender">林致远</span> <span style="color:#d97706;font-weight:600">🔔@我</span> 新版压测报告发公众号了 <span class="tgi-time">14:22</span></div>
+                    </div>
+                    <div class="tgi-kb">
+                      <div class="tgi-kb-row">
+                        <div class="tgi-kb-btn url">📄 阅读全文</div>
+                        <div class="tgi-kb-btn url">🔗 原链接</div>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="tgi-msg-wrap">
+                    <div class="tgi-bubble photo">
+                      <img src="assets/card-history.png" alt="合并转发聊天记录卡片真实渲染" data-zoom="合并转发聊天记录白底卡片 49/19（由 bridge/cards.py 真实渲染）">
+                      <div class="tgi-cap"><span class="tgi-sender">陈思源</span> 昨天联调记录合并发你了 <span class="tgi-time">14:25</span></div>
+                    </div>
+                    <div class="tgi-kb">
+                      <div class="tgi-kb-row">
+                        <div class="tgi-kb-btn url hi">📜 查看聊天记录</div>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="tgi-msg-wrap">
+                    <div class="tgi-bubble photo">
+                      <img src="assets/card-contact.png" alt="微信个人名片真实渲染" data-zoom="微信个人名片卡片（由 bridge/cards.py 真实渲染）">
+                    </div>
+                    <div class="tgi-kb">
+                      <div class="tgi-kb-row">
+                        <div class="tgi-kb-btn">➕ 添加微信好友</div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+                <div class="tgi-composer"></div>
+                <div class="ios-home frosted"><span></span></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="hms-item">
+            <div class="hms-label"><span>Mini App 仿微信聊天记录</span><span class="hms-sub">history.html</span></div>
+            <div class="iphone">
+              <div class="iphone-screen">
+                <div class="ios-status light-bg"></div>
+                <div class="tma-bar light">
+                  <span class="tma-close">关闭</span>
+                  <div class="tma-mid">
+                    <div class="tma-name">WeChat Bridge</div>
+                    <div class="tma-sub">小程序</div>
+                  </div>
+                  <span class="tma-more">···</span>
+                </div>
+                <div class="hist-topbar">
+                  <div class="hist-title">产品研发群的聊天记录</div>
+                  <div class="hist-date">2026-12-03</div>
+                </div>
+                <div class="hist-list">
+                  <div class="hist-row">
+                    <div class="hist-av" style="background:linear-gradient(145deg,#24c46e,#069a4c)">林</div>
+                    <div class="hist-main">
+                      <div class="hist-meta"><span class="hist-sender">林致远</span><span class="hist-time">14:12</span></div>
+                      <div class="hist-txt">Telegram 多选转发直接打包成微信 49/19 聊天记录卡片，单条会自动原样转发。</div>
+                    </div>
+                  </div>
+                  <div class="hist-row">
+                    <div class="hist-av" style="background:linear-gradient(145deg,#42b4f2,#1c85d0)">陈</div>
+                    <div class="hist-main">
+                      <div class="hist-meta"><span class="hist-sender">陈思源</span><span class="hist-time">14:14</span></div>
+                      <div class="hist-txt">本地合并发出的图片缩略图点开就能放大预览，发一下刚测的并发曲线：</div>
+                      <div class="hist-photo">
+                        <img src="assets/hist-photo.png" alt="MTProto 多连接传输实测对比图" data-zoom="MTProto 多连接并发传输速率实测图">
+                      </div>
+                    </div>
+                  </div>
+                  <div class="hist-row">
+                    <div class="hist-av" style="background:linear-gradient(145deg,#fb923c,#ea580c)">周</div>
+                    <div class="hist-main">
+                      <div class="hist-meta"><span class="hist-sender">周明</span><span class="hist-time">14:16</span></div>
+                      <div class="hist-txt">嵌套聊天记录也可以逐层点开查看：</div>
+                      <div class="hist-nested">
+                        <div class="hist-nested-t">联调记录的聊天记录</div>
+                        <div class="hist-nested-s">林致远：WXGF 动图已转透明 .webm<br>陈思源：原图 ≤25 MB 走文件发也保原画</div>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="hist-row">
+                    <div class="hist-av" style="background:linear-gradient(145deg,#24c46e,#069a4c)">林</div>
+                    <div class="hist-main">
+                      <div class="hist-meta"><span class="hist-sender">林致远</span><span class="hist-time">14:19</span></div>
+                      <div class="hist-txt">没配 Mini App 时自动回退 Telegram 可折叠引用块。</div>
+                    </div>
+                  </div>
+                </div>
+                <div class="ios-home"><span></span></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="hms-item">
+            <div class="hms-label"><span>Mini App 实时音视频通话</span><span class="hms-sub">call.html</span></div>
+            <div class="iphone">
+              <div class="iphone-screen call-studio">
+                <div class="ios-status dark-bg"></div>
+                <div class="tma-bar dark">
+                  <span class="tma-close">关闭</span>
+                  <div class="tma-mid">
+                    <div class="tma-name">微信通话</div>
+                    <div class="tma-sub">小程序</div>
+                  </div>
+                  <span class="tma-more">···</span>
+                </div>
+                <div class="call-main">
+                  <div class="call-info">
+                    <div class="call-avatar-halo"><div class="call-big-av">林</div></div>
+                    <div class="call-ttl">微信语音通话</div>
+                    <div class="call-nm">林致远</div>
+                    <div class="call-st"><span class="dot"></span><span>通话中</span></div>
+                    <div class="call-tm">04:18</div>
+                    <div class="call-hint">AudioWorklet PCM16 实时中转<br>误关页面 20 秒内点「🎧 通话界面」恢复</div>
+                  </div>
+                  <div class="call-acts">
+                    <div class="call-btn-wrap">
+                      <div class="call-c"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2.5" width="6" height="12" rx="3"/><path d="M5 10.5v.5a7 7 0 0 0 14 0v-.5M12 18v3.5"/></svg></div>
+                      <span>静音</span>
+                    </div>
+                    <div class="call-btn-wrap">
+                      <div class="call-c on"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 5L6 9H2.5v6H6l5 4V5z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M18.8 5.5a9.5 9.5 0 0 1 0 13"/></svg></div>
+                      <span>扬声器</span>
+                    </div>
+                    <div class="call-btn-wrap">
+                      <div class="call-c red"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 9c-1.6 0-3.15.25-4.6.72v3.1c0 .39-.23.74-.56.9-.98.49-1.87 1.12-2.66 1.85-.18.18-.43.28-.7.28-.28 0-.53-.11-.71-.29L.29 13.08a.96.96 0 0 1-.29-.7c0-.28.11-.53.29-.71C3.34 8.78 7.46 7 12 7s8.66 1.78 11.71 4.67c.18.18.29.43.29.71s-.11.53-.29.71l-2.48 2.48c-.18.18-.43.29-.71.29-.27 0-.52-.11-.7-.28a11.3 11.3 0 0 0-2.67-1.85 1 1 0 0 1-.56-.9v-3.1C15.15 9.25 13.6 9 12 9z"/></svg></div>
+                      <span>挂断</span>
+                    </div>
+                  </div>
+                </div>
+                <div class="ios-home dark"><span></span></div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Hero View 2: Desktop Split Preview -->
+        <div class="hero-view app-frame" data-hero-view="desktop" hidden>
+          <div class="frame-bar">
+            <div class="dots"><span></span><span></span><span></span></div>
+            <div class="frame-caption">Telegram Desktop · MTProto 群组模式实时视图</div>
+            <div class="frame-status"><span class="status-dot"></span><span>微信长连接在线</span></div>
+          </div>
+          <div class="tg-split">
+            <aside class="tg-sidebar">
+              <div class="tg-search">
+                <svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+                <span>搜索微信联系人或群聊</span>
+              </div>
+              <div class="chat-item active">
+                <div class="c-av blue">陈</div>
+                <div class="c-info">
+                  <div class="c-top"><span class="c-name">陈思源</span><span class="c-time tabular">14:26</span></div>
+                  <div class="c-prev">[聊天记录] 产品研发群的聊天记录</div>
+                </div>
+              </div>
+              <div class="chat-item">
+                <div class="c-av">研</div>
+                <div class="c-info">
+                  <div class="c-top"><span class="c-name">👥 产品研发群</span><span class="c-time tabular">14:18</span></div>
+                  <div class="c-prev">🔔@我 压测视频已通过 MTProto 原画发出</div>
+                </div>
+              </div>
+              <div class="chat-item">
+                <div class="c-av orange">林</div>
+                <div class="c-info">
+                  <div class="c-top"><span class="c-name">林致远</span><span class="c-time tabular">11:05</span></div>
+                  <div class="c-prev">📹 微信视频通话 · 04:18</div>
+                </div>
+              </div>
+              <div class="chat-item">
+                <div class="c-av slate">文</div>
+                <div class="c-info">
+                  <div class="c-top"><span class="c-name">文件传输助手</span><span class="c-time tabular">昨天</span></div>
+                  <div class="c-prev">release-demo.mp4 · 64.2 MiB</div>
+                </div>
+              </div>
+              <div class="chat-item">
+                <div class="c-av purple">公</div>
+                <div class="c-info">
+                  <div class="c-top"><span class="c-name">公众号推送合集</span><span class="c-time tabular">/oaforum</span></div>
+                  <div class="c-prev">按公众号自动分话题归档推送</div>
+                </div>
+              </div>
+            </aside>
+            <div class="tg-pane">
+              <div class="pane-head">
+                <div>
+                  <div class="pane-title">陈思源</div>
+                  <div class="pane-sub">已同步微信备注与头像 · 删除单条消息 2 分钟内同步撤回</div>
+                </div>
+                <div class="pane-cmds">
+                  <span class="cmd-chip">/call</span>
+                  <span class="cmd-chip">/contact</span>
+                  <span class="cmd-chip">/card</span>
+                </div>
+              </div>
+              <div class="pane-msgs">
+                <div class="desk-in">
+                  <img src="assets/card-history.png" alt="合并转发聊天记录卡片" data-zoom="合并转发聊天记录白底卡片（由 bridge/cards.py 真实渲染）">
+                  <div class="tgi-kb" style="margin-top:6px">
+                    <div class="tgi-kb-row">
+                      <div class="tgi-kb-btn url hi">📜 查看聊天记录</div>
+                    </div>
+                  </div>
+                </div>
+                <div class="desk-out">
+                  <div class="quote-bar">回复 陈思源 · 产品研发群的聊天记录</div>
+                  <div class="out-text">收到，小红书和 B 站的链接卡片也能在 Mini App 里直接播视频，不用反复跳浏览器确认。</div>
+                  <div class="out-foot tabular">14:26 · 已同步微信已读 ✓✓</div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== SECTION 1: MTPROTO ARCHITECTURE ==================== -->
+    <section class="page-sec" id="mtproto">
+      <div class="wrap">
+        <div class="sec-top">
+          <div>
+            <div class="sec-kicker"><span class="wx">SECTION 01</span><span>/</span><span>MTPROTO ARCHITECTURE</span></div>
+            <h2>为什么核心使用 MTProto 协议直连</h2>
+            <p>不同于受限重重的纯 Bot API 转发方案，wechat-telegram-bridge 通过 Telethon 直连 Telegram MTProto，在自托管回环网络内实现后台静默建群、微信头像同步与 512 KiB × 4–8 多连接并发大文件传输。</p>
+          </div>
+          <div class="sec-badge">Telethon · tgtransfer.py · wechat.py</div>
+        </div>
+
+        <div class="arch-flow">
+          <div class="arch-main-row">
+            <div class="anode wx">
+              <div class="anode-k">WECHAT</div>
+              <div class="anode-t">微信服务器</div>
+              <div class="anode-s">私聊 / 群聊 / 音视频信令 / 原图与大文件流</div>
+            </div>
+            <div class="a-arrow">⇄</div>
+            <div class="anode">
+              <div class="anode-k">HOST LOOPBACK</div>
+              <div class="anode-t">agent-wechat</div>
+              <div class="anode-s">仅监听 127.0.0.1:6174<br>SSE 事件流 + Range 断点下载</div>
+            </div>
+            <div class="a-arrow">⇄</div>
+            <div class="anode tg">
+              <div class="anode-k">MTPROTO ENGINE</div>
+              <div class="anode-t">telegram-bridge</div>
+              <div class="anode-s">Telethon 个人号 + Bot 协同<br>512 KiB × 4–8 多连接并发</div>
+            </div>
+            <div class="a-arrow">⇄</div>
+            <div class="anode tg">
+              <div class="anode-k">TELEGRAM CLIENT</div>
+              <div class="anode-t">手机 &amp; 桌面 Telegram</div>
+              <div class="anode-s">独立群组 / 自动头像 / 原生转发<br>删除即撤回 / Mini App 入口</div>
+            </div>
+          </div>
+          <div class="arch-sub-row">
+            <span class="sub-pill">可选扩展：<code>CallWeb (127.0.0.1:8780)</code></span>
+            <span>⇄</span>
+            <span class="sub-pill">内置 <code>Cloudflare Tunnel</code>（免公网端口）或 Caddy / Nginx</span>
+            <span>⇄</span>
+            <span class="sub-pill">Telegram Mini App（音视频通话 · 聊天记录 · 卡片阅读）</span>
+          </div>
+        </div>
+
+        <div class="mtproto-grid">
+          <div class="left-stack">
+            <div class="panel">
+              <div class="panel-h">
+                <h3>
+                  <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z"/></svg>
+                  <span>MTProto 完整模式 vs 传统纯 Bot API</span>
+                </h3>
+                <span class="panel-tag">核心差异</span>
+              </div>
+              <div class="table-scroll">
+                <table class="cmp">
+                  <thead>
+                    <tr><th style="width:126px">能力维度</th><th>MTProto 模式（本项目主推）</th><th style="width:190px">官方 HTTP Bot API</th></tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <td>单文件体积与速度</td>
+                      <td class="hi">协议层最高 2 GB（默认 200 MB），自研 512 KiB × 4–8 多连接并发</td>
+                      <td class="dim">下载上限 20 MB / 上传上限 50 MB，单连接串行</td>
+                    </tr>
+                    <tr>
+                      <td>新会话建群与头像</td>
+                      <td class="hi">后台零交互静默创建普通群（不占 500 超级群配额），自动同步微信头像与备注</td>
+                      <td class="dim">机器人无法静默建群，需人工逐个建群或选群</td>
+                    </tr>
+                    <tr>
+                      <td>消息撤回体验</td>
+                      <td class="hi">2 分钟内在 Telegram 直接删除单条消息即同步撤回微信端（防误触批量删除）</td>
+                      <td class="dim">收不到删消息事件，只能回复发 /recall</td>
+                    </tr>
+                    <tr>
+                      <td>原生转发与合并转发</td>
+                      <td class="hi">直接 Forward 单条原样转发、多选合并为 49/19 聊天记录且归属本人发出</td>
+                      <td class="dim">发出的卡片与消息归属机器人，需回退处理</td>
+                    </tr>
+                    <tr>
+                      <td>安全登录与防泄露</td>
+                      <td class="hi">内联数字键盘零明文输入验证码，防止被 Telegram 判定泄露强制注销</td>
+                      <td class="dim">仅需 Bot Token，但缺失个人号建群与转发能力</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <div class="panel" style="flex:1;display:flex;flex-direction:column;gap:12px">
+              <div>
+                <div class="panel-h" style="margin-bottom:6px">
+                  <h3>
+                    <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>
+                    <span>多连接大文件管道与流式内存治理</span>
+                  </h3>
+                  <span class="panel-tag">tgtransfer.py · wechat.py</span>
+                </div>
+                <p class="panel-desc" style="margin-bottom:10px">Telethon 默认 128 KiB 单连接串行传大文件，跨区 VPS 高延迟链路耗时动辄数分钟。自研并发引擎复用主 DC 密钥动态开启 4–8 条 512 KiB 临时连接，传完即断；微信侧超出 1 MiB 自动落盘临时文件并支持 HTTP <code>Range</code> 断点续传，转发完成自动清理。</p>
+                <div class="transfer-stats">
+                  <div class="ts-item">
+                    <div class="ts-val tabular">512 KiB</div>
+                    <div class="ts-lbl">MTProto 协议最大分片</div>
+                  </div>
+                  <div class="ts-item">
+                    <div class="ts-val tabular">4–8 连接</div>
+                    <div class="ts-lbl">按文件体积动态并发（最高 16）</div>
+                  </div>
+                  <div class="ts-item">
+                    <div class="ts-val tabular">≤ 1 MiB</div>
+                    <div class="ts-lbl">微信内存阈值自动落盘 + Range</div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="lanes">
+                <div class="lanes-head">
+                  <span>并发传输实景 · release-demo.mp4 (64.2 MiB)</span>
+                  <span class="tabular">RAM 4.0 MiB · 15.8 MiB/s</span>
+                </div>
+                <div class="l-row"><span>DC5 Worker #1–2</span><div class="track"><div class="fill" style="width:96%"></div></div><span class="tabular">512 KiB</span></div>
+                <div class="l-row"><span>DC5 Worker #3–4</span><div class="track"><div class="fill" style="width:91%"></div></div><span class="tabular">512 KiB</span></div>
+                <div class="l-row"><span>DC5 Worker #5–8</span><div class="track"><div class="fill" style="width:84%"></div></div><span class="tabular">512 KiB</span></div>
+                <div class="l-row"><span>WX Stream Disk</span><div class="track"><div class="fill wx" style="width:100%"></div></div><span class="tabular">Range OK</span></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="panel" style="display:flex;flex-direction:column;align-items:center">
+            <div class="panel-h" style="width:100%">
+              <h3>
+                <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+                <span>手机端自动建群实景</span>
+              </h3>
+              <span class="panel-tag">iOS Telegram</span>
+            </div>
+            <p class="panel-desc" style="width:100%;margin-bottom:12px">每个微信私聊和群聊自动建群并同步头像，搭配 Telegram 分组标签与 <code>/oaforum</code> 公众号话题群，体验接近原生聊天。</p>
+
+            <div class="iphone">
+              <div class="iphone-screen">
+                <div class="ios-status light-bg"></div>
+                <div class="tg-ios-head">
+                  <div class="tg-ios-bar">
+                    <span class="tg-ios-act">编辑</span>
+                    <span class="tg-ios-ttl">聊天</span>
+                    <span class="tg-ios-act"><svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg></span>
+                  </div>
+                  <div class="tg-ios-search">
+                    <svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+                    <span>搜索</span>
+                  </div>
+                </div>
+                <div class="tg-folders">
+                  <span class="tg-f">全部</span>
+                  <span class="tg-f active">微信 <span class="tg-f-cnt">5</span></span>
+                  <span class="tg-f">工作</span>
+                  <span class="tg-f">公众号</span>
+                </div>
+                <div class="tg-rows">
+                  <div class="cl-row">
+                    <div class="cl-av">研</div>
+                    <div class="cl-body">
+                      <div class="cl-top"><span class="cl-name">👥 产品研发群</span><span class="cl-time">14:26</span></div>
+                      <div class="cl-bot"><span class="cl-prev">林致远：🔔@我 [链接] MTProto 实测</span><span class="cl-badge">2</span></div>
+                    </div>
+                  </div>
+                  <div class="cl-row">
+                    <div class="cl-av b">陈</div>
+                    <div class="cl-body">
+                      <div class="cl-top"><span class="cl-name">陈思源</span><span class="cl-time">14:18</span></div>
+                      <div class="cl-bot"><span class="cl-prev">[聊天记录] 产品研发群的聊天记录</span></div>
+                    </div>
+                  </div>
+                  <div class="cl-row">
+                    <div class="cl-av o">林</div>
+                    <div class="cl-body">
+                      <div class="cl-top"><span class="cl-name">林致远</span><span class="cl-time">11:05</span></div>
+                      <div class="cl-bot"><span class="cl-prev">📹 微信视频通话 · 04:18</span></div>
+                    </div>
+                  </div>
+                  <div class="cl-row">
+                    <div class="cl-av s">文</div>
+                    <div class="cl-body">
+                      <div class="cl-top"><span class="cl-name">文件传输助手</span><span class="cl-time">昨天</span></div>
+                      <div class="cl-bot"><span class="cl-prev">release-demo.mp4 · 64.2 MiB</span></div>
+                    </div>
+                  </div>
+                  <div class="cl-row">
+                    <div class="cl-av p">公</div>
+                    <div class="cl-body">
+                      <div class="cl-top"><span class="cl-name">公众号推送合集</span><span class="cl-time">周三</span></div>
+                      <div class="cl-bot"><span class="cl-prev">/oaforum 按公众号分话题归档</span></div>
+                    </div>
+                  </div>
+                  <div class="cl-row">
+                    <div class="cl-av">设</div>
+                    <div class="cl-body">
+                      <div class="cl-top"><span class="cl-name">👥 设计评审组</span><span class="cl-time">周二</span></div>
+                      <div class="cl-bot"><span class="cl-prev">赵雨桐：[图片] 终稿已发送原图</span><span class="cl-badge">3</span></div>
+                    </div>
+                  </div>
+                  <div class="cl-row">
+                    <div class="cl-av b">周</div>
+                    <div class="cl-body">
+                      <div class="cl-top"><span class="cl-name">周明</span><span class="cl-time">周一</span></div>
+                      <div class="cl-bot"><span class="cl-prev">[动画表情] 已同步透明贴纸</span></div>
+                    </div>
+                  </div>
+                </div>
+                <div class="tgi-tabbar">
+                  <div class="tgi-tab"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="9" cy="7" r="4"/><path d="M2 21v-2a4 4 0 0 1 4-4h6a4 4 0 0 1 4 4v2"/></svg><span>联系人</span></div>
+                  <div class="tgi-tab"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.127.96.361 1.903.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.907.339 1.85.573 2.81.7A2 2 0 0 1 22 16.92z"/></svg><span>通话</span></div>
+                  <div class="tgi-tab active"><svg class="ic" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg><span>聊天</span></div>
+                  <div class="tgi-tab"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg><span>设置</span></div>
+                </div>
+                <div class="ios-home frosted"><span></span></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== SECTION 2: CARDS & MERGED FORWARDS ==================== -->
+    <section class="page-sec" id="cards">
+      <div class="wrap">
+        <div class="sec-top">
+          <div>
+            <div class="sec-kicker"><span class="wx">SECTION 02</span><span>/</span><span>CARDS · MERGED FORWARDS · MINI APP</span></div>
+            <h2>真实微信风卡片、合并转发与 Mini App 原生阅读</h2>
+            <p>以下卡片均为仓库内置 Pillow 引擎（<code>bridge/cards.py</code>）带封面缩略图直接渲染的真实输出。公众号、小红书、抖音、B 站链接自动清噪成卡并在 Mini App 内直接阅读/播放；多选转发打包 <code>49/19</code> 聊天记录，点开即见仿微信原版详情页。</p>
+          </div>
+          <div class="sec-badge">cards.py · history.html · reader.html</div>
+        </div>
+
+        <div class="cards-three-col">
+          <div class="phone-col">
+            <div class="panel-h">
+              <h3 style="font-size:14.5px">手机端 Telegram 卡片与按钮</h3>
+              <span class="panel-tag">iOS 亮色实景</span>
+            </div>
+            <div class="iphone">
+              <div class="iphone-screen tg-wall">
+                <div class="ios-status light-bg"></div>
+                <div class="tgi-nav">
+                  <span class="tgi-back">‹ 12</span>
+                  <div class="tgi-nav-mid">
+                    <div class="tgi-nav-title">👥 产品研发群</div>
+                    <div class="tgi-nav-sub">28 位成员</div>
+                  </div>
+                  <div class="tgi-nav-av">研</div>
+                </div>
+                <div class="tgi-chat compact-chat">
+                  <div class="tgi-msg-wrap">
+                    <div class="tgi-bubble photo">
+                      <img src="assets/card-oa-link.png" alt="微信公众号卡片真实渲染" data-zoom="微信公众号横向链接卡片（bridge/cards.py 真实渲染）">
+                      <div class="tgi-cap"><span class="tgi-sender">林致远</span> <span style="color:#d97706;font-weight:600">🔔@我</span> 新版压测报告发公众号了 <span class="tgi-time">14:22</span></div>
+                    </div>
+                    <div class="tgi-kb">
+                      <div class="tgi-kb-row">
+                        <div class="tgi-kb-btn url">📄 阅读全文</div>
+                        <div class="tgi-kb-btn url">🔗 原链接</div>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="tgi-msg-wrap">
+                    <div class="tgi-bubble photo">
+                      <img src="assets/card-history.png" alt="合并转发聊天记录真实渲染" data-zoom="合并转发聊天记录卡片 49/19（bridge/cards.py 真实渲染）">
+                      <div class="tgi-cap"><span class="tgi-sender">陈思源</span> 昨天联调记录合并发你了 <span class="tgi-time">14:25</span></div>
+                    </div>
+                    <div class="tgi-kb">
+                      <div class="tgi-kb-row">
+                        <div class="tgi-kb-btn url hi">📜 查看聊天记录</div>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="tgi-msg-wrap">
+                    <div class="tgi-bubble photo">
+                      <img src="assets/card-contact.png" alt="微信个人名片真实渲染" data-zoom="微信个人名片卡片（bridge/cards.py 真实渲染）">
+                    </div>
+                    <div class="tgi-kb">
+                      <div class="tgi-kb-row">
+                        <div class="tgi-kb-btn">➕ 添加微信好友</div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+                <div class="tgi-composer"></div>
+                <div class="ios-home frosted"><span></span></div>
+              </div>
+            </div>
+            <div class="phone-foot"><strong>微信风卡片 + 原版内联按钮</strong>：自动清洗口令追踪参数；陌生人名片直出一键加好友，合并转发直达 Mini App。</div>
+          </div>
+
+          <div class="phone-col">
+            <div class="panel-h">
+              <h3 style="font-size:14.5px">Mini App 仿微信聊天记录页</h3>
+              <span class="panel-tag">history.html</span>
+            </div>
+            <div class="iphone">
+              <div class="iphone-screen">
+                <div class="ios-status light-bg"></div>
+                <div class="tma-bar light">
+                  <span class="tma-close">关闭</span>
+                  <div class="tma-mid">
+                    <div class="tma-name">WeChat Bridge</div>
+                    <div class="tma-sub">小程序</div>
+                  </div>
+                  <span class="tma-more">···</span>
+                </div>
+                <div class="hist-topbar">
+                  <div class="hist-title">产品研发群的聊天记录</div>
+                  <div class="hist-date">2026-12-03</div>
+                </div>
+                <div class="hist-list">
+                  <div class="hist-row">
+                    <div class="hist-av" style="background:linear-gradient(145deg,#24c46e,#069a4c)">林</div>
+                    <div class="hist-main">
+                      <div class="hist-meta"><span class="hist-sender">林致远</span><span class="hist-time">14:12</span></div>
+                      <div class="hist-txt">Telegram 多选转发直接打包成微信 49/19 聊天记录卡片，单条会自动原样转发。</div>
+                    </div>
+                  </div>
+                  <div class="hist-row">
+                    <div class="hist-av" style="background:linear-gradient(145deg,#42b4f2,#1c85d0)">陈</div>
+                    <div class="hist-main">
+                      <div class="hist-meta"><span class="hist-sender">陈思源</span><span class="hist-time">14:14</span></div>
+                      <div class="hist-txt">本地合并发出的图片缩略图点开就能放大预览，发一下刚测的并发曲线：</div>
+                      <div class="hist-photo">
+                        <img src="assets/hist-photo.png" alt="传输速度实测图" data-zoom="MTProto 并发大文件传输实测图">
+                      </div>
+                    </div>
+                  </div>
+                  <div class="hist-row">
+                    <div class="hist-av" style="background:linear-gradient(145deg,#fb923c,#ea580c)">周</div>
+                    <div class="hist-main">
+                      <div class="hist-meta"><span class="hist-sender">周明</span><span class="hist-time">14:16</span></div>
+                      <div class="hist-txt">嵌套聊天记录也可以逐层点开查看：</div>
+                      <div class="hist-nested">
+                        <div class="hist-nested-t">联调记录的聊天记录</div>
+                        <div class="hist-nested-s">林致远：WXGF 动图已转透明 .webm<br>陈思源：原图 ≤25 MB 走文件发也保原画</div>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="hist-row">
+                    <div class="hist-av" style="background:linear-gradient(145deg,#24c46e,#069a4c)">林</div>
+                    <div class="hist-main">
+                      <div class="hist-meta"><span class="hist-sender">林致远</span><span class="hist-time">14:19</span></div>
+                      <div class="hist-txt">没配 Mini App 时自动回退 Telegram 可折叠引用块。</div>
+                    </div>
+                  </div>
+                </div>
+                <div class="ios-home"><span></span></div>
+              </div>
+            </div>
+            <div class="phone-foot"><strong>1:1 复刻微信聊天记录详情</strong>：同步真实头像、连续发言合并与嵌套逐层展开，未配 Mini App 自动回退折叠引用块。</div>
+          </div>
+
+          <div class="card-stack">
+            <div class="panel" style="padding:14px 16px">
+              <div class="panel-h" style="margin-bottom:6px">
+                <h3>
+                  <svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+                  <span>自动清洗口令 · 真实封面图文卡片</span>
+                </h3>
+                <span class="panel-tag">cards.py · 800px</span>
+              </div>
+              <p class="panel-desc" style="margin-bottom:10px;font-size:12.5px">自动识别抖音/快手口令、小红书 <code>xhslink.com</code>、B 站 <code>b23.tv</code> 与公众号链接，清噪成卡并在 Mini App 内直接阅读或全屏嵌入播放。</p>
+
+              <div class="real-png-box" style="margin-bottom:8px">
+                <div class="real-png-cap"><span>小红书笔记 · 预抓取防 xsec_token 过期</span><span>reader.html</span></div>
+                <img src="assets/card-xhs-link.png" alt="小红书卡片真实渲染" data-zoom="小红书图文卡片（bridge/cards.py 真实渲染）">
+              </div>
+
+              <div class="real-png-box">
+                <div class="real-png-cap"><span>B 站 / 抖音 · 官方嵌入播放器全屏观看</span><span>player.html</span></div>
+                <img src="assets/card-bili-link.png" alt="B站卡片真实渲染" data-zoom="哔哩哔哩视频卡片（bridge/cards.py 真实渲染）">
+              </div>
+            </div>
+
+            <div class="panel" style="padding:14px 16px;flex:1;display:flex;flex-direction:column;justify-content:center">
+              <div class="panel-h" style="margin-bottom:6px">
+                <h3>
+                  <svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/></svg>
+                  <span>深度聊天交互对齐</span>
+                </h3>
+                <span class="panel-tag">双向保真</span>
+              </div>
+              <p class="panel-desc" style="margin-bottom:0;font-size:12.5px">
+                • <strong>双向引用回复</strong>与真实群内 <code>@成员名</code> / <code>@所有人</code> 提醒（收到 @ 自动带 <code>🔔@我</code> / <code>📢@所有人</code>）<br>
+                • <strong>多端静音同步</strong>：手机微信自发消息静音同步为 <code>我（手机端）</code>，Telegram 回复自动标微信已读<br>
+                • <strong>内部备注</strong>：以 <code>//</code> 开头的内容仅留存 Telegram，不会发往微信
+              </p>
+            </div>
+          </div>
+        </div>
+
+        <div class="cap-strip">
+          <div class="cap-item">
+            <h4>双向原图不压缩</h4>
+            <p>微信端默认拉取 original 原图；Telegram「作为文件发送」的静态图（≤25 MB）也自动以微信原图送达。</p>
+          </div>
+          <div class="cap-item">
+            <h4>原生表情包互通</h4>
+            <p>微信 WXGF 动图自动解码为透明通道 .webm 贴纸；Telegram .tgs / .webm / GIF 自动转透明 GIF 发为微信原生表情。</p>
+          </div>
+          <div class="cap-item">
+            <h4>语音条自动转码</h4>
+            <p>镜像内置 ffmpeg，微信语音自动转 Telegram 原生 OGG/Opus 语音条，反之直接作为微信语音发出。</p>
+          </div>
+          <div class="cap-item">
+            <h4>全特色消息支持</h4>
+            <p>视频号（自动下视频）与直播、微信小黄脸双向映射、转账/红包状态卡、地理位置原生 Venue 与群公告。</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== SECTION 3: REALTIME CALLS ==================== -->
+    <section class="page-sec" id="calls">
+      <div class="wrap">
+        <div class="sec-top">
+          <div>
+            <div class="sec-kicker"><span class="wx">SECTION 03</span><span>/</span><span>CALLWEB MINI APP · CALLS V3 / V4</span></div>
+            <h2>在手机 Telegram 里直接接听与拨打微信音视频通话</h2>
+            <p>按仓库真实 <code>bridge/calls.py</code> 通知卡片与 <code>bridge/web/call.html</code> 原版 SVG 图标和视觉 1:1 还原：单聊来电一键接听/拒接、<code>/call</code> <code>/vcall</code> 发起单聊或最多 100 人的群通话、WebCodecs H.264 视频直通与 20 秒断线重连。</p>
+          </div>
+          <div class="sec-badge">calls.py · callweb.py · call.html</div>
+        </div>
+
+        <div class="phones-3">
+          <div class="p-col">
+            <div class="p-col-head">
+              <h3>1. Telegram 来电与群拨号</h3>
+              <span class="panel-tag">calls.py</span>
+            </div>
+            <div class="iphone">
+              <div class="iphone-screen tg-wall">
+                <div class="ios-status light-bg"></div>
+                <div class="tgi-nav">
+                  <span class="tgi-back">‹ 12</span>
+                  <div class="tgi-nav-mid">
+                    <div class="tgi-nav-title">👥 产品研发群</div>
+                    <div class="tgi-nav-sub">发送 /call 或 /vcall</div>
+                  </div>
+                  <div class="tgi-nav-av">研</div>
+                </div>
+                <div class="tgi-chat" style="justify-content:space-between">
+                  <div class="tgi-msg-wrap">
+                    <div class="tgi-bubble">
+                      <div style="font-weight:600;margin-bottom:3px">📹 微信视频来电</div>
+                      <div>来电人：<strong>林致远</strong></div>
+                      <div>状态：🔔 响铃中… <span class="tgi-time">14:28</span></div>
+                    </div>
+                    <div class="tgi-kb">
+                      <div class="tgi-kb-row"><div class="tgi-kb-btn url hi">📹 接听</div></div>
+                      <div class="tgi-kb-row"><div class="tgi-kb-btn">📵 拒接</div></div>
+                    </div>
+                  </div>
+
+                  <div class="tgi-msg-wrap">
+                    <div class="tgi-bubble">
+                      <div style="font-weight:600;margin-bottom:3px">📹 发起微信群视频通话</div>
+                      <div style="color:#4b5565;font-size:11.5px">点按勾选要邀请的群成员（单次最多 100 人，接通后可「➕ 邀请更多人」）：</div>
+                    </div>
+                    <div class="tgi-kb">
+                      <div class="tgi-kb-row">
+                        <div class="tgi-kb-btn hi">☑ 林致远</div>
+                        <div class="tgi-kb-btn hi">☑ 陈思源</div>
+                      </div>
+                      <div class="tgi-kb-row">
+                        <div class="tgi-kb-btn hi">☑ 周明</div>
+                        <div class="tgi-kb-btn">☐ 赵雨桐</div>
+                      </div>
+                      <div class="tgi-kb-row">
+                        <div class="tgi-kb-btn hi">📹 开始呼叫（3 人）</div>
+                        <div class="tgi-kb-btn">❌ 取消</div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+                <div class="tgi-composer"></div>
+                <div class="ios-home frosted"><span></span></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="p-col">
+            <div class="p-col-head">
+              <h3>2. Mini App 单聊通话实景</h3>
+              <span class="panel-tag">call.html</span>
+            </div>
+            <div class="iphone">
+              <div class="iphone-screen call-studio">
+                <div class="ios-status dark-bg"></div>
+                <div class="tma-bar dark">
+                  <span class="tma-close">关闭</span>
+                  <div class="tma-mid">
+                    <div class="tma-name">微信通话</div>
+                    <div class="tma-sub">小程序</div>
+                  </div>
+                  <span class="tma-more">···</span>
+                </div>
+                <div class="call-main">
+                  <div class="call-info">
+                    <div class="call-avatar-halo"><div class="call-big-av">林</div></div>
+                    <div class="call-ttl">微信语音通话</div>
+                    <div class="call-nm">林致远</div>
+                    <div class="call-st"><span class="dot"></span><span>通话中</span></div>
+                    <div class="call-tm">04:18</div>
+                    <div class="call-hint">AudioWorklet PCM16 实时中转<br>误关页面 20 秒内点「🎧 通话界面」恢复</div>
+                  </div>
+                  <div class="call-acts">
+                    <div class="call-btn-wrap">
+                      <div class="call-c"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2.5" width="6" height="12" rx="3"/><path d="M5 10.5v.5a7 7 0 0 0 14 0v-.5M12 18v3.5"/></svg></div>
+                      <span>静音</span>
+                    </div>
+                    <div class="call-btn-wrap">
+                      <div class="call-c on"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 5L6 9H2.5v6H6l5 4V5z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M18.8 5.5a9.5 9.5 0 0 1 0 13"/></svg></div>
+                      <span>扬声器</span>
+                    </div>
+                    <div class="call-btn-wrap">
+                      <div class="call-c red"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 9c-1.6 0-3.15.25-4.6.72v3.1c0 .39-.23.74-.56.9-.98.49-1.87 1.12-2.66 1.85-.18.18-.43.28-.7.28-.28 0-.53-.11-.71-.29L.29 13.08a.96.96 0 0 1-.29-.7c0-.28.11-.53.29-.71C3.34 8.78 7.46 7 12 7s8.66 1.78 11.71 4.67c.18.18.29.43.29.71s-.11.53-.29.71l-2.48 2.48c-.18.18-.43.29-.71.29-.27 0-.52-.11-.7-.28a11.3 11.3 0 0 0-2.67-1.85 1 1 0 0 1-.56-.9v-3.1C15.15 9.25 13.6 9 12 9z"/></svg></div>
+                      <span>挂断</span>
+                    </div>
+                  </div>
+                </div>
+                <div class="ios-home dark"><span></span></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="p-col">
+            <div class="p-col-head">
+              <h3>3. 群视频宫格与画中画</h3>
+              <span class="panel-tag">grid-many · PiP</span>
+            </div>
+            <div class="iphone">
+              <div class="iphone-screen call-video">
+                <div class="ios-status dark-bg"></div>
+                <div class="tma-bar dark">
+                  <span class="tma-close">关闭</span>
+                  <div class="tma-mid">
+                    <div class="tma-name">微信通话</div>
+                    <div class="tma-sub">小程序</div>
+                  </div>
+                  <span class="tma-more">···</span>
+                </div>
+                <div class="vcall-stage">
+                  <div class="vcall-top">
+                    <div style="font-size:11px;color:rgba(244,245,247,0.7)">微信群视频通话 · 4 人</div>
+                    <div style="font-size:15.5px;font-weight:600;color:#f4f5f7">产品研发群</div>
+                    <div style="font-size:11.5px;color:#07c160" class="tabular">08:42 · WebCodecs H.264</div>
+                  </div>
+                  <div class="vpip">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="6" width="13.5" height="12" rx="2.5"/><path d="M16 10.5l5.5-3.2v9.4L16 13.5"/></svg>
+                    <span>画中画</span>
+                  </div>
+                  <div class="vcall-grid">
+                    <div class="vtile s1"><div class="vtile-av">林</div><span class="vtile-tag">林致远</span></div>
+                    <div class="vtile s2"><div class="vtile-av">陈</div><span class="vtile-tag">陈思源</span></div>
+                    <div class="vtile s3"><div class="vtile-av">周</div><span class="vtile-tag">周明</span></div>
+                    <div class="vtile"><div class="vtile-av">赵</div><div style="font-size:10px;color:#8d929c">仅语音接入</div><span class="vtile-tag">赵雨桐</span></div>
+                  </div>
+                  <div class="vcall-bot">
+                    <div class="call-btn-wrap">
+                      <div class="call-c"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2.5" width="6" height="12" rx="3"/><path d="M5 10.5v.5a7 7 0 0 0 14 0v-.5M12 18v3.5"/></svg></div>
+                      <span>静音</span>
+                    </div>
+                    <div class="call-btn-wrap">
+                      <div class="call-c on"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="6" width="13.5" height="12" rx="2.5"/><path d="M16 10.5l5.5-3.2v9.4L16 13.5"/></svg></div>
+                      <span>摄像头</span>
+                    </div>
+                    <div class="call-btn-wrap">
+                      <div class="call-c"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 7h-3.2l-1.5-2H8.7L7.2 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2z"/><path d="M9.5 13a2.8 2.8 0 0 1 4.7-1.6l.8.8M14.5 14a2.8 2.8 0 0 1-4.7 1.6l-.8-.8"/></svg></div>
+                      <span>翻转</span>
+                    </div>
+                    <div class="call-btn-wrap">
+                      <div class="call-c red"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 9c-1.6 0-3.15.25-4.6.72v3.1c0 .39-.23.74-.56.9-.98.49-1.87 1.12-2.66 1.85-.18.18-.43.28-.7.28-.28 0-.53-.11-.71-.29L.29 13.08a.96.96 0 0 1-.29-.7c0-.28.11-.53.29-.71C3.34 8.78 7.46 7 12 7s8.66 1.78 11.71 4.67c.18.18.29.43.29.71s-.11.53-.29.71l-2.48 2.48c-.18.18-.43.29-.71.29-.27 0-.52-.11-.7-.28a11.3 11.3 0 0 0-2.67-1.85 1 1 0 0 1-.56-.9v-3.1C15.15 9.25 13.6 9 12 9z"/></svg></div>
+                      <span>挂断</span>
+                    </div>
+                  </div>
+                </div>
+                <div class="ios-home dark"><span></span></div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="cards-3">
+          <div class="info-box">
+            <h4>内置 Cloudflare Tunnel：免开公网端口</h4>
+            <p>CallWeb 默认仅监听 <code>127.0.0.1:8780</code>，在 <code>.env</code> 加入以下 3 行即可由内置 <code>cloudflared</code> 提供 HTTPS 并注册 Mini App：</p>
+            <div class="cf-snippet">
+              <span>CALL_WEB_URL=https://call.example.com<br>CALL_WEB_APP=call<br>COMPOSE_PROFILES=cloudflare</span>
+              <button class="copy-btn" type="button" data-copy="CALL_WEB_URL=https://call.example.com&#10;CALL_WEB_APP=call&#10;COMPOSE_PROFILES=cloudflare">复制</button>
+            </div>
+          </div>
+          <div class="info-box">
+            <h4>Calls Protocol v3 / v4 自动协商</h4>
+            <p>WebCodecs H.264 硬件编解码直通，不支持的浏览器自动回退 Canvas JPEG；摄像头未授权时自动降级为仅语音接入，不中断通话流程。</p>
+          </div>
+          <div class="info-box">
+            <h4>双重身份鉴权与细粒度状态</h4>
+            <p>通过 Telegram Mini App 签名校验仅允许桥接主人进入；实时同步对方响铃、拒接、忙线、无应答、按各自时区显示的接通时间与通话时长。</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== SECTION 4: LOGIN, CONTACTS & GROUPS ==================== -->
+    <section class="page-sec" id="management">
+      <div class="wrap">
+        <div class="sec-top">
+          <div>
+            <div class="sec-kicker"><span class="wx">SECTION 04</span><span>/</span><span>LOGIN · CONTACTS · GROUP ADMIN</span></div>
+            <h2>零明文安全登录、好友朋友圈权限与完整群治理</h2>
+            <p>以下界面按 <code>bridge/login.py</code>、<code>bridge/contacts.py</code> 与 <code>bridge/groups.py</code> 真实文案与内联键盘 1:1 复刻：全程在手机 Telegram 机器人内点按完成配对、好友审批、朋友圈权限、改备注与微信群管理，所有写操作均带幂等键防重。</p>
+          </div>
+          <div class="sec-badge">login.py · contacts.py · groups.py</div>
+        </div>
+
+        <div class="phones-3">
+          <div class="p-col">
+            <div class="p-col-head">
+              <h3>1. 内联数字键盘零明文登录</h3>
+              <span class="panel-tag">login.py</span>
+            </div>
+            <div class="iphone">
+              <div class="iphone-screen tg-wall">
+                <div class="ios-status light-bg"></div>
+                <div class="tgi-nav">
+                  <span class="tgi-back">‹ 聊天</span>
+                  <div class="tgi-nav-mid">
+                    <div class="tgi-nav-title">WeChat Bridge Bot</div>
+                    <div class="tgi-nav-sub">机器人</div>
+                  </div>
+                  <div class="tgi-nav-av bot">B</div>
+                </div>
+                <div class="tgi-chat" style="justify-content:space-between">
+                  <div class="tgi-msg-wrap">
+                    <div class="tgi-bubble">
+                      <div>🔐 <strong>Telegram 登录验证码</strong></div>
+                      <div style="margin-top:3px;color:#4b5565">请点按下方<strong>数字键盘</strong>输入（不发聊天消息，防泄露作废）：</div>
+                      <div style="margin-top:5px;font-family:var(--font-mono);font-size:13px;color:#058a43;font-weight:600">已输入：• • • • • <span class="tgi-time">09:40</span></div>
+                    </div>
+                    <div class="tgi-kb">
+                      <div class="tgi-kb-row"><div class="tgi-kb-btn key">1</div><div class="tgi-kb-btn key">2</div><div class="tgi-kb-btn key">3</div></div>
+                      <div class="tgi-kb-row"><div class="tgi-kb-btn key">4</div><div class="tgi-kb-btn key">5</div><div class="tgi-kb-btn key">6</div></div>
+                      <div class="tgi-kb-row"><div class="tgi-kb-btn key">7</div><div class="tgi-kb-btn key">8</div><div class="tgi-kb-btn key">9</div></div>
+                      <div class="tgi-kb-row"><div class="tgi-kb-btn">⌫ 退格</div><div class="tgi-kb-btn key">0</div><div class="tgi-kb-btn">🗑 清空</div></div>
+                      <div class="tgi-kb-row"><div class="tgi-kb-btn hi">✅ 确认登录</div></div>
+                      <div class="tgi-kb-row"><div class="tgi-kb-btn">🔄 重发</div><div class="tgi-kb-btn">📱 换号</div><div class="tgi-kb-btn">📷 扫码</div></div>
+                    </div>
+                  </div>
+                  <div class="tgi-msg-wrap">
+                    <div class="tgi-bubble">
+                      <div>✅ <strong>Telegram 已登录</strong>：Alex</div>
+                      <div style="margin-top:2px;color:#4b5565;font-size:11.5px">已向手机微信推送免扫码确认，点击「登录」即可。<span class="tgi-time">09:41</span></div>
+                    </div>
+                  </div>
+                </div>
+                <div class="tgi-composer"></div>
+                <div class="ios-home frosted"><span></span></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="p-col">
+            <div class="p-col-head">
+              <h3>2. 好友请求与朋友圈权限卡</h3>
+              <span class="panel-tag">/requests · /contact</span>
+            </div>
+            <div class="iphone">
+              <div class="iphone-screen tg-wall">
+                <div class="ios-status light-bg"></div>
+                <div class="tgi-nav">
+                  <span class="tgi-back">‹ 12</span>
+                  <div class="tgi-nav-mid">
+                    <div class="tgi-nav-title">陈思源（设计）</div>
+                    <div class="tgi-nav-sub">/contact · /remark</div>
+                  </div>
+                  <div class="tgi-nav-av" style="background:linear-gradient(145deg,#42b4f2,#1c85d0)">陈</div>
+                </div>
+                <div class="tgi-chat" style="justify-content:space-between">
+                  <div class="tgi-msg-wrap">
+                    <div class="tgi-bubble">
+                      <div>👋 <strong>新的微信好友请求</strong></div>
+                      <div style="margin-top:3px"><strong>赵雨桐</strong> · <span class="tgi-code">zhaoyutong_ux</span></div>
+                      <div style="color:#4b5565">💬 「你好，在产品群看到你，加个微信聊下设计稿」<span class="tgi-time">11:18</span></div>
+                    </div>
+                    <div class="tgi-kb">
+                      <div class="tgi-kb-row"><div class="tgi-kb-btn hi">✅ 通过</div><div class="tgi-kb-btn">💬 通过并聊天</div></div>
+                      <div class="tgi-kb-row"><div class="tgi-kb-btn">🔒 通过（仅聊天）</div><div class="tgi-kb-btn">🗑 删除记录</div></div>
+                    </div>
+                  </div>
+                  <div class="tgi-msg-wrap">
+                    <div class="tgi-bubble">
+                      <div>👤 <strong>陈思源（设计）</strong> · 微信好友</div>
+                      <div style="margin-top:3px;font-size:11.5px;color:#4b5565">微信号：<span class="tgi-code">chensiyuan_dev</span> · 昵称：思源</div>
+                      <div style="margin-top:4px"><strong>🔐 朋友权限</strong> · 朋友圈互相可见 <span class="tgi-time">14:20</span></div>
+                    </div>
+                    <div class="tgi-kb">
+                      <div class="tgi-kb-row"><div class="tgi-kb-btn hi">🔘 聊天、朋友圈等</div><div class="tgi-kb-btn">⚪ 仅聊天</div></div>
+                      <div class="tgi-kb-row"><div class="tgi-kb-btn">⬜ 不让 TA 看我</div><div class="tgi-kb-btn">⬜ 不看 TA</div></div>
+                      <div class="tgi-kb-row"><div class="tgi-kb-btn">🔄 刷新</div><div class="tgi-kb-btn">🗑 删除好友</div></div>
+                    </div>
+                  </div>
+                </div>
+                <div class="tgi-composer"></div>
+                <div class="ios-home frosted"><span></span></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="p-col">
+            <div class="p-col-head">
+              <h3>3. 微信群资料卡与成员管理</h3>
+              <span class="panel-tag">/group · /newgroup</span>
+            </div>
+            <div class="iphone">
+              <div class="iphone-screen tg-wall">
+                <div class="ios-status light-bg"></div>
+                <div class="tgi-nav">
+                  <span class="tgi-back">‹ 12</span>
+                  <div class="tgi-nav-mid">
+                    <div class="tgi-nav-title">👥 产品研发群</div>
+                    <div class="tgi-nav-sub">28 位成员</div>
+                  </div>
+                  <div class="tgi-nav-av">研</div>
+                </div>
+                <div class="tgi-chat" style="justify-content:space-between">
+                  <div class="tgi-msg-wrap">
+                    <div class="tgi-bubble">
+                      <div>👥 <strong>产品研发群</strong></div>
+                      <div style="font-size:11.5px;color:#4b5565;margin-top:3px">
+                        ID：<span class="tgi-code">5284910234@chatroom</span><br>
+                        成员：28 人 · 群主：林致远 · 管理员：陈思源<br>
+                        我的群昵称：Alex · 免打扰：🔔 未开启
+                      </div>
+                      <div style="margin-top:5px;padding-top:5px;border-top:0.5px solid rgba(0,0,0,0.08)">
+                        <div>📌 <strong>群公告</strong></div>
+                        <div style="color:#374151;font-size:11.5px">本周五 18:00 发版 v1.2，请确认压测与日志。</div>
+                      </div>
+                      <div style="margin-top:4px;font-size:10.5px;color:#6b7280">💡 <code>/groupname 新群名</code> · <code>/myname 昵称</code> <span class="tgi-time">14:24</span></div>
+                    </div>
+                    <div class="tgi-kb">
+                      <div class="tgi-kb-row"><div class="tgi-kb-btn">🔕 开启免打扰</div><div class="tgi-kb-btn">🔄 从微信刷新</div></div>
+                      <div class="tgi-kb-row"><div class="tgi-kb-btn hi">➕ 邀请成员</div><div class="tgi-kb-btn">➖ 移出成员</div></div>
+                      <div class="tgi-kb-row"><div class="tgi-kb-btn">🧹 清空群公告</div><div class="tgi-kb-btn">🚪 退出群聊</div></div>
+                    </div>
+                  </div>
+                  <div class="tgi-msg-wrap">
+                    <div class="tgi-bubble" style="font-size:11.5px;color:#374151">
+                      🛡 <strong>幂等键保护</strong>：写操作均带幂等键，重复点击不重复执行；回执未知（<code>needs_review</code>）时提供「查看结果」按钮核验。
+                    </div>
+                  </div>
+                </div>
+                <div class="tgi-composer"></div>
+                <div class="ios-home frosted"><span></span></div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="cards-3">
+          <div class="info-box">
+            <h4>防爆破配对与冷却重登</h4>
+            <p>一次性配对码输错 10 次自动锁定；两步验证密码验证后立即自动删除；支持带随机延迟（45–180 秒）与 1 小时冷却的 <code>AUTO_RELOGIN</code>。</p>
+          </div>
+          <div class="info-box">
+            <h4>备注同步与主动找人</h4>
+            <p>发送 <code>/remark 新备注</code> 几秒同步到手机并联动更新 Telegram 标题；<code>/add 微信号</code> 预览加好友，<code>/syncnames</code> 全量刷新备注不触发群改名限流。</p>
+          </div>
+          <div class="info-box">
+            <h4>建群、名片与群 @ 一键复制</h4>
+            <p>私聊 <code>/newgroup 张三 李四 | 群名</code> 勾选建群；<code>/card</code> 发原生名片（Inline 模式自带按钮）；<code>/members</code> 点按代码块直接复制 <code>@名字</code>。</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== SECTION 5: DEPLOY, MODES, COMMANDS & FAQ ==================== -->
+    <section class="page-sec" id="deploy">
+      <div class="wrap">
+        <div class="sec-top">
+          <div>
+            <div class="sec-kicker"><span class="wx">SECTION 05</span><span>/</span><span>DEPLOY · MODES · COMMANDS · FAQ</span></div>
+            <h2>5 分钟 Docker Compose 私有化部署与运维速查</h2>
+            <p>单台 Linux x86_64 VPS 一键拉起，Host 网络下仅监听本机回环端口；支持 <code>--no-deps</code> 无感热更新桥接容器保持微信不断线，并附带话题模式、公众号专用话题群与常用命令速查。</p>
+          </div>
+          <div class="sec-badge">compose.yaml · setup.sh · FAQ</div>
+        </div>
+
+        <div class="deploy-grid-2x2">
+          <!-- Card 1 (Top Left) -->
+          <div class="panel">
+            <div class="panel-h">
+              <h3>三步完成 MTProto 完整模式部署</h3>
+              <span class="panel-tag">Linux x86_64</span>
+            </div>
+            <div class="steps">
+              <div class="step-card">
+                <div class="step-num">1</div>
+                <div>
+                  <div class="step-t">准备 Telegram 凭证</div>
+                  <div class="step-d">在 <code>@BotFather</code> 申请 <code>TG_BOT_TOKEN</code>，并在 <code>my.telegram.org</code> 获取 <code>TG_API_ID</code> 与 <code>TG_API_HASH</code> 以解锁完整 MTProto 并发与静默建群。</div>
+                </div>
+              </div>
+              <div class="step-card">
+                <div class="step-num">2</div>
+                <div>
+                  <div class="step-t">运行一键引导脚本 sh setup.sh</div>
+                  <div class="step-d">自动生成 <code>.env</code> 与 <code>./data/</code> 持久化目录、初始化守护进程 owner 令牌，并在终端输出一次性安全配对码。</div>
+                </div>
+              </div>
+              <div class="step-card">
+                <div class="step-num">3</div>
+                <div>
+                  <div class="step-t">机器人内零明文登录并确认微信</div>
+                  <div class="step-d">私聊机器人发 <code>/login 配对码</code> → 在内联数字键盘完成 Telegram 登录 → 手机微信点击确认登录（或扫码）即刻上线。</div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Card 2 (Top Right) -->
+          <div class="panel">
+            <div class="panel-h">
+              <h3>部署与无感更新命令</h3>
+              <span class="panel-tag">零断线运维</span>
+            </div>
+            <div class="term">
+              <div class="term-h">
+                <span>VPS Shell · 一键初始化</span>
+                <button class="copy-btn" type="button" data-copy="git clone https://github.com/SpeedupMaster/wechat-telegram-bridge.git&#10;cd wechat-telegram-bridge&#10;sh setup.sh">复制命令</button>
+              </div>
+              <div class="term-b">
+                <div><span class="t-dim"># 克隆仓库并运行一键交互式引导脚本</span></div>
+                <div>git clone https://github.com/SpeedupMaster/wechat-telegram-bridge.git</div>
+                <div>cd wechat-telegram-bridge &amp;&amp; sh setup.sh</div>
+                <div style="margin-top:8px"><span class="t-wx">✔ 在 Telegram 里打开你的机器人，发送：/login 3f9a1c07</span></div>
+              </div>
+            </div>
+            <div class="hot-update">
+              <strong>⚡ 无感更新 telegram-bridge（保持微信不断线）：</strong><br>
+              日常升级务必带上 <code>--no-deps</code>，只重建桥接容器而不重启 <code>agent-wechat</code>，保证微信长连接完全不中断：
+              <div class="hot-update-cmd">
+                <code>docker compose pull telegram-bridge &amp;&amp; docker compose up -d --no-deps telegram-bridge</code>
+                <button class="copy-btn-light" type="button" data-copy="docker compose pull telegram-bridge && docker compose up -d --no-deps telegram-bridge">复制</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Card 3 (Bottom Left) -->
+          <div class="panel">
+            <div class="panel-h">
+              <h3>运行模式对比与命令速查</h3>
+              <span class="panel-tag">无损切换</span>
+            </div>
+            <div class="table-scroll">
+              <table class="mini-tbl">
+                <thead>
+                  <tr><th style="width:132px">模式 / 方案</th><th>组织形式与亮点</th></tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td><span class="cmd-k wx">groups（主推）</span></td>
+                    <td>每微信会话独立普通群 + 自动同步微信头像与备注；MTProto 满血体验</td>
+                  </tr>
+                  <tr>
+                    <td><span class="cmd-k">topics 话题模式</span></td>
+                    <td>集中在单超级群内每会话一话题，支持 <code>/link</code> 将重要聊天单独绑成独立群</td>
+                  </tr>
+                  <tr>
+                    <td><span class="cmd-k">/oaforum 公众号</span></td>
+                    <td>任意模式下均可把微信公众号/服务号单独收进专用话题群，清爽不刷屏</td>
+                  </tr>
+                  <tr>
+                    <td><span class="cmd-k">免 api_id 兼容</span></td>
+                    <td>留空 <code>TG_API_ID</code> 也可仅凭 Bot Token 启动（20/50 MB 上限，适合轻量尝鲜）</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+
+            <div class="cmd-tabs-bar">
+              <strong style="font-size:13.5px">机器人命令速查（启动自动注册菜单）</strong>
+              <div class="seg-group" role="tablist" aria-label="机器人命令分类">
+                <button class="seg-btn active" type="button" role="tab" aria-selected="true" data-cmd-tab="chat">群 / 话题内</button>
+                <button class="seg-btn" type="button" role="tab" aria-selected="false" data-cmd-tab="private">私聊机器人</button>
+              </div>
+            </div>
+
+            <div class="cmd-grid" data-cmd-panel="chat">
+              <div class="cmd-item"><code>/call · /vcall</code><span>单聊或百人群音视频通话</span></div>
+              <div class="cmd-item"><code>/contact · /remark</code><span>好友资料、朋友圈权限与备注</span></div>
+              <div class="cmd-item"><code>/card [关键词|me]</code><span>发送好友、公众号或本人名片</span></div>
+              <div class="cmd-item"><code>/group · /members</code><span>群资料卡与一键复制 @成员</span></div>
+              <div class="cmd-item"><code>/invite · /kick</code><span>勾选邀请好友或移出群成员</span></div>
+              <div class="cmd-item"><code>/recall · /mute</code><span>撤回 2 分钟内消息 / 开关免打扰</span></div>
+            </div>
+
+            <div class="cmd-grid" data-cmd-panel="private" hidden>
+              <div class="cmd-item"><code>/find · /open</code><span>搜索联系人/群并一键建群聊天</span></div>
+              <div class="cmd-item"><code>/requests · /add</code><span>处理好友申请或按微信号加好友</span></div>
+              <div class="cmd-item"><code>/newgroup 好友|群名</code><span>勾选至少 2 位好友新建微信群</span></div>
+              <div class="cmd-item"><code>/chats · /link</code><span>查看已绑定会话或交互式绑定</span></div>
+              <div class="cmd-item"><code>/syncnames</code><span>重新拉取全部联系人资料与备注</span></div>
+              <div class="cmd-item"><code>/status · /wxlogin</code><span>查看运行统计或触发微信重登</span></div>
+            </div>
+          </div>
+
+          <!-- Card 4 (Bottom Right) -->
+          <div class="panel">
+            <div class="panel-h">
+              <h3>常见问题速览（FAQ）</h3>
+              <span class="panel-tag">来自 README 实战</span>
+            </div>
+            <div class="faq-list">
+              <details class="faq-item" open>
+                <summary>自动建群会撞 Telegram 500 个超级群上限或限流吗？</summary>
+                <div class="faq-a">默认创建的是<strong>普通群（Basic Group）</strong>，不占用账号 500 个超级群/频道配额，并内置每 20 秒建一群的节流保护；手动升级超级群后会自动捕获迁移事件并更新数据库。</div>
+              </details>
+              <details class="faq-item" open>
+                <summary>为什么首次启动没有同步之前的微信历史消息？</summary>
+                <div class="faq-a">初次连接会记录最新事件游标，仅转发启动后的新消息，避免一次性灌入成百上千条历史触发建群限流。主动找历史联系人请私聊机器人发 <code>/find</code> 或 <code>/open</code>。</div>
+              </details>
+              <details class="faq-item">
+                <summary>手机点确认登录微信时一直转圈怎么办？</summary>
+                <div class="faq-a">部分微信环境确认设备登录需要手机直连服务器 TCP <code>8050-8100</code> 端口，在 VPS 防火墙/安全组临时放行，登录成功后再关闭即可。</div>
+              </details>
+              <details class="faq-item">
+                <summary>发送消息后提示 needs_review 是什么意思？</summary>
+                <div class="faq-a">表示守护进程已提交发送请求但暂未收到微信明确回执；为防止自动重试造成重复发送，桥接会提示核对手机微信或按原幂等键查询结果。</div>
+              </details>
+              <details class="faq-item">
+                <summary>微信账号使用上有什么安全注意事项？</summary>
+                <div class="faq-a"><code>agent-wechat</code> 属于非官方协议客户端，首次登录会在设备管理显示为新设备，建议仅用于个人日常沟通，切勿用于高频群发或营销。</div>
+              </details>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap footer-inner">
+      <div><strong>wechat-telegram-bridge</strong> · 基于 agent-wechat 与 Telethon（MTProto 协议）构建的自托管双向桥接</div>
+      <div class="footer-links">
+        <a href="https://github.com/SpeedupMaster/wechat-telegram-bridge" target="_blank" rel="noopener noreferrer">GitHub 仓库</a>
+        <a href="https://github.com/SpeedupMaster/wechat-telegram-bridge/blob/main/README.md" target="_blank" rel="noopener noreferrer">完整 README 文档</a>
+        <a href="#top">返回顶部 ↑</a>
+      </div>
+    </div>
+  </footer>
+
+  <!-- Lightbox Modal for Real Pillow Cards -->
+  <div class="lightbox" id="lightbox" role="dialog" aria-modal="true" aria-hidden="true" aria-label="图片放大预览">
+    <div class="lightbox-inner">
+      <img id="lightboxImg" src="" alt="">
+      <div class="lightbox-bar">
+        <span id="lightboxCap"></span>
+        <button class="lightbox-close" id="lightboxClose" type="button">关闭 (Esc)</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>
