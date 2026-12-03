@@ -862,10 +862,6 @@ class WeChatClient:
         _log_send_failure(f"forward-{mode}", destination, key, res)
         return res
 
-    async def forward_by_key(self, key: str) -> dict:
-        """Inspect a previously submitted `message_forward` operation by its `Idempotency-Key`."""
-        return await self._req("GET", self._a("forwards/by-idempotency-key"), params={"key": key})
-
     async def _upload_media(self, media: Media) -> dict:
         if media.path is not None:
             with open(media.path, "rb") as fp:

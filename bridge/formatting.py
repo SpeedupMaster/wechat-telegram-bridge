@@ -208,7 +208,6 @@ HELP = (
     "• <code>/wx</code> — 查看当前群对应的微信会话\n"
     "• <code>/contact</code> — 查看好友资料、设置朋友圈权限（别名 <code>/info</code>）\n"
     "• <code>/card</code> [关键词 | me] — 向当前会话发送微信名片（好友、公众号或本人，别名 <code>/sharecard</code>）\n"
-    "• <code>/fwd</code> [条数] [目标 | 附言] — 逐条原样转发或合并转发本会话微信消息（别名 <code>/forward</code>）\n"
     "• <code>/remark</code> 新备注 — 修改微信好友备注（<code>/remark -</code> 清除）\n"
     "• <code>/call</code> [成员] — 给好友打微信语音/视频电话；在微信群里勾选成员发起群通话（需配置通话页面）\n"
     "• <code>/vcall</code> [成员] — 直接发起微信视频通话或群视频通话\n"
@@ -224,6 +223,7 @@ HELP = (
     "• <code>/oaforum</code> — 把开启了话题的群设为公众号/服务号专用话题群（<code>/oaforum off</code> 取消）\n"
     "• <code>/help</code> — 显示群内帮助\n\n"
     "<b>常用技巧</b>\n"
+    "• 直接使用 Telegram 原生转发可将微信消息原样转发到其他会话；多选多条时自动合并转发为聊天记录卡片\n"
     "• 群内发送 <code>@成员名</code> 或 <code>@所有人</code> 可触发微信 @ 提醒\n"
     "• 删除单条已发消息或回复 <code>/recall</code> 可自动撤回微信消息（2 分钟内有效）\n"
     "• 以 <code>//</code> 开头的内容仅留在 Telegram，不会发到微信\n"
@@ -236,7 +236,6 @@ GROUP_HELP = (
     "• <code>/wx</code> — 查看当前群对应的微信会话\n"
     "• <code>/contact</code> — 查看好友资料、设置朋友圈权限（别名 <code>/info</code>）\n"
     "• <code>/card</code> [关键词 | me] — 向当前会话发送微信名片（好友、公众号或本人，别名 <code>/sharecard</code>）\n"
-    "• <code>/fwd</code> [条数] [目标 | 附言] — 逐条原样转发或合并转发本会话微信消息（别名 <code>/forward</code>）\n"
     "• <code>/remark</code> 新备注 — 修改微信好友备注（<code>/remark -</code> 清除）\n"
     "• <code>/call</code> [成员] — 给好友打微信语音/视频电话；在微信群里勾选成员发起群通话\n"
     "• <code>/vcall</code> [成员] — 直接发起微信视频通话或群视频通话\n"
@@ -277,7 +276,6 @@ TOPIC_HELP = (
     "• <code>/wx</code> — 查看当前话题/群对应的微信会话\n"
     "• <code>/contact</code> — 查看好友资料、设置朋友圈权限（别名 <code>/info</code>）\n"
     "• <code>/card</code> [关键词 | me] — 向当前会话发送微信名片（好友、公众号或本人，别名 <code>/sharecard</code>）\n"
-    "• <code>/fwd</code> [条数] [目标 | 附言] — 逐条原样转发或合并转发本会话微信消息（别名 <code>/forward</code>）\n"
     "• <code>/remark</code> 新备注 — 修改微信好友备注（<code>/remark -</code> 清除）\n"
     "• <code>/call</code> [成员] — 给好友打微信语音/视频电话；在微信群里勾选成员发起群通话（需配置通话页面）\n"
     "• <code>/vcall</code> [成员] — 直接发起微信视频通话或群视频通话\n"
@@ -292,6 +290,7 @@ TOPIC_HELP = (
     "• <code>/unlink</code> — 解除当前话题或独立群与微信会话的绑定（独立群解绑后自动回到话题群）\n"
     "• <code>/help</code> — 显示群内帮助\n\n"
     "<b>常用技巧</b>\n"
+    "• 直接使用 Telegram 原生转发可将微信消息原样转发到其他会话；多选多条时自动合并转发为聊天记录卡片\n"
     "• 话题或群内发送 <code>@成员名</code> 或 <code>@所有人</code> 可触发微信 @ 提醒\n"
     "• 回复 <code>/recall</code> 可撤回微信消息（2 分钟内有效）\n"
     "• 以 <code>//</code> 开头的内容仅留在 Telegram，不会发到微信\n"
@@ -304,7 +303,6 @@ TOPIC_GROUP_HELP = (
     "• <code>/wx</code> — 查看当前话题对应的微信会话\n"
     "• <code>/contact</code> — 查看好友资料、设置朋友圈权限（别名 <code>/info</code>）\n"
     "• <code>/card</code> [关键词 | me] — 向当前会话发送微信名片（好友、公众号或本人，别名 <code>/sharecard</code>）\n"
-    "• <code>/fwd</code> [条数] [目标 | 附言] — 逐条原样转发或合并转发本会话微信消息（别名 <code>/forward</code>）\n"
     "• <code>/remark</code> 新备注 — 修改微信好友备注（<code>/remark -</code> 清除）\n"
     "• <code>/call</code> [成员] — 给好友打微信语音/视频电话；在微信群里勾选成员发起群通话\n"
     "• <code>/vcall</code> [成员] — 直接发起微信视频通话或群视频通话\n"
@@ -352,7 +350,6 @@ GROUP_BOT_COMMANDS = [
     ("wx", "查看对应的微信会话"),
     ("contact", "查看好友资料与朋友圈权限"),
     ("card", "发送微信名片（好友、公众号或本人）"),
-    ("fwd", "逐条原样转发或合并转发微信消息"),
     ("remark", "修改微信好友备注"),
     ("call", "给好友打微信电话或发起群通话"),
     ("vcall", "给好友打微信视频电话或发起群视频通话"),
@@ -393,7 +390,6 @@ TOPIC_GROUP_BOT_COMMANDS = [
     ("wx", "查看对应的微信会话"),
     ("contact", "查看好友资料与朋友圈权限"),
     ("card", "发送微信名片（好友、公众号或本人）"),
-    ("fwd", "逐条原样转发或合并转发微信消息"),
     ("remark", "修改微信好友备注"),
     ("call", "给好友打微信电话或发起群通话"),
     ("vcall", "给好友打微信视频电话或发起群视频通话"),
