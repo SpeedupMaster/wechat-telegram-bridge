@@ -428,13 +428,80 @@ def _open_upload_tuple(file: Any, name: str, mime: str) -> tuple[tuple[str, Any,
     raise TypeError(f"Unsupported upload object: {type(file)!r}")
 
 
+def _bot_raw_media_uid(raw: dict[str, Any]) -> str:
+    """Stable Telegram `file_unique_id` for media in a Bot API Message dict, or empty string."""
+    if isinstance(photos := raw.get("photo"), list) and photos:
+        uid = photos[-1].get("file_unique_id")
+        return f"uid:{uid}" if uid else ""
+    for key in ("sticker", "voice", "video_note", "animation", "video", "audio", "document"):
+        if isinstance(obj := raw.get(key), dict):
+            uid = obj.get("file_unique_id")
+            return f"uid:{uid}" if uid else ""
+    return ""
+
+
+def _parse_bot_forward(raw: dict[str, Any]) -> SimpleNamespace | None:
+    """Extract Telegram native forward metadata from Bot API `forward_origin` (7.0+) or legacy `forward_*` fields."""
+    origin = raw.get("forward_origin")
+    if isinstance(origin, dict) and origin.get("date") is not None:
+        otype = str(origin.get("type") or "")
+        date_val = int(origin["date"])
+        if otype == "user":
+            su = origin.get("sender_user") if isinstance(origin.get("sender_user"), dict) else {}
+            uid = int(su["id"]) if su.get("id") is not None else None
+            return SimpleNamespace(
+                date=date_val, origin_type="user", from_user_id=uid, from_chat_id=None,
+                channel_post=None, from_name=None,
+            )
+        if otype == "hidden_user":
+            return SimpleNamespace(
+                date=date_val, origin_type="hidden_user", from_user_id=None, from_chat_id=None,
+                channel_post=None, from_name=str(origin.get("sender_user_name") or "") or None,
+            )
+        if otype == "chat":
+            sc = origin.get("sender_chat") if isinstance(origin.get("sender_chat"), dict) else {}
+            cid = int(sc["id"]) if sc.get("id") is not None else None
+            return SimpleNamespace(
+                date=date_val, origin_type="chat", from_user_id=None, from_chat_id=cid,
+                channel_post=None, from_name=None,
+            )
+        if otype == "channel":
+            ch = origin.get("chat") if isinstance(origin.get("chat"), dict) else {}
+            cid = int(ch["id"]) if ch.get("id") is not None else None
+            mid = int(origin["message_id"]) if origin.get("message_id") is not None else None
+            return SimpleNamespace(
+                date=date_val, origin_type="channel", from_user_id=None, from_chat_id=cid,
+                channel_post=mid, from_name=None,
+            )
+        return SimpleNamespace(
+            date=date_val, origin_type=otype or "unknown", from_user_id=None, from_chat_id=None,
+            channel_post=None, from_name=None,
+        )
+    if raw.get("forward_date") is not None:
+        date_val = int(raw["forward_date"])
+        ff = raw.get("forward_from") if isinstance(raw.get("forward_from"), dict) else {}
+        fc = raw.get("forward_from_chat") if isinstance(raw.get("forward_from_chat"), dict) else {}
+        uid = int(ff["id"]) if ff.get("id") is not None else None
+        cid = int(fc["id"]) if fc.get("id") is not None else None
+        mid = int(raw["forward_from_message_id"]) if raw.get("forward_from_message_id") is not None else None
+        fname = str(raw.get("forward_sender_name") or "") or None
+        otype = "user" if uid is not None else ("channel" if mid is not None else ("chat" if cid is not None else "hidden_user"))
+        return SimpleNamespace(
+            date=date_val, origin_type=otype, from_user_id=uid, from_chat_id=cid,
+            channel_post=mid, from_name=fname,
+        )
+    return None
+
+
 class BotSentMessage:
     """Sent message wrapper matching the attributes Bridge reads from Telethon's Message."""
 
     def __init__(self, raw: dict[str, Any]):
         self.id = int(raw["message_id"])
         self.chat_id = int((raw.get("chat") or {}).get("id") or 0)
+        self.date = int(raw["date"]) if raw.get("date") is not None else None
         self.message = raw.get("text") or raw.get("caption") or ""
+        self._media_uid = _bot_raw_media_uid(raw)
         has_media = any(
             k in raw for k in ("photo", "document", "video", "voice", "audio", "sticker", "animation", "location", "venue")
         )
@@ -448,7 +515,10 @@ class BotIncomingMessage:
         self._client = client
         self._raw = raw
         self.id = int(raw["message_id"])
+        self.date = int(raw["date"]) if raw.get("date") is not None else None
         self.message = raw.get("text") or raw.get("caption") or ""
+        self.fwd_from = _parse_bot_forward(raw)
+        self._media_uid = _bot_raw_media_uid(raw)
         self.via_bot_id = int(vb["id"]) if isinstance(vb := raw.get("via_bot"), dict) and vb.get("id") else None
         self.action = next((k for k in _SERVICE_MESSAGE_KEYS if k in raw), None)
         self.client = None  # tells core._tg_media not to attempt MTProto parallel download

@@ -95,7 +95,7 @@ from .formatting import (
     wav_to_ogg,
     wav_voice_meta,
 )
-from .forwards import ForwardsMixin
+from .forwards import ForwardsMixin, _extract_tg_fwd_info
 from .groups import GROUP_COMMANDS, GroupsMixin
 from .login import LoginMixin
 from .mem import maybe_trim_memory
@@ -256,6 +256,10 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
         self._fwd_picks: OrderedDict[str, dict] = OrderedDict()
         self._fwd_expected: OrderedDict[tuple[str, str, str], float] = OrderedDict()
         self._delivering_wx_msgs: set[str] = set()
+        self._native_fwd_batches: dict[tuple[int, str], dict] = {}
+        self._native_fwd_inflight: dict[tuple[int, str], asyncio.Task] = {}
+        self._native_fwd_debounce: float = 0.8
+        self._native_fwd_max_wait: float = 3.5
         self._card_add_tokens: OrderedDict[str, tuple[str, str, str]] = OrderedDict()
         self._link_wait: dict | None = None
         self._pending_group_msgs: OrderedDict[str, list[dict]] = OrderedDict()
@@ -563,6 +567,12 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
         _collect(self._wx_login_task)
         for req in list(self._dial_requests.values()):
             _collect(req.get("expire_task"))
+        for batch in list(self._native_fwd_batches.values()):
+            _collect(batch.get("timer"))
+        self._native_fwd_batches.clear()
+        for t in list(self._native_fwd_inflight.values()):
+            _collect(t)
+        self._native_fwd_inflight.clear()
         for task in tasks:
             task.cancel()
         if tasks:
@@ -1784,6 +1794,9 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
             self.store.map_message(chat, "bot", m.id, msg["threadId"], msg["id"], msg.get("serverId"))
             if chat < -1000000000000:
                 self.store.map_message(chat, "user", m.id, msg["threadId"], msg["id"], msg.get("serverId"))
+            self._index_tg_fwd_msg(
+                chat, "bot", m, msg["threadId"], msg["id"], msg.get("serverId"), sender_kind="bot",
+            )
             if not self.bot_only:
                 self._pair(chat, _fingerprint(m), bot=(msg["threadId"], msg["id"], msg.get("serverId")))
         if t == VOICE:
@@ -2357,6 +2370,9 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
                             self.store.map_message(chat_id, "bot", m.id, thread_id, msg["id"], msg.get("serverId"))
                             if chat_id < -1000000000000:
                                 self.store.map_message(chat_id, "user", m.id, thread_id, msg["id"], msg.get("serverId"))
+                            self._index_tg_fwd_msg(
+                                chat_id, "bot", m, thread_id, msg["id"], msg.get("serverId"), sender_kind="bot",
+                            )
                             if not self.bot_only:
                                 self._pair(chat_id, _fingerprint(m), bot=(thread_id, msg["id"], msg.get("serverId")))
                         return
@@ -2375,12 +2391,16 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
             if edit_buttons is not None and is_last_existing:
                 kw_edit["buttons"] = edit_buttons
             try:
-                await self.bot.edit_message(chat_id, msg_id, part, **kw_edit)
+                edited = await self.bot.edit_message(chat_id, msg_id, part, **kw_edit)
             except errors.MessageNotModifiedError:
                 continue
             except Exception as e:
                 log.info("Could not update Telegram message %s/%s for WeChat %s: %s", chat_id, msg_id, message_id, e)
                 return
+            if edited is not None:
+                self._index_tg_fwd_msg(
+                    chat_id, "bot", edited, thread_id, msg["id"], msg.get("serverId"), sender_kind="bot",
+                )
         extra_parts = parts[len(msg_ids):]
         for idx, extra in enumerate(extra_parts):
             try:
@@ -2394,6 +2414,9 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
             self.store.map_message(chat_id, "bot", sent.id, thread_id, msg["id"], msg.get("serverId"))
             if chat_id < -1000000000000:
                 self.store.map_message(chat_id, "user", sent.id, thread_id, msg["id"], msg.get("serverId"))
+            self._index_tg_fwd_msg(
+                chat_id, "bot", sent, thread_id, msg["id"], msg.get("serverId"), sender_kind="bot",
+            )
 
     async def _on_wx_voice_updated(self, msg: dict, data: dict) -> None:
         """Retry a voice message that failed on message.committed when agent-wechat later finalizes it."""
@@ -2504,10 +2527,19 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
         noun = "话题" if is_topic else "群"
         tg_side = "bot" if self.bot_only else "user"
         text = msg.message or ""
-        if text.startswith("//"):
+        is_native_fwd = _extract_tg_fwd_info(msg) is not None
+        if not is_native_fwd and text.startswith("//"):
             return
         if not self.bot_only:
             self._pair_tg_user_msg(chat_id, _tg_msg_fingerprint(msg), user_id=msg.id)
+        if is_native_fwd:
+            if await self._maybe_intercept_native_forward(
+                event, chat_id, thread_id, msg, is_topic=is_topic, noun=noun, tg_side=tg_side,
+            ):
+                return
+            await self._flush_pending_native_fwd(chat_id, thread_id)
+            await self._send_tg_to_wx(chat_id, thread_id, msg, tg_side=tg_side)
+            return
         cmd, _, arg = text.strip().partition(" ")
         cmd_name, _, at_bot = cmd.partition("@")
         if not at_bot or at_bot.lower() == self.bot_me.username.lower():
@@ -2620,6 +2652,11 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
         if text.startswith("/") and not msg.media:
             return  # other commands are not forwarded
 
+        await self._flush_pending_native_fwd(chat_id, thread_id)
+        await self._send_tg_to_wx(chat_id, thread_id, msg, tg_side=tg_side)
+
+    async def _send_tg_to_wx(self, chat_id: int, thread_id: str, msg, *, tg_side: str) -> None:
+        text = msg.message or ""
         quote_ref = None
         if reply_id := _reply_target(msg):
             if entry := self.store.wx_entry_for_tg(chat_id, reply_id, side=tg_side):
@@ -2674,10 +2711,10 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
                             media_name, tgtransfer.format_mib(media_size), t_dl + t_wx,
                             t_dl, t_wx, result.get("state") if isinstance(result, dict) else None,
                         )
-                    self._record_send(chat_id, msg.id, thread_id, result, media=True)
+                    self._record_send(chat_id, msg.id, thread_id, result, media=True, tg_msg_obj=msg)
                     if wx_text:  # caption goes as a separate text message
                         result = await self.wx.send_text(thread_id, wx_text, key + "-caption", mentions=mentions)
-                        self._record_send(chat_id, msg.id, thread_id, result)
+                        self._record_send(chat_id, msg.id, thread_id, result, tg_msg_obj=msg)
             elif wx_text:
                 result = None
                 if quote_ref:
@@ -2694,7 +2731,7 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
                         result = await self.wx.send_text(thread_id, wx_text, key + "-plain", mentions=mentions)
                 else:
                     result = await self.wx.send_text(thread_id, wx_text, key, mentions=mentions)
-                self._record_send(chat_id, msg.id, thread_id, result)
+                self._record_send(chat_id, msg.id, thread_id, result, tg_msg_obj=msg)
             if result is not None:
                 state = result.get("state")
                 if state not in SEND_OK:
@@ -2776,7 +2813,8 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
         if bot_msg is not None:
             self.store.map_message(chat_id, "bot", bot_msg, thread_id, wx_msg, wx_server)
 
-    def _record_send(self, chat_id: int, tg_msg: int, thread_id: str, result: dict, media: bool = False) -> None:
+    def _record_send(self, chat_id: int, tg_msg: int, thread_id: str, result: dict,
+                     media: bool = False, *, tg_msg_obj=None) -> None:
         res = result.get("result") if isinstance(result.get("result"), dict) else {}
         server = Store._norm_id(
             result.get("serverMessageId") or res.get("serverMessageId")
@@ -2792,16 +2830,26 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
         # One Telegram message may become two WeChat sends (media + caption); quotes point at the first.
         if server or local:
             if self.bot_only:
-                if self.store.wx_for_tg(chat_id, tg_msg, side="bot") is None:
+                first_map = self.store.wx_for_tg(chat_id, tg_msg, side="bot") is None
+                if first_map:
                     self.store.map_message(chat_id, "bot", tg_msg, thread_id, local, server)
                 if chat_id < -1000000000000 and self.store.wx_for_tg(chat_id, tg_msg, side="user") is None:
                     self.store.map_message(chat_id, "user", tg_msg, thread_id, local, server)
+                if first_map and tg_msg_obj is not None:
+                    self._index_tg_fwd_msg(
+                        chat_id, "bot", tg_msg_obj, thread_id, local, server, sender_kind="user",
+                    )
                 return
-            if self.store.wx_for_tg(chat_id, tg_msg) is None:
+            first_map = self.store.wx_for_tg(chat_id, tg_msg) is None
+            if first_map:
                 self.store.map_message(chat_id, "user", tg_msg, thread_id, local, server)
             bot_msg = tg_msg if chat_id < -1000000000000 else self._user_to_bot_msg.get((chat_id, tg_msg))
             if bot_msg is not None and self.store.wx_for_tg(chat_id, bot_msg, side="bot") is None:
                 self.store.map_message(chat_id, "bot", bot_msg, thread_id, local, server)
+            if first_map and tg_msg_obj is not None:
+                self._index_tg_fwd_msg(
+                    chat_id, "user", tg_msg_obj, thread_id, local, server, sender_kind="user",
+                )
 
     async def _wxgf_still(self, msg: dict) -> Media | str:
         """agent-wechat's still JPEG/PNG preview of a wxgf attachment, or why it could not be fetched."""

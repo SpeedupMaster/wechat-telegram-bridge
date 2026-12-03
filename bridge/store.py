@@ -84,6 +84,22 @@ CREATE TABLE IF NOT EXISTS chat_histories (
 CREATE INDEX IF NOT EXISTS chat_histories_server ON chat_histories (wx_thread, wx_server);
 CREATE INDEX IF NOT EXISTS msgmap_wx_msg ON msgmap (wx_msg);
 CREATE INDEX IF NOT EXISTS msgmap_wx_server ON msgmap (wx_thread, wx_server);
+-- Metadata index for matching Telegram native Forward messages back to their source WeChat message.
+CREATE TABLE IF NOT EXISTS tg_fwd_index (
+    tg_chat     INTEGER NOT NULL,
+    side        TEXT NOT NULL,
+    tg_msg      INTEGER NOT NULL,
+    tg_date     INTEGER NOT NULL,
+    sender_kind TEXT NOT NULL,
+    media_uid   TEXT NOT NULL DEFAULT '',
+    text_hash   TEXT NOT NULL DEFAULT '',
+    wx_thread   TEXT NOT NULL,
+    wx_msg      TEXT,
+    wx_server   TEXT,
+    PRIMARY KEY (tg_chat, side, tg_msg)
+);
+CREATE INDEX IF NOT EXISTS tg_fwd_index_date ON tg_fwd_index (tg_date, sender_kind);
+CREATE INDEX IF NOT EXISTS tg_fwd_index_media ON tg_fwd_index (media_uid, tg_date);
 """
 
 
@@ -156,6 +172,7 @@ class Store:
         limits = (
             ("sent", self._max_sent if max_sent is None else max(0, int(max_sent))),
             ("msgmap", self._max_msgmap if max_msgmap is None else max(0, int(max_msgmap))),
+            ("tg_fwd_index", self._max_msgmap if max_msgmap is None else max(0, int(max_msgmap))),
             ("articles", self._max_articles if max_articles is None else max(0, int(max_articles))),
             ("chat_histories", self._max_histories if max_histories is None else max(0, int(max_histories))),
         )
@@ -206,6 +223,7 @@ class Store:
             self.db.execute("UPDATE threads SET tg_chat=? WHERE tg_chat=?", (new_chat, old_chat))
             self.db.execute("UPDATE topics SET tg_chat=? WHERE tg_chat=?", (new_chat, old_chat))
             self.db.execute("UPDATE msgmap SET tg_chat=? WHERE tg_chat=?", (new_chat, old_chat))
+            self.db.execute("UPDATE tg_fwd_index SET tg_chat=? WHERE tg_chat=?", (new_chat, old_chat))
 
     def linked_chats(self) -> set[int]:
         return {r[0] for r in self.db.execute("SELECT tg_chat FROM threads")}
@@ -368,12 +386,102 @@ class Store:
             return False
         self.db.execute("UPDATE msgmap SET wx_msg=? WHERE wx_thread=? AND wx_server=? AND wx_msg IS NULL",
                         (wx_msg, wx_thread, wx_server))
+        self.db.execute("UPDATE tg_fwd_index SET wx_msg=? WHERE wx_thread=? AND wx_server=? AND wx_msg IS NULL",
+                        (wx_msg, wx_thread, wx_server))
         if wx_msg:
             self.db.execute(
                 "UPDATE OR IGNORE chat_histories SET wx_msg=? WHERE wx_thread=? AND wx_server=? AND wx_msg LIKE 'srv:%'",
                 (wx_msg, wx_thread, wx_server),
             )
         return True
+
+    def index_tg_forward(
+        self,
+        tg_chat: int,
+        side: str,
+        tg_msg: int,
+        *,
+        tg_date: int,
+        sender_kind: str,
+        media_uid: str = "",
+        text_hash: str = "",
+        wx_thread: str,
+        wx_msg: str | None,
+        wx_server: str | None,
+    ) -> None:
+        """Record fingerprint metadata for a bridged Telegram message so native Telegram Forwards can resolve it."""
+        if tg_date <= 0 or not (media_uid or text_hash):
+            return
+        self.db.execute(
+            "INSERT OR REPLACE INTO tg_fwd_index("
+            "tg_chat, side, tg_msg, tg_date, sender_kind, media_uid, text_hash, wx_thread, wx_msg, wx_server"
+            ") VALUES(?,?,?,?,?,?,?,?,?,?)",
+            (
+                tg_chat, side, tg_msg, int(tg_date), sender_kind,
+                media_uid or "", text_hash or "", wx_thread,
+                self._norm_id(wx_msg), self._norm_id(wx_server),
+            ),
+        )
+        self._maybe_prune()
+
+    def lookup_native_forward(
+        self,
+        *,
+        tg_date: int,
+        sender_kind: str,
+        media_uid: str = "",
+        text_hash: str = "",
+    ) -> list[tuple[int, int, str, str | None, str | None]]:
+        """Find bridged WeChat source message candidates `(tg_chat, tg_msg, wx_thread, wx_msg, wx_server)`."""
+        if tg_date <= 0 or not (media_uid or text_hash):
+            return []
+        kinds = ("bot",) if sender_kind == "bot" else (("user",) if sender_kind == "user" else ("bot", "user"))
+        placeholders = ",".join("?" for _ in kinds)
+
+        def _dedup(rows: list[tuple]) -> list[tuple[int, int, str, str | None, str | None]]:
+            out: list[tuple[int, int, str, str | None, str | None]] = []
+            seen: set[tuple[str, str, str]] = set()
+            for r in rows:
+                key = (r[2], r[3] or "", r[4] or "")
+                if key in seen:
+                    continue
+                seen.add(key)
+                out.append((r[0], r[1], r[2], r[3], r[4]))
+            return out
+
+        if media_uid:
+            if text_hash:
+                rows = self.db.execute(
+                    f"SELECT tg_chat, tg_msg, wx_thread, wx_msg, wx_server FROM tg_fwd_index "
+                    f"WHERE tg_date=? AND sender_kind IN ({placeholders}) AND media_uid=? AND text_hash=? "
+                    f"ORDER BY rowid DESC",
+                    (int(tg_date), *kinds, media_uid, text_hash),
+                ).fetchall()
+                if rows:
+                    return _dedup(rows)
+            rows = self.db.execute(
+                f"SELECT tg_chat, tg_msg, wx_thread, wx_msg, wx_server FROM tg_fwd_index "
+                f"WHERE tg_date=? AND sender_kind IN ({placeholders}) AND media_uid=? "
+                f"ORDER BY rowid DESC",
+                (int(tg_date), *kinds, media_uid),
+            ).fetchall()
+            if rows:
+                return _dedup(rows)
+            rows = self.db.execute(
+                f"SELECT tg_chat, tg_msg, wx_thread, wx_msg, wx_server FROM tg_fwd_index "
+                f"WHERE tg_date BETWEEN ? AND ? AND sender_kind IN ({placeholders}) AND media_uid=? "
+                f"ORDER BY rowid DESC",
+                (int(tg_date) - 1, int(tg_date) + 1, *kinds, media_uid),
+            ).fetchall()
+            return _dedup(rows)
+
+        rows = self.db.execute(
+            f"SELECT tg_chat, tg_msg, wx_thread, wx_msg, wx_server FROM tg_fwd_index "
+            f"WHERE tg_date=? AND sender_kind IN ({placeholders}) AND media_uid='' AND text_hash=? "
+            f"ORDER BY rowid DESC",
+            (int(tg_date), *kinds, text_hash),
+        ).fetchall()
+        return _dedup(rows)
 
     def seen_wx_msg(self, wx_msg: str) -> bool:
         return self.db.execute("SELECT 1 FROM msgmap WHERE wx_msg=? LIMIT 1", (wx_msg,)).fetchone() is not None
