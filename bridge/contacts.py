@@ -10,8 +10,24 @@ import time
 
 from telethon import Button, errors
 
-from .formatting import MEDIA_REASONS, _is_official_account, _is_openim
-from .wechat import OP_OK, SEND_OK, WeChatError, is_group_id
+from . import cards
+from .botapi import BotApiFileTooBigError
+from .formatting import (
+    MEDIA_REASONS,
+    TG_CAPTION_LIMIT,
+    TG_TEXT_LIMIT,
+    _chunks,
+    _dead_chat,
+    _fingerprint,
+    _is_official_account,
+    _is_openim,
+    _normalize_wx_text,
+    _tg_msg_fingerprint,
+    _topic_gone,
+    contact_card_caption_tail,
+    format_wx_summary,
+)
+from .wechat import OP_OK, SEND_OK, Media, WeChatError, is_group_id
 
 log = logging.getLogger("contacts")
 
@@ -926,6 +942,17 @@ class ContactsMixin:
                 pass
         return items[:limit]
 
+    def _extract_card_send_ids(self, res: dict | None) -> tuple[str | None, str | None]:
+        if not isinstance(res, dict):
+            return None, None
+        res_inner = res.get("result") if isinstance(res.get("result"), dict) else {}
+        server = self.store._norm_id(
+            res.get("serverMessageId") or res_inner.get("serverMessageId")
+            or res.get("serverId") or res_inner.get("serverId")
+        )
+        local = self.store._norm_id(res.get("localMessageId") or res_inner.get("messageId"))
+        return local, server
+
     async def _send_wx_card(self, chat_id: int | None, thread_id: str, contact_id: str, key: str,
                             *, user_msg_id: int | None = None) -> tuple[bool, str, dict | None]:
         self.pending_sends[thread_id] += 1
@@ -946,13 +973,11 @@ class ContactsMixin:
                 display = f"{reason}（{raw_reason}）" if reason != raw_reason else raw_reason
                 hint = "（结果未知，请在手机上确认，不要重复发送）" if state == "needs_review" else ""
                 return False, _esc(display + hint), res
-            res_inner = res.get("result") if isinstance(res.get("result"), dict) else {}
-            server = self.store._norm_id(
-                res.get("serverMessageId") or res_inner.get("serverMessageId")
-                or res.get("serverId") or res_inner.get("serverId")
-            )
+            local, server = self._extract_card_send_ids(res)
             if server:
                 self.store.add_sent(thread_id, server)
+            if local:
+                self._delivering_wx_msgs.add(local)
             if chat_id is not None and user_msg_id is not None:
                 self._record_send(chat_id, user_msg_id, thread_id, res)
             if self.cfg.bridge.mark_read_on_reply:
@@ -968,17 +993,342 @@ class ContactsMixin:
                           thread_id: str, res: dict | None) -> None:
         if chat_id is None or bot_msg_id is None or not isinstance(res, dict):
             return
-        res_inner = res.get("result") if isinstance(res.get("result"), dict) else {}
-        server = self.store._norm_id(
-            res.get("serverMessageId") or res_inner.get("serverMessageId")
-            or res.get("serverId") or res_inner.get("serverId")
-        )
-        local = self.store._norm_id(res.get("localMessageId") or res_inner.get("messageId"))
+        local, server = self._extract_card_send_ids(res)
         if not (server or local):
             return
         self.store.map_message(chat_id, "bot", bot_msg_id, thread_id, local, server)
         if chat_id < -1000000000000:
             self.store.map_message(chat_id, "user", bot_msg_id, thread_id, local, server)
+
+    async def _build_sent_card_data(
+        self,
+        thread_id: str,
+        contact_id: str,
+        *,
+        is_self: bool,
+        fallback_name: str,
+        local_id: str | None,
+    ) -> tuple[dict, str, bytes | None]:
+        """Resolve summary, remark, and avatar bytes for a WeChat contact card we just sent."""
+        summary: dict = {}
+        if local_id:
+            try:
+                wx_msg = await self.wx.message(local_id)
+            except (WeChatError, Exception):
+                wx_msg = None
+            raw_sum = wx_msg.get("summary") if isinstance(wx_msg, dict) else None
+            if isinstance(raw_sum, dict) and raw_sum.get("kind") == "contact_card":
+                summary = dict(raw_sum)
+
+        target_cid = (
+            str(summary.get("contactId") or "").strip()
+            or (self._self_wxid if is_self else contact_id)
+        )
+        contact: dict = {}
+        if target_cid and not is_group_id(target_cid):
+            try:
+                c = await self.wx.contact(target_cid)
+                if isinstance(c, dict):
+                    contact = c
+            except (WeChatError, Exception):
+                pass
+
+        summary["kind"] = "contact_card"
+        is_self_card = is_self or summary.get("isSelf") is True
+        summary["isSelf"] = is_self_card
+        if not summary.get("cardKind"):
+            summary["cardKind"] = (
+                "official_account"
+                if (not is_self_card and (_is_official_account(contact) or _is_official_account(target_cid)))
+                else "personal"
+            )
+        if not is_self_card and target_cid:
+            summary.setdefault("contactId", target_cid)
+
+        c_nick = str(contact.get("nickname") or "").strip()
+        c_disp = str(contact.get("displayName") or "").strip()
+        c_remark = str(contact.get("remark") or "").strip()
+        c_alias = str(contact.get("alias") or "").strip()
+        c_user = str(contact.get("username") or "").strip()
+        c_region = str(contact.get("region") or "").strip()
+        if not c_region:
+            reg_parts = [str(contact.get(k) or "").strip() for k in ("province", "city")]
+            c_region = " ".join(p for p in reg_parts if p)
+
+        if not str(summary.get("nickname") or "").strip():
+            summary["nickname"] = (
+                c_nick
+                or c_disp
+                or (fallback_name if not is_self_card else "")
+                or ("我的微信名片" if is_self_card else target_cid)
+            )
+        if not str(summary.get("alias") or "").strip() and c_alias:
+            summary["alias"] = c_alias
+        if not str(summary.get("username") or "").strip() and (c_user or target_cid):
+            summary["username"] = c_user or target_cid
+        if not str(summary.get("region") or "").strip() and c_region:
+            summary["region"] = c_region
+        if not str(summary.get("organization") or "").strip() and contact.get("organization"):
+            summary["organization"] = str(contact["organization"]).strip()
+        if not str(summary.get("certInfo") or "").strip() and contact.get("certInfo"):
+            summary["certInfo"] = str(contact["certInfo"]).strip()
+        if "verified" not in summary and contact.get("verified") is True:
+            summary["verified"] = True
+
+        raw_nick = _normalize_wx_text(summary.get("nickname"))
+        raw_alias = str(summary.get("alias") or "").strip()
+        raw_user = str(summary.get("username") or "").strip()
+        remark_val = ""
+        if not is_self_card and target_cid:
+            for r_cand in (c_remark, self._known_remark(target_cid), self._cached_display_name(thread_id, target_cid)):
+                r_clean = str(r_cand or "").strip()
+                if r_clean and r_clean not in (
+                    raw_nick, str(summary.get("nickname") or "").strip(), raw_alias, raw_user, target_cid, "我",
+                ):
+                    remark_val = r_clean
+                    break
+
+        avatar_bytes: bytes | None = None
+        if local_id and summary.get("avatarAvailable") is True:
+            async with self._media_dl_sem:
+                avatar_bytes = await self.wx.card_avatar(local_id)
+        if not avatar_bytes and target_cid and not is_group_id(target_cid):
+            avatar_bytes = await self.wx.avatar(target_cid)
+
+        return summary, remark_val, avatar_bytes
+
+    async def _delete_card_temp_msgs(
+        self, chat_id: int, cmd_msg: int | None, bot_msg_id: int | None,
+    ) -> None:
+        """Delete the triggering `/card` command and any bot picker/confirm message once the card is sent."""
+        if isinstance(cmd_msg, int):
+            user_client = getattr(self, "user", None)
+            if not self.bot_only and user_client is not None and hasattr(user_client, "delete_messages"):
+                try:
+                    await user_client.delete_messages(chat_id, [cmd_msg])
+                except Exception as e:
+                    log.debug("Could not delete /card command message %s via user client in %s: %s", cmd_msg, chat_id, e)
+            else:
+                try:
+                    await self.bot.delete_messages(chat_id, [cmd_msg])
+                except Exception as e:
+                    log.debug("Could not delete /card command message %s via bot in %s: %s", cmd_msg, chat_id, e)
+        if isinstance(bot_msg_id, int) and (not self.bot_only or bot_msg_id != cmd_msg):
+            try:
+                await self.bot.delete_messages(chat_id, [bot_msg_id])
+            except Exception as e:
+                log.debug("Could not delete /card UI message %s via bot in %s: %s", bot_msg_id, chat_id, e)
+
+    async def _deliver_sent_contact_card(
+        self,
+        chat_id: int,
+        thread_id: str,
+        contact_id: str,
+        res: dict | None,
+        *,
+        is_self: bool = False,
+        fallback_name: str = "",
+        cmd_msg: int | None = None,
+        bot_msg_id: int | None = None,
+    ) -> list:
+        """Delete temporary `/card` UI messages and post the rendered contact card owned by the user."""
+        local_id, server_id = self._extract_card_send_ids(res)
+        try:
+            summary, remark_val, avatar_bytes = await self._build_sent_card_data(
+                thread_id, contact_id, is_self=is_self, fallback_name=fallback_name, local_id=local_id,
+            )
+
+            card_png: bytes | None = None
+            if self.cfg.bridge.link_card_images:
+                card_png = await asyncio.to_thread(
+                    cards.render_contact_card,
+                    card_kind=str(summary.get("cardKind") or ""),
+                    nickname=_normalize_wx_text(summary.get("nickname")),
+                    remark=remark_val,
+                    alias=str(summary.get("alias") or "").strip(),
+                    username=str(summary.get("username") or "").strip(),
+                    region=_normalize_wx_text(summary.get("region")),
+                    organization=_normalize_wx_text(summary.get("organization")),
+                    cert_info=_normalize_wx_text(summary.get("certInfo")),
+                    verified=summary.get("verified") is True,
+                    is_self=summary.get("isSelf") is True,
+                    avatar_bytes=avatar_bytes,
+                )
+                self._schedule_card_cache_clear()
+
+            card_tail = contact_card_caption_tail(summary)
+            target_cid = str(summary.get("contactId") or "").strip()
+            can_open = (
+                summary.get("isSelf") is not True
+                and bool(target_cid)
+                and target_cid != self._self_wxid
+                and target_cid != thread_id
+                and not is_group_id(target_cid)
+                and not _is_openim(target_cid)
+                and target_cid not in _CARD_SYSTEM_IDS
+            )
+
+            top = self._topic_for(chat_id, thread_id)
+            silent = self.cfg.bridge.outgoing_silent
+            user_client = getattr(self, "user", None)
+            use_user = (
+                not self.bot_only
+                and user_client is not None
+                and hasattr(user_client, "send_file")
+                and hasattr(user_client, "send_message")
+            )
+
+            jump_url: str | None = None
+            jump_html = ""
+            card_buttons = None
+            if use_user:
+                if can_open:
+                    jump_url = await self._chat_jump_url(target_cid)
+                    if jump_url:
+                        jump_html = f'<a href="{_esc(jump_url)}"><b>💬 打开聊天</b></a>'
+                caption_html = "\n".join(line for line in (card_tail, jump_html) if line)
+            else:
+                wx_msg_like = {"id": local_id or "", "threadId": thread_id, "summary": summary}
+                card_buttons = await self._contact_card_buttons(wx_msg_like)
+                caption_html = card_tail
+
+            await self._delete_card_temp_msgs(chat_id, cmd_msg, bot_msg_id)
+
+            sent_msgs: list = []
+            sent_by_user = False
+
+            def _resolve_remark(cid: str) -> str:
+                if cid == target_cid and remark_val:
+                    return remark_val
+                return self._cached_display_name(thread_id, cid)
+
+            if use_user:
+                sent_by_user = True
+                if card_png:
+                    card_media = Media(card_png, "image/png", "contact-card.png")
+                    try:
+                        cap_parts = _chunks(caption_html, TG_CAPTION_LIMIT, rest_size=TG_TEXT_LIMIT) if caption_html else [""]
+                        kw_u = dict(
+                            caption=cap_parts[0] or None,
+                            parse_mode="html",
+                            reply_to=top,
+                            silent=silent,
+                            force_document=False,
+                        )
+                        try:
+                            first_card = await self._send_as_user_guarded(
+                                chat_id,
+                                lambda f=card_media.tg_file(), kw=kw_u: user_client.send_file(chat_id, f, **kw),
+                                has_media=True,
+                                html_text=cap_parts[0],
+                                url=jump_url or "",
+                            )
+                            sent_msgs.append(first_card)
+                            for extra in cap_parts[1:]:
+                                sent_msgs.append(await self._send_as_user_guarded(
+                                    chat_id,
+                                    lambda p=extra: user_client.send_message(
+                                        chat_id, p, parse_mode="html", reply_to=top, silent=silent, link_preview=False,
+                                    ),
+                                    has_media=False,
+                                    html_text=extra,
+                                    url=jump_url or "",
+                                ))
+                        except errors.RPCError as e:
+                            if _dead_chat(e) or _topic_gone(e):
+                                raise
+                            log.info("Telegram refused user-sent contact card photo (%s); falling back to text", e)
+                    finally:
+                        card_media.close()
+                if not sent_msgs:
+                    text_body = format_wx_summary(summary, direction="outgoing", resolve_name=_resolve_remark)
+                    if not text_body:
+                        text_body = "🪪 <b>个人名片</b>"
+                    if jump_html:
+                        text_body = f"{text_body}\n{jump_html}"
+                    for part in _chunks(text_body):
+                        sent_msgs.append(await self._send_as_user_guarded(
+                            chat_id,
+                            lambda p=part: user_client.send_message(
+                                chat_id, p, parse_mode="html", reply_to=top, silent=silent, link_preview=False,
+                            ),
+                            has_media=False,
+                            html_text=part,
+                            url=jump_url or "",
+                        ))
+            else:
+                if card_png:
+                    card_media = Media(card_png, "image/png", "contact-card.png")
+                    try:
+                        cap_parts = _chunks(caption_html, TG_CAPTION_LIMIT, rest_size=TG_TEXT_LIMIT) if caption_html else [""]
+                        kw_b = dict(
+                            caption=cap_parts[0] or None,
+                            parse_mode="html",
+                            reply_to=top,
+                            silent=silent,
+                            force_document=False,
+                            buttons=card_buttons,
+                        )
+                        try:
+                            first_card = await self.bot.send_file(chat_id, card_media.tg_file(), **kw_b)
+                            sent_msgs.append(first_card)
+                            for extra in cap_parts[1:]:
+                                sent_msgs.append(await self.bot.send_message(
+                                    chat_id, extra, parse_mode="html", reply_to=top, silent=silent, link_preview=False,
+                                ))
+                        except BotApiFileTooBigError:
+                            log.info("Contact card photo exceeded Bot API size limit; falling back to text")
+                        except errors.RPCError as e:
+                            if _dead_chat(e) or _topic_gone(e):
+                                raise
+                            if card_buttons:
+                                b0 = card_buttons[0][0]
+                                url = getattr(getattr(b0, "type", None), "url", None) or getattr(b0, "url", None) or ""
+                                lbl = getattr(b0, "text", "") or "💬 打开聊天"
+                                link_line = f'<a href="{_esc(url)}"><b>{_esc(lbl)}</b></a>' if url else ""
+                                fb_cap = "\n".join(line for line in (caption_html, link_line) if line)
+                                kw_b["buttons"] = None
+                                kw_b["caption"] = fb_cap or None
+                                try:
+                                    sent_msgs.append(await self.bot.send_file(chat_id, card_media.tg_file(), **kw_b))
+                                except errors.RPCError as e2:
+                                    if _dead_chat(e2) or _topic_gone(e2):
+                                        raise
+                                    log.info("Telegram refused bot contact card photo (%s); falling back to text", e2)
+                            else:
+                                log.info("Telegram refused bot contact card photo (%s); falling back to text", e)
+                    finally:
+                        card_media.close()
+                if not sent_msgs:
+                    text_body = format_wx_summary(summary, direction="outgoing", resolve_name=_resolve_remark)
+                    if not text_body:
+                        text_body = "🪪 <b>个人名片</b>"
+                    parts = _chunks(text_body)
+                    for idx, part in enumerate(parts):
+                        sent_msgs.append(await self.bot.send_message(
+                            chat_id, part, parse_mode="html", reply_to=top, silent=silent,
+                            buttons=card_buttons if (card_buttons and idx == len(parts) - 1) else None,
+                            link_preview=False,
+                        ))
+
+            if sent_msgs:
+                for m in sent_msgs:
+                    if sent_by_user:
+                        self._pair_tg_user_msg(chat_id, _tg_msg_fingerprint(m), user_id=m.id)
+                        self._record_send(chat_id, m.id, thread_id, res or {}, tg_msg_obj=m)
+                    else:
+                        self._map_card_bot_msg(chat_id, getattr(m, "id", None), thread_id, res)
+                        self._index_tg_fwd_msg(
+                            chat_id, "bot", m, thread_id, local_id, server_id, sender_kind="user",
+                        )
+                        if not self.bot_only:
+                            self._pair(chat_id, _fingerprint(m), bot=(thread_id, local_id, server_id))
+            elif cmd_msg is not None and res:
+                self._record_send(chat_id, cmd_msg, thread_id, res)
+            return sent_msgs
+        finally:
+            if local_id:
+                self._delivering_wx_msgs.discard(local_id)
 
     async def cmd_card(self, chat_id: int, reply_to: int | None, user_msg_id: int | None,
                        thread_id: str, arg: str) -> None:
@@ -993,12 +1343,13 @@ class ContactsMixin:
         q = arg.strip()
         key = f"tg-card-{chat_id}-{user_msg_id if user_msg_id is not None else secrets.token_hex(4)}"
         if q.lower() in ("me", "self") or q in ("我", "自己", "本人"):
-            ok, err, res = await self._send_wx_card(chat_id, thread_id, "self", key, user_msg_id=user_msg_id)
+            ok, err, res = await self._send_wx_card(chat_id, thread_id, "self", key)
             if not ok:
                 await say(f"⚠️ 发送名片失败：{err}")
                 return
-            sent = await say("🪪 已发送<b>我的微信名片</b>。")
-            self._map_card_bot_msg(chat_id, getattr(sent, "id", None), thread_id, res)
+            await self._deliver_sent_contact_card(
+                chat_id, thread_id, "self", res, is_self=True, fallback_name="我的微信名片", cmd_msg=user_msg_id,
+            )
             return
 
         if q and " " not in q and q.startswith(("wxid_", "gh_")):
@@ -1009,13 +1360,13 @@ class ContactsMixin:
                     name = str(c.get("displayName") or c.get("remark") or c.get("nickname") or "").strip()
                 except WeChatError:
                     name = ""
-            ok, err, res = await self._send_wx_card(chat_id, thread_id, q, key, user_msg_id=user_msg_id)
+            ok, err, res = await self._send_wx_card(chat_id, thread_id, q, key)
             if not ok:
                 await say(f"⚠️ 发送名片失败：{err}")
                 return
-            label = f"<b>{_esc(name)}</b>" if name and name != q else f"<code>{_esc(q)}</code>"
-            sent = await say(f"🪪 已发送 {label} 的微信名片。")
-            self._map_card_bot_msg(chat_id, getattr(sent, "id", None), thread_id, res)
+            await self._deliver_sent_contact_card(
+                chat_id, thread_id, q, res, is_self=False, fallback_name=name or q, cmd_msg=user_msg_id,
+            )
             return
 
         if q and (_is_openim(q) or is_group_id(q) or q.endswith("@stranger")):
@@ -1028,7 +1379,7 @@ class ContactsMixin:
                 Button.inline(
                     "🪪 发送我的名片",
                     self._make_ui_token({
-                        "action": "ct_card_send", "thread_id": thread_id,
+                        "action": "ct_card_send", "chat_id": chat_id, "thread_id": thread_id,
                         "contact_id": "self", "name": "我的微信名片", "is_self": True, "cmd_msg": user_msg_id,
                     }),
                 )
@@ -1038,7 +1389,7 @@ class ContactsMixin:
                 buttons.append([Button.inline(
                     f"{icon} {c['name'][:24]}",
                     self._make_ui_token({
-                        "action": "ct_card_send", "thread_id": thread_id,
+                        "action": "ct_card_send", "chat_id": chat_id, "thread_id": thread_id,
                         "contact_id": c["id"], "name": c["name"], "cmd_msg": user_msg_id,
                     }),
                 )])
@@ -1064,7 +1415,7 @@ class ContactsMixin:
                 Button.inline(
                     f"🪪 发送 {c['name'][:18]}",
                     self._make_ui_token({
-                        "action": "ct_card_send", "thread_id": thread_id,
+                        "action": "ct_card_send", "chat_id": chat_id, "thread_id": thread_id,
                         "contact_id": c["id"], "name": c["name"], "cmd_msg": user_msg_id,
                     }),
                 ),
@@ -1080,7 +1431,7 @@ class ContactsMixin:
             [Button.inline(
                 f"{'📰' if c['is_oa'] else '👤'} {c['name'][:24]}",
                 self._make_ui_token({
-                    "action": "ct_card_send", "thread_id": thread_id,
+                    "action": "ct_card_send", "chat_id": chat_id, "thread_id": thread_id,
                     "contact_id": c["id"], "name": c["name"], "cmd_msg": user_msg_id,
                 }),
             )]
@@ -1095,20 +1446,24 @@ class ContactsMixin:
         name = p.get("name") or contact_id
         is_self = bool(p.get("is_self"))
         cmd_msg = p.get("cmd_msg")
-        chat_id = getattr(event, "chat_id", None)
-        await event.answer("正在发送名片…")
-        key = f"tg-card-ui-{_digest(thread_id, contact_id, p.get('nonce') or id(p))}"
-        ok, err, res = await self._send_wx_card(
-            chat_id, thread_id, contact_id, key, user_msg_id=cmd_msg if isinstance(cmd_msg, int) else None,
-        )
-        if not ok:
-            await self._edit_ui_msg(event, f"⚠️ 发送名片失败：{err}")
-            return
-        done = "🪪 已发送<b>我的微信名片</b>。" if is_self else f"🪪 已发送 <b>{_esc(name)}</b> 的微信名片。"
-        await self._edit_ui_msg(event, done)
-        msg_id = (
+        chat_id = p.get("chat_id") if p.get("chat_id") is not None else getattr(event, "chat_id", None)
+        bot_msg_id = (
             getattr(event, "message_id", None)
             or getattr(event, "msg_id", None)
             or getattr(getattr(event, "message", None), "id", None)
         )
-        self._map_card_bot_msg(chat_id, msg_id, thread_id, res)
+        await event.answer("正在发送名片…")
+        key = f"tg-card-ui-{_digest(thread_id, contact_id, p.get('nonce') or id(p))}"
+        ok, err, res = await self._send_wx_card(chat_id, thread_id, contact_id, key)
+        if not ok:
+            await self._edit_ui_msg(event, f"⚠️ 发送名片失败：{err}")
+            return
+        if chat_id is None:
+            return
+        await self._deliver_sent_contact_card(
+            chat_id, thread_id, contact_id, res,
+            is_self=is_self,
+            fallback_name=name,
+            cmd_msg=cmd_msg if isinstance(cmd_msg, int) else None,
+            bot_msg_id=bot_msg_id if isinstance(bot_msg_id, int) else None,
+        )
