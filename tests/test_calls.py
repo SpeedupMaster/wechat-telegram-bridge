@@ -1020,15 +1020,22 @@ class CallWebTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("已取消或已过期", err["message"])
         await ws.close()
 
-        # A new /call retires the previous live card; an unused card expires
+        # A new /call retires the previous live card; an unused card expires and deletes both `/call` and card
         callweb.DIAL_REQUEST_TTL, saved = 0.5, callweb.DIAL_REQUEST_TTL
         try:
             first, _ = await self._call_card(chat)
-            second, _ = await self._call_card(chat)
+            user_del_before = len(self.b.user.deleted)
+            bot_del_before = len(self.b.bot.deleted)
+            second, second_tok = await self._call_card(chat)
             self.assertIn("此链接已失效", first.text)
             self.assertIsNone(first.kwargs["buttons"])
-            await self._until(lambda: "已过期" in second.text)
-            self.assertIsNone(second.kwargs["buttons"])
+            ws_exp = await self._page(second_tok)
+            await self._next(ws_exp)
+            await self._until(lambda: second.id in self.b.bot.deleted[bot_del_before:])
+            self.assertIn(10, self.b.user.deleted[user_del_before:])
+            st_exp = await self._next(ws_exp, pred=lambda m: m["phase"] == "ended")
+            self.assertIn("已过期", st_exp["status"])
+            await ws_exp.close()
         finally:
             callweb.DIAL_REQUEST_TTL = saved
 
