@@ -29,6 +29,8 @@ class FakeTelegramBotApiServer:
         self.topics: dict[tuple[int, int], tuple[str, int | None]] = {}
         self.deleted_topics: set[tuple[int, int]] = set()
         self.chat_titles: dict[int, str] = {}
+        self.chat_invite_links: dict[int, str] = {}
+        self.export_invite_errors: set[int] = set()
         self.is_admin = True
         self.can_read_all_group_messages = False
         self.chat_is_forum: dict[int, bool] = {FORUM: True}
@@ -139,15 +141,24 @@ class FakeTelegramBotApiServer:
             return httpx.Response(200, json={"ok": True, "result": True})
         if method == "getChat":
             cid = int(params["chat_id"])
-            return httpx.Response(200, json={
-                "ok": True,
-                "result": {
-                    "id": cid,
-                    "title": self.chat_titles.get(cid, "Group"),
-                    "type": "supergroup" if cid < -1000000000000 else "group",
-                    "is_forum": self.chat_is_forum.get(cid, False),
-                },
-            })
+            res = {
+                "id": cid,
+                "title": self.chat_titles.get(cid, "Group"),
+                "type": "supergroup" if cid < -1000000000000 else "group",
+                "is_forum": self.chat_is_forum.get(cid, False),
+            }
+            if link := self.chat_invite_links.get(cid):
+                res["invite_link"] = link
+            return httpx.Response(200, json={"ok": True, "result": res})
+        if method == "exportChatInviteLink":
+            cid = int(params["chat_id"])
+            if cid in self.export_invite_errors:
+                return httpx.Response(400, json={
+                    "ok": False, "error_code": 400, "description": "Bad Request: not enough rights to manage chat invite link",
+                })
+            link = f"https://t.me/+botapi_{abs(cid)}"
+            self.chat_invite_links[cid] = link
+            return httpx.Response(200, json={"ok": True, "result": link})
         if method == "getChatMember":
             return httpx.Response(200, json={
                 "ok": True,
@@ -910,6 +921,79 @@ class BotApiBridgeIntegrationTests(unittest.IsolatedAsyncioTestCase):
             markup_edits[-1]["reply_markup"]["inline_keyboard"][0][0]["text"],
             "📨 已发送好友请求",
         )
+
+    async def test_bot_api_contact_card_open_chat_invite_link_and_cache(self):
+        await self.b.bot.disconnect()
+        await self.b.close()
+        self.b.store.db.close()
+        self.tg_server.calls.clear()
+        self.tg_server.uploaded_files.clear()
+        await self._build_bridge(mode="groups", forum_chat=0)
+        self.b.owner_id = OWNER
+        self.b.store.set("owner_id", str(OWNER))
+        self.b.wx_ready = True
+        self.b.tg_ready.set()
+
+        self.daemon.add_thread("wxid_alice", "Alice")
+        self.b.store.link("wxid_alice", -701, "Alice")
+        self.daemon.add_contact("wxid_dong", "董适存", nickname="约瑟夫", remark="董适存", relation="friend")
+        self.b.store.link("wxid_dong", -702, "董适存")
+
+        # 1) No invite link in getChat yet -> BotApiClient calls exportChatInviteLink once, attaches URL button
+        self.daemon.add_message(
+            "m_botapi_card1", "wxid_alice", "[Shared contact]\n约瑟夫", type_=42, sender="wxid_alice", server="8001",
+            summary={"kind": "contact_card", "cardKind": "personal", "nickname": "约瑟夫", "contactId": "wxid_dong"},
+        )
+        await self._wx_event("m_botapi_card1", "wxid_alice")
+        card_call = [p for m, p, _ in self.tg_server.calls if m == "sendPhoto" and p["chat_id"] == -701][-1]
+        btn = card_call["reply_markup"]["inline_keyboard"][0][0]
+        self.assertEqual(btn, {"text": "💬 打开聊天", "url": "https://t.me/+botapi_702"})
+        export_calls = [p for m, p, _ in self.tg_server.calls if m == "exportChatInviteLink"]
+        self.assertEqual(len(export_calls), 1)
+
+        # 2) Another group that already has invite_link in getChat -> reuses it without calling exportChatInviteLink
+        self.daemon.add_contact("wxid_bob", "Bob", relation="friend")
+        self.b.store.link("wxid_bob", -703, "Bob")
+        self.tg_server.chat_invite_links[-703] = "https://t.me/+existing_bot_703"
+        self.daemon.add_message(
+            "m_botapi_card2", "wxid_alice", "[Shared contact]\nBob", type_=42, sender="wxid_alice", server="8002",
+            summary={"kind": "contact_card", "cardKind": "personal", "nickname": "Bob", "contactId": "wxid_bob"},
+        )
+        await self._wx_event("m_botapi_card2", "wxid_alice")
+        card_call2 = [p for m, p, _ in self.tg_server.calls if m == "sendPhoto" and p["chat_id"] == -701][-1]
+        self.assertEqual(
+            card_call2["reply_markup"]["inline_keyboard"][0][0],
+            {"text": "💬 打开聊天", "url": "https://t.me/+existing_bot_703"},
+        )
+        export_calls2 = [p for m, p, _ in self.tg_server.calls if m == "exportChatInviteLink"]
+        self.assertEqual(len(export_calls2), 1)
+
+        # 3) Unbound friend card in bot-only groups mode -> tapping "发起聊天（建群）" must NOT edit card caption;
+        #    it sends the group-bind prompt to the owner's private chat instead.
+        self.daemon.add_contact("wxid_unbound", "Unbound", relation="friend")
+        self.daemon.add_thread("wxid_unbound", "Unbound")
+        self.daemon.add_message(
+            "m_botapi_card3", "wxid_alice", "[Shared contact]\nUnbound", type_=42, sender="wxid_alice", server="8003",
+            summary={"kind": "contact_card", "cardKind": "personal", "nickname": "Unbound", "contactId": "wxid_unbound"},
+        )
+        await self._wx_event("m_botapi_card3", "wxid_alice")
+        card_call3 = [p for m, p, _ in self.tg_server.calls if m == "sendPhoto" and p["chat_id"] == -701][-1]
+        cb_data3 = card_call3["reply_markup"]["inline_keyboard"][0][0]["callback_data"]
+        edits_before = [c for c in self.tg_server.calls if c[0] in ("editMessageText", "editMessageCaption")]
+        await self.b.bot.process_update({
+            "update_id": 201,
+            "callback_query": {
+                "id": "cb_card_bind_1",
+                "from": {"id": OWNER},
+                "message": {"message_id": self.tg_server.next_msg_id, "chat": {"id": -701, "type": "group"}},
+                "data": cb_data3,
+            },
+        })
+        await self._flush_handlers()
+        edits_after = [c for c in self.tg_server.calls if c[0] in ("editMessageText", "editMessageCaption")]
+        self.assertEqual(len(edits_after), len(edits_before))
+        owner_msgs = [p["text"] for m, p, _ in self.tg_server.calls if m == "sendMessage" and p["chat_id"] == OWNER]
+        self.assertTrue(any("Unbound" in t and "绑定 Telegram 群" in t for t in owner_msgs))
 
 
 if __name__ == "__main__":

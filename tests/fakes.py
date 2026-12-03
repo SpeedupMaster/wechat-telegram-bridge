@@ -510,11 +510,44 @@ class FakeBot:
         self.deleted: list[int] = []
         self.commands: list = []
         self.dead_chats: set[int] = set()
+        self.invite_links: dict[int, str] = {}
+        self.invite_errors: dict[int, Exception] = {}
+        self.full_chat_calls: list[int] = []
+        self.exported_invites: list[int] = []
 
     async def __call__(self, request):
         if isinstance(request, functions.bots.SetBotCommandsRequest):
             self.commands.append((type(request.scope), [(c.command, c.description) for c in request.commands]))
             return True
+        if isinstance(request, functions.messages.GetFullChatRequest):
+            cid = -abs(int(request.chat_id))
+            self.full_chat_calls.append(cid)
+            if err := self.invite_errors.get(cid):
+                raise err
+            link = self.invite_links.get(cid)
+            inv = types.ChatInviteExported(link=link, admin_id=1, date=None) if link else types.ChatInviteEmpty()
+            return SimpleNamespace(full_chat=SimpleNamespace(exported_invite=inv))
+        if isinstance(request, functions.channels.GetFullChannelRequest):
+            cid = -1000000000000 - int(request.channel.channel_id)
+            self.full_chat_calls.append(cid)
+            if err := self.invite_errors.get(cid):
+                raise err
+            link = self.invite_links.get(cid)
+            inv = types.ChatInviteExported(link=link, admin_id=1, date=None) if link else types.ChatInviteEmpty()
+            return SimpleNamespace(full_chat=SimpleNamespace(exported_invite=inv))
+        if isinstance(request, functions.messages.ExportChatInviteRequest):
+            peer = request.peer
+            cid = (
+                -1000000000000 - int(peer.channel_id)
+                if isinstance(peer, types.InputPeerChannel)
+                else -abs(int(peer.chat_id))
+            )
+            self.exported_invites.append(cid)
+            if err := self.invite_errors.get(cid):
+                raise err
+            link = f"https://t.me/+bot_{abs(cid)}_{len(self.exported_invites)}"
+            self.invite_links[cid] = link
+            return types.ChatInviteExported(link=link, admin_id=1, date=None)
         raise AssertionError(f"unexpected bot request {request}")
 
     async def send_message(self, chat, text, **kw):
@@ -556,6 +589,16 @@ class FakeUser:
         self.ops: list[tuple[str, object]] = []
         self.on_invite = None
         self.on_send = None
+        self.invite_links: dict[int, str] = {}
+        self.invite_errors: dict[int, Exception] = {}
+        self.full_chat_calls: list[int] = []
+        self.exported_invites: list[int] = []
+
+    async def get_input_entity(self, chat):
+        chat = int(chat)
+        if chat < -1000000000000:
+            return types.InputPeerChannel(channel_id=abs(chat) - 10 ** 12, access_hash=0)
+        return types.InputPeerChat(chat_id=abs(chat))
 
     async def iter_dialogs(self, limit=80):
         for d in self.dialogs[:limit]:
@@ -605,6 +648,35 @@ class FakeUser:
             if self.on_invite:
                 self.on_invite(request.channel)
             return None
+        if isinstance(request, functions.messages.GetFullChatRequest):
+            cid = -abs(int(request.chat_id))
+            self.full_chat_calls.append(cid)
+            if err := self.invite_errors.get(cid):
+                raise err
+            link = self.invite_links.get(cid)
+            inv = types.ChatInviteExported(link=link, admin_id=1, date=None) if link else types.ChatInviteEmpty()
+            return SimpleNamespace(full_chat=SimpleNamespace(exported_invite=inv))
+        if isinstance(request, functions.channels.GetFullChannelRequest):
+            cid = -1000000000000 - int(request.channel.channel_id)
+            self.full_chat_calls.append(cid)
+            if err := self.invite_errors.get(cid):
+                raise err
+            link = self.invite_links.get(cid)
+            inv = types.ChatInviteExported(link=link, admin_id=1, date=None) if link else types.ChatInviteEmpty()
+            return SimpleNamespace(full_chat=SimpleNamespace(exported_invite=inv))
+        if isinstance(request, functions.messages.ExportChatInviteRequest):
+            peer = request.peer
+            cid = (
+                -1000000000000 - int(peer.channel_id)
+                if isinstance(peer, types.InputPeerChannel)
+                else -abs(int(peer.chat_id))
+            )
+            self.exported_invites.append(cid)
+            if err := self.invite_errors.get(cid):
+                raise err
+            link = f"https://t.me/+inv_{abs(cid)}_{len(self.exported_invites)}"
+            self.invite_links[cid] = link
+            return types.ChatInviteExported(link=link, admin_id=1, date=None)
         raise AssertionError(f"unexpected request {request}")
 
 

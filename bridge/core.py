@@ -258,6 +258,7 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
         self._pending_self_user_sends: dict[int, list[dict]] = defaultdict(list)
         self._native_fwd_batches: dict[tuple[int, str], dict] = {}
         self._native_fwd_inflight: dict[tuple[int, str], asyncio.Task] = {}
+        self._chat_invite_links: OrderedDict[int, tuple[str, float]] = OrderedDict()
         self._native_fwd_debounce: float = 0.4
         self._native_fwd_max_wait: float = 3.5
         self._card_add_tokens: OrderedDict[str, tuple[str, str, str]] = OrderedDict()
@@ -1113,6 +1114,88 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
         chat = self.store.chat_for_thread(tid)
         return None if chat is None else (chat, None)
 
+    async def _chat_invite_link(self, chat_id: int) -> str | None:
+        """Primary invite link (`https://t.me/+...`) for a private Telegram group, reused & cached."""
+        now = time.monotonic()
+        if (cached := self._chat_invite_links.get(chat_id)) is not None:
+            link, ts = cached
+            if now - ts < 3600.0:
+                self._chat_invite_links.move_to_end(chat_id)
+                return link
+            self._chat_invite_links.pop(chat_id, None)
+
+        client = self.bot if self.bot_only else self.user
+        if client is None:
+            return None
+
+        is_super = chat_id < -1000000000000
+        link = ""
+        try:
+            if is_super:
+                peer = await client.get_input_entity(chat_id)
+                full = await client(functions.channels.GetFullChannelRequest(channel=peer))
+            else:
+                full = await client(functions.messages.GetFullChatRequest(chat_id=utils.resolve_id(chat_id)[0]))
+            inv = getattr(getattr(full, "full_chat", None), "exported_invite", None)
+            cand = getattr(inv, "link", None)
+            if (
+                isinstance(cand, str)
+                and cand.startswith(("https://t.me/", "http://t.me/"))
+                and not getattr(inv, "revoked", False)
+            ):
+                link = cand
+        except (errors.ChatAdminRequiredError, errors.ChatWriteForbiddenError,
+                errors.ChatIdInvalidError, errors.ChannelPrivateError):
+            return None
+        except Exception as e:
+            log.debug("Could not inspect existing invite link for chat %s: %s", chat_id, e)
+
+        if not link:
+            try:
+                peer = (
+                    await client.get_input_entity(chat_id)
+                    if is_super
+                    else types.InputPeerChat(chat_id=utils.resolve_id(chat_id)[0])
+                )
+                inv = await client(functions.messages.ExportChatInviteRequest(peer=peer))
+                cand = getattr(inv, "link", None)
+                if isinstance(cand, str) and cand.startswith(("https://t.me/", "http://t.me/")):
+                    link = cand
+            except Exception as e:
+                log.debug("Could not export invite link for chat %s: %s", chat_id, e)
+                return None
+
+        if not link:
+            return None
+        self._chat_invite_links[chat_id] = (link, now)
+        self._chat_invite_links.move_to_end(chat_id)
+        while len(self._chat_invite_links) > 512:
+            self._chat_invite_links.popitem(last=False)
+        return link
+
+    async def _chat_jump_url(self, tid: str) -> str | None:
+        """Direct Telegram deep link to open the bridged group/topic for `tid`, or None if unavailable."""
+        dest = self._dest_for_thread(tid)
+        if dest is None:
+            return None
+        chat_id, topic_id = dest
+        if chat_id < -1000000000000:
+            bare_id = utils.resolve_id(chat_id)[0]
+            if topic_id is not None and topic_id > 0:
+                last_msg = self.store.latest_tg_msg(chat_id, tid)
+                if last_msg is not None and last_msg > topic_id:
+                    return f"https://t.me/c/{bare_id}/{topic_id}/{last_msg}"
+                return f"https://t.me/c/{bare_id}/{topic_id}"
+            last_msg = self.store.latest_tg_msg(chat_id)
+            if last_msg is not None and last_msg > 0:
+                return f"https://t.me/c/{bare_id}/{last_msg}"
+            if inv := await self._chat_invite_link(chat_id):
+                return inv
+            return f"https://t.me/c/{bare_id}/1"
+        if chat_id < 0:
+            return await self._chat_invite_link(chat_id)
+        return None
+
     def _topic_for(self, chat: int, tid: str) -> int | None:
         """Topic to post into for a thread in `chat` (None: standalone group, or not an active forum)."""
         if not self._is_forum_chat(chat):
@@ -1157,12 +1240,15 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
 
     def _unlink_thread(self, tid: str, chat_id: int | None = None) -> None:
         if chat_id is not None:
+            self._chat_invite_links.pop(chat_id, None)
             if self.topics or self._is_forum_chat(chat_id):
                 self.store.unlink_topic(tid)
             else:
                 self.store.unlink(tid)
             return
         dest = self._dest_for_thread(tid)
+        if dest is not None:
+            self._chat_invite_links.pop(dest[0], None)
         if self.topics or (dest is not None and dest[1] is not None):
             self.store.unlink_topic(tid)
         else:
@@ -1208,6 +1294,7 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
             return False
         if not _dead_chat(e):
             return False
+        self._chat_invite_links.pop(chat, None)
         if self.topics:
             log.warning("Standalone Telegram group %s for %s is gone (%s); falling back to topic",
                         chat, thread["id"], e)
@@ -1881,7 +1968,7 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
                 t = msg.get("type")
                 summary = msg.get("summary") if isinstance(msg.get("summary"), dict) else {}
                 is_contact_card = summary.get("kind") == "contact_card"
-                card_buttons = self._contact_card_buttons(msg) if is_contact_card else None
+                card_buttons = await self._contact_card_buttons(msg) if is_contact_card else None
                 is_channels = t == APP and msg.get("appMessageType") == APP_CHANNELS
                 is_chat_history = t == APP and msg.get("appMessageType") in (APP_FORWARDED, APP_BIG_XML)
                 parsed_hist = self._parse_chat_history(msg) if is_chat_history else None
@@ -1928,6 +2015,10 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
                             elif is_chat_history:
                                 url = self._history_link(msg) or ""
                                 btn_label = buttons[0][0].text if buttons and buttons[0] else "📜 查看聊天记录"
+                            elif is_contact_card and buttons and buttons[0]:
+                                b0 = buttons[0][0]
+                                url = getattr(getattr(b0, "type", None), "url", None) or getattr(b0, "url", None) or ""
+                                btn_label = getattr(b0, "text", "") or "💬 打开聊天"
                             else:
                                 url = ""
                                 btn_label = ""
@@ -3037,5 +3128,6 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
             old = utils.get_peer_id(m.peer_id)
             new = utils.get_peer_id(types.PeerChannel(m.action.channel_id))
             if self.store.thread_for_chat(old) or self.store.thread_for_topic_group(old):
+                self._chat_invite_links.pop(old, None)
                 self.store.migrate_chat(old, new)
                 log.info("Telegram group %s was upgraded to supergroup %s", old, new)
