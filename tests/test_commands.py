@@ -484,3 +484,56 @@ class CommandAndPickerTests(BridgeTestMixin, unittest.IsolatedAsyncioTestCase):
         await cmd("/open A")
         self.assertIn("找到多个匹配", boxes[-1][0])
         self.assertGreaterEqual(len(boxes[-1][1]["buttons"]), 3)  # Alice + Alan + Cancel
+
+    async def test_find_and_open_jump_urls_for_linked_and_newly_created_chats(self):
+        self.b.tg_ready.set()
+        self.b.owner_id = 999
+        self.b.wx_ready = True
+        self.daemon.add_thread("wxid_alice", "Alice Wang")
+        self.daemon.add_thread("wxid_alan", "Alan Wu")
+        self.b.store.link("wxid_alice", -510, "Alice Wang")
+        self.b.user.invite_links[-510] = "https://t.me/+alice510"
+
+        def btn_url(btn):
+            return getattr(getattr(btn, "type", None), "url", None) or getattr(btn, "url", None)
+
+        def btn_data(btn):
+            return btn.type.data if hasattr(btn, "type") and hasattr(btn.type, "data") else btn.data
+
+        boxes = []
+
+        async def cmd(text):
+            ev = SimpleNamespace(sender_id=999, raw_text=text)
+
+            async def reply(msg, **kw):
+                boxes.append((msg, kw))
+                return SimpleNamespace(text=msg, kwargs=kw)
+
+            ev.reply = reply
+            await self.b.on_bot_private(ev)
+
+        # 1) /find uses direct URL button for already-linked Alice and callback button for unlinked Alan
+        await cmd("/find")
+        find_btns = [row[0] for row in boxes[-1][1]["buttons"]]
+        alice_btn = next(b for b in find_btns if "Alice Wang" in b.text)
+        alan_btn = next(b for b in find_btns if "Alan Wu" in b.text)
+        self.assertEqual(btn_url(alice_btn), "https://t.me/+alice510")
+        self.assertIsNone(btn_url(alan_btn))
+
+        # 2) Clicking Alan in /find creates the group and attaches a direct-jump "打开聊天" URL button
+        cb = _CallbackEvent(999, btn_data(alan_btn))
+        await self.b.on_bot_callback(cb)
+        self.assertIn("已建立 Telegram 群", cb.edits[-1][0])
+        self.assertEqual(btn_url(cb.edits[-1][1]["buttons"][0][0]), "https://t.me/+inv_501_1")
+
+        # 3) /open <exact> reply includes a direct-jump "打开聊天" URL button (both existing and new)
+        await cmd("/open Alice")
+        self.assertIn("已经有群了", boxes[-1][0])
+        self.assertEqual(btn_url(boxes[-1][1]["buttons"][0][0]), "https://t.me/+alice510")
+
+        # 4) /open picker turns already-linked items into direct URL buttons
+        await cmd("/open A")
+        pick_btns = [row[0] for row in boxes[-1][1]["buttons"] if "取消" not in row[0].text]
+        urls = [btn_url(b) for b in pick_btns]
+        self.assertIn("https://t.me/+alice510", urls)
+        self.assertIn("https://t.me/+inv_501_1", urls)

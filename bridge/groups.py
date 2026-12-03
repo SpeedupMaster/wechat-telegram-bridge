@@ -624,9 +624,7 @@ class GroupsMixin:
             text += f"\n{detail}" if detail else ""
             buttons = None
             if gid:
-                noun = "话题" if self.topics else "群"
-                buttons = [[Button.inline(f"💬 发起聊天（建{noun}）", self._make_ui_token(
-                    {"action": "open_wx", "wx_id": gid, "name": title, "kind": "group"}))]]
+                buttons = [await self._open_chat_button(gid, title, kind="group")]
             await self._edit_ui_msg(event, text, buttons)
             return
         text = (f"✅ 已邀请 {_esc(who)} 进群" if kind == "invite" else f"✅ 已把 {_esc(who)} 移出群聊")

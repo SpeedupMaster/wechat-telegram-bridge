@@ -337,11 +337,26 @@ class ContactsMixin:
             ]
         return "\n".join(lines), buttons
 
-    def _open_chat_button(self, wx_id: str, name: str) -> list:
-        noun = self._thread_noun(wx_id)
-        label = "💬 打开聊天" if self._dest_for_thread(wx_id) is not None else f"💬 发起聊天（建{noun}）"
-        return [Button.inline(label, self._make_ui_token(
-            {"action": "open_wx", "wx_id": wx_id, "name": name, "kind": "direct"}))]
+    async def _open_chat_button(
+        self,
+        wx_id: str,
+        name: str,
+        *,
+        kind: str = "direct",
+        preserve_text: bool = False,
+    ) -> list:
+        has_dest = self._dest_for_thread(wx_id) is not None
+        if has_dest:
+            if jump := await self._chat_jump_url(wx_id):
+                return [Button.url("💬 打开聊天", jump)]
+            label = "💬 打开聊天"
+        else:
+            noun = self._thread_noun(wx_id)
+            label = f"💬 发起聊天（建{noun}）"
+        payload: dict = {"action": "open_wx", "wx_id": wx_id, "name": name, "kind": kind}
+        if preserve_text:
+            payload["preserve_text"] = True
+        return [Button.inline(label, self._make_ui_token(payload))]
 
     async def cmd_requests(self, event) -> None:
         page = await self.wx.contact_requests(direction="incoming", actionable=True, limit=10)
@@ -397,14 +412,14 @@ class ContactsMixin:
         except WeChatError as e:
             await event.reply(f"⚠️ 搜索 <code>{_esc(query)}</code> 失败：{_esc(friendly(e.code))}", parse_mode="html")
             return
-        text, buttons = self._discovery_card(query, greeting, res)
+        text, buttons = await self._discovery_card(query, greeting, res)
         await event.reply(text, parse_mode="html", buttons=buttons, link_preview=False)
 
-    def _discovery_card(self, query: str, greeting: str, res: dict) -> tuple[str, list | None]:
+    async def _discovery_card(self, query: str, greeting: str, res: dict) -> tuple[str, list | None]:
         req = res.get("request") if isinstance(res.get("request"), dict) else None
         if contact_id := res.get("contactId"):
             return (f"🤝 <code>{_esc(query)}</code> 已经是你的微信好友了。",
-                    [self._open_chat_button(contact_id, (req or {}).get("displayName") or query)])
+                    [await self._open_chat_button(contact_id, (req or {}).get("displayName") or query)])
         if req and req.get("direction") == "incoming" and req.get("actionable"):
             return self._request_card(req, note="💡 对方已经向你发过好友请求，直接通过即可。")
         lines = ["➕ <b>添加微信好友</b>", "", f"微信号：<code>{_esc(query)}</code>"]
@@ -546,7 +561,7 @@ class ContactsMixin:
         if req is None or not req.get("actionable") or req.get("state") == "contact":
             if req is not None and req.get("state") == "contact":
                 await self._edit_ui_msg(event, f"🤝 <b>{_esc(name)}</b> 已经是你的微信好友了。",
-                                        [self._open_chat_button(req.get("peerId") or peer, name)])
+                                        [await self._open_chat_button(req.get("peerId") or peer, name)])
             else:
                 await self._edit_ui_msg(event, f"⚠️ {_esc(CONTACT_ERRORS['contact_request_not_actionable'])}")
             return
@@ -587,9 +602,12 @@ class ContactsMixin:
                 text += f"\n⚠️ 无法建立 Telegram {noun}，请查看我刚发的提示。"
             else:
                 text += f"\n💬 已建立 Telegram {noun}：<b>{_esc(self._link_title(peer) or self._title(thread))}</b>"
+                jump = await self._chat_jump_url(peer)
+                await self._edit_ui_msg(event, text, [[Button.url("💬 打开聊天", jump)]] if jump else None)
+                return
             await self._edit_ui_msg(event, text)
             return
-        await self._edit_ui_msg(event, text, [self._open_chat_button(peer, name)])
+        await self._edit_ui_msg(event, text, [await self._open_chat_button(peer, name)])
 
     async def _request_failed(self, event, rid: str, reason: str) -> None:
         try:
@@ -706,7 +724,7 @@ class ContactsMixin:
         tokens[tok] = (wx_msg_id, name, recipient_ref)
         return f"ccadd:{tok}".encode()
 
-    def _contact_card_buttons(self, msg: dict) -> list | None:
+    async def _contact_card_buttons(self, msg: dict) -> list | None:
         """Inline button for a shared WeChat contact card (add stranger or open existing friend's chat)."""
         summary = msg.get("summary")
         if not isinstance(summary, dict) or summary.get("kind") != "contact_card":
@@ -730,7 +748,7 @@ class ContactsMixin:
             ):
                 return None
             display_name = self._known_remark(contact_id) or name
-            return [self._open_chat_button(contact_id, display_name)]
+            return [await self._open_chat_button(contact_id, display_name, preserve_text=True)]
         ref = str(summary.get("recipientRef") or "").strip()
         if not ref:
             return None
@@ -789,7 +807,9 @@ class ContactsMixin:
                     await event.answer("这是你自己的微信名片", alert=True)
                     return
                 if contact_id := str(fsum.get("contactId") or "").strip():
-                    await self._edit_card_buttons(event, [self._open_chat_button(contact_id, name or contact_id)])
+                    await self._edit_card_buttons(
+                        event, [await self._open_chat_button(contact_id, name or contact_id, preserve_text=True)]
+                    )
                     await event.answer(f"🤝 {name or contact_id} 已经是你的微信好友了")
                     return
                 fresh_ref = str(fsum.get("recipientRef") or "").strip()

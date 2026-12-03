@@ -10,7 +10,17 @@ import httpx
 
 from bridge.config import BridgeConfig, Config, TelegramConfig, WeChatConfig
 from bridge.core import Bridge
-from tests.fakes import AVATAR, FakeBot, FakeDaemon, FakeUser, _CallbackEvent, tg_event
+from tests.fakes import (
+    AVATAR,
+    FORUM,
+    FakeBot,
+    FakeDaemon,
+    FakeForumBot,
+    FakeUser,
+    _button_urls,
+    _CallbackEvent,
+    tg_event,
+)
 
 
 class ContactsTests(unittest.IsolatedAsyncioTestCase):
@@ -660,6 +670,209 @@ class ContactsTests(unittest.IsolatedAsyncioTestCase):
 
         priv_text, _ = await self.cmd("/card")
         self.assertIn("/card [关键词 | me]", priv_text)
+
+    async def test_contact_card_open_chat_jumps_directly_for_basic_supergroup_and_topic(self):
+        from telethon import types
+
+        self.daemon.add_thread("wxid_alice", "Alice")
+        self.b.store.link("wxid_alice", -702, "Alice")
+
+        # 1) Basic group with an existing primary invite link -> reuses it without calling ExportChatInviteRequest
+        self.daemon.add_contact("wxid_demo_chen", "陈示例", nickname="星河·示例号", remark="陈示例", relation="friend")
+        self.b.store.link("wxid_demo_chen", -705, "陈示例")
+        self.b.user.invite_links[-705] = "https://t.me/+existing705"
+        self.daemon.add_message(
+            "m_card_existing", "wxid_alice", body="[Shared contact]\n星河·示例号", type_=42,
+            sender="wxid_alice", server="6001", createdAt="2099-01-01T00:00:00+00:00",
+            summary={
+                "kind": "contact_card", "cardKind": "personal", "nickname": "星河·示例号",
+                "alias": "demo_chen_01", "region": "上海", "contactId": "wxid_demo_chen",
+            },
+        )
+        await self.b.handle_event({
+            "cursor": "40", "kind": "message.committed",
+            "data": {"messageId": "m_card_existing", "threadId": "wxid_alice", "origin": "live", "direction": "incoming"},
+        })
+        sent_existing = self.b.bot.sent[-1]
+        self.assertEqual(self.labels(sent_existing.kwargs["buttons"]), [["💬 打开聊天"]])
+        self.assertEqual(_button_urls(sent_existing), ["https://t.me/+existing705"])
+        self.assertEqual(self.b.user.exported_invites, [])
+        self.assertEqual(self.b.user.full_chat_calls, [-705])
+
+        # Second card for same basic group hits in-memory cache (no second Telegram API call)
+        self.daemon.add_message(
+            "m_card_cached", "wxid_alice", body="[Shared contact]\n星河·示例号", type_=42,
+            sender="wxid_alice", server="6002", createdAt="2099-01-01T00:00:00+00:00",
+            summary={"kind": "contact_card", "cardKind": "personal", "nickname": "星河·示例号", "contactId": "wxid_demo_chen"},
+        )
+        await self.b.handle_event({
+            "cursor": "41", "kind": "message.committed",
+            "data": {"messageId": "m_card_cached", "threadId": "wxid_alice", "origin": "live", "direction": "incoming"},
+        })
+        self.assertEqual(_button_urls(self.b.bot.sent[-1]), ["https://t.me/+existing705"])
+        self.assertEqual(self.b.user.full_chat_calls, [-705])
+
+        # 2) Basic group with no primary invite link yet -> exports once and caches
+        self.daemon.add_contact("wxid_newgrp", "小李", relation="friend")
+        self.b.store.link("wxid_newgrp", -706, "小李")
+        self.daemon.add_message(
+            "m_card_export", "wxid_alice", body="[Shared contact]\n小李", type_=42,
+            sender="wxid_alice", server="6003", createdAt="2099-01-01T00:00:00+00:00",
+            summary={"kind": "contact_card", "cardKind": "personal", "nickname": "小李", "contactId": "wxid_newgrp"},
+        )
+        await self.b.handle_event({
+            "cursor": "42", "kind": "message.committed",
+            "data": {"messageId": "m_card_export", "threadId": "wxid_alice", "origin": "live", "direction": "incoming"},
+        })
+        self.assertEqual(_button_urls(self.b.bot.sent[-1]), ["https://t.me/+inv_706_1"])
+        self.assertEqual(self.b.user.exported_invites, [-706])
+
+        # 3) Migrating basic group -706 to supergroup -1001234567890 invalidates invite cache and uses t.me/c/<id>/<msg>
+        self.b.store.map_message(-706, "bot", 88, "wxid_newgrp", "wx_m88", "s88")
+        migrate_upd = types.UpdateNewMessage(
+            message=types.MessageService(
+                id=99, peer_id=types.PeerChat(706), date=None,
+                action=types.MessageActionChatMigrateTo(channel_id=1234567890),
+            ),
+            pts=1, pts_count=1,
+        )
+        await self.b.on_raw_update(migrate_upd)
+        self.daemon.add_message(
+            "m_card_super", "wxid_alice", body="[Shared contact]\n小李", type_=42,
+            sender="wxid_alice", server="6004", createdAt="2099-01-01T00:00:00+00:00",
+            summary={"kind": "contact_card", "cardKind": "personal", "nickname": "小李", "contactId": "wxid_newgrp"},
+        )
+        await self.b.handle_event({
+            "cursor": "43", "kind": "message.committed",
+            "data": {"messageId": "m_card_super", "threadId": "wxid_alice", "origin": "live", "direction": "incoming"},
+        })
+        self.assertEqual(_button_urls(self.b.bot.sent[-1]), ["https://t.me/c/1234567890/88"])
+
+        # 4) Standalone supergroup with no msgmap entries yet falls back to invite link, or /1 if invite unavailable
+        self.daemon.add_contact("wxid_super_empty", "EmptySG", relation="friend")
+        self.b.store.link("wxid_super_empty", -1002223334445, "EmptySG")
+        self.b.user.invite_errors[-1002223334445] = RuntimeError("no invite right")
+        self.daemon.add_message(
+            "m_card_sg_empty", "wxid_alice", body="[Shared contact]\nEmptySG", type_=42,
+            sender="wxid_alice", server="6005", createdAt="2099-01-01T00:00:00+00:00",
+            summary={"kind": "contact_card", "cardKind": "personal", "nickname": "EmptySG", "contactId": "wxid_super_empty"},
+        )
+        await self.b.handle_event({
+            "cursor": "44", "kind": "message.committed",
+            "data": {"messageId": "m_card_sg_empty", "threadId": "wxid_alice", "origin": "live", "direction": "incoming"},
+        })
+        self.assertEqual(_button_urls(self.b.bot.sent[-1]), ["https://t.me/c/2223334445/1"])
+
+        # 5) Forum topics mode: links directly to t.me/c/<forum>/<topic> and t.me/c/<forum>/<topic>/<last_msg>
+        await self.b.close()
+        self.b.store.db.close()
+        cfg = Config(
+            WeChatConfig(token="secret-token"),
+            TelegramConfig(api_id=1, api_hash="x", bot_token="y"),
+            BridgeConfig(mode="topics", forum_chat=FORUM, create_interval_seconds=0, sync_avatar=False),
+            Path(self.tmp.name) / "topics.toml",
+        )
+        self.daemon = FakeDaemon()
+        self.b = Bridge(cfg, user_client=None, bot_client=FakeForumBot())
+        await self.b.wx.http.aclose()
+        self.b.wx.http = httpx.AsyncClient(
+            transport=httpx.MockTransport(self.daemon.handler),
+            headers={"Authorization": "Bearer secret-token"},
+        )
+        self.b.bot_me = SimpleNamespace(username="mybot")
+        self.b.owner_id = 999
+        self.b.wx_ready = True
+        self.b.tg_ready.set()
+        await self.b.wx.resolve_account()
+
+        self.daemon.add_thread("wxid_alice", "Alice")
+        self.b.store.link_topic("wxid_alice", FORUM, 10010, "Alice")
+        self.b.store.link_topic("wxid_demo_chen", FORUM, 10020, "陈示例")
+        self.daemon.add_message(
+            "m_topic_card1", "wxid_alice", body="[Shared contact]\n陈示例", type_=42,
+            sender="wxid_alice", server="6010", createdAt="2099-01-01T00:00:00+00:00",
+            summary={"kind": "contact_card", "cardKind": "personal", "nickname": "陈示例", "contactId": "wxid_demo_chen"},
+        )
+        await self.b.handle_event({
+            "cursor": "45", "kind": "message.committed",
+            "data": {"messageId": "m_topic_card1", "threadId": "wxid_alice", "origin": "live", "direction": "incoming"},
+        })
+        self.assertEqual(_button_urls(self.b.bot.sent[-1]), ["https://t.me/c/9000000001/10020"])
+
+        self.b.store.map_message(FORUM, "bot", 10088, "wxid_demo_chen", "wx_m88", "s88")
+        self.daemon.add_message(
+            "m_topic_card2", "wxid_alice", body="[Shared contact]\n陈示例", type_=42,
+            sender="wxid_alice", server="6011", createdAt="2099-01-01T00:00:00+00:00",
+            summary={"kind": "contact_card", "cardKind": "personal", "nickname": "陈示例", "contactId": "wxid_demo_chen"},
+        )
+        await self.b.handle_event({
+            "cursor": "46", "kind": "message.committed",
+            "data": {"messageId": "m_topic_card2", "threadId": "wxid_alice", "origin": "live", "direction": "incoming"},
+        })
+        self.assertEqual(_button_urls(self.b.bot.sent[-1]), ["https://t.me/c/9000000001/10020/10088"])
+
+    async def test_contact_card_open_chat_preserves_caption_on_create_and_fallback(self):
+        from telethon import errors
+
+        self.daemon.add_thread("wxid_alice", "Alice")
+        self.b.store.link("wxid_alice", -702, "Alice")
+
+        # 1) Unlinked friend card -> tapping "发起聊天（建群）" creates group, preserves caption (text=None edit),
+        #    and swaps button in place to a direct-jump URL button.
+        self.daemon.add_contact("wxid_bob", "陈示例", nickname="星河", remark="陈示例", relation="friend")
+        self.daemon.add_thread("wxid_bob", "陈示例")
+        self.daemon.add_message(
+            "m_card_create", "wxid_alice", body="[Shared contact]\n星河", type_=42,
+            sender="wxid_alice", server="6101", createdAt="2099-01-01T00:00:00+00:00",
+            summary={"kind": "contact_card", "cardKind": "personal", "nickname": "星河", "contactId": "wxid_bob"},
+        )
+        await self.b.handle_event({
+            "cursor": "50", "kind": "message.committed",
+            "data": {"messageId": "m_card_create", "threadId": "wxid_alice", "origin": "live", "direction": "incoming"},
+        })
+        card_msg = self.b.bot.sent[-1]
+        self.assertIn("发起聊天", card_msg.kwargs["buttons"][0][0].text)
+        cb = await self.click(card_msg.kwargs["buttons"], "发起聊天")
+        self.assertIsNotNone(self.b.store.chat_for_thread("wxid_bob"))
+        # Caption must NOT be overwritten: edit() called with text=None and buttons only
+        self.assertEqual(len(cb.edits), 1)
+        self.assertIsNone(cb.edits[0][0])
+        new_btn = cb.edits[0][1]["buttons"][0][0]
+        self.assertEqual(new_btn.text, "💬 打开聊天")
+        new_url = getattr(getattr(new_btn, "type", None), "url", None) or getattr(new_btn, "url", None)
+        self.assertEqual(new_url, "https://t.me/+inv_501_1")
+
+        # 2) Already-linked basic group where invite export fails -> falls back to inline button;
+        #    clicking must NOT overwrite caption, and alerts the user instead.
+        self.daemon.add_contact("wxid_noperm", "NoPerm", relation="friend")
+        self.b.store.link("wxid_noperm", -709, "NoPerm")
+        self.b.user.invite_errors[-709] = errors.ChatAdminRequiredError(request=None)
+        self.daemon.add_message(
+            "m_card_noperm", "wxid_alice", body="[Shared contact]\nNoPerm", type_=42,
+            sender="wxid_alice", server="6102", createdAt="2099-01-01T00:00:00+00:00",
+            summary={"kind": "contact_card", "cardKind": "personal", "nickname": "NoPerm", "contactId": "wxid_noperm"},
+        )
+        await self.b.handle_event({
+            "cursor": "51", "kind": "message.committed",
+            "data": {"messageId": "m_card_noperm", "threadId": "wxid_alice", "origin": "live", "direction": "incoming"},
+        })
+        noperm_msg = self.b.bot.sent[-1]
+        self.assertEqual(_button_urls(noperm_msg), [])
+        self.assertEqual(self.labels(noperm_msg.kwargs["buttons"]), [["💬 打开聊天"]])
+        cb_fail = await self.click(noperm_msg.kwargs["buttons"], "打开聊天")
+        self.assertEqual(cb_fail.edits, [])
+        self.assertTrue(cb_fail.answers[-1][1])  # alert=True
+        self.assertIn("NoPerm", cb_fail.answers[-1][0])
+
+        # Once permission is restored, clicking the same fallback button swaps it in place to URL without editing text
+        self.b.user.invite_errors.pop(-709)
+        self.b.user.invite_links[-709] = "https://t.me/+recovered709"
+        cb_ok = await self.click(noperm_msg.kwargs["buttons"], "打开聊天")
+        self.assertEqual(len(cb_ok.edits), 1)
+        self.assertIsNone(cb_ok.edits[0][0])
+        rec_btn = cb_ok.edits[0][1]["buttons"][0][0]
+        rec_url = getattr(getattr(rec_btn, "type", None), "url", None) or getattr(rec_btn, "url", None)
+        self.assertEqual(rec_url, "https://t.me/+recovered709")
 
 
 if __name__ == "__main__":

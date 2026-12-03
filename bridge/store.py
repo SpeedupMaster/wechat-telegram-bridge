@@ -84,6 +84,7 @@ CREATE TABLE IF NOT EXISTS chat_histories (
 CREATE INDEX IF NOT EXISTS chat_histories_server ON chat_histories (wx_thread, wx_server);
 CREATE INDEX IF NOT EXISTS msgmap_wx_msg ON msgmap (wx_msg);
 CREATE INDEX IF NOT EXISTS msgmap_wx_server ON msgmap (wx_thread, wx_server);
+CREATE INDEX IF NOT EXISTS msgmap_chat_thread ON msgmap (tg_chat, wx_thread, tg_msg);
 -- Metadata index for matching Telegram native Forward messages back to their source WeChat message.
 CREATE TABLE IF NOT EXISTS tg_fwd_index (
     tg_chat     INTEGER NOT NULL,
@@ -318,6 +319,24 @@ class Store:
     def wx_for_tg(self, tg_chat: int, tg_msg: int, side: str = "user") -> tuple[str | None, str | None] | None:
         entry = self.wx_entry_for_tg(tg_chat, tg_msg, side)
         return (entry[1], entry[2]) if entry else None
+
+    def latest_tg_msg(self, tg_chat: int, wx_thread: str | None = None) -> int | None:
+        """Latest recorded Telegram message id in `tg_chat` (optionally scoped to one WeChat thread/topic)."""
+        if wx_thread is not None:
+            row = self.db.execute(
+                "SELECT MAX(tg_msg) FROM msgmap WHERE tg_chat=? AND wx_thread=?",
+                (tg_chat, wx_thread),
+            ).fetchone()
+        else:
+            row = self.db.execute(
+                "SELECT MAX(m) FROM ("
+                "  SELECT MAX(tg_msg) AS m FROM msgmap WHERE tg_chat=? AND side='bot'"
+                "  UNION ALL"
+                "  SELECT MAX(tg_msg) AS m FROM msgmap WHERE tg_chat=? AND side='user'"
+                ")",
+                (tg_chat, tg_chat),
+            ).fetchone()
+        return int(row[0]) if row and row[0] is not None else None
 
     def tg_msgs_for_wx(self, wx_thread: str, wx_msg: str | None, wx_server: str | None,
                        side: str = "bot", tg_chat: int | None = None) -> tuple[int, list[int]] | None:

@@ -933,6 +933,7 @@ class BotApiClient:
             title=str(res.get("title") or ""),
             forum=bool(res.get("is_forum", False)),
             username=str(res.get("username") or ""),
+            invite_link=str(res.get("invite_link") or ""),
         )
 
     async def get_permissions(self, chat: int, user: Any) -> SimpleNamespace:
@@ -1011,6 +1012,27 @@ class BotApiClient:
             finally:
                 if fp is not None:
                     fp.close()
+
+        if isinstance(request, (functions.messages.GetFullChatRequest, functions.channels.GetFullChannelRequest)):
+            chat_id = (
+                -abs(int(request.chat_id))
+                if isinstance(request, functions.messages.GetFullChatRequest)
+                else utils.get_peer_id(request.channel)
+            )
+            res = await self._api("getChat", json_body={"chat_id": chat_id})
+            link = str(res.get("invite_link") or "")
+            admin_id = int(self._me.id) if self._me is not None else 0
+            exported = (
+                types.ChatInviteExported(link=link, admin_id=admin_id, date=None)
+                if link else types.ChatInviteEmpty()
+            )
+            return SimpleNamespace(full_chat=SimpleNamespace(exported_invite=exported))
+
+        if isinstance(request, functions.messages.ExportChatInviteRequest):
+            chat_id = utils.get_peer_id(request.peer)
+            link = await self._api("exportChatInviteLink", json_body={"chat_id": chat_id})
+            admin_id = int(self._me.id) if self._me is not None else 0
+            return types.ChatInviteExported(link=str(link or ""), admin_id=admin_id, date=None)
 
         raise NotImplementedError(f"BotApiClient does not support raw request {type(request).__name__}")
 
