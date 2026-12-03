@@ -1096,8 +1096,12 @@ class CallsMixin:
         while req.get("dialing"):
             await asyncio.sleep(1.0)
         if req["live"] and not req.get("call_id"):
-            await self._close_dial_request(req, "⚪ 邀请列表已过期，可在通话消息上重新点「邀请更多人」"
-                                           if req.get("invite_call") else "⚪ 呼叫链接已过期，请重新发送 /call")
+            await self._close_dial_request(
+                req,
+                "⚪ 邀请列表已过期，可在通话消息上重新点「邀请更多人」"
+                if req.get("invite_call") else "⚪ 呼叫链接已过期，请重新发送 /call",
+                delete_msgs=True,
+            )
 
     async def _delete_dial_msgs(self, req: dict) -> bool:
         """Delete the triggering `/call`/`/vcall` command message and bot dial card; returns True if card deleted."""
