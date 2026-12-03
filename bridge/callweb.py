@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import array
 import asyncio
+from bisect import bisect_left, bisect_right
 import hashlib
 import hmac
 import json
@@ -31,13 +32,19 @@ from aiohttp import WSMsgType, web
 from . import article as articles
 from . import bilibili, douyin, stickers, xhs
 from .emojis import replace_wx_emojis, unicode_to_wx_emojis
-from .formatting import ChatHistoryItem, _avatar_photo, parse_chat_history
+from .formatting import ChatHistoryItem, _avatar_photo, parse_chat_history, quote_msg_summary
+from .store import Store
 from .web import load_text
 from .wechat import (
+    APP,
+    APP_BIG_XML,
+    APP_FILE,
     APP_FORWARDED,
     CALL_WATCH_MIN_VERSION,
     IMAGE,
     STICKER,
+    SYSTEM,
+    VIDEO,
     WXCM_KIND_H264,
     WXCM_KIND_H265,
     WXCM_KIND_JPEG,
@@ -299,6 +306,183 @@ def _fmt_history_hm(ts: int) -> str:
     if ts <= 0:
         return ""
     return datetime.fromtimestamp(ts, _CHINA_TZ).strftime("%H:%M")
+
+
+def _fmt_history_md_hm(ts: int, *, with_year: bool = False) -> str:
+    if ts <= 0:
+        return ""
+    dt = datetime.fromtimestamp(ts, _CHINA_TZ)
+    hm = dt.strftime("%H:%M")
+    if with_year:
+        return f"{dt.year}年{dt.month}月{dt.day}日 {hm}"
+    return f"{dt.month}月{dt.day}日 {hm}"
+
+
+def _source_ts_raw(src: dict | None) -> object:
+    if not isinstance(src, dict):
+        return None
+    for k in ("createdAt", "sourceTime", "sourcetime", "sentAt", "timestamp", "createTime"):
+        v = src.get(k)
+        if v is not None and v != "":
+            return v
+    return None
+
+
+def _norm_hist_match(text: str | None) -> str:
+    return " ".join(replace_wx_emojis(text or "").split())
+
+
+def _extract_msg_structured_sources(msg: dict | None) -> list[dict]:
+    """Extract per-item metadata (including timestamps) if `agent-wechat` returns structured 49/19 items."""
+    if not isinstance(msg, dict):
+        return []
+    candidates: list[object] = [
+        msg.get("records"),
+        msg.get("items"),
+        (msg.get("summary") or {}).get("items") if isinstance(msg.get("summary"), dict) else None,
+        (msg.get("forwarded") or {}).get("items") if isinstance(msg.get("forwarded"), dict) else None,
+    ]
+    for raw_list in candidates:
+        if not isinstance(raw_list, list) or not raw_list:
+            continue
+        dicts = [x for x in raw_list if isinstance(x, dict)]
+        if len(dicts) != len(raw_list):
+            continue
+        if any(_parse_ts(_source_ts_raw(x)) > 0 for x in dicts):
+            out: list[dict] = []
+            for x in dicts:
+                out.append({
+                    "id": str(x.get("id") or x.get("messageId") or ""),
+                    "serverId": Store._norm_id(x.get("serverId")) or "",
+                    "senderId": str(x.get("senderId") or ""),
+                    "type": x.get("type"),
+                    "appMessageType": x.get("appMessageType"),
+                    "createdAt": _source_ts_raw(x),
+                })
+            return out
+    return []
+
+
+def _match_history_items_to_thread_messages(
+    items: list[ChatHistoryItem],
+    thread_msgs: list[dict],
+    *,
+    cand_thread: str,
+    sender_map: dict[str, str],
+    self_id: str,
+    before_ts: int = 0,
+    exclude_id: str = "",
+) -> list[dict]:
+    """Align ordered 49/19 `ChatHistoryItem`s against local thread messages to recover exact timestamps/media IDs."""
+    if not items or not thread_msgs:
+        return []
+    filtered: list[tuple[int, int, dict]] = []
+    for raw_idx, m in enumerate(thread_msgs):
+        if not isinstance(m, dict) or m.get("recall") or m.get("type") == SYSTEM:
+            continue
+        mid = str(m.get("id") or "")
+        if exclude_id and mid == exclude_id:
+            continue
+        ts = _parse_ts(_source_ts_raw(m))
+        if before_ts > 0 and ts > before_ts + 60:
+            continue
+        filtered.append((ts, raw_idx, m))
+    if len(filtered) < len(items):
+        return []
+    filtered.sort(key=lambda x: (x[0], x[1]))
+    ordered_msgs = [x[2] for x in filtered]
+    direct_thread = not is_group_id(cand_thread)
+
+    cand_indices: list[list[int]] = []
+    for it in items:
+        sender_clean = replace_wx_emojis(it.sender).strip()
+        expected_uid = sender_map.get(sender_clean, "")
+        want_body = _norm_hist_match(it.body)
+        want_nested = _norm_hist_match(it.nested_title)
+        matches: list[int] = []
+        for idx, m in enumerate(ordered_msgs):
+            if expected_uid:
+                m_out = m.get("direction") == "outgoing"
+                m_sender = str(m.get("senderId") or "").strip()
+                if self_id and expected_uid == self_id:
+                    if not (m_out or m_sender == self_id):
+                        continue
+                else:
+                    if m_out:
+                        continue
+                    if m_sender and m_sender != expected_uid:
+                        continue
+                    if not m_sender and not (direct_thread and m.get("threadId") == expected_uid):
+                        continue
+            mt = m.get("type")
+            if it.nested_title:
+                if mt != APP or m.get("appMessageType") not in (APP_FORWARDED, APP_BIG_XML):
+                    continue
+                nested_parsed = parse_chat_history(m.get("body") or "", m.get("appMessageType"))
+                if want_nested and _norm_hist_match(nested_parsed.title) != want_nested:
+                    continue
+            elif it.is_media:
+                if not (mt in (IMAGE, VIDEO, STICKER) or (mt == APP and m.get("appMessageType") == APP_FILE)):
+                    continue
+            else:
+                m_body = _norm_hist_match(m.get("body"))
+                if m_body != want_body:
+                    if _norm_hist_match(quote_msg_summary(m)) != want_body:
+                        continue
+            matches.append(idx)
+        if not matches:
+            return []
+        cand_indices.append(matches)
+
+    # Guard against guessing a single generic/ambiguous item.
+    if len(items) == 1:
+        it0 = items[0]
+        if it0.is_media or len(_norm_hist_match(it0.body)) < 4 or len(cand_indices[0]) > 1:
+            return []
+
+    best_seq: list[int] | None = None
+    best_key: tuple[int, int] | None = None
+    for start in cand_indices[0][-50:]:
+        seq = [start]
+        cur = start
+        ok = True
+        for j in range(1, len(cand_indices)):
+            cands = cand_indices[j]
+            pos = bisect_right(cands, cur)
+            if pos >= len(cands):
+                ok = False
+                break
+            cur = cands[pos]
+            seq.append(cur)
+        if not ok:
+            continue
+        # Tighten interior matches rightward toward the cluster end so short replies ("?") snap to their true neighbors.
+        for j in range(len(seq) - 2, 0, -1):
+            cands = cand_indices[j]
+            pos = bisect_left(cands, seq[j + 1]) - 1
+            if pos >= 0 and cands[pos] > seq[j - 1]:
+                seq[j] = cands[pos]
+        key = (seq[-1] - seq[0], -seq[-1])
+        if best_key is None or key < best_key:
+            best_key = key
+            best_seq = seq
+
+    if best_seq is None:
+        return []
+    matched_msgs = [ordered_msgs[i] for i in best_seq]
+    if not any(_parse_ts(_source_ts_raw(m)) > 0 for m in matched_msgs):
+        return []
+    out: list[dict] = []
+    for m in matched_msgs:
+        out.append({
+            "id": str(m.get("id") or ""),
+            "serverId": Store._norm_id(m.get("serverId")) or "",
+            "senderId": str(m.get("senderId") or (self_id if m.get("direction") == "outgoing" else "")),
+            "type": m.get("type"),
+            "appMessageType": m.get("appMessageType"),
+            "createdAt": _source_ts_raw(m),
+        })
+    return out
 
 
 def _err_text(code: str | None, default: str) -> str:
@@ -1993,13 +2177,24 @@ class CallWeb:
         *,
         msg_sender: str = "",
         msg_outgoing: bool = False,
-    ) -> dict[str, str]:
-        """Best-effort mapping of sender display names in a `49/19` record to WeChat contact IDs for avatars."""
+    ) -> tuple[dict[str, str], dict[str, str], str]:
+        """Best-effort mapping of sender display names in a `49/19` record to WeChat contact IDs, remarks, and self ID."""
+        self_id = getattr(self.bridge, "_self_wxid", "") or (
+            msg_sender if (msg_outgoing and msg_sender and not is_group_id(msg_sender)) else ""
+        )
         wanted = {n.strip() for n in names if n and n.strip()}
         if not wanted or not getattr(self.bridge, "wx_ready", True):
-            return {}
+            return {}, {}, self_id
         resolved: dict[str, str] = {}
+        remarks: dict[str, str] = {}
         by_alias: dict[str, str] = {}
+
+        def note_remark(uid: str, remark: object) -> None:
+            if not uid or is_group_id(uid) or not isinstance(remark, str):
+                return
+            clean = replace_wx_emojis(remark).strip()
+            if clean and clean != uid:
+                remarks.setdefault(uid, clean)
 
         def register_alias(uid: str, *candidates: object) -> None:
             if not uid or is_group_id(uid):
@@ -2022,11 +2217,9 @@ class CallWeb:
 
         for cached_uid, cached_pair in list(getattr(self.bridge, "_contact_name_cache", {}).items()):
             if isinstance(cached_pair, tuple) and len(cached_pair) >= 2:
+                note_remark(cached_uid, cached_pair[0])
                 register_alias(cached_uid, cached_pair[0], cached_pair[1])
 
-        self_id = getattr(self.bridge, "_self_wxid", "") or (
-            msg_sender if (msg_outgoing and msg_sender and not is_group_id(msg_sender)) else ""
-        )
         if not self_id:
             try:
                 acc_info = await self.bridge.wx.account_info()
@@ -2054,6 +2247,7 @@ class CallWeb:
         if msg_sender and not is_group_id(msg_sender) and msg_sender not in (self_id, wx_thread):
             try:
                 ms_ct = await self.bridge.wx.contact(msg_sender)
+                note_remark(msg_sender, ms_ct.get("remark"))
                 register_alias(msg_sender, ms_ct.get("remark"), ms_ct.get("displayName"), ms_ct.get("nickname"))
             except Exception:
                 pass
@@ -2067,6 +2261,7 @@ class CallWeb:
                     try:
                         for m in await self.bridge.wx.group_members(wx_thread):
                             uid = str(m.get("id") or m.get("username") or "").strip()
+                            note_remark(uid, m.get("remark"))
                             register_alias(
                                 uid,
                                 m.get("roomDisplayName"),
@@ -2079,6 +2274,7 @@ class CallWeb:
             else:
                 try:
                     ct = await self.bridge.wx.contact(wx_thread)
+                    note_remark(wx_thread, ct.get("remark"))
                     register_alias(wx_thread, ct.get("remark"), ct.get("displayName"), ct.get("nickname"))
                 except Exception:
                     pass
@@ -2119,6 +2315,7 @@ class CallWeb:
                         cands = []
             for c in cands:
                 cid = str(c.get("id") or "").strip()
+                note_remark(cid, c.get("remark"))
                 register_alias(cid, c.get("remark"), c.get("displayName"), c.get("nickname"))
             if uid := match_name(n):
                 resolved[n] = uid
@@ -2133,6 +2330,7 @@ class CallWeb:
                     detail = await self.bridge.wx.contact(cid)
                 except Exception:
                     continue
+                note_remark(cid, detail.get("remark"))
                 register_alias(cid, detail.get("remark"), detail.get("displayName"), detail.get("nickname"))
                 if uid := match_name(n):
                     resolved[n] = uid
@@ -2143,7 +2341,79 @@ class CallWeb:
                     if only_id and not is_group_id(only_id):
                         resolved[n] = only_id
 
-        return resolved
+        # Ensure resolved non-self contacts have remarks hydrated when available locally.
+        for uid in list(dict.fromkeys(resolved.values()))[:8]:
+            if not uid or uid == self_id or is_group_id(uid) or uid in remarks:
+                continue
+            try:
+                detail = await self.bridge.wx.contact(uid)
+            except Exception:
+                continue
+            note_remark(uid, detail.get("remark"))
+
+        return resolved, remarks, self_id
+
+    async def _recover_history_sources(
+        self,
+        wx_thread: str,
+        wx_msg: str,
+        wx_server: str,
+        msg: dict | None,
+        parsed,
+        *,
+        sender_map: dict[str, str],
+        self_id: str,
+    ) -> list[dict]:
+        """Recover original source timestamps/media IDs for external or phone-forwarded 49/19 bundles when possible."""
+        if not parsed.items:
+            return []
+        structured = _extract_msg_structured_sources(msg)
+        if structured and len(structured) == len(parsed.items):
+            return structured
+        if not getattr(self.bridge, "wx_ready", True):
+            return []
+
+        non_self = sorted({
+            uid for uid in sender_map.values()
+            if uid and uid != self_id and not is_group_id(uid)
+        })
+        title_text = replace_wx_emojis(parsed.title or "")
+        looks_group = ("群聊" in title_text) or len(non_self) > 1
+        candidates: list[str] = []
+        if looks_group:
+            if wx_thread and is_group_id(wx_thread):
+                candidates.append(wx_thread)
+        else:
+            if len(non_self) == 1:
+                candidates.append(non_self[0])
+            if wx_thread and not is_group_id(wx_thread) and wx_thread != "filehelper" and wx_thread not in candidates:
+                candidates.append(wx_thread)
+
+        outer_ts = _parse_ts(_source_ts_raw(msg)) if isinstance(msg, dict) else 0
+        for cand_tid in candidates[:2]:
+            try:
+                thread_msgs = await self.bridge.wx.thread_messages_recent(cand_tid, limit=200, max_pages=3)
+            except Exception:
+                continue
+            recovered = _match_history_items_to_thread_messages(
+                parsed.items,
+                thread_msgs,
+                cand_thread=cand_tid,
+                sender_map=sender_map,
+                self_id=self_id,
+                before_ts=outer_ts,
+                exclude_id=wx_msg,
+            )
+            if recovered:
+                if wx_msg or wx_server:
+                    try:
+                        self.bridge.store.save_history_sources(
+                            wx_thread, wx_msg=wx_msg or None, wx_server=wx_server or None, sources=recovered,
+                        )
+                    except Exception:
+                        pass
+                return recovered
+        return []
 
     async def _get_history_avatar(self, uid: str) -> tuple[bytes, str] | None:
         """Return `(image_bytes, content_type)` for `uid`, refreshing via `agent-wechat` on cache miss."""
@@ -2241,35 +2511,73 @@ class CallWeb:
         collect_names(parsed.items)
         msg_sender = str(msg.get("senderId") or "").strip() if isinstance(msg, dict) else ""
         msg_outgoing = bool(isinstance(msg, dict) and msg.get("direction") == "outgoing")
-        sender_map = await self._resolve_history_senders(
+        sender_map, remark_map, self_id = await self._resolve_history_senders(
             wx_thread, all_names, msg_sender=msg_sender, msg_outgoing=msg_outgoing,
         )
+        if not sources and parsed.items:
+            sources = await self._recover_history_sources(
+                wx_thread,
+                wx_msg,
+                str(row.get("wx_server") or ""),
+                msg,
+                parsed,
+                sender_map=sender_map,
+                self_id=self_id,
+            )
+
+        # Compute date range & same-day vs multi-day strictly from the forwarded source messages' timestamps
+        # (never substituting the outer 49/19 forward timestamp as the chat history date).
+        src_ts_list = [_parse_ts(_source_ts_raw(s)) for s in sources] if sources else []
+        valid_ts = [ts for ts in src_ts_list if ts > 0]
+        multi_day = False
+        cross_year = False
+        date_text = ""
+        if valid_ts:
+            dts = [datetime.fromtimestamp(ts, _CHINA_TZ) for ts in valid_ts]
+            distinct_dates = {(d.year, d.month, d.day) for d in dts}
+            distinct_years = {d.year for d in dts}
+            multi_day = len(distinct_dates) > 1
+            cross_year = len(distinct_years) > 1
+            head_date = _fmt_history_date(valid_ts[0])
+            tail_date = _fmt_history_date(valid_ts[-1])
+            if multi_day:
+                if head_date == tail_date:
+                    head_date = _fmt_history_date(min(valid_ts))
+                    tail_date = _fmt_history_date(max(valid_ts))
+                date_text = f"{head_date} 至 {tail_date}"
+            else:
+                date_text = head_date
 
         allowed_avatars: set[str] = set()
         allowed_media: set[str] = set()
         q_ticket = quote(ticket, safe="")
 
+        def format_sender_display(sender_raw: str, sender_id: str) -> str:
+            if not sender_raw or not sender_id or sender_id == self_id or is_group_id(sender_id):
+                return sender_raw
+            rem = remark_map.get(sender_id, "")
+            if rem and rem != sender_raw and rem not in sender_raw:
+                return f"{sender_raw} ({rem})"
+            return sender_raw
+
         def serialize_items(items: list[ChatHistoryItem], top_level: bool = False) -> list[dict]:
             out: list[dict] = []
             use_sources = top_level and len(sources) == len(items)
-            prev_date = ""
             for idx, it in enumerate(items):
                 src = sources[idx] if use_sources else {}
-                sender = replace_wx_emojis(it.sender).strip()
-                sender_id = str(src.get("senderId") or "").strip() or sender_map.get(sender, "")
+                sender_raw = replace_wx_emojis(it.sender).strip()
+                sender_id = str(src.get("senderId") or "").strip() or sender_map.get(sender_raw, "")
+                sender_display = format_sender_display(sender_raw, sender_id)
                 avatar_url = ""
                 if sender_id and not is_group_id(sender_id):
                     allowed_avatars.add(sender_id)
                     avatar_url = f"{self.prefix}/history/{quote(hid)}/avatar/{quote(sender_id, safe='')}?ticket={q_ticket}"
 
-                src_ts = _parse_ts(src.get("createdAt"))
-                time_text = _fmt_history_hm(src_ts)
-                cur_date = _fmt_history_date(src_ts) if src_ts > 0 else ""
-                date_header = ""
-                if cur_date and prev_date and cur_date != prev_date:
-                    date_header = cur_date
-                if cur_date:
-                    prev_date = cur_date
+                src_ts = _parse_ts(_source_ts_raw(src))
+                if src_ts > 0:
+                    time_text = _fmt_history_md_hm(src_ts, with_year=cross_year) if multi_day else _fmt_history_hm(src_ts)
+                else:
+                    time_text = ""
 
                 media_url = ""
                 media_label = ""
@@ -2282,7 +2590,7 @@ class CallWeb:
                     media_label = "图片 / 媒体附件"
 
                 entry: dict = {
-                    "sender": sender,
+                    "sender": sender_display,
                     "senderId": sender_id,
                     "avatarUrl": avatar_url,
                     "timeText": time_text,
@@ -2291,8 +2599,6 @@ class CallWeb:
                     "mediaUrl": media_url,
                     "mediaLabel": media_label,
                 }
-                if date_header:
-                    entry["dateHeader"] = date_header
                 if it.nested_title:
                     entry["nestedTitle"] = replace_wx_emojis(it.nested_title)
                     entry["nestedItems"] = serialize_items(it.nested_items, top_level=False)
@@ -2304,18 +2610,10 @@ class CallWeb:
         items_json = serialize_items(parsed.items, top_level=True)
         self._remember_history_assets(hid, allowed_avatars, allowed_media)
 
-        head_ts = (
-            (_parse_ts(sources[0].get("createdAt")) if sources else 0)
-            or (_parse_ts(msg.get("createdAt")) if isinstance(msg, dict) else 0)
-            or _parse_ts(row.get("created_at"))
-        )
-        tail_ts = _parse_ts(sources[-1].get("createdAt")) if len(sources) > 1 else 0
-        head_date = _fmt_history_date(head_ts)
-        tail_date = _fmt_history_date(tail_ts)
-        date_text = f"{head_date} – {tail_date}" if (head_date and tail_date and tail_date != head_date) else head_date
         return {
             "title": replace_wx_emojis(parsed.title) or "聊天记录",
             "dateText": date_text,
+            "multiDay": multi_day,
             "items": items_json,
             "description": replace_wx_emojis(parsed.description) if parsed.description else "",
             "unavailable": bool(parsed.unavailable),

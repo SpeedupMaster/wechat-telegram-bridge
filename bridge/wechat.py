@@ -524,6 +524,45 @@ class WeChatClient:
         data = await self._req("GET", self._a(f"threads/{_id(thread_id)}/messages"), params={"limit": limit})
         return data.get("items", [])
 
+    async def thread_messages_recent(
+        self,
+        thread_id: str,
+        *,
+        limit: int = 200,
+        max_pages: int = 3,
+    ) -> list[dict]:
+        """Fetch recent messages from a thread (bounded pagination via `nextCursor` when supported)."""
+        items: list[dict] = []
+        seen_ids: set[str] = set()
+        seen_cursors: set[str] = set()
+        cursor: str | None = None
+        page_limit = max(1, min(200, int(limit)))
+        for _ in range(max(1, int(max_pages))):
+            params: dict[str, Any] = {"limit": page_limit}
+            if cursor:
+                params["cursor"] = cursor
+            data = await self._req("GET", self._a(f"threads/{_id(thread_id)}/messages"), params=params)
+            if not isinstance(data, dict):
+                break
+            raw_items = data.get("items") or []
+            added = 0
+            for m in raw_items:
+                if not isinstance(m, dict):
+                    continue
+                mid = str(m.get("id") or "")
+                if mid and mid in seen_ids:
+                    continue
+                if mid:
+                    seen_ids.add(mid)
+                items.append(m)
+                added += 1
+            nxt = str(data.get("nextCursor") or "").strip()
+            if not nxt or nxt in seen_cursors or added == 0:
+                break
+            seen_cursors.add(nxt)
+            cursor = nxt
+        return items
+
     async def contact(self, username: str) -> dict:
         return await self._req("GET", self._a(f"contacts/{_id(username)}"))
 

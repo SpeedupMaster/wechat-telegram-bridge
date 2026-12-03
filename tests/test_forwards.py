@@ -290,7 +290,8 @@ class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(resp.status, 200)
             payload = await resp.json()
         self.assertEqual(payload["title"], "群聊的聊天记录")
-        self.assertEqual(payload["dateText"], "2026年12月3日")
+        # External 49/19 without recoverable original timestamps must NOT show the forward date as history date
+        self.assertEqual(payload["dateText"], "")
         self.assertEqual(len(payload["items"]), 3)
         self.assertEqual(payload["items"][0]["senderId"], "wxid_jiang")
         self.assertTrue(payload["items"][1]["isMedia"])
@@ -1186,6 +1187,136 @@ class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("<blockquote expandable>", quote_msg.text or "")
         self.assertIn("第一条", quote_msg.text or "")
         self.assertIn("第二条", quote_msg.text or "")
+
+    async def test_history_viewer_official_wechat_dates_multiday_crossyear_recovery_and_ui(self):
+        """Sync chat-history viewer timestamps, local source recovery, remark labels, and UI structure with official WeChat:
+        - Same-day: header `YYYY年M月D日`, per-item `HH:MM` (even when forwarded days later from phone WeChat).
+        - Multi-day (same year): header `YYYY年M月D日 至 YYYY年M月D日`, per-item `M月D日 HH:MM`, no dateHeader dividers.
+        - Multi-day (cross year): header `YYYY年M月D日 至 YYYY年M月D日`, per-item `YYYY年M月D日 HH:MM`.
+        - Remark display: `nickname (remark)` when contact has distinct remark.
+        """
+        self.daemon.add_thread("wxid_joseph", "陈示例", kind="direct")
+        self.daemon.add_thread("filehelper", "文件传输助手", kind="direct")
+        self.daemon.add_contact("wxid_self", "淡淡定定有钱剩", nickname="淡淡定定有钱剩")
+        self.daemon.add_contact(
+            "wxid_joseph", "陈示例", remark="陈示例", nickname="星河·示例号", relation="friend",
+        )
+        self.b.store.link("filehelper", -890, "文件传输助手")
+        good_init = _make_init_data(self.bot_token, 999)
+
+        # 1) Phone-forwarded 49/19 on Dec 3 containing 4 messages from Nov 30 18:23 (empty `sources` in DB!)
+        # Add an older decoy message with identical text to verify tight-span alignment picks the real Nov 30 cluster.
+        self.daemon.add_message(
+            "j_decoy", "wxid_joseph", "你他妈", type_=1, direction="outgoing",
+            sender="wxid_self", server="1001", createdAt="2026-10-01T09:00:00+08:00",
+        )
+        self.daemon.add_message(
+            "j1", "wxid_joseph", "你他妈", type_=1, direction="outgoing",
+            sender="wxid_self", server="1010", createdAt="2026-11-30T18:23:00+08:00",
+        )
+        self.daemon.add_message(
+            "j2", "wxid_joseph", "系统推给我", type_=1, direction="incoming",
+            sender="wxid_joseph", server="1011", createdAt="2026-11-30T18:23:10+08:00",
+        )
+        self.daemon.add_message(
+            "j3", "wxid_joseph", "我也不懂", type_=1, direction="incoming",
+            sender="wxid_joseph", server="1012", createdAt="2026-11-30T18:23:20+08:00",
+        )
+        self.daemon.add_message(
+            "j4", "wxid_joseph", "就发出来了", type_=1, direction="incoming",
+            sender="wxid_joseph", server="1013", createdAt="2026-11-30T18:23:30+08:00",
+        )
+        self.daemon.add_message(
+            "m_phone_same_day",
+            "filehelper",
+            (
+                "[Chat History] 淡淡定定有钱剩和星河·示例号的聊天记录\n"
+                "淡淡定定有钱剩: 你他妈\n"
+                "星河·示例号: 系统推给我\n"
+                "星河·示例号: 我也不懂\n"
+                "星河·示例号: 就发出来了"
+            ),
+            type_=49, appMessageType=19, direction="outgoing", sender="wxid_self", server="9101",
+            createdAt="2026-12-03T18:59:00+08:00",
+        )
+        hid_same = self.b.store.history_id("m_phone_same_day", "filehelper", "9101")
+        async with self.http.post(f"{self.base}/history/{hid_same}/data", json={"initData": good_init}) as resp:
+            self.assertEqual(resp.status, 200)
+            p_same = await resp.json()
+        self.assertEqual(p_same["dateText"], "2026年11月30日")
+        self.assertEqual([it["timeText"] for it in p_same["items"]], ["18:23", "18:23", "18:23", "18:23"])
+        self.assertEqual(p_same["items"][0]["sender"], "淡淡定定有钱剩")
+        self.assertEqual(p_same["items"][1]["sender"], "星河·示例号 (陈示例)")
+        self.assertTrue(all("dateHeader" not in it for it in p_same["items"]))
+
+        # 2) Multi-day (same year): Nov 30 -> Dec 3
+        self.daemon.add_message(
+            "m_multiday",
+            "filehelper",
+            (
+                "[Chat History] 淡淡定定有钱剩和星河·示例号的聊天记录\n"
+                "淡淡定定有钱剩: 求求你去搞基吧\n"
+                "星河·示例号: 说明我不搞基\n"
+                "淡淡定定有钱剩: 你和你男朋友也是这样的?\n"
+                "星河·示例号: 最近一期脚本改完了，正在完善大纲"
+            ),
+            type_=49, appMessageType=19, direction="outgoing", sender="wxid_self", server="9102",
+            createdAt="2026-12-03T19:00:00+08:00",
+        )
+        hid_multi = self.b.store.save_history_sources(
+            "filehelper",
+            wx_msg="m_multiday",
+            wx_server="9102",
+            sources=[
+                {"id": "d1", "senderId": "wxid_self", "senderName": "淡淡定定有钱剩", "createdAt": "2026-11-30T18:23:00+08:00"},
+                {"id": "d2", "senderId": "wxid_joseph", "senderName": "星河·示例号", "createdAt": "2026-11-30T18:25:00+08:00"},
+                {"id": "d3", "senderId": "wxid_self", "senderName": "淡淡定定有钱剩", "createdAt": "2026-12-03T13:19:00+08:00"},
+                {"id": "d4", "senderId": "wxid_joseph", "senderName": "星河·示例号", "createdAt": "2026-12-03T13:20:00+08:00"},
+            ],
+        )
+        async with self.http.post(f"{self.base}/history/{hid_multi}/data", json={"initData": good_init}) as resp:
+            self.assertEqual(resp.status, 200)
+            p_multi = await resp.json()
+        self.assertEqual(p_multi["dateText"], "2026年11月30日 至 2026年12月3日")
+        self.assertEqual(
+            [it["timeText"] for it in p_multi["items"]],
+            ["11月30日 18:23", "11月30日 18:25", "12月3日 13:19", "12月3日 13:20"],
+        )
+        self.assertTrue(all("dateHeader" not in it for it in p_multi["items"]))
+
+        # 3) Multi-day (cross year): 2025-12-31 -> 2026-01-01
+        self.daemon.add_message(
+            "m_crossyear",
+            "filehelper",
+            "[Chat History] 跨年记录\n淡淡定定有钱剩: 新年快乐\n星河·示例号: 同乐",
+            type_=49, appMessageType=19, direction="outgoing", sender="wxid_self", server="9103",
+            createdAt="2026-01-02T10:00:00+08:00",
+        )
+        hid_year = self.b.store.save_history_sources(
+            "filehelper",
+            wx_msg="m_crossyear",
+            wx_server="9103",
+            sources=[
+                {"id": "y1", "senderId": "wxid_self", "senderName": "淡淡定定有钱剩", "createdAt": "2025-12-31T23:55:00+08:00"},
+                {"id": "y2", "senderId": "wxid_joseph", "senderName": "星河·示例号", "createdAt": "2026-01-01T00:05:00+08:00"},
+            ],
+        )
+        async with self.http.post(f"{self.base}/history/{hid_year}/data", json={"initData": good_init}) as resp:
+            self.assertEqual(resp.status, 200)
+            p_year = await resp.json()
+        self.assertEqual(p_year["dateText"], "2025年12月31日 至 2026年1月1日")
+        self.assertEqual(
+            [it["timeText"] for it in p_year["items"]],
+            ["2025年12月31日 23:55", "2026年1月1日 00:05"],
+        )
+
+        # 4) Verify served history.html uses official WeChat per-row layout, no `共 N 条` header suffix, and dot footer
+        async with self.http.get(f"{self.base}/?tgWebAppStartParam=h_{hid_same}") as resp:
+            self.assertEqual(resp.status, 200)
+            html_page = await resp.text()
+        self.assertIn("msg-row", html_page)
+        self.assertIn("foot-dot", html_page)
+        self.assertNotIn("'共 ' + items.length + ' 条'", html_page)
 
 
 if __name__ == "__main__":
