@@ -118,6 +118,11 @@ class FakeDaemon:
         self.card_avatars: dict[str, tuple[bytes, str] | tuple[int, str]] = {}
         self.card_avatar_requests: list[str] = []
         self.send_error: tuple[int, str] | None = None
+        self.forwards: list[tuple[dict, str]] = []
+        self.forward_ops: dict[str, dict] = {}
+        self.forward_ops_by_key: dict[str, dict] = {}
+        self.forward_error: tuple[int, str] | None = None
+        self.forward_op_override: dict | None = None
         self.daemon_version: str = "3.6.0"
 
     def add_thread(self, tid, name, kind="direct"):
@@ -383,6 +388,84 @@ class FakeDaemon:
             n = rest[1].removeprefix("job")
             return httpx.Response(200, json={"id": rest[1], "state": "accepted", "serverMessageId": f"80{n}",
                                              "result": {"messageIds": [f"local-media-{n}"]}})
+        if rest[0] == "forwards" and len(rest) == 1 and m == "POST":
+            if self.forward_error:
+                st, code = self.forward_error
+                return httpx.Response(st, json={"error": {"code": code}})
+            body = json.loads(request.content)
+            key = request.headers["idempotency-key"]
+            if key in self.forward_ops_by_key:
+                return httpx.Response(202, json=self.forward_ops_by_key[key])
+            self.forwards.append((body, key))
+            n = len(self.forwards)
+            op_id = f"fwdop{n}"
+            mode = body.get("mode", "separate")
+            mids = list(body.get("messageIds") or [])
+            dest = body.get("destination", "")
+            if self.forward_op_override is not None:
+                settled = {"id": op_id, "kind": "message_forward", **self.forward_op_override}
+            else:
+                items_out = []
+                if mode == "combine":
+                    items_out.append({
+                        "index": 0,
+                        "kind": "combined_record",
+                        "sourceMessageIds": mids,
+                        "state": "accepted",
+                        "clientId": f"cli-{n}-0",
+                        "serverId": f"9500{n}",
+                        "localMessageId": f"local-comb-{n}",
+                        "errorCode": None,
+                    })
+                else:
+                    for idx, src_id in enumerate(mids):
+                        items_out.append({
+                            "index": idx,
+                            "kind": "message",
+                            "sourceMessageIds": [src_id],
+                            "state": "accepted",
+                            "clientId": f"cli-{n}-{idx}",
+                            "serverId": f"9600{n}{idx}",
+                            "localMessageId": f"local-fwd-{n}-{idx}",
+                            "errorCode": None,
+                        })
+                if body.get("note"):
+                    items_out.append({
+                        "index": len(items_out),
+                        "kind": "note",
+                        "sourceMessageIds": [],
+                        "state": "accepted",
+                        "clientId": f"cli-{n}-note",
+                        "serverId": f"9700{n}",
+                        "localMessageId": f"local-note-{n}",
+                        "errorCode": None,
+                    })
+                settled = {
+                    "id": op_id,
+                    "kind": "message_forward",
+                    "state": "succeeded",
+                    "result": {
+                        "destination": dest,
+                        "sourceThreadId": body.get("sourceThreadId"),
+                        "mode": mode,
+                        "messageIds": mids,
+                        "partial": False,
+                        "remoteOutcome": "accepted",
+                        "profileProjection": "complete",
+                        "items": items_out,
+                    },
+                }
+            self.forward_ops[op_id] = settled
+            self.forward_ops_by_key[key] = settled
+            return httpx.Response(202, json={"id": op_id, "kind": "message_forward", "state": "queued"})
+        if rest[:2] == ["forwards", "by-idempotency-key"] and m == "GET":
+            key = request.url.params.get("key") or ""
+            hit = self.forward_ops_by_key.get(key)
+            if hit is None:
+                return httpx.Response(404, json={"error": {"code": "forward_not_found"}})
+            return httpx.Response(200, json=hit)
+        if rest[0] == "operations" and len(rest) == 2 and rest[1] in self.forward_ops:
+            return httpx.Response(200, json=self.forward_ops[rest[1]])
         if rest[0] == "events" and len(rest) == 1:
             if request.url.params.get("newest") == "true":
                 return httpx.Response(200, json={"items": [{"cursor": "42"}], "nextCursor": "42"})

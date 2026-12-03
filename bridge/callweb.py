@@ -21,23 +21,32 @@ import secrets
 import struct
 import sys
 import time
+from collections import OrderedDict
+from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING
 from urllib.parse import parse_qsl, quote, urlsplit
 
 from aiohttp import WSMsgType, web
 
 from . import article as articles
-from . import bilibili, douyin, xhs
+from . import bilibili, douyin, stickers, xhs
+from .emojis import replace_wx_emojis
+from .formatting import ChatHistoryItem, _avatar_photo, parse_chat_history
 from .web import load_text
 from .wechat import (
+    APP_FORWARDED,
     CALL_WATCH_MIN_VERSION,
+    IMAGE,
+    STICKER,
     WXCM_KIND_H264,
     WXCM_KIND_H265,
     WXCM_KIND_JPEG,
     WXCM_KIND_PCM_S16LE,
     WXCM_MAX_VIDEO_PAYLOAD,
+    Media,
     WeChatError,
     encode_wxcm_frame,
+    is_group_id,
 )
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -149,7 +158,9 @@ def _sanitize_video_caps(raw: dict | None) -> dict:
     }
 # Mini App start parameters that open the article reader instead of a call: "r_" + Store.article_id().
 READER_PREFIX = "r_"
+HISTORY_PREFIX = "h_"
 _ARTICLE_ID_RE = re.compile(r"[A-Za-z0-9]{8,32}")
+_CHINA_TZ = timezone(timedelta(hours=8))
 # Telegram's own links already open natively; sending them through the Mini App would only get in the way.
 _NATIVE_HOSTS = ("t.me", "telegram.me", "telegram.dog", "telegram.org")
 MAX_LINK_LEN = 4096
@@ -247,6 +258,47 @@ def verify_handoff_ticket(ticket: str, token: str, bot_token: str, *, now: float
     secret = hmac.new(b"CallHandoff", bot_token.encode(), hashlib.sha256).digest()
     expected = hmac.new(secret, payload.encode(), hashlib.sha256).hexdigest()
     return hmac.compare_digest(expected, sig)
+
+
+def make_history_sig(hid: str, bot_token: str) -> str:
+    """HMAC tag authenticating browser-mode `/history/{hid}?sig=...` links when `call_web_app` is unset."""
+    secret = hmac.new(b"HistoryLink", bot_token.encode(), hashlib.sha256).digest()
+    return hmac.new(secret, hid.encode(), hashlib.sha256).hexdigest()[:24]
+
+
+def verify_history_sig(sig: str, hid: str, bot_token: str) -> bool:
+    if not sig or not hid or not bot_token:
+        return False
+    return hmac.compare_digest(make_history_sig(hid, bot_token), sig)
+
+
+def _parse_ts(val: object) -> int:
+    if isinstance(val, (int, float)) and not isinstance(val, bool):
+        ts = int(val)
+        return ts // 1000 if ts > 10_000_000_000 else ts
+    if isinstance(val, str) and val.strip():
+        s = val.strip()
+        if s.isdigit():
+            ts = int(s)
+            return ts // 1000 if ts > 10_000_000_000 else ts
+        try:
+            return int(datetime.fromisoformat(s.replace("Z", "+00:00")).timestamp())
+        except ValueError:
+            return 0
+    return 0
+
+
+def _fmt_history_date(ts: int) -> str:
+    if ts <= 0:
+        return ""
+    dt = datetime.fromtimestamp(ts, _CHINA_TZ)
+    return f"{dt.year}年{dt.month}月{dt.day}日"
+
+
+def _fmt_history_hm(ts: int) -> str:
+    if ts <= 0:
+        return ""
+    return datetime.fromtimestamp(ts, _CHINA_TZ).strftime("%H:%M")
 
 
 def _err_text(code: str | None, default: str) -> str:
@@ -1026,12 +1078,21 @@ class CallWeb:
         self.article_cache = articles.ArticleCache()
         self.article_fetcher = articles.ArticleFetcher(proxy=bridge.cfg.bridge.article_proxy)
         self._article_fetches: dict[str, asyncio.Task] = {}
+        self._history_allowed: OrderedDict[str, tuple[set[str], set[str]]] = OrderedDict()
 
     # ------------------------------------------------------------------ links / tokens
     def link(self, token: str) -> str:
         if self.app_name and getattr(self.bridge, "bot_me", None) and self.bridge.bot_me.username:
             return f"https://t.me/{self.bridge.bot_me.username}/{quote(self.app_name)}?startapp={token}"
         return f"{self.base_url}/call/{token}"
+
+    def history_link(self, hid: str) -> str:
+        """Mini App link (`?startapp=h_<hid>`) or signed browser URL for a combined chat-history record."""
+        me = getattr(self.bridge, "bot_me", None)
+        if self.app_name and me and me.username:
+            return f"https://t.me/{me.username}/{quote(self.app_name)}?startapp={HISTORY_PREFIX}{hid}"
+        sig = make_history_sig(hid, self.bridge.cfg.telegram.bot_token)
+        return f"{self.base_url}/history/{quote(hid)}?sig={sig}"
 
     def reader_kind(self, url: str | None) -> str | None:
         """How the Mini App shows a link: "fetch" (note / embedded video, resolved ahead of time), "link" (any
@@ -1069,7 +1130,7 @@ class CallWeb:
     def _new_token(self, kind: str, ref: str) -> str:
         self._prune_tokens()
         token = secrets.token_urlsafe(18)
-        while token.startswith(READER_PREFIX):  # reserved for reader start parameters
+        while token.startswith((READER_PREFIX, HISTORY_PREFIX)):  # reserved for Mini App start parameters
             token = secrets.token_urlsafe(18)
         self.tokens[token] = (kind, ref)
         return token
@@ -1775,6 +1836,10 @@ class CallWeb:
         app.router.add_get(p + "/call/{token}", self._page)
         app.router.add_get(p + "/worklet.js", self._worklet)
         app.router.add_get(p + "/read/{aid}", self._read)
+        app.router.add_get(p + "/history/{hid}", self._history_page)
+        app.router.add_post(p + "/history/{hid}/data", self._history_data)
+        app.router.add_get(p + "/history/{hid}/avatar/{uid}", self._history_avatar)
+        app.router.add_get(p + "/history/{hid}/media/{mid}", self._history_media)
         app.router.add_get(p + "/ws", self._ws)
         app.router.add_get(p + "/healthz", self._health)
         return app
@@ -1822,6 +1887,8 @@ class CallWeb:
         start = request.query.get("tgWebAppStartParam", "")
         if start.startswith(READER_PREFIX):  # reader links share the Mini App's single URL
             return await self._reader_response(start[len(READER_PREFIX):])
+        if start.startswith(HISTORY_PREFIX):  # chat-history viewer links share the Mini App's single URL
+            return self._history_shell(start[len(HISTORY_PREFIX):])
         nonce = secrets.token_urlsafe(12)
         cfg = json.dumps({"base": self.prefix}, ensure_ascii=False)
         html_body = (
@@ -1854,6 +1921,364 @@ class CallWeb:
     async def _read(self, request: web.Request) -> web.Response:
         retry = request.query.get("retry", "") in ("1", "true", "yes")
         return await self._reader_response(request.match_info["aid"], force_refresh=retry)
+
+    def _history_shell(self, hid: str, *, sig: str = "") -> web.Response:
+        nonce = secrets.token_urlsafe(12)
+        safe_hid = hid if _ARTICLE_ID_RE.fullmatch(hid) else ""
+        cfg = json.dumps({"base": self.prefix, "hid": safe_hid, "sig": sig}, ensure_ascii=False).replace(
+            "<", "\\u003c"
+        ).replace(">", "\\u003e")
+        body = HISTORY_HTML.replace("__NONCE__", nonce).replace("__CFG__", cfg)
+        return web.Response(
+            text=body,
+            content_type="text/html",
+            charset="utf-8",
+            headers={
+                "Cache-Control": "no-store",
+                "Referrer-Policy": "no-referrer",
+                "X-Content-Type-Options": "nosniff",
+                "Content-Security-Policy": (
+                    "default-src 'none'; "
+                    f"script-src 'nonce-{nonce}' 'self'; "
+                    "style-src 'unsafe-inline'; "
+                    "connect-src 'self'; "
+                    "img-src 'self' data: blob:; "
+                    "base-uri 'none'; "
+                    "form-action 'none'"
+                ),
+            },
+        )
+
+    async def _history_page(self, request: web.Request) -> web.Response:
+        return self._history_shell(request.match_info["hid"], sig=request.query.get("sig", ""))
+
+    def _authorize_history(
+        self, hid: str, *, init_data: str = "", ticket: str = "", sig: str = "",
+    ) -> tuple[dict | None, str]:
+        if not _ARTICLE_ID_RE.fullmatch(hid):
+            return None, "聊天记录链接无效"
+        row = self.bridge.store.get_history(hid)
+        if row is None:
+            return None, "该聊天记录不存在或已过期"
+        bot_token = self.bridge.cfg.telegram.bot_token
+        if init_data:
+            uid = verify_init_data(init_data, bot_token)
+            if uid is None:
+                return None, "Telegram 身份校验失败，请从机器人消息重新打开"
+            if self.bridge.owner_id and uid != self.bridge.owner_id:
+                return None, "只有桥接账号本人可以查看聊天记录"
+            return row, ""
+        if ticket and verify_handoff_ticket(ticket, f"h:{hid}", bot_token):
+            return row, ""
+        if not self.app_name and sig and verify_history_sig(sig, hid, bot_token):
+            return row, ""
+        return None, "请从 Telegram 机器人消息中的按钮打开聊天记录"
+
+    def _remember_history_assets(self, hid: str, avatars: set[str], media_ids: set[str]) -> None:
+        prev = self._history_allowed.get(hid)
+        if prev is not None:
+            avatars = set(avatars) | prev[0]
+            media_ids = set(media_ids) | prev[1]
+        self._history_allowed[hid] = (avatars, media_ids)
+        self._history_allowed.move_to_end(hid)
+        while len(self._history_allowed) > 256:
+            self._history_allowed.popitem(last=False)
+
+    async def _resolve_history_senders(self, wx_thread: str, names: set[str]) -> dict[str, str]:
+        """Best-effort mapping of sender display names in a `49/19` record to WeChat contact IDs for avatars."""
+        wanted = {n.strip() for n in names if n and n.strip()}
+        if not wanted or not getattr(self.bridge, "wx_ready", True):
+            return {}
+        resolved: dict[str, str] = {}
+        by_alias: dict[str, str] = {}
+
+        def register_alias(uid: str, *candidates: object) -> None:
+            if not uid or is_group_id(uid):
+                return
+            vals = [str(c).strip() for c in candidates if isinstance(c, str) and c.strip() and str(c).strip() != uid]
+            for v in vals:
+                by_alias.setdefault(v, uid)
+            if len(vals) >= 2:
+                for a in vals:
+                    for b in vals:
+                        if a != b:
+                            by_alias.setdefault(f"{a}（{b}）", uid)
+                            by_alias.setdefault(f"{a} ({b})", uid)
+
+        self_id = getattr(self.bridge, "_self_wxid", "")
+        if self_id:
+            try:
+                me_ct = await self.bridge.wx.contact(self_id)
+                register_alias(self_id, me_ct.get("nickname"), me_ct.get("displayName"), me_ct.get("remark"))
+            except Exception:
+                pass
+
+        if wx_thread:
+            if is_group_id(wx_thread):
+                for (tid, uid), cached_name in list(getattr(self.bridge, "names", {}).items()):
+                    if tid == wx_thread:
+                        register_alias(uid, cached_name)
+                if any(w not in by_alias for w in wanted):
+                    try:
+                        for m in await self.bridge.wx.group_members(wx_thread):
+                            uid = str(m.get("id") or m.get("username") or "").strip()
+                            register_alias(
+                                uid,
+                                m.get("roomDisplayName"),
+                                m.get("displayName"),
+                                m.get("remark"),
+                                m.get("nickname"),
+                            )
+                    except Exception:
+                        pass
+            else:
+                try:
+                    ct = await self.bridge.wx.contact(wx_thread)
+                    register_alias(wx_thread, ct.get("remark"), ct.get("displayName"), ct.get("nickname"))
+                except Exception:
+                    pass
+
+        def match_name(name: str) -> str | None:
+            if hit := by_alias.get(name):
+                return hit
+            for sep in ("（", "("):
+                if sep in name:
+                    stem = name.split(sep, 1)[0].strip()
+                    if stem and (hit := by_alias.get(stem)):
+                        return hit
+            return None
+
+        missing: list[str] = []
+        for n in wanted:
+            if uid := match_name(n):
+                resolved[n] = uid
+            else:
+                missing.append(n)
+
+        for n in missing[:6]:
+            q = n.split("（", 1)[0].split("(", 1)[0].strip() or n
+            try:
+                cands = await self.bridge.wx.search_contacts(q, limit=5, relation="all")
+            except Exception:
+                continue
+            for c in cands:
+                cid = str(c.get("id") or "").strip()
+                register_alias(cid, c.get("remark"), c.get("displayName"), c.get("nickname"))
+            if uid := match_name(n):
+                resolved[n] = uid
+
+        return resolved
+
+    async def _build_history_payload(self, row: dict, ticket: str) -> dict:
+        hid = row["id"]
+        wx_msg = row.get("wx_msg") or ""
+        wx_thread = row.get("wx_thread") or ""
+        sources = row.get("sources") if isinstance(row.get("sources"), list) else []
+
+        msg: dict | None = None
+        if wx_msg:
+            try:
+                msg = await self.bridge.wx.message(wx_msg)
+            except Exception:
+                msg = None
+
+        if msg is not None:
+            parsed = parse_chat_history(msg.get("body") or "", msg.get("appMessageType"))
+        elif sources:
+            synth_items = [
+                ChatHistoryItem(
+                    sender=str(s.get("senderName") or ""),
+                    body=str(s.get("preview") or ""),
+                    is_media=s.get("type") in (IMAGE, STICKER),
+                )
+                for s in sources
+            ]
+            parsed = parse_chat_history("[Chat History] 聊天记录", APP_FORWARDED)
+            parsed.items = synth_items
+        else:
+            parsed = parse_chat_history("", APP_FORWARDED)
+            parsed.unavailable = True
+
+        all_names: set[str] = set()
+
+        def collect_names(items: list[ChatHistoryItem]) -> None:
+            for it in items:
+                clean_s = replace_wx_emojis(it.sender).strip()
+                if clean_s:
+                    all_names.add(clean_s)
+                if it.nested_items:
+                    collect_names(it.nested_items)
+
+        collect_names(parsed.items)
+        sender_map = await self._resolve_history_senders(wx_thread, all_names)
+
+        allowed_avatars: set[str] = set()
+        allowed_media: set[str] = set()
+        q_ticket = quote(ticket, safe="")
+
+        def serialize_items(items: list[ChatHistoryItem], top_level: bool = False) -> list[dict]:
+            out: list[dict] = []
+            use_sources = top_level and len(sources) == len(items)
+            for idx, it in enumerate(items):
+                src = sources[idx] if use_sources else {}
+                sender = replace_wx_emojis(it.sender).strip()
+                sender_id = str(src.get("senderId") or "").strip() or sender_map.get(sender, "")
+                avatar_url = ""
+                if sender_id and not is_group_id(sender_id):
+                    allowed_avatars.add(sender_id)
+                    avatar_url = f"{self.prefix}/history/{quote(hid)}/avatar/{quote(sender_id, safe='')}?ticket={q_ticket}"
+
+                src_ts = _parse_ts(src.get("createdAt"))
+                time_text = _fmt_history_hm(src_ts)
+
+                media_url = ""
+                media_label = ""
+                src_mid = str(src.get("id") or "").strip()
+                src_type = src.get("type")
+                if src_mid and src_type in (IMAGE, STICKER):
+                    allowed_media.add(src_mid)
+                    media_url = f"{self.prefix}/history/{quote(hid)}/media/{quote(src_mid, safe='')}?ticket={q_ticket}"
+                elif it.is_media:
+                    media_label = "图片 / 媒体附件"
+
+                entry: dict = {
+                    "sender": sender,
+                    "senderId": sender_id,
+                    "avatarUrl": avatar_url,
+                    "timeText": time_text,
+                    "body": replace_wx_emojis(it.body.rstrip("\n")) if it.body else "",
+                    "isMedia": bool(it.is_media),
+                    "mediaUrl": media_url,
+                    "mediaLabel": media_label,
+                }
+                if it.nested_title:
+                    entry["nestedTitle"] = replace_wx_emojis(it.nested_title)
+                    entry["nestedItems"] = serialize_items(it.nested_items, top_level=False)
+                    if it.nested_note:
+                        entry["nestedNote"] = it.nested_note
+                out.append(entry)
+            return out
+
+        items_json = serialize_items(parsed.items, top_level=True)
+        self._remember_history_assets(hid, allowed_avatars, allowed_media)
+
+        head_ts = (
+            (_parse_ts(sources[0].get("createdAt")) if sources else 0)
+            or (_parse_ts(msg.get("createdAt")) if isinstance(msg, dict) else 0)
+            or _parse_ts(row.get("created_at"))
+        )
+        return {
+            "title": replace_wx_emojis(parsed.title) or "聊天记录",
+            "dateText": _fmt_history_date(head_ts),
+            "items": items_json,
+            "description": replace_wx_emojis(parsed.description) if parsed.description else "",
+            "unavailable": bool(parsed.unavailable),
+            "truncated": bool(parsed.truncated),
+            "ticket": ticket,
+        }
+
+    async def _history_data(self, request: web.Request) -> web.Response:
+        hid = request.match_info["hid"]
+        try:
+            body = await request.json()
+        except ValueError:
+            body = {}
+        payload = body if isinstance(body, dict) else {}
+        row, err = self._authorize_history(
+            hid,
+            init_data=str(payload.get("initData") or ""),
+            ticket=str(payload.get("ticket") or ""),
+            sig=str(payload.get("sig") or ""),
+        )
+        if row is None:
+            return web.json_response(
+                {"error": err},
+                status=404 if "不存在" in err or "无效" in err else 403,
+                headers={"Cache-Control": "no-store"},
+            )
+        ticket = make_handoff_ticket(f"h:{hid}", self.bridge.cfg.telegram.bot_token)
+        data = await self._build_history_payload(row, ticket)
+        return web.json_response(data, headers={"Cache-Control": "no-store"})
+
+    async def _history_avatar(self, request: web.Request) -> web.Response:
+        hid = request.match_info["hid"]
+        uid = request.match_info["uid"]
+        ticket = request.query.get("ticket", "")
+        bot_token = self.bridge.cfg.telegram.bot_token
+        if not verify_handoff_ticket(ticket, f"h:{hid}", bot_token):
+            return web.Response(status=403, text="forbidden")
+        allowed = self._history_allowed.get(hid)
+        if allowed is None or uid not in allowed[0]:
+            return web.Response(status=403, text="forbidden")
+        raw = await self.bridge.wx.avatar(uid)
+        if not raw:
+            return web.Response(status=404, text="not found")
+        content_type = "image/png" if raw.startswith(b"\x89PNG\r\n\x1a\n") else "image/jpeg"
+        if raw.startswith(b"wxgf"):
+            try:
+                raw = await asyncio.to_thread(_avatar_photo, raw, 132)
+                content_type = "image/jpeg"
+            except Exception:
+                return web.Response(status=404, text="decode failed")
+        return web.Response(
+            body=raw,
+            content_type=content_type,
+            headers={
+                "Cache-Control": "private, max-age=300",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
+
+    async def _history_media(self, request: web.Request) -> web.Response:
+        hid = request.match_info["hid"]
+        mid = request.match_info["mid"]
+        ticket = request.query.get("ticket", "")
+        bot_token = self.bridge.cfg.telegram.bot_token
+        if not verify_handoff_ticket(ticket, f"h:{hid}", bot_token):
+            return web.Response(status=403, text="forbidden")
+        allowed = self._history_allowed.get(hid)
+        if allowed is None:
+            row = self.bridge.store.get_history(hid)
+            src_ids = {str(s.get("id") or "") for s in (row["sources"] if row else [])}
+            if mid not in src_ids:
+                return web.Response(status=403, text="forbidden")
+        elif mid not in allowed[1]:
+            return web.Response(status=403, text="forbidden")
+        try:
+            src_msg = await self.bridge.wx.message(mid)
+            async with self.bridge._media_dl_sem:
+                media = await self.bridge.wx.download_media(src_msg, 8 * 1024 * 1024)
+        except Exception:
+            return web.Response(status=404, text="unavailable")
+        if not isinstance(media, Media):
+            return web.Response(status=404, text="unavailable")
+        try:
+            raw = media.read()
+            mime = media.mime
+            if mime == "image/x-wxgf" or raw.startswith(b"wxgf"):
+                ffmpeg = stickers.find_ffmpeg()
+                if not ffmpeg:
+                    return web.Response(status=404, text="wxgf unavailable")
+
+                def _decode_wxgf(data: bytes = raw, ff: str = ffmpeg) -> bytes:
+                    import io
+                    im = stickers.wxgf_to_image(data, ff)
+                    buf = io.BytesIO()
+                    stickers.on_white(im).save(buf, "JPEG", quality=90)
+                    return buf.getvalue()
+
+                raw = await stickers.run_in_media_executor(_decode_wxgf)
+                mime = "image/jpeg"
+            return web.Response(
+                body=raw,
+                content_type=mime if mime.startswith("image/") else "image/jpeg",
+                headers={
+                    "Cache-Control": "private, max-age=300",
+                    "X-Content-Type-Options": "nosniff",
+                },
+            )
+        finally:
+            media.close()
 
     async def _reader_response(self, aid: str, *, force_refresh: bool = False) -> web.Response:
         url = self.bridge.store.article_url(aid) if _ARTICLE_ID_RE.fullmatch(aid) else None
@@ -2167,3 +2592,4 @@ async def _safe_send(ws: web.WebSocketResponse, obj: dict) -> None:
 # receive track from its own jitter buffer (resampled to the device rate and mixed).
 WORKLET_JS = load_text("worklet.js")
 PAGE_HTML = load_text("call.html")
+HISTORY_HTML = load_text("history.html")
