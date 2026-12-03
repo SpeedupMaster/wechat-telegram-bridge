@@ -500,11 +500,75 @@ class Sent:
         self.message = text if text is not None else (self.kwargs.get("caption") or "")
         self.date = int(self.kwargs.get("date") or (1700000000 + self.id))
         self.media = None if file is None else types.MessageMediaDocument()
+        self.via_bot_id = self.kwargs.get("via_bot_id")
+        self.reply_markup = self.kwargs.get("reply_markup")
         self._media_uid = f"uid:fake-{self.id}" if file is not None else ""
+
+
+class _FakeInlineQueryEvent:
+    def __init__(self, bot, sender_id: int, text: str):
+        from telethon.tl.custom import InlineBuilder
+
+        self._bot = bot
+        self.sender_id = sender_id
+        self.text = text
+        self.builder = InlineBuilder(bot)
+        self.answered: list[dict] = []
+
+    async def answer(self, results=None, cache_time=0, *, gallery=False, next_offset=None, private=False, **_kw):
+        resolved = []
+        for r in results or []:
+            resolved.append(await r if asyncio.iscoroutine(r) else r)
+        self.answered.append({
+            "results": resolved,
+            "cache_time": cache_time,
+            "gallery": gallery,
+            "next_offset": next_offset,
+            "private": private,
+        })
+        return True
+
+
+class _FakeInlineResult:
+    def __init__(self, user, bot, result):
+        self._user = user
+        self._bot = bot
+        self.result = result
+
+    async def click(self, entity=None, reply_to=None, silent=False, **_kw):
+        if self._user.inline_click_error is not None:
+            err = self._user.inline_click_error
+            if isinstance(err, list):
+                if err:
+                    raise err.pop(0)
+            else:
+                raise err
+        sm = self.result.send_message
+        is_photo = isinstance(self.result, types.InputBotInlineResultPhoto)
+        uploaded_name = self._bot.uploaded_files[-1][1] if getattr(self._bot, "uploaded_files", None) else "contact-card.png"
+        file_obj = SimpleNamespace(name=uploaded_name) if is_photo else None
+        kw = {
+            "reply_to": reply_to,
+            "silent": silent,
+            "via_bot_id": getattr(self._bot, "bot_id", 777),
+            "reply_markup": getattr(sm, "reply_markup", None),
+        }
+        if is_photo:
+            kw["caption"] = sm.message
+            s = Sent(entity, file=file_obj, kwargs=kw)
+        else:
+            s = Sent(entity, text=sm.message, kwargs=kw)
+        self._user.ops.append(("send_inline", s))
+        if self._user.on_send:
+            await self._user.on_send(s)
+        self._user.sent.append(s)
+        self._user.inline_sent.append(s)
+        return s
 
 
 class FakeBot:
     def __init__(self):
+        self.bot_id = 777
         self.sent: list[Sent] = []
         self.edited: list[tuple[int, int, str, dict]] = []
         self.deleted: list[int] = []
@@ -514,11 +578,62 @@ class FakeBot:
         self.invite_errors: dict[int, Exception] = {}
         self.full_chat_calls: list[int] = []
         self.exported_invites: list[int] = []
+        self.inline_handler = None
+        self.inline_events: list[_FakeInlineQueryEvent] = []
+        self.uploaded_files: list[tuple[bytes, str]] = []
+        self.upload_media_peers: list = []
+        self.upload_media_errors: list[Exception] = []
+
+    @staticmethod
+    def build_reply_markup(buttons):
+        from telethon.client.buttons import ButtonMethods
+
+        return ButtonMethods.build_reply_markup(buttons)
+
+    async def _parse_message_text(self, message, parse_mode):
+        from telethon.extensions import html as tg_html
+
+        if parse_mode == "html":
+            return tg_html.parse(message or "")
+        return message or "", []
+
+    async def get_input_entity(self, peer):
+        if isinstance(peer, (types.InputPeerUser, types.InputPeerChat, types.InputPeerChannel, types.InputPeerSelf)):
+            return peer
+        pid = int(peer)
+        if pid < -1000000000000:
+            return types.InputPeerChannel(channel_id=abs(pid) - 10 ** 12, access_hash=0)
+        if pid < 0:
+            return types.InputPeerChat(chat_id=abs(pid))
+        return types.InputPeerUser(user_id=pid, access_hash=0)
+
+    async def upload_file(self, file, *, file_name=None, **_kw):
+        raw = file.read() if hasattr(file, "read") else bytes(file)
+        name = file_name or getattr(file, "name", None) or "upload.bin"
+        self.uploaded_files.append((raw, name))
+        return types.InputFile(id=len(self.uploaded_files), parts=1, name=name, md5_checksum="")
 
     async def __call__(self, request):
         if isinstance(request, functions.bots.SetBotCommandsRequest):
             self.commands.append((type(request.scope), [(c.command, c.description) for c in request.commands]))
             return True
+        if isinstance(request, functions.messages.UploadMediaRequest):
+            self.upload_media_peers.append(request.peer)
+            if self.upload_media_errors:
+                err = self.upload_media_errors.pop(0)
+                if err is not None:
+                    raise err
+            pid = 9000 + len(self.upload_media_peers)
+            return types.MessageMediaPhoto(
+                photo=types.Photo(
+                    id=pid,
+                    access_hash=pid * 13,
+                    file_reference=b"fake-ref",
+                    date=0,
+                    sizes=[],
+                    dc_id=2,
+                )
+            )
         if isinstance(request, functions.messages.GetFullChatRequest):
             cid = -abs(int(request.chat_id))
             self.full_chat_calls.append(cid)
@@ -593,6 +708,25 @@ class FakeUser:
         self.invite_errors: dict[int, Exception] = {}
         self.full_chat_calls: list[int] = []
         self.exported_invites: list[int] = []
+        self.inline_bot: FakeBot | None = None
+        self.inline_sender_id: int = 999
+        self.inline_error: Exception | None = None
+        self.inline_click_error: Exception | None = None
+        self.inline_queries: list[tuple[object, str, object]] = []
+        self.inline_sent: list[Sent] = []
+
+    async def inline_query(self, bot, query, *, entity=None, offset=None, geo_point=None):
+        self.inline_queries.append((bot, query, entity))
+        if self.inline_error is not None:
+            raise self.inline_error
+        if self.inline_bot is None or self.inline_bot.inline_handler is None:
+            return []
+        ev = _FakeInlineQueryEvent(self.inline_bot, self.inline_sender_id, query)
+        self.inline_bot.inline_events.append(ev)
+        await self.inline_bot.inline_handler(ev)
+        if not ev.answered:
+            return []
+        return [_FakeInlineResult(self, self.inline_bot, r) for r in ev.answered[-1]["results"]]
 
     async def get_input_entity(self, chat):
         chat = int(chat)
@@ -680,14 +814,15 @@ class FakeUser:
         raise AssertionError(f"unexpected request {request}")
 
 
-def tg_event(chat_id, msg_id, text, reply_to=None, *, date=None, fwd_from=None, media=None, media_uid="", entities=None):
+def tg_event(chat_id, msg_id, text, reply_to=None, *, date=None, fwd_from=None, media=None, media_uid="", entities=None,
+             via_bot_id=None):
     msg = SimpleNamespace(
         id=msg_id,
         message=text,
         date=date,
         fwd_from=fwd_from,
         action=None,
-        via_bot_id=None,
+        via_bot_id=via_bot_id,
         media=media,
         entities=entities or [],
         _media_uid=media_uid,

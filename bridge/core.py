@@ -268,6 +268,13 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
         self._chat_share_reqs: OrderedDict[int, dict] = OrderedDict()
         self._next_chat_req_id: int = (int(time.time() * 1000) & 0x3FFFFFFF) or 1
         self._recall_notice_ttl: float = 5.0
+        self._sent_card_echoes: dict[tuple[str, str], tuple[dict, float]] = {}
+        self._sent_card_waiters: dict[tuple[str, str], list[asyncio.Event]] = {}
+        self._contact_card_regions: OrderedDict[str, str] = OrderedDict()
+        self._card_commit_wait: float = 2.0
+        self._card_commit_poll: float = 0.25
+        self._inline_cards: dict[str, dict] = {}
+        self._inline_disabled_logged: bool = False
         self._notice_tasks: set[asyncio.Task] = set()
         self._bg_tasks: set[asyncio.Task] = set()
         self._event_concurrency: int = EVENT_CONCURRENCY
@@ -311,6 +318,8 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
             await self.user.connect()
         self.bot.add_event_handler(self.on_bot_private, events.NewMessage(incoming=True, func=lambda e: e.is_private))
         self.bot.add_event_handler(self.on_bot_callback, events.CallbackQuery())
+        if not self.bot_only:
+            self.bot.add_event_handler(self.on_bot_inline_query, events.InlineQuery())
         # The user client's update loop may only start once that account is logged in
         # (before that Telegram answers AUTH_KEY_UNREGISTERED), so main() starts it after login.
         await asyncio.gather(self.main(), self.bot.run_until_disconnected())
@@ -774,6 +783,7 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
         outgoing = self._is_user_outgoing(msg)
         if outgoing:
             self._note_self_id(msg.get("senderId"), thread_id)
+            self._note_sent_card_echo(thread_id, msg)
             # Our own sends from Telegram come back as outgoing messages: drop the echo.
             if self.pending_sends.get(thread_id):
                 self._spawn_bg(self._deferred_outgoing(msg, origin))
@@ -1775,6 +1785,9 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
                         raw_nick, str(summary.get("nickname") or "").strip(), raw_alias, raw_user, card_cid, "我",
                     ):
                         remark_val = r_cand
+                card_region = _normalize_wx_text(summary.get("region"))
+                if card_cid and card_region:
+                    self._remember_contact_region(card_cid, card_region)
                 card_png = await asyncio.to_thread(
                     cards.render_contact_card,
                     card_kind=str(summary.get("cardKind") or ""),
@@ -1782,7 +1795,7 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
                     remark=remark_val,
                     alias=raw_alias,
                     username=raw_user,
-                    region=_normalize_wx_text(summary.get("region")),
+                    region=card_region,
                     organization=_normalize_wx_text(summary.get("organization")),
                     cert_info=_normalize_wx_text(summary.get("certInfo")),
                     verified=summary.get("verified") is True,
@@ -2569,7 +2582,9 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
     # ======================================================================
     async def on_tg_message(self, event: events.NewMessage.Event) -> None:
         msg = event.message
-        if msg.action or msg.via_bot_id:
+        is_native_fwd = _extract_tg_fwd_info(msg) is not None
+        own_bot_id = getattr(getattr(self, "bot_me", None), "id", None)
+        if msg.action or (msg.via_bot_id and not (is_native_fwd and own_bot_id is not None and msg.via_bot_id == own_bot_id)):
             return
         chat_id = event.chat_id
         if not self.bot_only and self._consume_self_sent_user_msg(chat_id, msg):
@@ -2581,7 +2596,6 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
         noun = "话题" if is_topic else "群"
         tg_side = "bot" if self.bot_only else "user"
         text = msg.message or ""
-        is_native_fwd = _extract_tg_fwd_info(msg) is not None
         if not is_native_fwd and text.startswith("//"):
             return
         if not self.bot_only:

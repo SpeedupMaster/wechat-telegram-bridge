@@ -343,8 +343,9 @@ class ForwardsMixin:
     ) -> list:
         """Delete temporary native-forward bubbles and directly post the combined/49-19 card in `chat_id`.
 
-        In MTProto user mode (`not self.bot_only`), sends directly via `self.user` so the message belongs to
-        the user (right-aligned, no bot avatar, no `我（转发）：` prefix) with a clickable Mini App caption link.
+        In MTProto user mode (`not self.bot_only`), sends via `self.user` (preferring Bot Inline Mode for a real
+        inline URL button, and falling back to direct `self.user` send with a clickable caption link) so the message
+        belongs to the user (right-aligned, no bot avatar, no `我（转发）：` prefix).
         In `bot_only` mode, falls back to `self.bot` with an inline button and no legacy `/fwd` prefix.
         """
         wx_msg: dict | None = None
@@ -437,10 +438,41 @@ class ForwardsMixin:
 
         sent_msgs: list = []
         sent_by_user = False
+        hist_buttons = self._history_buttons(wx_msg, parsed_hist)
+        card_title = replace_wx_emojis(parsed_hist.title) or "聊天记录"
 
         if use_user:
             sent_by_user = True
-            if card_png:
+            inline_sent = False
+            if hist_buttons:
+                if card_png:
+                    inline_sent, first_inline = await self._send_user_inline_card(
+                        chat_id,
+                        card_png=card_png,
+                        caption_html="",
+                        buttons=hist_buttons,
+                        title=card_title,
+                        reply_to=top,
+                        silent=silent,
+                        file_name="chat-history-card.png",
+                    )
+                    if inline_sent and first_inline is not None:
+                        sent_msgs.append(first_inline)
+                else:
+                    parts = _chunks(format_chat_history_compact(parsed_hist))
+                    if len(parts) == 1:
+                        inline_sent, first_inline = await self._send_user_inline_card(
+                            chat_id,
+                            card_png=None,
+                            caption_html=parts[0],
+                            buttons=hist_buttons,
+                            title=card_title,
+                            reply_to=top,
+                            silent=silent,
+                        )
+                        if inline_sent and first_inline is not None:
+                            sent_msgs.append(first_inline)
+            if not inline_sent and card_png:
                 card_media = Media(card_png, "image/png", "chat-history-card.png")
                 try:
                     cap_parts = _chunks(link_html, TG_CAPTION_LIMIT, rest_size=TG_TEXT_LIMIT) if link_html else [""]
@@ -476,7 +508,7 @@ class ForwardsMixin:
                         log.info("Telegram refused user-sent chat-history card photo (%s); falling back to text", e)
                 finally:
                     card_media.close()
-            if not sent_msgs:
+            if not inline_sent and not sent_msgs:
                 if history_url:
                     parts = _chunks(f"{format_chat_history_compact(parsed_hist)}\n{link_html}")
                 else:
@@ -492,7 +524,6 @@ class ForwardsMixin:
                         url=history_url or "",
                     ))
         else:
-            hist_buttons = self._history_buttons(wx_msg, parsed_hist)
             if card_png:
                 card_media = Media(card_png, "image/png", "chat-history-card.png")
                 try:
