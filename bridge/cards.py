@@ -1039,3 +1039,276 @@ def render_chat_history_card(
     out = io.BytesIO()
     canvas.save(out, "PNG", optimize=True)
     return out.getvalue()
+
+
+_CONTACT_KIND_LABELS_ZH = {
+    "personal": "个人名片",
+    "official_account": "公众号名片",
+    "wecom": "企业微信名片",
+    "customer_support": "企业微信客服名片",
+    "photo_account": "图片号名片",
+}
+
+_CONTACT_KIND_LABELS_EN = {
+    "personal": "Contact Card",
+    "official_account": "Official Account",
+    "wecom": "WeCom Contact",
+    "customer_support": "Customer Support",
+    "photo_account": "Photo Account",
+}
+
+_CONTACT_AVATAR_BG: dict[str, tuple[int, int, int]] = {
+    "personal": (87, 148, 247),
+    "official_account": (7, 193, 96),
+    "wecom": (59, 130, 246),
+    "customer_support": (16, 185, 129),
+    "photo_account": (245, 158, 11),
+}
+
+
+def _draw_default_contact_avatar(
+    canvas: Image.Image, box: tuple[int, int, int, int], radius: int, card_kind: str,
+) -> None:
+    """Draw a crisp WeChat-style default avatar silhouette when no contact avatar bytes are available."""
+    _ensure_pil()
+    x, y, size = box[0], box[1], box[2] - box[0]
+    scale = 4
+    s = size * scale
+    bg = _CONTACT_AVATAR_BG.get(card_kind, (87, 148, 247))
+
+    art = Image.new("RGBA", (s, s), (*bg, 255))
+    adraw = ImageDraw.Draw(art)
+    fg = (255, 255, 255, 242)
+    if card_kind == "official_account":
+        # Stylized OA card lines inside green circle
+        adraw.rounded_rectangle(
+            (round(s * 0.24), round(s * 0.26), round(s * 0.76), round(s * 0.74)),
+            radius=round(s * 0.08),
+            outline=fg,
+            width=max(4, round(s * 0.055)),
+        )
+        for idx, ratio in enumerate((0.40, 0.53, 0.65)):
+            right = 0.56 if idx == 2 else 0.66
+            adraw.rounded_rectangle(
+                (round(s * 0.34), round(s * ratio - s * 0.028), round(s * right), round(s * ratio + s * 0.028)),
+                radius=round(s * 0.025),
+                fill=fg,
+            )
+    else:
+        # Classic WeChat person silhouette (head + curved shoulders clipped cleanly to avatar shape)
+        hr = round(s * 0.175)
+        cx, cy = s // 2, round(s * 0.37)
+        adraw.ellipse((cx - hr, cy - hr, cx + hr, cy + hr), fill=fg)
+        sw, sh = round(s * 0.34), round(s * 0.27)
+        sy = round(s * 0.87)
+        adraw.ellipse((cx - sw, sy - sh, cx + sw, sy + sh), fill=fg)
+
+    mask = Image.new("L", (s, s), 0)
+    ImageDraw.Draw(mask).rounded_rectangle((0, 0, s - 1, s - 1), radius=radius * scale, fill=255)
+    art = art.resize((size, size), Image.LANCZOS)
+    mask = mask.resize((size, size), Image.LANCZOS)
+    canvas.paste(art.convert("RGB"), (x, y), mask)
+
+
+def _draw_contact_card_badge(canvas: Image.Image, x: int, y: int, size: int, card_kind: str) -> None:
+    """Draw a subtle WeChat-style footer icon badge for contact cards."""
+    _ensure_pil()
+    scale = 4
+    s = size * scale
+    badge = Image.new("RGBA", (s, s), (0, 0, 0, 0))
+    d = ImageDraw.Draw(badge)
+
+    accent = _CONTACT_AVATAR_BG.get(card_kind, (87, 148, 247))
+    tint = (
+        round(accent[0] * 0.14 + 255 * 0.86),
+        round(accent[1] * 0.14 + 255 * 0.86),
+        round(accent[2] * 0.14 + 255 * 0.86),
+        255,
+    )
+    fg = (*accent, 255)
+    d.rounded_rectangle((0, 0, s - 1, s - 1), radius=round(s * 0.24), fill=tint)
+
+    if card_kind == "official_account":
+        for idx, ratio in enumerate((0.34, 0.50, 0.66)):
+            right = 0.56 if idx == 2 else 0.74
+            d.rounded_rectangle(
+                (round(s * 0.26), round(s * ratio - s * 0.045), round(s * right), round(s * ratio + s * 0.045)),
+                radius=round(s * 0.04),
+                fill=fg,
+            )
+    else:
+        # Mini person + ID lines icon
+        hr = round(s * 0.13)
+        cx, cy = round(s * 0.38), round(s * 0.41)
+        d.ellipse((cx - hr, cy - hr, cx + hr, cy + hr), fill=fg)
+        d.chord(
+            (round(s * 0.19), round(s * 0.56), round(s * 0.57), round(s * 0.88)),
+            start=180, end=360, fill=fg,
+        )
+        for ratio in (0.39, 0.57):
+            d.rounded_rectangle(
+                (round(s * 0.61), round(s * ratio - s * 0.04), round(s * 0.82), round(s * ratio + s * 0.04)),
+                radius=round(s * 0.035),
+                fill=fg,
+            )
+
+    badge = badge.resize((size, size), Image.LANCZOS)
+    canvas.paste(badge, (x, y), badge)
+
+
+def render_contact_card(
+    *,
+    card_kind: str | None = "personal",
+    nickname: str | None = None,
+    remark: str | None = None,
+    alias: str | None = None,
+    username: str | None = None,
+    region: str | None = None,
+    organization: str | None = None,
+    cert_info: str | None = None,
+    verified: bool = False,
+    is_self: bool = False,
+    avatar_bytes: bytes | None = None,
+) -> bytes | None:
+    """Render a crisp WeChat-style horizontal contact card PNG (`42`/`66`/`67`), or None without required CJK font."""
+    reg_path, bold_path, _, has_cjk = _font_paths()
+    kind = (card_kind or "personal").strip() or "personal"
+    base_label = (_CONTACT_KIND_LABELS_ZH if has_cjk else _CONTACT_KIND_LABELS_EN).get(
+        kind, "名片" if has_cjk else "Contact Card"
+    )
+    footer_parts = [base_label]
+    if is_self:
+        footer_parts.append("本人" if has_cjk else "Me")
+    if verified:
+        footer_parts.append("已认证" if has_cjk else "Verified")
+    footer_label = " · ".join(footer_parts)
+
+    clean_nick = " ".join((nickname or "").split())
+    clean_remark = " ".join((remark or "").split())
+    clean_alias = " ".join((alias or "").split())
+    clean_user = " ".join((username or "").split())
+    clean_region = " ".join((region or "").split())
+    clean_org = " ".join((organization or "").split())
+    clean_cert = " ".join((cert_info or "").split())
+
+    name_text = clean_nick or clean_alias or clean_user or base_label
+    all_texts = (name_text, clean_remark, clean_alias, clean_user, clean_region, clean_org, clean_cert, footer_label)
+    if not has_cjk and any(_NON_ASCII_RE.search(t) for t in all_texts if t):
+        return None
+
+    avatar_size = 132
+    pad_x = 36
+    pad_top = 34
+    pad_bottom = 24
+    text_x = pad_x + avatar_size + 28
+    text_w = CARD_WIDTH - pad_x - text_x
+
+    name_size = 36
+    name_line_h = 46
+    detail_size = 24
+    detail_line_h = 34
+
+    title_font = _load_font(bold_path, name_size)
+    faux_bold = bool(reg_path and bold_path == reg_path)
+    detail_font = _load_font(reg_path, detail_size)
+    source_font = _load_font(reg_path, SOURCE_SIZE)
+
+    name_lines = _wrap_lines(name_text, title_font, name_size, text_w, max_lines=2)
+
+    muted_col = (122, 122, 126)
+    id_col = (142, 142, 147)
+    wecom_col = (217, 119, 6)
+    raw_details: list[tuple[str, tuple[int, int, int]]] = []
+    if clean_org:
+        org_txt = clean_org if clean_org.startswith("@") else f"@{clean_org}"
+        raw_details.append((org_txt, wecom_col))
+    if clean_cert:
+        cert_txt = f"认证：{clean_cert}" if has_cjk else clean_cert
+        raw_details.append((cert_txt, muted_col))
+    meta_segs: list[str] = []
+    if clean_remark and clean_remark != name_text:
+        meta_segs.append(f"备注：{clean_remark}" if has_cjk else f"Remark: {clean_remark}")
+    if clean_region:
+        meta_segs.append(f"地区：{clean_region}" if has_cjk else f"Region: {clean_region}")
+    if meta_segs:
+        raw_details.append(("  ·  ".join(meta_segs), muted_col))
+    if clean_alias and clean_alias != name_text:
+        raw_details.append((f"微信号：{clean_alias}" if has_cjk else f"WeChat ID: {clean_alias}", id_col))
+    elif (
+        clean_user
+        and clean_user != name_text
+        and not clean_user.startswith("wxid_")
+        and not clean_user.endswith("@stranger")
+    ):
+        raw_details.append((f"账号：{clean_user}" if has_cjk else f"ID: {clean_user}", id_col))
+
+    detail_rows: list[tuple[str, tuple[int, int, int]]] = []
+    for text_item, col in raw_details:
+        if len(detail_rows) >= 3:
+            break
+        for ln in _wrap_lines(text_item, detail_font, detail_size, text_w, max_lines=1):
+            detail_rows.append((ln, col))
+            if len(detail_rows) >= 3:
+                break
+
+    name_h = len(name_lines) * name_line_h
+    detail_h = len(detail_rows) * detail_line_h
+    gap_nd = 8 if (name_lines and detail_rows) else 0
+    right_h = name_h + gap_nd + detail_h
+    body_h = max(avatar_size, right_h)
+
+    divider_gap_top = 24
+    divider_gap_bottom = 14
+    total_h = (
+        pad_top
+        + body_h
+        + divider_gap_top
+        + 2
+        + divider_gap_bottom
+        + BADGE_SIZE
+        + pad_bottom
+    )
+
+    canvas = Image.new("RGB", (CARD_WIDTH, total_h), BG_COLOR)
+    draw = ImageDraw.Draw(canvas)
+
+    avatar_y = pad_top + (body_h - avatar_size) // 2
+    av_box = (pad_x, avatar_y, pad_x + avatar_size, avatar_y + avatar_size)
+    av_radius = avatar_size // 2 if kind == "official_account" else 16
+    thumb = _decode_thumb(avatar_bytes) if avatar_bytes else None
+    if thumb is not None:
+        _draw_rounded_thumb(canvas, thumb, av_box, av_radius)
+    else:
+        _draw_default_contact_avatar(canvas, av_box, av_radius, kind)
+
+    ty = pad_top + (body_h - right_h) // 2
+    for ln in name_lines:
+        _draw_mixed_text(
+            canvas, draw, (text_x, ty), ln, title_font, name_size, TITLE_COLOR,
+            faux_bold_path=reg_path if faux_bold else None,
+        )
+        ty += name_line_h
+    if gap_nd:
+        ty += gap_nd
+    for ln, col in detail_rows:
+        _draw_mixed_text(canvas, draw, (text_x, ty), ln, detail_font, detail_size, col)
+        ty += detail_line_h
+
+    div_y = pad_top + body_h + divider_gap_top
+    draw.line([(pad_x, div_y), (CARD_WIDTH - pad_x, div_y)], fill=(238, 238, 238), width=2)
+    foot_y = div_y + 2 + divider_gap_bottom
+
+    _draw_contact_card_badge(canvas, pad_x, foot_y, BADGE_SIZE, kind)
+    try:
+        bbox = source_font.getbbox(footer_label)
+        ink_mid = (bbox[1] + bbox[3]) / 2
+        source_y = round(foot_y + BADGE_SIZE / 2 - ink_mid)
+    except Exception:
+        source_y = foot_y + max(0, (BADGE_SIZE - SOURCE_SIZE) // 2) - 3
+    _draw_mixed_text(
+        canvas, draw, (pad_x + BADGE_SIZE + 12, source_y), footer_label, source_font, SOURCE_SIZE, SOURCE_COLOR,
+    )
+
+    out = io.BytesIO()
+    canvas.save(out, "PNG", optimize=True)
+    return out.getvalue()

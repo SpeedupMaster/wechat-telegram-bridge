@@ -314,6 +314,78 @@ class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
         async with self.http.get(f"{self.base}/history/{hid}/avatar/wxid_stranger?ticket={ticket}") as resp:
             self.assertEqual(resp.status, 403)
 
+    async def test_history_viewer_refreshes_uncached_avatars_and_resolves_remark_friends(self):
+        """Regression test: in Topics / filehelper chats where avatars were never pre-synced and a friend has
+        `remark != nickname`, `/history/{hid}/data` resolves `nickname` -> `wxid` and `/avatar/{uid}` refreshes on miss."""
+        self.daemon.add_thread("filehelper", "文件传输助手", kind="direct")
+        self.daemon.add_contact("wxid_self", "淡淡定定有钱剩", nickname="淡淡定定有钱剩")
+        self.daemon.add_contact(
+            "wxid_joseph", "董适存", remark="董适存", nickname="约瑟夫·朱加什维利", relation="friend",
+        )
+        # Note: avatar_refreshed is intentionally EMPTY so GET /avatars/{uid} initially returns 404!
+        self.assertEqual(self.daemon.avatar_refreshed, [])
+        self.b.store.link("filehelper", -805, "文件传输助手")
+
+        orig_search = self.b.wx.search_contacts
+
+        async def summary_only_search(text: str, limit: int = 20, *, relation: str | None = None):
+            # Real agent-wechat GET /contacts list summaries return id + displayName (= remark) without nickname
+            rows = await orig_search(text, limit=limit, relation=relation)
+            return [{"id": r["id"], "displayName": r["displayName"], "relation": r.get("relation")} for r in rows]
+
+        self.daemon.add_message(
+            "m_hist_fh",
+            "filehelper",
+            (
+                "[Chat History] 淡淡定定有钱剩和约瑟夫·朱加什维利的聊天记录\n"
+                "约瑟夫·朱加什维利: 最近一期脚本改完了，正在完善大纲\n"
+                "淡淡定定有钱剩: ?\n"
+                "淡淡定定有钱剩: 搞基大纲？"
+            ),
+            type_=49,
+            appMessageType=19,
+            direction="outgoing",
+            sender="wxid_self",
+            server="5099",
+            createdAt="2026-12-03T15:01:00+08:00",
+        )
+        with mock.patch.object(self.b.wx, "search_contacts", side_effect=summary_only_search):
+            await self.b.handle_event({
+                "cursor": "5",
+                "kind": "message.committed",
+                "data": {"messageId": "m_hist_fh", "threadId": "filehelper", "origin": "live", "direction": "outgoing"},
+            })
+
+        sent = self.b.bot.sent[-1]
+        btn = sent.kwargs["buttons"][0][0]
+        url = btn.url if hasattr(btn, "url") else btn.type.url
+        hid = url.split("startapp=h_", 1)[1]
+
+        good_init = _make_init_data(self.bot_token, 999)
+        with mock.patch.object(self.b.wx, "search_contacts", side_effect=summary_only_search):
+            async with self.http.post(f"{self.base}/history/{hid}/data", json={"initData": good_init}) as resp:
+                self.assertEqual(resp.status, 200)
+                payload = await resp.json()
+
+        self.assertEqual(payload["items"][0]["senderId"], "wxid_joseph")
+        self.assertEqual(payload["items"][1]["senderId"], "wxid_self")
+        av_joseph = payload["items"][0]["avatarUrl"]
+        av_self = payload["items"][1]["avatarUrl"]
+        self.assertTrue(av_joseph and av_self)
+
+        # First fetch triggers POST /avatars/{uid}/refresh automatically and serves 200 PNG
+        for av_path in (av_joseph, av_self):
+            async with self.http.get(f"http://127.0.0.1:{self.b.call_web.bound_port}{av_path}") as resp:
+                self.assertEqual(resp.status, 200)
+                self.assertEqual(await resp.read(), AVATAR)
+        self.assertEqual(set(self.daemon.avatar_refreshed), {"wxid_joseph", "wxid_self"})
+
+        # Second fetch is served from CallWeb's in-memory avatar cache without hitting daemon again
+        refreshes_before = len(self.daemon.avatar_refreshed)
+        async with self.http.get(f"http://127.0.0.1:{self.b.call_web.bound_port}{av_joseph}") as resp:
+            self.assertEqual(resp.status, 200)
+        self.assertEqual(len(self.daemon.avatar_refreshed), refreshes_before)
+
     async def test_bigxml_49_40_upgrades_to_card_when_miniapp_configured(self):
         self.daemon.add_thread("wxid_alice", "Alice")
         self.b.store.link("wxid_alice", -802, "Alice")

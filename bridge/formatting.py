@@ -1620,24 +1620,26 @@ def format_wx_summary(summary: object, *, direction: str | None = None, resolve_
         if verified:
             badges.append("已认证")
         head = f"{icon} <b>{kind_label}</b>" + "".join(f" · {b}" for b in badges)
-        lines = [head]
+        details: list[str] = []
         if name := (nickname or alias or username):
-            lines.append(f"<b>{_fmt_wx_text(name)}</b>")
+            details.append(f"<b>{_fmt_wx_text(name)}</b>")
         if not is_self and contact_id and callable(resolve_name):
             rname = _clean_summary_str(resolve_name(contact_id))
             if rname and rname not in (nickname, alias, username, contact_id, "我"):
-                lines.append(f"备注：{_esc(rname)}")
+                details.append(f"备注：{_esc(rname)}")
         if org:
-            lines.append(f"企业：{_fmt_wx_text(org)}")
+            details.append(f"企业：{_fmt_wx_text(org)}")
         if cert:
-            lines.append(f"认证：{_fmt_wx_text(cert)}")
+            details.append(f"认证：{_fmt_wx_text(cert)}")
         if region:
-            lines.append(f"地区：{_fmt_wx_text(region)}")
+            details.append(f"地区：{_fmt_wx_text(region)}")
         if alias:
-            lines.append(f"微信号：<code>{_esc(alias)}</code>")
-        elif username:
-            lines.append(f"账号：<code>{_esc(username)}</code>")
-        return "\n".join(lines)
+            details.append(f"微信号：<code>{_esc(alias)}</code>")
+        elif username and not username.startswith("wxid_") and not username.endswith("@stranger"):
+            details.append(f"账号：<code>{_esc(username)}</code>")
+        if details:
+            return f"{head}\n<blockquote>" + "\n".join(details) + "</blockquote>"
+        return head
 
     if kind == "call":
         media = _clean_summary_str(summary.get("media"))
@@ -1746,6 +1748,19 @@ def format_wx_summary(summary: object, *, direction: str | None = None, resolve_
         text = _clean_summary_str(summary.get("text"))
         return f"📢 <b>群公告</b>\n{_fmt_wx_text(text)}" if text else "📢 <b>群公告</b>"
 
+    return ""
+
+
+def contact_card_caption_tail(summary: object) -> str:
+    """One-line tap-to-copy account/WeChat ID footer attached below a rendered `contact-card.png`."""
+    if not isinstance(summary, dict) or summary.get("kind") != "contact_card":
+        return ""
+    alias = _clean_summary_str(summary.get("alias"))
+    if alias:
+        return f"微信号：<code>{_esc(alias)}</code>"
+    username = _clean_summary_str(summary.get("username"))
+    if username and not username.startswith("wxid_") and not username.endswith("@stranger"):
+        return f"账号：<code>{_esc(username)}</code>"
     return ""
 
 

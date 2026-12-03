@@ -707,14 +707,11 @@ class ContactsMixin:
         return f"ccadd:{tok}".encode()
 
     def _contact_card_buttons(self, msg: dict) -> list | None:
-        """Inline button to add an unsaved personal WeChat contact card (`recipientRef`)."""
+        """Inline button for a shared WeChat contact card (add stranger or open existing friend's chat)."""
         summary = msg.get("summary")
         if not isinstance(summary, dict) or summary.get("kind") != "contact_card":
             return None
-        if summary.get("isSelf") is True or summary.get("contactId"):
-            return None
-        ref = str(summary.get("recipientRef") or "").strip()
-        if not ref:
+        if summary.get("isSelf") is True:
             return None
         name = (
             str(summary.get("nickname") or "").strip()
@@ -722,6 +719,21 @@ class ContactsMixin:
             or str(summary.get("username") or "").strip()
             or "对方"
         )
+        contact_id = str(summary.get("contactId") or "").strip()
+        if contact_id:
+            if (
+                contact_id == self._self_wxid
+                or contact_id == str(msg.get("threadId") or "").strip()
+                or is_group_id(contact_id)
+                or _is_openim(contact_id)
+                or contact_id in _CARD_SYSTEM_IDS
+            ):
+                return None
+            display_name = self._known_remark(contact_id) or name
+            return [self._open_chat_button(contact_id, display_name)]
+        ref = str(summary.get("recipientRef") or "").strip()
+        if not ref:
+            return None
         return [[Button.inline("➕ 添加微信好友", self._make_card_add_token(str(msg.get("id") or ""), name, ref))]]
 
     async def _edit_card_buttons(self, event, buttons) -> None:

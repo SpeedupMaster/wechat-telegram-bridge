@@ -83,6 +83,7 @@ from .formatting import (
     _tg_text_to_wx,
     _topic_gone,
     _unsupported_label,  # noqa: F401
+    contact_card_caption_tail,
     format_chat_history_chunks,
     format_chat_history_compact,
     format_wx_body,
@@ -1618,17 +1619,47 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
             self._schedule_card_cache_clear()
             if card_png:
                 media = Media(card_png, "image/png", "link-card.png")
-        elif is_contact_card and summary.get("avatarAvailable") is True:
-            t_dl0 = time.monotonic()
-            async with self._media_dl_sem:
-                avatar_bytes = await self.wx.card_avatar(msg["id"])
-            wx_dl_s = time.monotonic() - t_dl0
-            if avatar_bytes:
-                media = (
-                    Media(avatar_bytes, "image/x-wxgf", "card-avatar.wxgf")
-                    if avatar_bytes.startswith(b"wxgf")
-                    else _guess_image_media(avatar_bytes, "card-avatar")
+        elif is_contact_card:
+            avatar_bytes: bytes | None = None
+            if summary.get("avatarAvailable") is True:
+                t_dl0 = time.monotonic()
+                async with self._media_dl_sem:
+                    avatar_bytes = await self.wx.card_avatar(msg["id"])
+                wx_dl_s = time.monotonic() - t_dl0
+            card_cid = str(
+                summary.get("contactId") or (self._self_wxid if summary.get("isSelf") is True else "")
+            ).strip()
+            if not avatar_bytes and card_cid and not is_group_id(card_cid):
+                avatar_bytes = await self.wx.avatar(card_cid)
+            if self.cfg.bridge.link_card_images:
+                is_self_card = summary.get("isSelf") is True
+                raw_nick = _normalize_wx_text(summary.get("nickname"))
+                raw_alias = str(summary.get("alias") or "").strip()
+                raw_user = str(summary.get("username") or "").strip()
+                remark_val = ""
+                if not is_self_card and card_cid:
+                    r_cand = self._cached_display_name(msg.get("threadId") or "", card_cid).strip()
+                    if r_cand and r_cand not in (
+                        raw_nick, str(summary.get("nickname") or "").strip(), raw_alias, raw_user, card_cid, "我",
+                    ):
+                        remark_val = r_cand
+                card_png = await asyncio.to_thread(
+                    cards.render_contact_card,
+                    card_kind=str(summary.get("cardKind") or ""),
+                    nickname=raw_nick,
+                    remark=remark_val,
+                    alias=raw_alias,
+                    username=raw_user,
+                    region=_normalize_wx_text(summary.get("region")),
+                    organization=_normalize_wx_text(summary.get("organization")),
+                    cert_info=_normalize_wx_text(summary.get("certInfo")),
+                    verified=summary.get("verified") is True,
+                    is_self=is_self_card,
+                    avatar_bytes=avatar_bytes,
                 )
+                self._schedule_card_cache_clear()
+                if card_png:
+                    media = Media(card_png, "image/png", "contact-card.png")
         elif (
             t == APP
             and msg.get("appMessageType") in (APP_FORWARDED, APP_BIG_XML)
@@ -1818,11 +1849,20 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
                     f"\n<i>（视频无法获取：{_esc(MEDIA_REASONS.get(channels_video_err, channels_video_err))}）</i>"
                     if is_channels and channels_video_err else ""
                 )
-                if isinstance(send_media, Media) and (is_link or is_chat_history):
+                is_rendered_contact_card = (
+                    is_contact_card and isinstance(send_media, Media) and send_media.filename == "contact-card.png"
+                )
+                if isinstance(send_media, Media) and (is_link or is_chat_history or is_rendered_contact_card):
                     f = send_media.tg_file()
-                    caption = (header + prefix + (link_note if is_link else "")).rstrip("\n")
+                    card_tail = contact_card_caption_tail(summary) if is_rendered_contact_card else ""
+                    extra_cap = link_note if is_link else card_tail
+                    caption = (header + prefix + extra_cap).rstrip("\n")
                     cap_parts = _chunks(caption, TG_CAPTION_LIMIT, rest_size=TG_TEXT_LIMIT) if caption else [""]
-                    buttons = self._card_buttons(link, link_app_type) if is_link else hist_buttons
+                    buttons = (
+                        self._card_buttons(link, link_app_type)
+                        if is_link
+                        else (hist_buttons if is_chat_history else card_buttons)
+                    )
                     kw = dict(caption=cap_parts[0] or None, parse_mode="html", reply_to=reply,
                               silent=silent, force_document=False, buttons=buttons)
                     first_card = None
@@ -1830,6 +1870,8 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
                     try:
                         first_card = await self.bot.send_file(chat_id, f, **kw)
                         cont_parts = cap_parts[1:]
+                    except BotApiFileTooBigError:
+                        log.info("Card photo exceeded Bot API size limit; falling back to text")
                     except errors.RPCError as e:
                         if _dead_chat(e) or _topic_gone(e):
                             raise
@@ -1838,9 +1880,12 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
                                 url = _link_url(link)
                                 src = cards.identify_link_source(link, link_app_type)
                                 btn_label = src.button_label
-                            else:
+                            elif is_chat_history:
                                 url = self._history_link(msg) or ""
                                 btn_label = buttons[0][0].text if buttons and buttons[0] else "📜 查看聊天记录"
+                            else:
+                                url = ""
+                                btn_label = ""
                             link_line = f'<a href="{_esc(url)}"><b>{_esc(btn_label)}</b></a>' if url else ""
                             fallback_cap = f"{caption}\n{link_line}".strip("\n") if link_line else caption
                             fb_parts = _chunks(fallback_cap, TG_CAPTION_LIMIT, rest_size=TG_TEXT_LIMIT) if fallback_cap else [""]
