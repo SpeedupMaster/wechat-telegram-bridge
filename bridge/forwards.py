@@ -779,11 +779,25 @@ class ForwardsMixin:
             if self._native_fwd_inflight.get(key) is task:
                 self._native_fwd_inflight.pop(key, None)
 
-    async def _build_fwd_entry_meta(self, src_thread: str, wx_msg: dict, self_name: str) -> dict:
+    async def _build_fwd_entry_meta(
+        self,
+        src_thread: str,
+        wx_msg: dict,
+        self_name: str,
+        *,
+        fallback_ts: int = 0,
+    ) -> dict:
         src_title = self._link_title(src_thread) or src_thread
         ui_sender, card_sender = await self._fwd_sender_name(src_thread, src_title, wx_msg, self_name)
         summary_txt = replace_wx_emojis(quote_msg_summary(wx_msg)).strip()
         one_line = " ".join(summary_txt.split()) or "[消息]"
+        created = (
+            wx_msg.get("createdAt")
+            or wx_msg.get("sentAt")
+            or wx_msg.get("timestamp")
+            or wx_msg.get("createTime")
+            or (fallback_ts if fallback_ts > 0 else None)
+        )
         return {
             "id": str(wx_msg["id"]),
             "serverId": Store._norm_id(wx_msg.get("serverId")) or "",
@@ -794,7 +808,7 @@ class ForwardsMixin:
             "combinable": can_combine_message(wx_msg),
             "type": wx_msg.get("type"),
             "appMessageType": wx_msg.get("appMessageType"),
-            "createdAt": wx_msg.get("createdAt"),
+            "createdAt": created,
         }
 
     async def _fallback_send_native_items(self, chat_id: int, thread_id: str, items: list[dict]) -> None:
@@ -899,7 +913,9 @@ class ForwardsMixin:
         if mode == "combine":
             self_name = await self._self_display_name()
             for e in entries:
-                ordered_meta.append(await self._build_fwd_entry_meta(src_thread, e["wx_msg"], self_name))
+                fb_info = _extract_tg_fwd_info(e["tg_items"][0]["msg"]) if e.get("tg_items") else None
+                fb_ts = int(fb_info.get("date") or 0) if isinstance(fb_info, dict) else 0
+                ordered_meta.append(await self._build_fwd_entry_meta(src_thread, e["wx_msg"], self_name, fallback_ts=fb_ts))
 
         first_tg_id = tg_items[0]["msg"].id
         sig = _digest(dest_id, mode, ",".join(msg_ids), first_tg_id)

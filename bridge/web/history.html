@@ -10,15 +10,15 @@
     color-scheme: light dark;
     --bg: #ffffff;
     --fg: #18191c;
-    --sender: #7b818c;
-    --time: #a4aab5;
-    --divider: rgba(0, 0, 0, 0.06);
-    --header-bg: rgba(250, 250, 252, 0.88);
+    --sender: #7f7f7f;
+    --time: #a6a6a6;
+    --divider: rgba(0, 0, 0, 0.08);
+    --header-bg: rgba(247, 247, 247, 0.92);
     --header-border: rgba(0, 0, 0, 0.07);
-    --card-bg: rgba(0, 0, 0, 0.034);
-    --card-active: rgba(0, 0, 0, 0.062);
-    --card-border: rgba(0, 0, 0, 0.065);
-    --avatar-ring: rgba(0, 0, 0, 0.065);
+    --card-bg: rgba(0, 0, 0, 0.035);
+    --card-active: rgba(0, 0, 0, 0.065);
+    --card-border: rgba(0, 0, 0, 0.07);
+    --avatar-ring: rgba(0, 0, 0, 0.06);
     --link: #576b95;
     --err: #d9383a;
     --btn-bg: #07c160;
@@ -29,36 +29,36 @@
   }
   @media (prefers-color-scheme: dark) {
     :root:not([data-theme="light"]) {
-      --bg: #191a1d;
-      --fg: #ebedf0;
-      --sender: #9298a4;
-      --time: #6b7280;
-      --divider: rgba(255, 255, 255, 0.065);
-      --header-bg: rgba(25, 26, 29, 0.88);
-      --header-border: rgba(255, 255, 255, 0.075);
-      --card-bg: rgba(255, 255, 255, 0.052);
-      --card-active: rgba(255, 255, 255, 0.088);
+      --bg: #111111;
+      --fg: rgba(255, 255, 255, 0.88);
+      --sender: rgba(255, 255, 255, 0.46);
+      --time: rgba(255, 255, 255, 0.36);
+      --divider: rgba(255, 255, 255, 0.08);
+      --header-bg: rgba(17, 17, 17, 0.92);
+      --header-border: rgba(255, 255, 255, 0.07);
+      --card-bg: rgba(255, 255, 255, 0.055);
+      --card-active: rgba(255, 255, 255, 0.09);
       --card-border: rgba(255, 255, 255, 0.08);
-      --avatar-ring: rgba(255, 255, 255, 0.09);
-      --link: #859ec2;
+      --avatar-ring: rgba(255, 255, 255, 0.08);
+      --link: #7d90a9;
       --err: #f07167;
       --sec-bg: rgba(255, 255, 255, 0.08);
       --nested-bar: rgba(7, 193, 96, 0.65);
     }
   }
   :root[data-theme="dark"] {
-    --bg: #191a1d;
-    --fg: #ebedf0;
-    --sender: #9298a4;
-    --time: #6b7280;
-    --divider: rgba(255, 255, 255, 0.065);
-    --header-bg: rgba(25, 26, 29, 0.88);
-    --header-border: rgba(255, 255, 255, 0.075);
-    --card-bg: rgba(255, 255, 255, 0.052);
-    --card-active: rgba(255, 255, 255, 0.088);
+    --bg: #111111;
+    --fg: rgba(255, 255, 255, 0.88);
+    --sender: rgba(255, 255, 255, 0.46);
+    --time: rgba(255, 255, 255, 0.36);
+    --divider: rgba(255, 255, 255, 0.08);
+    --header-bg: rgba(17, 17, 17, 0.92);
+    --header-border: rgba(255, 255, 255, 0.07);
+    --card-bg: rgba(255, 255, 255, 0.055);
+    --card-active: rgba(255, 255, 255, 0.09);
     --card-border: rgba(255, 255, 255, 0.08);
-    --avatar-ring: rgba(255, 255, 255, 0.09);
-    --link: #859ec2;
+    --avatar-ring: rgba(255, 255, 255, 0.08);
+    --link: #7d90a9;
     --err: #f07167;
     --sec-bg: rgba(255, 255, 255, 0.08);
     --nested-bar: rgba(7, 193, 96, 0.65);
@@ -66,7 +66,7 @@
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   html, body { margin: 0; padding: 0; background: var(--bg); color: var(--fg); }
   body {
-    font: 15.5px/1.55 -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB",
+    font: 15.5px/1.5 -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB",
           "Microsoft YaHei UI", "Microsoft YaHei", "Helvetica Neue", Arial, sans-serif;
     -webkit-text-size-adjust: 100%;
     -webkit-font-smoothing: antialiased;
@@ -77,11 +77,11 @@
     top: 0;
     z-index: 20;
     background: var(--header-bg);
-    border-bottom: 1px solid var(--header-border);
+    border-bottom: 0.5px solid var(--header-border);
     -webkit-backdrop-filter: saturate(180%) blur(18px);
     backdrop-filter: saturate(180%) blur(18px);
-    padding: 10px 46px 9px;
-    min-height: 54px;
+    padding: 8px 44px;
+    min-height: 50px;
     display: flex;
     flex-direction: column;
     align-items: center;
@@ -89,7 +89,7 @@
   }
   .back-btn {
     position: absolute;
-    left: 8px;
+    left: 6px;
     top: 50%;
     transform: translateY(-50%);
     width: 36px;
@@ -111,9 +111,9 @@
   .top-title {
     max-width: 100%;
     font-size: 16px;
-    font-weight: 600;
+    font-weight: 500;
     letter-spacing: 0.01em;
-    line-height: 1.32;
+    line-height: 1.28;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -121,15 +121,17 @@
   }
   .top-date {
     margin-top: 2px;
-    font-size: 12px;
-    line-height: 1.25;
-    color: var(--sender);
+    font-size: 11.5px;
+    line-height: 1.2;
+    color: var(--time);
+    font-variant-numeric: tabular-nums;
+    text-align: center;
   }
   .top-date[hidden] { display: none; }
   main {
     max-width: 660px;
     margin: 0 auto;
-    padding: 4px 16px calc(30px + env(safe-area-inset-bottom));
+    padding: 2px 16px calc(32px + env(safe-area-inset-bottom));
   }
   .state-box {
     padding: 56px 18px;
@@ -151,42 +153,25 @@
     color: var(--btn-fg);
     cursor: pointer;
   }
-  .date-divider, .foot-divider {
+  .msg-list {
     display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: 12px;
-    margin: 14px 0 4px;
-    color: var(--time);
-    font-size: 12px;
-    user-select: none;
+    flex-direction: column;
   }
-  .foot-divider {
-    margin: 20px 0 4px;
-  }
-  .date-divider::before, .date-divider::after,
-  .foot-divider::before, .foot-divider::after {
-    content: "";
-    flex: 0 1 44px;
-    height: 1px;
-    background: var(--divider);
-  }
-  .turn-row {
+  .msg-row {
     display: flex;
     align-items: flex-start;
     gap: 12px;
-    padding-top: 14px;
   }
   .avatar-col {
-    flex: 0 0 38px;
-    width: 38px;
-    padding-top: 1px;
+    flex: 0 0 36px;
+    width: 36px;
+    padding-top: 13px;
   }
   .avatar-box {
     position: relative;
-    width: 38px;
-    height: 38px;
-    border-radius: 6px;
+    width: 36px;
+    height: 36px;
+    border-radius: 4px;
     overflow: hidden;
     box-shadow: inset 0 0 0 0.5px var(--avatar-ring);
     background: var(--card-bg);
@@ -203,39 +188,38 @@
     opacity: 1;
   }
   .avatar-badge {
-    width: 38px;
-    height: 38px;
-    border-radius: 6px;
+    width: 36px;
+    height: 36px;
+    border-radius: 4px;
     display: flex;
     align-items: center;
     justify-content: center;
     color: #ffffff;
-    font-size: 15.5px;
+    font-size: 15px;
     font-weight: 600;
     user-select: none;
     box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.12);
   }
-  .turn-body {
+  .msg-main {
     flex: 1;
     min-width: 0;
-    padding-bottom: 14px;
-    border-bottom: 1px solid var(--divider);
+    padding: 12px 0 13px;
+    border-bottom: 0.5px solid var(--divider);
   }
-  .turn-row.no-border .turn-body,
-  .turn-row:last-of-type .turn-body {
+  .msg-row:last-child .msg-main {
     border-bottom: 0;
   }
   .meta-row {
     display: flex;
     align-items: baseline;
     justify-content: space-between;
-    gap: 8px;
-    margin-bottom: 4px;
+    gap: 10px;
+    margin-bottom: 5px;
   }
   .sender-name {
     font-size: 13px;
-    font-weight: 500;
-    line-height: 1.35;
+    font-weight: 400;
+    line-height: 1.3;
     color: var(--sender);
     overflow: hidden;
     text-overflow: ellipsis;
@@ -243,35 +227,43 @@
   }
   .msg-time {
     flex: 0 0 auto;
-    font-size: 11.5px;
+    font-size: 12px;
     line-height: 1.2;
     color: var(--time);
+    white-space: nowrap;
     font-variant-numeric: tabular-nums;
   }
-  .turn-msgs {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-  }
-  .msg-entry {
-    min-width: 0;
-  }
-  .msg-entry.with-subtime {
-    display: flex;
-    align-items: baseline;
-    justify-content: space-between;
-    gap: 10px;
-  }
-  .msg-entry.with-subtime > :first-child {
-    flex: 1;
+  .msg-content {
     min-width: 0;
   }
   .msg-text {
-    font-size: 15.5px;
-    line-height: 1.54;
+    font-size: 16px;
+    line-height: 1.5;
     color: var(--fg);
     white-space: pre-wrap;
     word-break: break-word;
+  }
+  .foot-dot {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    margin: 4px 0 8px;
+    user-select: none;
+  }
+  .foot-dot::before,
+  .foot-dot::after {
+    content: "";
+    flex: 1;
+    height: 0.5px;
+    background: var(--divider);
+  }
+  .foot-dot-core {
+    width: 3px;
+    height: 3px;
+    border-radius: 50%;
+    background: var(--time);
+    opacity: 0.72;
+    flex: 0 0 auto;
   }
   .msg-text a {
     color: var(--link);
@@ -502,21 +494,24 @@
   }
 
   var sysDark = !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
-  var bg = (theme && okColor(theme.bg_color)) ? theme.bg_color : (sysDark ? '#191a1d' : '#ffffff');
+  var bg = (theme && okColor(theme.bg_color)) ? theme.bg_color : (sysDark ? '#111111' : '#ffffff');
   var dark = (theme && okColor(theme.bg_color)) ? isDarkHex(theme.bg_color) : sysDark;
   root.setAttribute('data-theme', dark ? 'dark' : 'light');
 
   if (theme) {
     if (okColor(theme.bg_color)) root.style.setProperty('--bg', theme.bg_color);
     if (okColor(theme.text_color)) root.style.setProperty('--fg', theme.text_color);
-    if (okColor(theme.hint_color)) root.style.setProperty('--sender', theme.hint_color);
+    if (okColor(theme.hint_color)) {
+      root.style.setProperty('--sender', theme.hint_color);
+      root.style.setProperty('--time', theme.hint_color);
+    }
     if (okColor(theme.link_color)) root.style.setProperty('--link', theme.link_color);
     var hdrHex = okColor(theme.header_bg_color)
       ? theme.header_bg_color
       : (okColor(theme.secondary_bg_color) ? theme.secondary_bg_color : theme.bg_color);
     if (okColor(hdrHex)) {
       var hrgb = hexRgb(hdrHex);
-      root.style.setProperty('--header-bg', 'rgba(' + hrgb[0] + ',' + hrgb[1] + ',' + hrgb[2] + ',0.88)');
+      root.style.setProperty('--header-bg', 'rgba(' + hrgb[0] + ',' + hrgb[1] + ',' + hrgb[2] + ',0.92)');
     }
   }
 
@@ -728,7 +723,7 @@
         card.addEventListener('click', function () {
           navStack.push({
             title: item.nestedTitle,
-            dateText: view.dateText || '',
+            dateText: item.nestedDateText || '',
             items: nItems,
             note: item.nestedNote || '',
             unavailable: false,
@@ -784,13 +779,11 @@
     document.title = view.title || '聊天记录';
     topTitle.textContent = view.title || '聊天记录';
 
-    var subParts = [];
-    if (view.dateText) subParts.push(view.dateText);
-    if (items.length > 0) subParts.push('共 ' + items.length + ' 条');
-    if (subParts.length) {
-      topDate.textContent = subParts.join(' · ');
+    if (view.dateText) {
+      topDate.textContent = view.dateText;
       topDate.hidden = false;
     } else {
+      topDate.textContent = '';
       topDate.hidden = true;
     }
 
@@ -822,98 +815,69 @@
       return;
     }
 
-    // Group consecutive messages from the same sender unless separated by a date boundary.
-    var groups = [];
+    // Match official WeChat layout: every message is its own row with sender name + right-aligned time + hairline
+    // divider; consecutive messages from the same sender omit the avatar while keeping the 36px left gutter.
+    var list = document.createElement('div');
+    list.className = 'msg-list';
+    var prevSenderKey = '';
+
     items.forEach(function (item) {
       var sender = item.sender || '';
       var senderKey = (item.senderId || sender || '').trim();
-      var prev = groups.length ? groups[groups.length - 1] : null;
-      if (prev && !item.dateHeader && senderKey && prev.senderKey === senderKey) {
-        if (!prev.avatarUrl && item.avatarUrl) prev.avatarUrl = item.avatarUrl;
-        prev.entries.push(item);
-      } else {
-        groups.push({
-          dateHeader: item.dateHeader || '',
-          sender: sender,
-          senderKey: senderKey,
-          avatarUrl: item.avatarUrl || '',
-          firstTime: item.timeText || '',
-          entries: [item]
-        });
-      }
-    });
-
-    groups.forEach(function (grp, gIdx) {
-      if (grp.dateHeader) {
-        var dDiv = document.createElement('div');
-        dDiv.className = 'date-divider';
-        dDiv.textContent = grp.dateHeader;
-        mainEl.appendChild(dDiv);
-      }
-
-      var nextHasDate = (gIdx + 1 < groups.length) && !!groups[gIdx + 1].dateHeader;
-      var isLastGroup = (gIdx === groups.length - 1);
+      var showAvatar = !prevSenderKey || !senderKey || prevSenderKey !== senderKey;
+      prevSenderKey = senderKey;
 
       var row = document.createElement('div');
-      row.className = 'turn-row' + ((isLastGroup || nextHasDate) ? ' no-border' : '');
+      row.className = 'msg-row';
 
       var avCol = document.createElement('div');
       avCol.className = 'avatar-col';
-      avCol.appendChild(makeAvatarNode(grp.sender, grp.avatarUrl));
+      if (showAvatar) {
+        avCol.appendChild(makeAvatarNode(sender, item.avatarUrl || ''));
+      }
       row.appendChild(avCol);
 
       var bodyCol = document.createElement('div');
-      bodyCol.className = 'turn-body';
+      bodyCol.className = 'msg-main';
 
-      if (grp.sender || grp.firstTime) {
+      if (sender || item.timeText) {
         var meta = document.createElement('div');
         meta.className = 'meta-row';
         var sEl = document.createElement('div');
         sEl.className = 'sender-name';
-        sEl.textContent = grp.sender;
+        sEl.textContent = sender;
         meta.appendChild(sEl);
-        if (grp.firstTime) {
+        if (item.timeText) {
           var tEl = document.createElement('div');
           tEl.className = 'msg-time';
-          tEl.textContent = grp.firstTime;
+          tEl.textContent = item.timeText;
           meta.appendChild(tEl);
         }
         bodyCol.appendChild(meta);
       }
 
-      var msgsWrap = document.createElement('div');
-      msgsWrap.className = 'turn-msgs';
-      var lastShownTime = grp.firstTime;
+      var contentWrap = document.createElement('div');
+      contentWrap.className = 'msg-content';
+      contentWrap.appendChild(buildItemContent(item, view));
+      bodyCol.appendChild(contentWrap);
 
-      grp.entries.forEach(function (entry, eIdx) {
-        var entryWrap = document.createElement('div');
-        var showSubTime = eIdx > 0 && entry.timeText && entry.timeText !== lastShownTime;
-        entryWrap.className = 'msg-entry' + (showSubTime ? ' with-subtime' : '');
-        entryWrap.appendChild(buildItemContent(entry, view));
-        if (showSubTime) {
-          lastShownTime = entry.timeText;
-          var stEl = document.createElement('span');
-          stEl.className = 'msg-time';
-          stEl.textContent = entry.timeText;
-          entryWrap.appendChild(stEl);
-        }
-        msgsWrap.appendChild(entryWrap);
-      });
-
-      bodyCol.appendChild(msgsWrap);
       row.appendChild(bodyCol);
-      mainEl.appendChild(row);
+      list.appendChild(row);
     });
+
+    mainEl.appendChild(list);
 
     if (view.truncated) {
       var fn = document.createElement('div');
       fn.className = 'foot-note';
       fn.textContent = '聊天记录较长，部分内容已省略，完整记录可在手机微信查看';
       mainEl.appendChild(fn);
-    } else if (items.length >= 3) {
+    } else {
       var fd = document.createElement('div');
-      fd.className = 'foot-divider';
-      fd.textContent = '以上为全部聊天记录';
+      fd.className = 'foot-dot';
+      var dot = document.createElement('span');
+      dot.className = 'foot-dot-core';
+      fd.appendChild(dot);
       mainEl.appendChild(fd);
     }
   }
