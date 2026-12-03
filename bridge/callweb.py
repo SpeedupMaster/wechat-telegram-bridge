@@ -30,7 +30,7 @@ from aiohttp import WSMsgType, web
 
 from . import article as articles
 from . import bilibili, douyin, stickers, xhs
-from .emojis import replace_wx_emojis
+from .emojis import replace_wx_emojis, unicode_to_wx_emojis
 from .formatting import ChatHistoryItem, _avatar_photo, parse_chat_history
 from .web import load_text
 from .wechat import (
@@ -1079,6 +1079,8 @@ class CallWeb:
         self.article_fetcher = articles.ArticleFetcher(proxy=bridge.cfg.bridge.article_proxy)
         self._article_fetches: dict[str, asyncio.Task] = {}
         self._history_allowed: OrderedDict[str, tuple[set[str], set[str]]] = OrderedDict()
+        self._avatar_cache: OrderedDict[str, tuple[bytes, str, float]] = OrderedDict()
+        self._avatar_fetches: dict[str, asyncio.Task] = {}
 
     # ------------------------------------------------------------------ links / tokens
     def link(self, token: str) -> str:
@@ -1858,7 +1860,7 @@ class CallWeb:
     async def stop(self) -> None:
         for sess in list(self.sessions.values()):
             await sess.close()
-        for task in [*self._tasks, *self._article_fetches.values()]:
+        for task in [*self._tasks, *self._article_fetches.values(), *self._avatar_fetches.values()]:
             task.cancel()
         await self.article_fetcher.close()
         for conns in list(self.clients.values()):
@@ -1984,7 +1986,14 @@ class CallWeb:
         while len(self._history_allowed) > 256:
             self._history_allowed.popitem(last=False)
 
-    async def _resolve_history_senders(self, wx_thread: str, names: set[str]) -> dict[str, str]:
+    async def _resolve_history_senders(
+        self,
+        wx_thread: str,
+        names: set[str],
+        *,
+        msg_sender: str = "",
+        msg_outgoing: bool = False,
+    ) -> dict[str, str]:
         """Best-effort mapping of sender display names in a `49/19` record to WeChat contact IDs for avatars."""
         wanted = {n.strip() for n in names if n and n.strip()}
         if not wanted or not getattr(self.bridge, "wx_ready", True):
@@ -1995,7 +2004,13 @@ class CallWeb:
         def register_alias(uid: str, *candidates: object) -> None:
             if not uid or is_group_id(uid):
                 return
-            vals = [str(c).strip() for c in candidates if isinstance(c, str) and c.strip() and str(c).strip() != uid]
+            vals: list[str] = []
+            for c in candidates:
+                if not isinstance(c, str):
+                    continue
+                for variant in (c.strip(), replace_wx_emojis(c).strip()):
+                    if variant and variant != uid and variant not in vals:
+                        vals.append(variant)
             for v in vals:
                 by_alias.setdefault(v, uid)
             if len(vals) >= 2:
@@ -2005,11 +2020,41 @@ class CallWeb:
                             by_alias.setdefault(f"{a}（{b}）", uid)
                             by_alias.setdefault(f"{a} ({b})", uid)
 
-        self_id = getattr(self.bridge, "_self_wxid", "")
+        for cached_uid, cached_pair in list(getattr(self.bridge, "_contact_name_cache", {}).items()):
+            if isinstance(cached_pair, tuple) and len(cached_pair) >= 2:
+                register_alias(cached_uid, cached_pair[0], cached_pair[1])
+
+        self_id = getattr(self.bridge, "_self_wxid", "") or (
+            msg_sender if (msg_outgoing and msg_sender and not is_group_id(msg_sender)) else ""
+        )
+        if not self_id:
+            try:
+                acc_info = await self.bridge.wx.account_info()
+                if isinstance(acc_info, dict):
+                    cand_self = str(
+                        acc_info.get("wxid")
+                        or acc_info.get("username")
+                        or acc_info.get("contactId")
+                        or (acc_info.get("profile") or {}).get("wxid")
+                        or (acc_info.get("profile") or {}).get("username")
+                        or ""
+                    ).strip()
+                    if cand_self and not is_group_id(cand_self):
+                        self_id = cand_self
+            except Exception:
+                pass
         if self_id:
+            by_alias.setdefault("我", self_id)
             try:
                 me_ct = await self.bridge.wx.contact(self_id)
                 register_alias(self_id, me_ct.get("nickname"), me_ct.get("displayName"), me_ct.get("remark"))
+            except Exception:
+                pass
+
+        if msg_sender and not is_group_id(msg_sender) and msg_sender not in (self_id, wx_thread):
+            try:
+                ms_ct = await self.bridge.wx.contact(msg_sender)
+                register_alias(msg_sender, ms_ct.get("remark"), ms_ct.get("displayName"), ms_ct.get("nickname"))
             except Exception:
                 pass
 
@@ -2055,19 +2100,93 @@ class CallWeb:
             else:
                 missing.append(n)
 
-        for n in missing[:6]:
+        for n in missing[:8]:
+            if uid := match_name(n):
+                resolved[n] = uid
+                continue
             q = n.split("（", 1)[0].split("(", 1)[0].strip() or n
+            cands: list[dict] = []
             try:
                 cands = await self.bridge.wx.search_contacts(q, limit=5, relation="all")
             except Exception:
-                continue
+                cands = []
+            if not cands:
+                wx_q = unicode_to_wx_emojis(q)
+                if wx_q != q:
+                    try:
+                        cands = await self.bridge.wx.search_contacts(wx_q, limit=5, relation="all")
+                    except Exception:
+                        cands = []
             for c in cands:
                 cid = str(c.get("id") or "").strip()
                 register_alias(cid, c.get("remark"), c.get("displayName"), c.get("nickname"))
             if uid := match_name(n):
                 resolved[n] = uid
+                continue
+            # `GET /contacts` list items often expose `displayName` (= remark) without `nickname`.
+            # Hydrate full contact records so a friend matched by WeChat nickname resolves reliably.
+            for c in cands[:4]:
+                cid = str(c.get("id") or "").strip()
+                if not cid or is_group_id(cid) or (c.get("nickname") is not None and c.get("remark") is not None):
+                    continue
+                try:
+                    detail = await self.bridge.wx.contact(cid)
+                except Exception:
+                    continue
+                register_alias(cid, detail.get("remark"), detail.get("displayName"), detail.get("nickname"))
+                if uid := match_name(n):
+                    resolved[n] = uid
+                    break
+            else:
+                if len(cands) == 1 and len(q) >= 2:
+                    only_id = str(cands[0].get("id") or "").strip()
+                    if only_id and not is_group_id(only_id):
+                        resolved[n] = only_id
 
         return resolved
+
+    async def _get_history_avatar(self, uid: str) -> tuple[bytes, str] | None:
+        """Return `(image_bytes, content_type)` for `uid`, refreshing via `agent-wechat` on cache miss."""
+        now = time.monotonic()
+        cached = self._avatar_cache.get(uid)
+        if cached is not None:
+            if now < cached[2]:
+                self._avatar_cache.move_to_end(uid)
+                return cached[0], cached[1]
+            self._avatar_cache.pop(uid, None)
+
+        task = self._avatar_fetches.get(uid)
+        if task is None:
+            task = asyncio.create_task(self._fetch_and_decode_avatar(uid))
+            self._avatar_fetches[uid] = task
+            task.add_done_callback(lambda _t, k=uid: self._avatar_fetches.pop(k, None))
+        return await asyncio.shield(task)
+
+    async def _fetch_and_decode_avatar(self, uid: str) -> tuple[bytes, str] | None:
+        raw = await self.bridge.wx.avatar(uid)
+        if not raw and getattr(self.bridge, "wx_ready", True):
+            raw, _ = await self.bridge.wx.fetch_avatar(uid, wait=15.0, retry_delays=(0.4, 0.8, 1.5))
+        if not raw:
+            return None
+        if raw.startswith(b"wxgf"):
+            try:
+                raw = await asyncio.to_thread(_avatar_photo, raw, 160)
+                content_type = "image/jpeg"
+            except Exception:
+                return None
+        elif raw.startswith(b"\x89PNG\r\n\x1a\n"):
+            content_type = "image/png"
+        elif raw.startswith(b"GIF8"):
+            content_type = "image/gif"
+        elif raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
+            content_type = "image/webp"
+        else:
+            content_type = "image/jpeg"
+        self._avatar_cache[uid] = (raw, content_type, time.monotonic() + 600.0)
+        self._avatar_cache.move_to_end(uid)
+        while len(self._avatar_cache) > 128:
+            self._avatar_cache.popitem(last=False)
+        return raw, content_type
 
     async def _build_history_payload(self, row: dict, ticket: str) -> dict:
         hid = row["id"]
@@ -2110,7 +2229,11 @@ class CallWeb:
                     collect_names(it.nested_items)
 
         collect_names(parsed.items)
-        sender_map = await self._resolve_history_senders(wx_thread, all_names)
+        msg_sender = str(msg.get("senderId") or "").strip() if isinstance(msg, dict) else ""
+        msg_outgoing = bool(isinstance(msg, dict) and msg.get("direction") == "outgoing")
+        sender_map = await self._resolve_history_senders(
+            wx_thread, all_names, msg_sender=msg_sender, msg_outgoing=msg_outgoing,
+        )
 
         allowed_avatars: set[str] = set()
         allowed_media: set[str] = set()
@@ -2119,6 +2242,7 @@ class CallWeb:
         def serialize_items(items: list[ChatHistoryItem], top_level: bool = False) -> list[dict]:
             out: list[dict] = []
             use_sources = top_level and len(sources) == len(items)
+            prev_date = ""
             for idx, it in enumerate(items):
                 src = sources[idx] if use_sources else {}
                 sender = replace_wx_emojis(it.sender).strip()
@@ -2130,6 +2254,12 @@ class CallWeb:
 
                 src_ts = _parse_ts(src.get("createdAt"))
                 time_text = _fmt_history_hm(src_ts)
+                cur_date = _fmt_history_date(src_ts) if src_ts > 0 else ""
+                date_header = ""
+                if cur_date and prev_date and cur_date != prev_date:
+                    date_header = cur_date
+                if cur_date:
+                    prev_date = cur_date
 
                 media_url = ""
                 media_label = ""
@@ -2151,6 +2281,8 @@ class CallWeb:
                     "mediaUrl": media_url,
                     "mediaLabel": media_label,
                 }
+                if date_header:
+                    entry["dateHeader"] = date_header
                 if it.nested_title:
                     entry["nestedTitle"] = replace_wx_emojis(it.nested_title)
                     entry["nestedItems"] = serialize_items(it.nested_items, top_level=False)
@@ -2167,9 +2299,13 @@ class CallWeb:
             or (_parse_ts(msg.get("createdAt")) if isinstance(msg, dict) else 0)
             or _parse_ts(row.get("created_at"))
         )
+        tail_ts = _parse_ts(sources[-1].get("createdAt")) if len(sources) > 1 else 0
+        head_date = _fmt_history_date(head_ts)
+        tail_date = _fmt_history_date(tail_ts)
+        date_text = f"{head_date} – {tail_date}" if (head_date and tail_date and tail_date != head_date) else head_date
         return {
             "title": replace_wx_emojis(parsed.title) or "聊天记录",
-            "dateText": _fmt_history_date(head_ts),
+            "dateText": date_text,
             "items": items_json,
             "description": replace_wx_emojis(parsed.description) if parsed.description else "",
             "unavailable": bool(parsed.unavailable),
@@ -2210,16 +2346,10 @@ class CallWeb:
         allowed = self._history_allowed.get(hid)
         if allowed is None or uid not in allowed[0]:
             return web.Response(status=403, text="forbidden")
-        raw = await self.bridge.wx.avatar(uid)
-        if not raw:
+        got = await self._get_history_avatar(uid)
+        if got is None:
             return web.Response(status=404, text="not found")
-        content_type = "image/png" if raw.startswith(b"\x89PNG\r\n\x1a\n") else "image/jpeg"
-        if raw.startswith(b"wxgf"):
-            try:
-                raw = await asyncio.to_thread(_avatar_photo, raw, 132)
-                content_type = "image/jpeg"
-            except Exception:
-                return web.Response(status=404, text="decode failed")
+        raw, content_type = got
         return web.Response(
             body=raw,
             content_type=content_type,

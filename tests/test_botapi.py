@@ -883,14 +883,14 @@ class BotApiBridgeIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.daemon.add_message(
             "g_card", "999@chatroom", "[Shared contact]\nEva", type_=42, sender="wxid_alice", server="7001",
             summary={
-                "kind": "contact_card", "cardKind": "personal", "nickname": "Eva",
-                "region": "北京", "avatarAvailable": True, "recipientRef": "botapi-ref-1",
+                "kind": "contact_card", "cardKind": "personal", "nickname": "Eva", "alias": "eva_wx",
+                "region": "Beijing", "avatarAvailable": True, "recipientRef": "botapi-ref-1",
             },
         )
         self.daemon.card_avatars["g_card"] = (_png(96, 96), "image/png")
         await self._wx_event("g_card", "999@chatroom")
         photo_call = [p for m, p, _ in self.tg_server.calls if m == "sendPhoto" and p["chat_id"] == -702][-1]
-        self.assertIn("地区：北京", photo_call["caption"])
+        self.assertIn("微信号：<code>eva_wx</code>", photo_call["caption"])
         cb_data = photo_call["reply_markup"]["inline_keyboard"][0][0]["callback_data"]
         await self.b.bot.process_update({
             "update_id": 106,

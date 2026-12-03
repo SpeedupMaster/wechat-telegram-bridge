@@ -1935,3 +1935,39 @@ class LinkCardTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("<blockquote>Alice：发个搞笑视频</blockquote>", q_sent.text)
         self.assertIn("🎬 <b>周末露营实用技巧分享 轻松搭帐篷不踩坑...</b>", q_sent.text)
         self.assertEqual(q_sent.kwargs["buttons"][0][0].text, "🎬 打开抖音极速版")
+
+    def test_render_contact_card_png(self):
+        import io
+        from unittest import mock
+        from PIL import Image
+        from bridge import cards
+
+        with mock.patch("bridge.cards._font_paths", return_value=(None, None, None, False)):
+            self.assertIsNone(cards.render_contact_card(
+                card_kind="personal",
+                nickname="星河·示例号",
+                remark="陈示例",
+                alias="demo_chen_01",
+            ))
+            ascii_card = cards.render_contact_card(
+                card_kind="personal",
+                nickname="Carol",
+                alias="carol_wx",
+                region="Shenzhen",
+                avatar_bytes=AVATAR,
+            )
+            self.assertIsNotNone(ascii_card)
+            with Image.open(io.BytesIO(ascii_card)) as im_ascii:
+                self.assertEqual((im_ascii.format, im_ascii.width), ("PNG", cards.CARD_WIDTH))
+
+        if cards._font_paths()[3]:
+            for kind, kw in (
+                ("personal", {"nickname": "星河·示例号", "remark": "陈示例", "alias": "demo_chen_01", "region": "上海", "avatar_bytes": AVATAR}),
+                ("official_account", {"nickname": "微信安全中心", "cert_info": "腾讯科技（深圳）有限公司", "username": "gh_123456", "verified": True}),
+                ("wecom", {"nickname": "张三", "organization": "腾讯科技", "region": "深圳"}),
+            ):
+                png = cards.render_contact_card(card_kind=kind, **kw)
+                self.assertIsNotNone(png)
+                with Image.open(io.BytesIO(png)) as im:
+                    self.assertEqual((im.format, im.width), ("PNG", cards.CARD_WIDTH))
+                    self.assertGreater(im.height, 200)

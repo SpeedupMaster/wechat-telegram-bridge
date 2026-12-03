@@ -337,7 +337,13 @@ class FakeDaemon:
             self.contact_searches.append(params)
             q = (params.get("search") or "").lower()
             pool = {**{k: v for k, v in self.threads.items() if v.get("kind") != "group"}, **self.contacts}
-            items = [c for c in pool.values() if not q or q in (c.get("displayName") or "").lower() or q in c["id"].lower()]
+            items = [
+                c for c in pool.values()
+                if not q or any(
+                    q in str(c.get(k) or "").lower()
+                    for k in ("displayName", "remark", "nickname", "alias", "id")
+                )
+            ]
             if params.get("relation", "friend") != "all":
                 items = [c for c in items if c.get("relation", "friend") == params.get("relation", "friend")]
             return httpx.Response(200, json={"items": items})

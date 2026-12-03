@@ -444,18 +444,28 @@ class ContactsTests(unittest.IsolatedAsyncioTestCase):
         )
         self.daemon.card_avatars["m_card_1"] = (AVATAR, "image/png")
 
-        await self.b.handle_event({
-            "cursor": "20", "kind": "message.committed",
-            "data": {"messageId": "m_card_1", "threadId": "9@chatroom", "origin": "live", "direction": "incoming"},
-        })
+        from unittest import mock
+        from tests.fakes import _png
+        fake_card = _png(800, 220, (255, 255, 255))
+        with mock.patch("bridge.cards.render_contact_card", return_value=fake_card) as card_mock:
+            await self.b.handle_event({
+                "cursor": "20", "kind": "message.committed",
+                "data": {"messageId": "m_card_1", "threadId": "9@chatroom", "origin": "live", "direction": "incoming"},
+            })
+        card_mock.assert_called_once()
+        self.assertEqual(card_mock.call_args.kwargs["nickname"], "Carol")
+        self.assertEqual(card_mock.call_args.kwargs["alias"], "carol_wx")
+        self.assertEqual(card_mock.call_args.kwargs["region"], "深圳")
+        self.assertEqual(card_mock.call_args.kwargs["avatar_bytes"], AVATAR)
         self.assertEqual(self.daemon.card_avatar_requests, ["m_card_1"])
         sent = self.b.bot.sent[-1]
         self.assertIsNotNone(sent.file)
+        self.assertEqual(sent.file.name, "contact-card.png")
+        self.assertEqual(sent.file.getvalue(), fake_card)
         caption = sent.kwargs["caption"]
-        self.assertIn("🪪 <b>个人名片</b>", caption)
-        self.assertIn("<b>Carol</b>", caption)
-        self.assertIn("地区：深圳", caption)
+        self.assertIn("<b>Alice in group</b>：", caption)
         self.assertIn("微信号：<code>carol_wx</code>", caption)
+        self.assertNotIn("🪪 <b>个人名片</b>", caption)
         self.assertEqual(self.labels(sent.kwargs["buttons"]), [["➕ 添加微信好友"]])
 
         # Non-owner cannot trigger friend request
@@ -499,9 +509,13 @@ class ContactsTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("已发送过好友请求", again_cb.answers[-1][0])
 
     async def test_contact_card_avatar_fallback_and_already_friend_state(self):
+        import io
+        from PIL import Image
+        from bridge import cards
+
         self.daemon.add_thread("wxid_alice", "Alice")
         self.b.store.link("wxid_alice", -702, "Alice")
-        # 1) avatarAvailable=True but card-avatar returns 404 -> falls back cleanly to text card + button
+        # 1) avatarAvailable=True but card-avatar returns 404 -> renders horizontal PNG card with default silhouette
         self.daemon.add_message(
             "m_card_noav", "wxid_alice", body="[Shared contact]\nDave", type_=42,
             sender="wxid_alice", server="5002", createdAt="2099-01-01T00:00:00+00:00",
@@ -518,9 +532,10 @@ class ContactsTests(unittest.IsolatedAsyncioTestCase):
             "data": {"messageId": "m_card_noav", "threadId": "wxid_alice", "origin": "live", "direction": "incoming"},
         })
         sent = self.b.bot.sent[-1]
-        self.assertIsNone(sent.file)
-        self.assertIn("🪪 <b>个人名片</b>", sent.text)
-        self.assertIn("<b>Dave</b>", sent.text)
+        self.assertIsNotNone(sent.file)
+        self.assertEqual(sent.file.name, "contact-card.png")
+        with Image.open(io.BytesIO(sent.file.getvalue())) as im_noav:
+            self.assertEqual(im_noav.width, cards.CARD_WIDTH)
         self.assertEqual(self.labels(sent.kwargs["buttons"]), [["➕ 添加微信好友"]])
 
         # Before clicking, Dave already became our WeChat friend on the phone -> switches button to open chat
@@ -531,7 +546,29 @@ class ContactsTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("已经是你的微信好友", cb.answers[-1][0])
         self.assertIn("发起聊天", cb.edits[-1][1]["buttons"][0][0].text)
 
-        # 2) Self card has "本人" badge and no add-friend button
+        # 2) Existing friend card shared in chat shows "发起聊天" / "打开聊天" button directly
+        self.daemon.add_contact("wxid_bob", "陈示例", nickname="星河·示例号", remark="陈示例", relation="friend")
+        self.daemon.add_message(
+            "m_card_friend", "wxid_alice", body="[Shared contact]\n星河·示例号", type_=42,
+            sender="wxid_alice", server="5002b", createdAt="2099-01-01T00:00:00+00:00",
+            summary={
+                "kind": "contact_card",
+                "cardKind": "personal",
+                "nickname": "星河·示例号",
+                "alias": "demo_chen_01",
+                "region": "上海",
+                "contactId": "wxid_bob",
+            },
+        )
+        await self.b.handle_event({
+            "cursor": "21b", "kind": "message.committed",
+            "data": {"messageId": "m_card_friend", "threadId": "wxid_alice", "origin": "live", "direction": "incoming"},
+        })
+        friend_sent = self.b.bot.sent[-1]
+        self.assertIn("发起聊天", friend_sent.kwargs["buttons"][0][0].text)
+
+        # 3) Text-only mode (`link_card_images = False`) falls back to structured blockquote card; self card has no button
+        self.b.cfg.bridge.link_card_images = False
         self.daemon.add_message(
             "m_card_self", "wxid_alice", body="[Shared contact]\nMe", type_=42,
             sender="wxid_alice", server="5003", createdAt="2099-01-01T00:00:00+00:00",
@@ -548,7 +585,9 @@ class ContactsTests(unittest.IsolatedAsyncioTestCase):
             "data": {"messageId": "m_card_self", "threadId": "wxid_alice", "origin": "live", "direction": "incoming"},
         })
         self_sent = self.b.bot.sent[-1]
+        self.assertIsNone(self_sent.file)
         self.assertIn("🪪 <b>个人名片</b> · 本人", self_sent.text)
+        self.assertIn("<blockquote><b>Me</b></blockquote>", self_sent.text)
         self.assertIsNone(self_sent.kwargs.get("buttons"))
 
     async def test_card_command_sends_self_friend_and_oa_cards_with_echo_suppression(self):
