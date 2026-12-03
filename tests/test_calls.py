@@ -1001,16 +1001,18 @@ class CallWebTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.sock.commands[-1]["ready"])
         self.assertEqual(_button_texts(msg), ["📞 开始呼叫", "✖️ 取消"])
 
-        # Cancel button on the card: only the owner, then the page shows it ended
+        # Cancel button on the card: only the owner; deletes both `/call` and the bot card while ending the page
         data = next(d for row in msg.kwargs["buttons"] for b in row
                     if (d := getattr(getattr(b, "type", None), "data", None) or getattr(b, "data", None)))
         self.assertTrue(data.startswith(b"dialx:"))
         intruder = _CallbackEvent(111, data)
         await self.b.on_bot_callback(intruder)
         self.assertEqual(intruder.answers, [("只有桥接账号本人可以操作", True)])
+        user_del_before = len(self.b.user.deleted)
+        bot_del_before = len(self.b.bot.deleted)
         await self.b.on_bot_callback(_CallbackEvent(999, data))
-        self.assertIn("已取消", msg.text)
-        self.assertIsNone(msg.kwargs["buttons"])
+        self.assertEqual(self.b.user.deleted[user_del_before:], [10])
+        self.assertEqual(self.b.bot.deleted[bot_del_before:], [msg.id])
         st = await self._next(ws, pred=lambda m: m["phase"] == "ended")
         self.assertIn("已取消", st["status"])
         await ws.send_json({"type": "dial"})
@@ -1250,6 +1252,102 @@ class CallWebTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("微信尚未登录", self.b.bot.sent[-1].text)
         self.assertEqual(self.sock.commands, [])
         self.assertEqual(self.b._dial_requests, {})
+
+    async def test_dial_cancel_deletes_command_and_card_across_modes_and_invite_picker(self):
+        # 1) Direct /vcall cancel removes both `/vcall` command and bot card.
+        chat = self._link_alice()
+        self.b._calls_caps = {
+            **self.b._calls_caps,
+            "directVideo": True, "conferenceCreate": True, "conferenceVideo": True, "conferenceInvite": True,
+        }
+        await self.b.on_tg_message(tg_event(chat, 30, "/vcall"))
+        vcard = self.b.bot.sent[-1]
+        user_del_before = len(self.b.user.deleted)
+        bot_del_before = len(self.b.bot.deleted)
+        await self._press(vcard, "取消")
+        self.assertEqual(self.b.user.deleted[user_del_before:], [30])
+        self.assertEqual(self.b.bot.deleted[bot_del_before:], [vcard.id])
+
+        # 2) Group /call picker cancel removes both `/call` command and picker card.
+        team_chat = self._team()
+        await self.b.on_tg_message(tg_event(team_chat, 31, "/call"))
+        picker = self.b.bot.sent[-1]
+        user_del_before = len(self.b.user.deleted)
+        bot_del_before = len(self.b.bot.deleted)
+        await self._press(picker, "取消")
+        self.assertEqual(self.b.user.deleted[user_del_before:], [31])
+        self.assertEqual(self.b.bot.deleted[bot_del_before:], [picker.id])
+
+        # 3) Userbot command delete failure falls back to bot deletion using bot-side cmd ID.
+        self.b._record_user_bot_pair(chat, 32, 432)
+        await self.b.on_tg_message(tg_event(chat, 32, "/call"))
+        card_fb = self.b.bot.sent[-1]
+        orig_user_del = self.b.user.delete_messages
+
+        async def fail_user_del(c, ids):
+            raise RuntimeError("user delete failed")
+
+        self.b.user.delete_messages = fail_user_del
+        bot_del_before = len(self.b.bot.deleted)
+        await self._press(card_fb, "取消")
+        self.assertEqual(self.b.bot.deleted[bot_del_before:], [432, card_fb.id])
+        self.b.user.delete_messages = orig_user_del
+
+        # 4) Bot-only mode deletes both `/call` command and bot card via bot.
+        self.b.bot_only = True
+        await self.b.on_tg_message(tg_event(chat, 33, "/call"))
+        card_bot = self.b.bot.sent[-1]
+        bot_del_before = len(self.b.bot.deleted)
+        await self._press(card_bot, "取消")
+        self.assertEqual(self.b.bot.deleted[bot_del_before:], [33, card_bot.id])
+        self.b.bot_only = False
+
+        # 5) Cancelling an in-call invite picker deletes ONLY the invite picker card, not the active call card.
+        await self.b.on_tg_message(tg_event(team_chat, 35, "/call bobby"))
+        call_card = self.b.bot.sent[-1]
+        call_token = _button_urls(call_card)[0].rsplit("/", 1)[1]
+        ws = await self._page(call_token)
+        await self._next(ws)
+
+        async def on_conf_cmd(cmd):
+            if cmd["type"] == "call.dial":
+                await self.b.handle_call_event({"type": "call.state", "call": {
+                    "callId": "conf-inv-1", "revision": 1, "kind": "conference", "callType": "voice",
+                    "direction": "outgoing", "state": "connected", "ownedByThisClient": True,
+                    "groupId": "123@chatroom",
+                    "participants": [{"participantId": "p1", "contactId": "wxid_b", "membership": "joined"}],
+                }})
+                return {"type": "command.result", "status": "accepted", "callId": "conf-inv-1", "ownerToken": "own-1"}
+            return None
+
+        self.sock.on_command = on_conf_cmd
+        await ws.send_json({"type": "dial"})
+        await self._next(ws, pred=lambda m: m["phase"] == "active")
+        await self._until(lambda: "群通话中（Telegram 发起）" in call_card.text)
+        await self._press(call_card, "邀请更多人")
+        inv_picker = self.b.bot.sent[-1]
+        self.assertNotEqual(inv_picker.id, call_card.id)
+        user_del_before = len(self.b.user.deleted)
+        bot_del_before = len(self.b.bot.deleted)
+        await self._press(inv_picker, "取消")
+        self.assertEqual(self.b.user.deleted[user_del_before:], [])
+        self.assertEqual(self.b.bot.deleted[bot_del_before:], [inv_picker.id])
+        self.assertNotIn(call_card.id, self.b.bot.deleted)
+        await ws.close()
+
+        # 6) Bot card delete failure falls back to editing card text to `已取消` without buttons.
+        await self.b.on_tg_message(tg_event(chat, 34, "/call"))
+        card_err = self.b.bot.sent[-1]
+        orig_bot_del = self.b.bot.delete_messages
+
+        async def fail_bot_del(c, ids):
+            raise RuntimeError("bot delete failed")
+
+        self.b.bot.delete_messages = fail_bot_del
+        await self._press(card_err, "取消")
+        self.assertIn("已取消", card_err.text)
+        self.assertIsNone(card_err.kwargs["buttons"])
+        self.b.bot.delete_messages = orig_bot_del
 
 
 class CallMediaSocketTests(unittest.IsolatedAsyncioTestCase):

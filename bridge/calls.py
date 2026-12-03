@@ -950,7 +950,7 @@ class CallsMixin:
         return out
 
     async def _start_dial(self, chat_id: int, reply_to: int | None, thread_id: str, query: str = "",
-                          *, video: bool = False) -> None:
+                          *, video: bool = False, cmd_msg_id: int | None = None) -> None:
         if why := self._dial_unavailable(thread_id, video=video):
             await self.bot.send_message(chat_id, why, parse_mode="html", reply_to=reply_to)
             return
@@ -969,6 +969,8 @@ class CallsMixin:
             "name": name,
             "chat_id": chat_id,
             "msg_id": None,
+            "cmd_msg_id": cmd_msg_id if cmd_msg_id is not None else reply_to,
+            "bot_cmd_msg_id": reply_to,
             "status_text": ("点击「开始视频呼叫」，在通话页面授权摄像头与麦克风后拨出" if video
                             else "点击下方按钮，在通话页面授权设备后拨出"),
             "live": True,
@@ -1097,7 +1099,51 @@ class CallsMixin:
             await self._close_dial_request(req, "⚪ 邀请列表已过期，可在通话消息上重新点「邀请更多人」"
                                            if req.get("invite_call") else "⚪ 呼叫链接已过期，请重新发送 /call")
 
-    async def _close_dial_request(self, req: dict, status: str) -> None:
+    async def _delete_dial_msgs(self, req: dict) -> bool:
+        """Delete the triggering `/call`/`/vcall` command message and bot dial card; returns True if card deleted."""
+        chat_id = req["chat_id"]
+        cmd_msg_id = req.get("cmd_msg_id")
+        bot_cmd_msg_id = req.get("bot_cmd_msg_id")
+        bot_msg_id = req.get("msg_id")
+
+        if isinstance(cmd_msg_id, int):
+            user_client = getattr(self, "user", None)
+            if not self.bot_only and user_client is not None and hasattr(user_client, "delete_messages"):
+                try:
+                    await user_client.delete_messages(chat_id, [cmd_msg_id])
+                except Exception as e:
+                    log.debug("Could not delete /call command message %s via user client in %s: %s",
+                              cmd_msg_id, chat_id, e)
+                    fallback_cmd = (
+                        bot_cmd_msg_id if isinstance(bot_cmd_msg_id, int)
+                        else await self._bot_reply_id(chat_id, cmd_msg_id, wait=False)
+                    )
+                    if isinstance(fallback_cmd, int):
+                        try:
+                            await self.bot.delete_messages(chat_id, [fallback_cmd])
+                        except Exception as e2:
+                            log.debug("Could not delete /call command message %s via bot in %s: %s",
+                                      fallback_cmd, chat_id, e2)
+            else:
+                target_cmd = bot_cmd_msg_id if isinstance(bot_cmd_msg_id, int) else cmd_msg_id
+                try:
+                    await self.bot.delete_messages(chat_id, [target_cmd])
+                except Exception as e:
+                    log.debug("Could not delete /call command message %s via bot in %s: %s",
+                              target_cmd, chat_id, e)
+            if not self.bot_only and chat_id >= -1000000000000:
+                self._user_to_bot_msg.pop((chat_id, cmd_msg_id), None)
+
+        if isinstance(bot_msg_id, int):
+            try:
+                await self.bot.delete_messages(chat_id, [bot_msg_id])
+                return True
+            except Exception as e:
+                log.info("Could not delete cancelled call card %s in %s: %s", bot_msg_id, chat_id, e)
+                return False
+        return True
+
+    async def _close_dial_request(self, req: dict, status: str, *, delete_msgs: bool = False) -> None:
         req["live"] = False
         req["status_text"] = status
         task = req.get("expire_task")
@@ -1111,6 +1157,8 @@ class CallsMixin:
         if names := req.get("names"):
             shown_ids = (req.get("selected") or ())[:DIAL_PICK_SHOWN]
             req["names"] = {cid: names[cid] for cid in shown_ids if cid in names}
+        if delete_msgs and await self._delete_dial_msgs(req):
+            return
         try:
             await self.bot.edit_message(req["chat_id"], req["msg_id"], text, parse_mode="html", buttons=None,
                                         link_preview=False)
@@ -1138,7 +1186,7 @@ class CallsMixin:
             await event.answer("正在呼叫，请在通话界面取消")
             return
         await event.answer("已取消")
-        await self._close_dial_request(req, "⚪ 已取消")
+        await self._close_dial_request(req, "⚪ 已取消", delete_msgs=True)
 
     # ---------------------------------------------------------------- inviting more people (call.invite)
     async def _on_call_invite_callback(self, event, token: str) -> None:
