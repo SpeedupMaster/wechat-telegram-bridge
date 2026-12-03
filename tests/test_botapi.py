@@ -995,6 +995,46 @@ class BotApiBridgeIntegrationTests(unittest.IsolatedAsyncioTestCase):
         owner_msgs = [p["text"] for m, p, _ in self.tg_server.calls if m == "sendMessage" and p["chat_id"] == OWNER]
         self.assertTrue(any("Unbound" in t and "绑定 Telegram 群" in t for t in owner_msgs))
 
+        # 4) /card in bot-only groups mode deletes /card + confirm message and sends rendered card via bot with URL button
+        self.daemon.contacts["wxid_demo_chen"]["alias"] = "demo_chen_01"
+        await self.b.bot.process_update({
+            "update_id": 202,
+            "message": {
+                "message_id": 910,
+                "from": {"id": OWNER},
+                "chat": {"id": -701, "type": "group"},
+                "text": "/card 陈示例",
+            },
+        })
+        await self._flush_handlers()
+        confirm_call = [
+            p for m, p, _ in self.tg_server.calls
+            if m == "sendMessage" and p["chat_id"] == -701 and "确认向当前会话发送" in p.get("text", "")
+        ][-1]
+        confirm_msg_id = self.tg_server.next_msg_id
+        send_cb = confirm_call["reply_markup"]["inline_keyboard"][0][0]["callback_data"]
+        await self.b.bot.process_update({
+            "update_id": 203,
+            "callback_query": {
+                "id": "cb_card_send_botapi",
+                "from": {"id": OWNER},
+                "message": {"message_id": confirm_msg_id, "chat": {"id": -701, "type": "group"}},
+                "data": send_cb,
+            },
+        })
+        await self._flush_handlers()
+        deleted_ids = {
+            p["message_id"] for m, p, _ in self.tg_server.calls if m == "deleteMessage" and p["chat_id"] == -701
+        }
+        self.assertIn(910, deleted_ids)
+        self.assertIn(confirm_msg_id, deleted_ids)
+        bot_card_photo = [p for m, p, _ in self.tg_server.calls if m == "sendPhoto" and p["chat_id"] == -701][-1]
+        self.assertEqual(bot_card_photo.get("caption"), "微信号：<code>demo_chen_01</code>")
+        self.assertEqual(
+            bot_card_photo["reply_markup"]["inline_keyboard"][0][0],
+            {"text": "💬 打开聊天", "url": "https://t.me/+botapi_702"},
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
