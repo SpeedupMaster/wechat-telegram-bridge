@@ -495,7 +495,9 @@ class Sent:
         self.chat, self.text, self.file, self.kwargs = chat, text, file, kwargs or {}
         # what Telethon exposes on the sent message (used to pair the bot's and your account's copies)
         self.message = text if text is not None else (self.kwargs.get("caption") or "")
+        self.date = int(self.kwargs.get("date") or (1700000000 + self.id))
         self.media = None if file is None else types.MessageMediaDocument()
+        self._media_uid = f"uid:fake-{self.id}" if file is not None else ""
 
 
 class FakeBot:
@@ -586,9 +588,18 @@ class FakeUser:
         raise AssertionError(f"unexpected request {request}")
 
 
-def tg_event(chat_id, msg_id, text, reply_to=None):
-    msg = SimpleNamespace(id=msg_id, message=text, action=None, via_bot_id=None, media=None,
-                          reply_to=SimpleNamespace(reply_to_msg_id=reply_to) if reply_to else None)
+def tg_event(chat_id, msg_id, text, reply_to=None, *, date=None, fwd_from=None, media=None, media_uid=""):
+    msg = SimpleNamespace(
+        id=msg_id,
+        message=text,
+        date=date,
+        fwd_from=fwd_from,
+        action=None,
+        via_bot_id=None,
+        media=media,
+        _media_uid=media_uid,
+        reply_to=SimpleNamespace(reply_to_msg_id=reply_to) if reply_to else None,
+    )
     return SimpleNamespace(message=msg, chat_id=chat_id)
 
 

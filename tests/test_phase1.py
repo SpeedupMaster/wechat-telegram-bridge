@@ -114,18 +114,34 @@ class StoreHardeningTests(unittest.TestCase):
                     st.add_sent("t", f"srv{i}")
                 for i in range(7):
                     st.map_message(-10, "bot", i + 1, "t", f"m{i}", f"s{i}")
+                    st.index_tg_forward(
+                        -10, "bot", i + 1, tg_date=1700000000 + i, sender_kind="bot",
+                        text_hash=f"h{i}", wx_thread="t", wx_msg=f"m{i}", wx_server=f"s{i}",
+                    )
                 aids = [st.article_id(f"https://example.com/{i}") for i in range(5)]
                 hids = [st.history_id(f"hmsg{i}", "t") for i in range(5)]
 
                 removed = st.prune()
-                self.assertEqual(removed, {"sent": 3, "msgmap": 3, "articles": 3, "chat_histories": 3})
+                self.assertEqual(
+                    removed,
+                    {"sent": 3, "msgmap": 3, "tg_fwd_index": 3, "articles": 3, "chat_histories": 3},
+                )
                 # Second prune is an O(log N) fast-path no-op without opening a write transaction
-                self.assertEqual(st.prune(), {"sent": 0, "msgmap": 0, "articles": 0, "chat_histories": 0})
+                self.assertEqual(
+                    st.prune(),
+                    {"sent": 0, "msgmap": 0, "tg_fwd_index": 0, "articles": 0, "chat_histories": 0},
+                )
 
                 self.assertFalse(st.is_sent("t", "srv0"))
                 self.assertTrue(st.is_sent("t", "srv5"))
                 self.assertIsNone(st.tg_for_wx("t", "m0", None))
                 self.assertIsNotNone(st.tg_for_wx("t", "m6", None))
+                self.assertEqual(
+                    st.lookup_native_forward(tg_date=1700000000, sender_kind="bot", text_hash="h0"), [],
+                )
+                self.assertEqual(
+                    len(st.lookup_native_forward(tg_date=1700000006, sender_kind="bot", text_hash="h6")), 1,
+                )
                 self.assertIsNone(st.article_url(aids[0]))
                 self.assertEqual(st.article_url(aids[-1]), "https://example.com/4")
                 self.assertIsNone(st.get_history(hids[0]))

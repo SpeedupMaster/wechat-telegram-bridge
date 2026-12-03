@@ -174,9 +174,11 @@ class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
         self.b.wx._avatar_poll_interval = 0.0
         self.b._bot_pair_wait = 0.0
         self.b.bot_input = object()
-        self.b.bot_me = SimpleNamespace(username="mybot")
+        self.b.bot_me = SimpleNamespace(id=777, username="mybot")
         self.b.owner_id = 999
         self.b._self_wxid = "wxid_self"
+        self.b._native_fwd_debounce = 0.03
+        self.b._native_fwd_max_wait = 0.2
         self.b.wx_ready = True
         self.b.tg_ready.set()
         await self.b.wx.resolve_account()
@@ -812,6 +814,422 @@ class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
         cb3 = await self.click(-1009990009, panel3.id, panel3.kwargs["buttons"], "取消")
         self.assertIn("已取消", cb3.answers[0][0] or "")
         self.assertIn(panel3.id, self.b.bot.deleted)
+
+    async def _wait_native_fwd_idle(self, chat_id: int, thread_id: str) -> None:
+        """Let the debounce timer fire naturally, then wait until the serialized flush task finishes."""
+        key = (chat_id, thread_id)
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline:
+            batch = self.b._native_fwd_batches.get(key)
+            inflight = self.b._native_fwd_inflight.get(key)
+            if batch is None and (inflight is None or inflight.done()):
+                return
+            if inflight is not None and not inflight.done():
+                await inflight
+            else:
+                await asyncio.sleep(0.01)
+
+    async def test_native_tg_forward_multi_select_auto_combines_and_replaces_with_card(self):
+        """Selecting multiple bridged messages and using Telegram's native Forward auto-combines them into 49/19,
+        deletes the individual forwarded Telegram bubbles, renders the WeChat-style card in the target chat,
+        and preserves inline image previews in the Mini App."""
+        from datetime import datetime, timezone
+        from telethon import types as tl_types
+
+        room = "team@chatroom"
+        self.daemon.add_thread(room, "产品群", kind="group")
+        self.daemon.add_thread("filehelper", "文件传输助手", kind="direct")
+        self.daemon.group_members[room] = [{"id": "wxid_alice", "displayName": "Alice"}]
+        self.b.store.link(room, -850, "产品群")
+        self.b.store.link("filehelper", -851, "文件传输助手")
+
+        pic_png = _png(160, 100, (230, 240, 255))
+        # 1) Two incoming WeChat messages relayed to Telegram (-850) + one user-sent message (-850 -> WeChat)
+        self.daemon.add_message(
+            "nf1", room, "方案见下图", type_=1, sender="wxid_alice", server="6001",
+            createdAt="2026-12-03T16:10:00+08:00",
+        )
+        self.daemon.add_message(
+            "nf2", room, "", type_=3, sender="wxid_alice", server="6002",
+            createdAt="2026-12-03T16:11:00+08:00",
+        )
+        self.daemon.media["nf2"] = [{
+            "id": "asset-nf2", "state": "available", "variant": "original",
+            "actualVariant": "original", "contentType": "image/png", "byteLength": len(pic_png),
+        }]
+        self.daemon.media_bytes["asset-nf2"] = (pic_png, "image/png")
+
+        await self.b.handle_event({
+            "cursor": "1", "kind": "message.committed",
+            "data": {"messageId": "nf1", "threadId": room, "origin": "live", "direction": "incoming"},
+        })
+        tg_nf1 = self.b.bot.sent[-1]
+        await self.b.handle_event({
+            "cursor": "2", "kind": "message.committed",
+            "data": {"messageId": "nf2", "threadId": room, "origin": "live", "direction": "incoming"},
+        })
+        tg_nf2 = self.b.bot.sent[-1]
+
+        # User sends a message from Telegram (-850) to WeChat (`sends` returns serverMessageId="901", localMessageId="local1")
+        user_msg_ts = 1700001234
+        self.daemon.add_message(
+            "local1", room, "收到，我转给文件助手", type_=1, direction="outgoing",
+            sender="wxid_self", server="901", createdAt="2026-12-03T16:12:00+08:00",
+        )
+        await self.b.on_tg_message(tg_event(-850, 700, "收到，我转给文件助手", date=user_msg_ts))
+
+        # Prepare the combined 49/19 message that agent-wechat commits in `filehelper`
+        self.daemon.add_message(
+            "local-comb-1",
+            "filehelper",
+            "[Chat History] 群聊的聊天记录\nAlice: 方案见下图\nAlice: [media]\n我: 收到，我转给文件助手",
+            type_=49, appMessageType=19, direction="outgoing", sender="wxid_self", server="95001",
+            createdAt="2026-12-03T16:15:00+08:00",
+        )
+
+        # 2) User natively multi-selects all 3 messages in Telegram and forwards them into filehelper (-851)!
+        await self.b.on_tg_message(tg_event(
+            -851, 801, tg_nf1.message,
+            fwd_from=tl_types.MessageFwdHeader(
+                date=datetime.fromtimestamp(tg_nf1.date, tz=timezone.utc),
+                from_id=tl_types.PeerUser(user_id=777),
+            ),
+        ))
+        await self.b.on_tg_message(tg_event(
+            -851, 802, tg_nf2.message,
+            media=tl_types.MessageMediaDocument(),
+            media_uid=tg_nf2._media_uid,
+            fwd_from=tl_types.MessageFwdHeader(
+                date=datetime.fromtimestamp(tg_nf2.date, tz=timezone.utc),
+                from_id=tl_types.PeerUser(user_id=777),
+            ),
+        ))
+        # Third message uses `hidden_user` (user has Telegram forward-privacy enabled)
+        await self.b.on_tg_message(tg_event(
+            -851, 803, "收到，我转给文件助手",
+            fwd_from=tl_types.MessageFwdHeader(
+                date=datetime.fromtimestamp(user_msg_ts, tz=timezone.utc),
+                from_name="Me",
+            ),
+        ))
+
+        # Before debounce finishes, nothing sent yet; wait for debounce timer + card rendering to settle
+        await self._wait_native_fwd_idle(-851, "filehelper")
+
+        # Must invoke POST /forwards ONCE in `combine` mode with all 3 WeChat message IDs in order!
+        self.assertEqual(len(self.daemon.forwards), 1)
+        fbody, _ = self.daemon.forwards[0]
+        self.assertEqual(fbody["destination"], "filehelper")
+        self.assertEqual(fbody["mode"], "combine")
+        self.assertEqual(fbody["sourceThreadId"], room)
+        self.assertEqual(fbody["messageIds"], ["nf1", "nf2", "local1"])
+        # No extra re-upload via POST /sends (only the earlier user send `local1`)
+        self.assertEqual(len(self.daemon.sends), 1)
+
+        # The 3 temporary natively-forwarded Telegram bubbles are deleted; combined card renders in filehelper (-851)!
+        self.assertEqual(self.b.user.deleted[-3:], [801, 802, 803])
+        fh_sent = [s for s in self.b.bot.sent if s.chat == -851]
+        self.assertEqual(len(fh_sent), 1)
+        card = fh_sent[0]
+        self.assertEqual(getattr(card.file, "name", ""), "chat-history-card.png")
+        self.assertIn("<b>我</b>（转发）：", card.kwargs.get("caption") or "")
+        btn = card.kwargs["buttons"][0][0]
+        self.assertIn("查看聊天记录（3 条）", btn.text)
+
+        # Mini App serves inline image for nf2 & exact timestamps from saved history sources!
+        url = btn.url if hasattr(btn, "url") else btn.type.url
+        hid = url.split("startapp=h_", 1)[1]
+        good_init = _make_init_data(self.bot_token, 999)
+        async with self.http.post(f"{self.base}/history/{hid}/data", json={"initData": good_init}) as resp:
+            self.assertEqual(resp.status, 200)
+            payload = await resp.json()
+        self.assertEqual(payload["items"][0]["timeText"], "16:10")
+        self.assertEqual(payload["items"][1]["timeText"], "16:11")
+        media_url = payload["items"][1]["mediaUrl"]
+        self.assertTrue(media_url.startswith("/wxcall/history/"))
+        async with self.http.get(f"http://127.0.0.1:{self.b.call_web.bound_port}{media_url}") as resp:
+            self.assertEqual(resp.status, 200)
+            self.assertEqual(await resp.read(), pic_png)
+
+        # SSE `local_send` echo for `local-comb-1` does NOT duplicate the card
+        await self.b.handle_event({
+            "cursor": "99", "kind": "message.committed",
+            "data": {"messageId": "local-comb-1", "threadId": "filehelper", "origin": "local_send", "direction": "outgoing"},
+        })
+        self.assertEqual(len([s for s in self.b.bot.sent if s.chat == -851]), 1)
+
+    async def test_native_tg_forward_single_separate_followup_flush_contact_card_and_external_fallback(self):
+        """Test single native forward (`separate`, keeps bubble & suppresses echo), immediate flush when followed by
+        typed text, contact-card guard falling back to `separate`, and external Telegram forward regular send."""
+        from datetime import datetime, timezone
+        from telethon import types as tl_types
+
+        self.daemon.add_thread("wxid_alice", "Alice")
+        self.daemon.add_thread("wxid_bob", "Bob")
+        self.b.store.link("wxid_alice", -860, "Alice")
+        self.b.store.link("wxid_bob", -861, "Bob")
+
+        self.daemon.add_message("m_txt", "wxid_alice", "原消息内容", type_=1, server="7001")
+        self.daemon.add_message(
+            "m_card", "wxid_alice", "", type_=42, server="7002",
+            summary={"kind": "contact_card", "cardKind": "personal", "nickname": "赵六"},
+        )
+        await self.b.handle_event({
+            "cursor": "1", "kind": "message.committed",
+            "data": {"messageId": "m_txt", "threadId": "wxid_alice", "origin": "live", "direction": "incoming"},
+        })
+        tg_txt = self.b.bot.sent[-1]
+        await self.b.handle_event({
+            "cursor": "2", "kind": "message.committed",
+            "data": {"messageId": "m_card", "threadId": "wxid_alice", "origin": "live", "direction": "incoming"},
+        })
+        tg_card = self.b.bot.sent[-1]
+
+        # 1) Single native forward + immediate typed follow-up comment -> flushes forward BEFORE sending typed text!
+        self.b._native_fwd_debounce = 5.0  # long debounce proves typed comment triggers immediate ordered flush
+        await self.b.on_tg_message(tg_event(
+            -861, 901, tg_txt.message,
+            fwd_from=tl_types.MessageFwdHeader(
+                date=datetime.fromtimestamp(tg_txt.date, tz=timezone.utc),
+                from_id=tl_types.PeerUser(user_id=777),
+            ),
+        ))
+        self.assertEqual(len(self.daemon.forwards), 0)
+        await self.b.on_tg_message(tg_event(-861, 902, "你看这条"))
+        # Forward flushed first (separate mode), THEN "你看这条" sent via POST /sends!
+        self.assertEqual(len(self.daemon.forwards), 1)
+        self.assertEqual(self.daemon.forwards[0][0]["mode"], "separate")
+        self.assertEqual(self.daemon.forwards[0][0]["messageIds"], ["m_txt"])
+        self.assertEqual(self.daemon.sends[-1][0]["text"], "你看这条")
+        # Single separate forward keeps the user's bubble (not deleted) and suppresses SSE echo via add_sent
+        self.assertNotIn(901, self.b.user.deleted)
+        self.assertTrue(self.b.store.is_sent("wxid_bob", "960010"))
+
+        # 2) Multi-select containing a contact card -> automatically switches to `separate` mode (never fails combine)
+        self.b._native_fwd_debounce = 0.03
+        await self.b.on_tg_message(tg_event(
+            -861, 903, tg_txt.message,
+            fwd_from=tl_types.MessageFwdHeader(
+                date=datetime.fromtimestamp(tg_txt.date, tz=timezone.utc),
+                from_id=tl_types.PeerUser(user_id=777),
+            ),
+        ))
+        await self.b.on_tg_message(tg_event(
+            -861, 904, tg_card.message,
+            media=tl_types.MessageMediaDocument(),
+            media_uid=tg_card._media_uid,
+            fwd_from=tl_types.MessageFwdHeader(
+                date=datetime.fromtimestamp(tg_card.date, tz=timezone.utc),
+                from_id=tl_types.PeerUser(user_id=777),
+            ),
+        ))
+        await self._wait_native_fwd_idle(-861, "wxid_bob")
+        self.assertEqual(len(self.daemon.forwards), 2)
+        self.assertEqual(self.daemon.forwards[1][0]["mode"], "separate")
+        self.assertEqual(self.daemon.forwards[1][0]["messageIds"], ["m_txt", "m_card"])
+
+        # 3) External Telegram forward (unrelated Telegram user id=55555) -> immediately falls back to normal send
+        sends_before = len(self.daemon.sends)
+        await self.b.on_tg_message(tg_event(
+            -861, 905, "/not_a_cmd external tg post",
+            fwd_from=tl_types.MessageFwdHeader(
+                date=datetime.fromtimestamp(1700009999, tz=timezone.utc),
+                from_id=tl_types.PeerUser(user_id=55555),
+            ),
+        ))
+        self.assertEqual(len(self.daemon.sends), sends_before + 1)
+        self.assertEqual(self.daemon.sends[-1][0]["text"], "/not_a_cmd external tg post")
+        self.assertEqual(len(self.daemon.forwards), 2)
+
+    async def test_botapi_forward_origin_and_bot_only_native_combine_and_404_fallback(self):
+        """Verify Bot API `BotIncomingMessage` / `BotSentMessage` forward_origin + file_unique_id parsing,
+        bot-only native multi-forward combine + bubble cleanup, and 404 fallback for pre-3.9.0 daemons."""
+        from bridge.botapi import BotApiClient, BotMessageEvent, BotSentMessage
+
+        bot_api = BotApiClient("123:tok")
+        sent_photo = BotSentMessage({
+            "message_id": 50,
+            "date": 1733220000,
+            "chat": {"id": -1009001},
+            "caption": "合同扫描件",
+            "photo": [{"file_id": "f1", "file_unique_id": "UQ_CONTRACT", "width": 100, "height": 100}],
+        })
+        self.assertEqual(sent_photo.date, 1733220000)
+        self.assertEqual(sent_photo._media_uid, "uid:UQ_CONTRACT")
+
+        ev_fwd_user = BotMessageEvent(bot_api, {
+            "message_id": 60,
+            "date": 1733220100,
+            "chat": {"id": -1009002, "type": "supergroup", "title": "文件传输助手"},
+            "from": {"id": 999, "is_bot": False},
+            "caption": "合同扫描件",
+            "photo": [{"file_id": "f2", "file_unique_id": "UQ_CONTRACT", "width": 100, "height": 100}],
+            "forward_origin": {
+                "type": "user",
+                "date": 1733220000,
+                "sender_user": {"id": 777, "is_bot": True, "username": "mybot"},
+            },
+        })
+        self.assertEqual(ev_fwd_user.message.fwd_from.origin_type, "user")
+        self.assertEqual(ev_fwd_user.message.fwd_from.from_user_id, 777)
+        self.assertEqual(ev_fwd_user.message.fwd_from.date, 1733220000)
+        self.assertEqual(ev_fwd_user.message._media_uid, "uid:UQ_CONTRACT")
+
+        # Wire into bot-only bridge and forward 2 messages via Bot API events
+        self.b.bot_only = True
+        self.b.user = None
+        self.daemon.add_thread("wxid_alice", "Alice")
+        self.daemon.add_thread("filehelper", "文件传输助手", kind="direct")
+        self.b.store.link("wxid_alice", -1009001, "Alice")
+        self.b.store.link("filehelper", -1009002, "文件传输助手")
+        self.daemon.add_message("b1", "wxid_alice", "请查收合同", type_=1, server="8001")
+        self.daemon.add_message("b2", "wxid_alice", "", type_=3, server="8002")
+
+        self.b._index_tg_fwd_msg(-1009001, "bot", BotSentMessage({
+            "message_id": 49, "date": 1733219999, "chat": {"id": -1009001}, "text": "请查收合同",
+        }), "wxid_alice", "b1", "8001", sender_kind="bot")
+        self.b._index_tg_fwd_msg(-1009001, "bot", sent_photo, "wxid_alice", "b2", "8002", sender_kind="bot")
+
+        self.daemon.add_message(
+            "local-comb-1", "filehelper", "[Chat History] Alice的聊天记录\nAlice: 请查收合同\nAlice: [media]",
+            type_=49, appMessageType=19, direction="outgoing", sender="wxid_self", server="95001",
+        )
+
+        ev_fwd_text = BotMessageEvent(bot_api, {
+            "message_id": 59,
+            "date": 1733220099,
+            "chat": {"id": -1009002, "type": "supergroup", "title": "文件传输助手"},
+            "from": {"id": 999, "is_bot": False},
+            "text": "请查收合同",
+            "forward_origin": {
+                "type": "user",
+                "date": 1733219999,
+                "sender_user": {"id": 777, "is_bot": True, "username": "mybot"},
+            },
+        })
+
+        await self.b.on_tg_message(ev_fwd_text)
+        await self.b.on_tg_message(ev_fwd_user)
+        await self._wait_native_fwd_idle(-1009002, "filehelper")
+
+        self.assertEqual(len(self.daemon.forwards), 1)
+        self.assertEqual(self.daemon.forwards[0][0]["mode"], "combine")
+        self.assertEqual(self.daemon.forwards[0][0]["messageIds"], ["b1", "b2"])
+        self.assertIn(59, self.b.bot.deleted)
+        self.assertIn(60, self.b.bot.deleted)
+        fh_cards = [s for s in self.b.bot.sent if s.chat == -1009002]
+        self.assertEqual(len(fh_cards), 1)
+        self.assertEqual(getattr(fh_cards[0].file, "name", ""), "chat-history-card.png")
+
+        # Pre-3.9.0 daemon returning 404 on POST /forwards falls back seamlessly to regular send without deleting bubble
+        self.daemon.forward_error = (404, "not_found")
+        sends_before = len(self.daemon.sends)
+        ev_fwd_404 = BotMessageEvent(bot_api, {
+            "message_id": 61,
+            "date": 1733220200,
+            "chat": {"id": -1009002, "type": "supergroup", "title": "文件传输助手"},
+            "from": {"id": 999, "is_bot": False},
+            "text": "请查收合同",
+            "forward_origin": {
+                "type": "user",
+                "date": 1733219999,
+                "sender_user": {"id": 777, "is_bot": True, "username": "mybot"},
+            },
+        })
+        await self.b.on_tg_message(ev_fwd_404)
+        await self._wait_native_fwd_idle(-1009002, "filehelper")
+        self.assertEqual(len(self.daemon.sends), sends_before + 1)
+        self.assertEqual(self.daemon.sends[-1][0]["text"], "请查收合同")
+        self.assertNotIn(61, self.b.bot.deleted)
+        await bot_api.disconnect()
+
+    async def test_native_tg_forward_single_history_card_restores_button_and_disambiguates_text(self):
+        """Forwarding a single 49/19 chat-history card natively restores its Mini App button in the target chat;
+        identical text sent at the same second in two chats is disambiguated by sibling messages in the same batch."""
+        from datetime import datetime, timezone
+        from telethon import types as tl_types
+
+        self.daemon.add_thread("wxid_alice", "Alice")
+        self.daemon.add_thread("wxid_charlie", "Charlie")
+        self.daemon.add_thread("filehelper", "文件传输助手", kind="direct")
+        self.b.store.link("wxid_alice", -870, "Alice")
+        self.b.store.link("wxid_charlie", -871, "Charlie")
+        self.b.store.link("filehelper", -872, "文件传输助手")
+
+        # 1) Single 49/19 chat-history card natively forwarded to filehelper restores its Mini App button
+        self.daemon.add_message(
+            "m_hist_orig", "wxid_alice",
+            "[Chat History] 讨论记录\nAlice: 第一点\nBob: 第二点",
+            type_=49, appMessageType=19, sender="wxid_alice", server="8101",
+        )
+        await self.b.handle_event({
+            "cursor": "1", "kind": "message.committed",
+            "data": {"messageId": "m_hist_orig", "threadId": "wxid_alice", "origin": "live", "direction": "incoming"},
+        })
+        tg_hist_card = self.b.bot.sent[-1]
+        self.daemon.add_message(
+            "local-fwd-1-0", "filehelper",
+            "[Chat History] 讨论记录\nAlice: 第一点\nBob: 第二点",
+            type_=49, appMessageType=19, direction="outgoing", sender="wxid_self", server="960010",
+        )
+        await self.b.on_tg_message(tg_event(
+            -872, 950, tg_hist_card.message,
+            media=tl_types.MessageMediaDocument(),
+            media_uid=tg_hist_card._media_uid,
+            fwd_from=tl_types.MessageFwdHeader(
+                date=datetime.fromtimestamp(tg_hist_card.date, tz=timezone.utc),
+                from_id=tl_types.PeerUser(user_id=777),
+            ),
+        ))
+        await self._wait_native_fwd_idle(-872, "filehelper")
+        self.assertEqual(len(self.daemon.forwards), 1)
+        self.assertEqual(self.daemon.forwards[0][0]["mode"], "separate")
+        self.assertIn(950, self.b.user.deleted)
+        fh_card = [s for s in self.b.bot.sent if s.chat == -872][-1]
+        self.assertEqual(getattr(fh_card.file, "name", ""), "chat-history-card.png")
+        self.assertIn("查看聊天记录（2 条）", fh_card.kwargs["buttons"][0][0].text)
+
+        # 2) Same text "收到" sent at identical timestamp in Alice & Charlie -> disambiguated by Alice sibling!
+        same_ts = 1733229999
+        self.daemon.add_message("m_dup_a", "wxid_alice", "收到", type_=1, server="8201")
+        self.daemon.add_message("m_dup_c", "wxid_charlie", "收到", type_=1, server="8202")
+        self.daemon.add_message("m_uniq_a", "wxid_alice", "周三下午三点开会", type_=1, server="8203")
+        from bridge.forwards import _normalize_fwd_text_hash
+        self.b.store.index_tg_forward(
+            -870, "bot", 301, tg_date=same_ts, sender_kind="bot",
+            text_hash=_normalize_fwd_text_hash("收到"), wx_thread="wxid_alice", wx_msg="m_dup_a", wx_server="8201",
+        )
+        self.b.store.index_tg_forward(
+            -871, "bot", 302, tg_date=same_ts, sender_kind="bot",
+            text_hash=_normalize_fwd_text_hash("收到"), wx_thread="wxid_charlie", wx_msg="m_dup_c", wx_server="8202",
+        )
+        self.b.store.index_tg_forward(
+            -870, "bot", 303, tg_date=same_ts + 1, sender_kind="bot",
+            text_hash=_normalize_fwd_text_hash("周三下午三点开会"), wx_thread="wxid_alice", wx_msg="m_uniq_a", wx_server="8203",
+        )
+        self.daemon.add_message(
+            "local-comb-2", "filehelper",
+            "[Chat History] Alice的聊天记录\nAlice: 收到\nAlice: 周三下午三点开会",
+            type_=49, appMessageType=19, direction="outgoing", sender="wxid_self", server="95002",
+        )
+        await self.b.on_tg_message(tg_event(
+            -872, 951, "收到",
+            fwd_from=tl_types.MessageFwdHeader(
+                date=datetime.fromtimestamp(same_ts, tz=timezone.utc),
+                from_id=tl_types.PeerUser(user_id=777),
+            ),
+        ))
+        await self.b.on_tg_message(tg_event(
+            -872, 952, "周三下午三点开会",
+            fwd_from=tl_types.MessageFwdHeader(
+                date=datetime.fromtimestamp(same_ts + 1, tz=timezone.utc),
+                from_id=tl_types.PeerUser(user_id=777),
+            ),
+        ))
+        await self._wait_native_fwd_idle(-872, "filehelper")
+        self.assertEqual(len(self.daemon.forwards), 2)
+        self.assertEqual(self.daemon.forwards[1][0]["mode"], "combine")
+        self.assertEqual(self.daemon.forwards[1][0]["messageIds"], ["m_dup_a", "m_uniq_a"])
 
 
 if __name__ == "__main__":
