@@ -1458,6 +1458,84 @@ class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(fb_card.file.name, "chat-history-card.png")
         self.assertIn("查看聊天记录（2 条）", fb_card.kwargs.get("caption") or "")
 
+    async def test_combine_forward_passes_official_chinese_title_for_direct_and_group_chats(self):
+        from datetime import datetime, timezone
+        from telethon import types as tl_types
+
+        await self.make_bridge(
+            call_web_url="http://127.0.0.1/wxcall",
+            call_web_listen="127.0.0.1:0",
+            call_web_app="app",
+            forward_outgoing=False,
+        )
+        self.daemon.add_contact("wxid_self", "淡淡定定有钱剩", nickname="淡淡定定有钱剩")
+        self.daemon.add_contact(
+            "wxid_demo_chen", "陈示例", nickname="星河·示例号", remark="陈示例", relation="friend",
+        )
+        self.daemon.add_thread("wxid_demo_chen", "陈示例", kind="direct")
+        self.daemon.add_thread("12345@chatroom", "开发群", kind="group")
+        self.daemon.add_thread("filehelper", "文件传输助手", kind="direct")
+        self.b.store.link("wxid_demo_chen", -895, "陈示例")
+        self.b.store.link("12345@chatroom", -896, "👥 开发群")
+        self.b.store.link("filehelper", -897, "文件传输助手")
+
+        self.daemon.add_message("d1", "wxid_demo_chen", "?", type_=1, direction="outgoing", sender="wxid_self", server="8501")
+        self.daemon.add_message("d2", "wxid_demo_chen", "你这么会享受?", type_=1, direction="incoming", sender="wxid_demo_chen", server="8502")
+        self.daemon.add_message("g1", "12345@chatroom", "群消息1", type_=1, sender="wxid_demo_chen", server="8503")
+        self.daemon.add_message("g2", "12345@chatroom", "群消息2", type_=1, sender="wxid_demo_chen", server="8504")
+        # Record d1 as user-sent and forward d2/g1/g2 as bot-sent so native forward resolves all of them
+        self.b.store.map_message(-895, "user", 501, "wxid_demo_chen", "d1", "8501")
+        self.b._index_tg_fwd_msg(
+            -895, "user", SimpleNamespace(id=501, date=1700001001, message="?", media=None),
+            "wxid_demo_chen", "d1", "8501", sender_kind="user",
+        )
+        for cur, mid, tid in (("1", "d2", "wxid_demo_chen"), ("2", "g1", "12345@chatroom"), ("3", "g2", "12345@chatroom")):
+            await self.b.handle_event({
+                "cursor": cur, "kind": "message.committed",
+                "data": {"messageId": mid, "threadId": tid, "origin": "live", "direction": "incoming"},
+            })
+        tg_d2, tg_g1, tg_g2 = self.b.bot.sent[-3], self.b.bot.sent[-2], self.b.bot.sent[-1]
+
+        # Even if daemon echoes an English default title on wx.message("local-comb-1"),
+        # our request passes the Chinese title AND the rendered card uses the Chinese title.
+        self.daemon.add_message(
+            "local-comb-1", "filehelper",
+            "[Chat History] Chat History for 淡淡定定有钱剩 and 星河·示例号\n淡淡定定有钱剩: ?\n星河·示例号: 你这么会享受?",
+            type_=49, appMessageType=19, direction="outgoing", sender="wxid_self", server="96001",
+        )
+        with mock.patch("bridge.cards.render_chat_history_card", return_value=_png(800, 260, (255, 255, 255))) as card_mock:
+            # 1) Direct chat combine -> "{self_nick}和{peer_nick}的聊天记录" (uses nicknames, not remark)
+            await self.b.on_tg_message(tg_event(
+                -897, 981, "?",
+                fwd_from=tl_types.MessageFwdHeader(
+                    date=datetime.fromtimestamp(1700001001, tz=timezone.utc),
+                    from_id=tl_types.PeerUser(user_id=self.b.owner_id),
+                ),
+            ))
+            await self.b.on_tg_message(tg_event(
+                -897, 982, tg_d2.message,
+                fwd_from=tl_types.MessageFwdHeader(
+                    date=datetime.fromtimestamp(tg_d2.date, tz=timezone.utc),
+                    from_id=tl_types.PeerUser(user_id=777),
+                ),
+            ))
+            await self._wait_native_fwd_idle(-897, "filehelper")
+            self.assertEqual(self.daemon.forwards[-1][0].get("title"), "淡淡定定有钱剩和星河·示例号的聊天记录")
+            self.assertEqual(card_mock.call_args.kwargs["title"], "淡淡定定有钱剩和星河·示例号的聊天记录")
+
+            # 2) Group chat combine -> "群聊的聊天记录"
+            for msg_id, src in ((983, tg_g1), (984, tg_g2)):
+                await self.b.on_tg_message(tg_event(
+                    -897, msg_id, src.message,
+                    fwd_from=tl_types.MessageFwdHeader(
+                        date=datetime.fromtimestamp(src.date, tz=timezone.utc),
+                        from_id=tl_types.PeerUser(user_id=777),
+                    ),
+                ))
+            await self._wait_native_fwd_idle(-897, "filehelper")
+            self.assertEqual(self.daemon.forwards[-1][0].get("title"), "群聊的聊天记录")
+            self.assertEqual(card_mock.call_args.kwargs["title"], "群聊的聊天记录")
+
 
 if __name__ == "__main__":
     unittest.main()
