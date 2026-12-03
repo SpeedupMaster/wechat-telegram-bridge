@@ -8,6 +8,7 @@ import json
 import tempfile
 import time
 import unittest
+from unittest import mock
 from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import urlencode
@@ -76,18 +77,36 @@ class ChatHistoryParsingAndCardTests(unittest.TestCase):
         self.assertEqual(previews[2], "淡淡定定有钱剩: [聊天记录] 星河和淡淡定定的聊天记录")
 
     def test_render_chat_history_card_png(self):
-        png = cards.render_chat_history_card(
-            title="星河·示例号和淡淡定定有钱剩的聊天记录",
-            preview_lines=[
-                "星河·示例号: 我看推上很多人发自己tele账号的但是不知道咋加",
-                "淡淡定定有钱剩: 直接搜就行",
-                "星河·示例号: 嗯我研究下",
-                "淡淡定定有钱剩: [图片/媒体]",
-                "星河·示例号: 多余第五条",
-            ],
-            item_count=5,
-        )
-        if png is not None:
+        with mock.patch("bridge.cards._font_paths", return_value=(None, None, None, False)):
+            # CJK text without CJK font returns None so caller falls back to compact HTML + Mini App button
+            self.assertIsNone(cards.render_chat_history_card(
+                title="群聊的聊天记录",
+                preview_lines=["张三: 你好"],
+                item_count=1,
+            ))
+            # Pure-ASCII chat history renders cleanly even on hosts without CJK fonts
+            ascii_png = cards.render_chat_history_card(
+                title="Project Chat History",
+                preview_lines=["Alice: first line", "Bob: second line"],
+                item_count=2,
+            )
+            self.assertIsNotNone(ascii_png)
+            im_ascii = Image.open(io.BytesIO(ascii_png))
+            self.assertEqual(im_ascii.width, cards.CARD_WIDTH)
+
+        if cards._font_paths()[3]:
+            png = cards.render_chat_history_card(
+                title="星河·示例号和淡淡定定有钱剩的聊天记录",
+                preview_lines=[
+                    "星河·示例号: 我看推上很多人发自己tele账号的但是不知道咋加",
+                    "淡淡定定有钱剩: 直接搜就行",
+                    "星河·示例号: 嗯我研究下",
+                    "淡淡定定有钱剩: [图片/媒体]",
+                    "星河·示例号: 多余第五条",
+                ],
+                item_count=5,
+            )
+            self.assertIsNotNone(png)
             im = Image.open(io.BytesIO(png))
             self.assertEqual(im.format, "PNG")
             self.assertEqual(im.width, cards.CARD_WIDTH)
@@ -239,11 +258,14 @@ class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
             server="5001",
             createdAt="2026-12-03T11:47:00+08:00",
         )
-        await self.b.handle_event({
-            "cursor": "1",
-            "kind": "message.committed",
-            "data": {"messageId": "m_hist_1", "threadId": room, "origin": "live", "direction": "incoming"},
-        })
+        fake_card = _png(800, 220, (255, 255, 255))
+        with mock.patch("bridge.cards.render_chat_history_card", return_value=fake_card) as card_mock:
+            await self.b.handle_event({
+                "cursor": "1",
+                "kind": "message.committed",
+                "data": {"messageId": "m_hist_1", "threadId": room, "origin": "live", "direction": "incoming"},
+            })
+        card_mock.assert_called_once()
 
         sent = self.b.bot.sent[-1]
         self.assertIsNotNone(sent.file)
@@ -320,16 +342,18 @@ class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
             appMessageType=19,
             server="6001",
         )
-        await self.b.handle_event({
-            "cursor": "2",
-            "kind": "message.updated",
-            "data": {"messageId": "m_big", "threadId": "wxid_alice", "origin": "live", "direction": "incoming"},
-        })
+        fake_card = _png(800, 200, (255, 255, 255))
+        with mock.patch("bridge.cards.render_chat_history_card", return_value=fake_card):
+            await self.b.handle_event({
+                "cursor": "2",
+                "kind": "message.updated",
+                "data": {"messageId": "m_big", "threadId": "wxid_alice", "origin": "live", "direction": "incoming"},
+            })
         upgraded = self.b.bot.sent[-1]
-        if upgraded.id != stub.id:
-            self.assertIsNotNone(upgraded.file)
-            self.assertIn(stub.id, self.b.bot.deleted)
-            self.assertIn("2 条", upgraded.kwargs["buttons"][0][0].text)
+        self.assertNotEqual(upgraded.id, stub.id)
+        self.assertIsNotNone(upgraded.file)
+        self.assertIn(stub.id, self.b.bot.deleted)
+        self.assertIn("2 条", upgraded.kwargs["buttons"][0][0].text)
 
     async def test_without_miniapp_falls_back_to_expandable_blockquote(self):
         await self.make_bridge()  # no call_web_url
