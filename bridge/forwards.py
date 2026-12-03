@@ -322,6 +322,37 @@ class ForwardsMixin:
             self._remember_self_sent_user_msg(chat_id, int(sent_id))
         return sent
 
+    async def _contact_nickname(self, wx_id: str) -> str:
+        """Prefer a contact's WeChat nickname (matching official WeChat chat-history titles) over local remark."""
+        cid = (wx_id or "").strip()
+        if not cid:
+            return ""
+        if cid == "filehelper":
+            return "文件传输助手"
+        try:
+            ct = await self.wx.contact(cid)
+            if isinstance(ct, dict):
+                nick = str(ct.get("nickname") or ct.get("displayName") or ct.get("remark") or "").strip()
+                if nick and nick != cid:
+                    return nick
+        except Exception:
+            pass
+        return self._known_remark(cid) or self._link_title(cid) or ""
+
+    async def _build_combine_title(self, src_thread: str, self_name: str = "") -> str:
+        """Build an official Chinese WeChat combined chat-history title (`A和B的聊天记录` / `群聊的聊天记录`)."""
+        if is_group_id(src_thread):
+            return "群聊的聊天记录"
+        me = (await self._contact_nickname(self._self_wxid)) if self._self_wxid else ""
+        if not me or me == "我":
+            me = (self_name or "").strip()
+        peer = await self._contact_nickname(src_thread)
+        if me and me != "我" and peer and me != peer:
+            return f"{me}和{peer}的聊天记录"
+        if peer:
+            return f"{peer}的聊天记录"
+        return "聊天记录"
+
     def _synthesize_combine_title(self, src_thread: str) -> str:
         if is_group_id(src_thread):
             return "群聊的聊天记录"
@@ -340,6 +371,7 @@ class ForwardsMixin:
         loc: str,
         srv: str,
         delete_items: list[dict] | None,
+        combine_title: str = "",
     ) -> list:
         """Delete temporary native-forward bubbles and directly post the combined/49-19 card in `chat_id`.
 
@@ -402,8 +434,12 @@ class ForwardsMixin:
                 )
                 for s in ordered_meta
             ]
-        if mode == "combine" and (not parsed_hist.title or parsed_hist.title == "聊天记录"):
-            parsed_hist.title = self._synthesize_combine_title(src_thread)
+        if mode == "combine" and (
+            not parsed_hist.title
+            or parsed_hist.title == "聊天记录"
+            or (combine_title and parsed_hist.title.startswith("Chat History for "))
+        ):
+            parsed_hist.title = combine_title or self._synthesize_combine_title(src_thread)
         if mode == "separate" and not parsed_hist.items and not parsed_hist.description and entries:
             src_parsed = self._parse_chat_history(entries[0]["wx_msg"])
             if src_parsed.items or src_parsed.description:
@@ -941,8 +977,14 @@ class ForwardsMixin:
         should_replace_tg = mode == "combine" or is_single_history_card
 
         ordered_meta: list[dict] = []
+        combine_title: str | None = None
         if mode == "combine":
+            for e in entries:
+                wm = e["wx_msg"]
+                if wm.get("direction") == "outgoing":
+                    self._note_self_id(wm.get("senderId"), src_thread)
             self_name = await self._self_display_name()
+            combine_title = await self._build_combine_title(src_thread, self_name)
             for e in entries:
                 fb_info = _extract_tg_fwd_info(e["tg_items"][0]["msg"]) if e.get("tg_items") else None
                 fb_ts = int(fb_info.get("date") or 0) if isinstance(fb_info, dict) else 0
@@ -961,7 +1003,7 @@ class ForwardsMixin:
         try:
             try:
                 op = await self.wx.forward_messages(
-                    dest_id, msg_ids, mode, key, source_thread_id=src_thread,
+                    dest_id, msg_ids, mode, key, source_thread_id=src_thread, title=combine_title,
                 )
             except WeChatError as e:
                 if e.status in (404, 405) or (400 <= e.status < 500 and e.status not in (408, 429)):
@@ -1092,6 +1134,7 @@ class ForwardsMixin:
                     loc=deliver_step[0],
                     srv=deliver_step[1],
                     delete_items=tg_items if settled_ok else None,
+                    combine_title=combine_title or "",
                 )
             elif settled_ok and should_replace_tg:
                 await self._delete_tg_msgs(chat_id, tg_items)
