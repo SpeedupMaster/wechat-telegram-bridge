@@ -206,6 +206,7 @@ HELP = (
     "• <code>/link</code> [关键词] — 在任意群内直接发，把当前群绑定到微信会话\n"
     "• <code>/wx</code> — 查看当前群对应的微信会话\n"
     "• <code>/contact</code> — 查看好友资料、设置朋友圈权限（别名 <code>/info</code>）\n"
+    "• <code>/card</code> [关键词 | me] — 向当前会话发送微信名片（好友、公众号或本人，别名 <code>/sharecard</code>）\n"
     "• <code>/remark</code> 新备注 — 修改微信好友备注（<code>/remark -</code> 清除）\n"
     "• <code>/call</code> [成员] — 给好友打微信语音/视频电话；在微信群里勾选成员发起群通话（需配置通话页面）\n"
     "• <code>/vcall</code> [成员] — 直接发起微信视频通话或群视频通话\n"
@@ -232,6 +233,7 @@ GROUP_HELP = (
     "<b>桥接群命令</b>\n"
     "• <code>/wx</code> — 查看当前群对应的微信会话\n"
     "• <code>/contact</code> — 查看好友资料、设置朋友圈权限（别名 <code>/info</code>）\n"
+    "• <code>/card</code> [关键词 | me] — 向当前会话发送微信名片（好友、公众号或本人，别名 <code>/sharecard</code>）\n"
     "• <code>/remark</code> 新备注 — 修改微信好友备注（<code>/remark -</code> 清除）\n"
     "• <code>/call</code> [成员] — 给好友打微信语音/视频电话；在微信群里勾选成员发起群通话\n"
     "• <code>/vcall</code> [成员] — 直接发起微信视频通话或群视频通话\n"
@@ -271,6 +273,7 @@ TOPIC_HELP = (
     "• <code>/link</code> [关键词] — 在话题里发可绑定该话题；在新建的普通群里发可按需绑定为独立群（原话题自动解绑并保留历史）\n"
     "• <code>/wx</code> — 查看当前话题/群对应的微信会话\n"
     "• <code>/contact</code> — 查看好友资料、设置朋友圈权限（别名 <code>/info</code>）\n"
+    "• <code>/card</code> [关键词 | me] — 向当前会话发送微信名片（好友、公众号或本人，别名 <code>/sharecard</code>）\n"
     "• <code>/remark</code> 新备注 — 修改微信好友备注（<code>/remark -</code> 清除）\n"
     "• <code>/call</code> [成员] — 给好友打微信语音/视频电话；在微信群里勾选成员发起群通话（需配置通话页面）\n"
     "• <code>/vcall</code> [成员] — 直接发起微信视频通话或群视频通话\n"
@@ -296,6 +299,7 @@ TOPIC_GROUP_HELP = (
     "<b>话题群命令</b>\n"
     "• <code>/wx</code> — 查看当前话题对应的微信会话\n"
     "• <code>/contact</code> — 查看好友资料、设置朋友圈权限（别名 <code>/info</code>）\n"
+    "• <code>/card</code> [关键词 | me] — 向当前会话发送微信名片（好友、公众号或本人，别名 <code>/sharecard</code>）\n"
     "• <code>/remark</code> 新备注 — 修改微信好友备注（<code>/remark -</code> 清除）\n"
     "• <code>/call</code> [成员] — 给好友打微信语音/视频电话；在微信群里勾选成员发起群通话\n"
     "• <code>/vcall</code> [成员] — 直接发起微信视频通话或群视频通话\n"
@@ -342,6 +346,7 @@ PRIVATE_BOT_COMMANDS = [
 GROUP_BOT_COMMANDS = [
     ("wx", "查看对应的微信会话"),
     ("contact", "查看好友资料与朋友圈权限"),
+    ("card", "发送微信名片（好友、公众号或本人）"),
     ("remark", "修改微信好友备注"),
     ("call", "给好友打微信电话或发起群通话"),
     ("vcall", "给好友打微信视频电话或发起群视频通话"),
@@ -381,6 +386,7 @@ TOPIC_PRIVATE_BOT_COMMANDS = [
 TOPIC_GROUP_BOT_COMMANDS = [
     ("wx", "查看对应的微信会话"),
     ("contact", "查看好友资料与朋友圈权限"),
+    ("card", "发送微信名片（好友、公众号或本人）"),
     ("remark", "修改微信好友备注"),
     ("call", "给好友打微信电话或发起群通话"),
     ("vcall", "给好友打微信视频电话或发起群视频通话"),
@@ -769,6 +775,11 @@ MEDIA_REASONS = {
     # agent-wechat v3.8.0: other media codes
     "file_reservation_needs_review": "文件预留状态不明确，请稍后确认",
     "media_authorization_changed": "媒体访问权限已变更，请重试",
+    # agent-wechat v3.9.0: contact card send & avatar codes
+    "invalid_contact_card_request": "名片发送参数无效",
+    "unsupported_contact_card_target": "暂不支持发送该类型联系人的名片（仅支持微信好友、公众号或本人）",
+    "contact_not_found": "找不到该微信联系人",
+    "contact_card_avatar_unavailable": "无法获取该名片头像",
 }
 
 WX_TYPE_NAMES = {
@@ -1327,15 +1338,29 @@ def format_wx_summary(summary: object, *, direction: str | None = None, resolve_
         alias = _clean_summary_str(summary.get("alias"))
         org = _clean_summary_str(summary.get("organization"))
         cert = _clean_summary_str(summary.get("certInfo"))
+        region = _clean_summary_str(summary.get("region"))
+        contact_id = _clean_summary_str(summary.get("contactId"))
+        is_self = summary.get("isSelf") is True
         verified = summary.get("verified") is True
-        head = f"{icon} <b>{kind_label}</b>" + (" · 已认证" if verified else "")
+        badges: list[str] = []
+        if is_self:
+            badges.append("本人")
+        if verified:
+            badges.append("已认证")
+        head = f"{icon} <b>{kind_label}</b>" + "".join(f" · {b}" for b in badges)
         lines = [head]
         if name := (nickname or alias or username):
             lines.append(f"<b>{_fmt_wx_text(name)}</b>")
+        if not is_self and contact_id and callable(resolve_name):
+            rname = _clean_summary_str(resolve_name(contact_id))
+            if rname and rname not in (nickname, alias, username, contact_id, "我"):
+                lines.append(f"备注：{_esc(rname)}")
         if org:
             lines.append(f"企业：{_fmt_wx_text(org)}")
         if cert:
             lines.append(f"认证：{_fmt_wx_text(cert)}")
+        if region:
+            lines.append(f"地区：{_fmt_wx_text(region)}")
         if alias:
             lines.append(f"微信号：<code>{_esc(alias)}</code>")
         elif username:
@@ -1466,6 +1491,8 @@ def format_summary_quote(summary: object, *, direction: str | None = None) -> st
 
     if kind == "contact_card":
         _, kind_label = _CONTACT_CARD_KINDS.get(_clean_summary_str(summary.get("cardKind")), ("🪪", "名片"))
+        if summary.get("isSelf") is True:
+            kind_label = f"{kind_label}·本人"
         name = (
             _clean_summary_str(summary.get("nickname"))
             or _clean_summary_str(summary.get("alias"))

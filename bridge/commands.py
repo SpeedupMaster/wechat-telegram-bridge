@@ -112,7 +112,7 @@ class CommandsMixin:
         elif cmd_name == "/help":
             await self._send_group_notice(event.chat_id, msg.id, TOPIC_GROUP_HELP)
         elif cmd_name in ("/wx", "/unlink", "/members", "/at", "/recall", "/rename", "/title", "/avatar",
-                          "/contact", "/info", "/call", "/vcall", "/remark", *GROUP_COMMANDS):
+                          "/contact", "/info", "/card", "/sharecard", "/call", "/vcall", "/remark", *GROUP_COMMANDS):
             await self._send_group_notice(event.chat_id, msg.id,
                                           "这个话题还没有绑定微信会话，发送 <code>/link</code> 绑定。")
 
@@ -714,6 +714,11 @@ class CommandsMixin:
         try:
             if cmd in ("/start", "/help"):
                 await event.reply(TOPIC_HELP if self.topics else HELP, parse_mode="html")
+            elif cmd in ("/card", "/sharecard"):
+                await event.reply(
+                    f"🪪 请在要发送名片的微信会话（对应 Telegram {noun}）内发送 <code>/card [关键词 | me]</code>。",
+                    parse_mode="html",
+                )
             elif cmd == "/status":
                 up = int(time.time() - self.started)
                 state = self._wx_state_text()

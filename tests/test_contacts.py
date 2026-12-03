@@ -10,7 +10,7 @@ import httpx
 
 from bridge.config import BridgeConfig, Config, TelegramConfig, WeChatConfig
 from bridge.core import Bridge
-from tests.fakes import FakeBot, FakeDaemon, FakeUser, _CallbackEvent, tg_event
+from tests.fakes import AVATAR, FakeBot, FakeDaemon, FakeUser, _CallbackEvent, tg_event
 
 
 class ContactsTests(unittest.IsolatedAsyncioTestCase):
@@ -425,6 +425,202 @@ class ContactsTests(unittest.IsolatedAsyncioTestCase):
         await self.b.on_bot_callback(cb)
         self.assertEqual(cb.answers, [("微信还没有登录，请先 /wxlogin", True)])
         self.assertEqual(self.daemon.request_calls, [])
+
+    async def test_incoming_contact_card_avatar_and_one_click_add_friend(self):
+        self.daemon.add_thread("9@chatroom", "Project Room", kind="group")
+        self.b.store.link("9@chatroom", -701, "👥 Project Room")
+        self.daemon.add_message(
+            "m_card_1", "9@chatroom", body="[Shared contact]\nCarol", type_=42,
+            sender="wxid_alice", server="5001", createdAt="2099-01-01T00:00:00+00:00",
+            summary={
+                "kind": "contact_card",
+                "cardKind": "personal",
+                "nickname": "Carol",
+                "alias": "carol_wx",
+                "region": "深圳",
+                "avatarAvailable": True,
+                "recipientRef": "sealed-ref-initial",
+            },
+        )
+        self.daemon.card_avatars["m_card_1"] = (AVATAR, "image/png")
+
+        await self.b.handle_event({
+            "cursor": "20", "kind": "message.committed",
+            "data": {"messageId": "m_card_1", "threadId": "9@chatroom", "origin": "live", "direction": "incoming"},
+        })
+        self.assertEqual(self.daemon.card_avatar_requests, ["m_card_1"])
+        sent = self.b.bot.sent[-1]
+        self.assertIsNotNone(sent.file)
+        caption = sent.kwargs["caption"]
+        self.assertIn("🪪 <b>个人名片</b>", caption)
+        self.assertIn("<b>Carol</b>", caption)
+        self.assertIn("地区：深圳", caption)
+        self.assertIn("微信号：<code>carol_wx</code>", caption)
+        self.assertEqual(self.labels(sent.kwargs["buttons"]), [["➕ 添加微信好友"]])
+
+        # Non-owner cannot trigger friend request
+        btn = sent.kwargs["buttons"][0][0]
+        btn_data = btn.type.data if hasattr(btn, "type") else btn.data
+        stranger_cb = _CallbackEvent(12345, btn_data, chat_id=-701, msg_id=sent.id)
+        await self.b.on_bot_callback(stranger_cb)
+        self.assertEqual(stranger_cb.answers, [("只有桥接账号本人可以操作", True)])
+        self.assertEqual(self.daemon.request_calls, [])
+
+        # Simulate restart / evicted in-memory token AND rotated fresh recipientRef on GET /messages/{id}
+        self.b._card_add_tokens.clear()
+        self.daemon.messages["m_card_1"]["summary"]["recipientRef"] = "sealed-ref-fresh"
+
+        # Transient failure keeps button intact and alerts user
+        self.daemon.contact_op = {"id": "ctop", "state": "failed", "result": {"code": "stale_recipient_reference"}}
+        fail_cb = _CallbackEvent(999, btn_data, chat_id=-701, msg_id=sent.id)
+        await self.b.on_bot_callback(fail_cb)
+        self.assertEqual(fail_cb.edits, [])
+        self.assertTrue(fail_cb.answers[-1][1])
+        self.assertIn("凭证已过期", fail_cb.answers[-1][0])
+
+        # Retry succeeds with freshly minted recipientRef and updates ONLY buttons (text=None preserves photo caption)
+        self.daemon.contact_op = {"id": "ctop", "state": "succeeded"}
+        self.daemon.messages["m_card_1"]["summary"]["recipientRef"] = "sealed-ref-retry"
+        ok_cb = _CallbackEvent(999, btn_data, chat_id=-701, msg_id=sent.id)
+        await self.b.on_bot_callback(ok_cb)
+        method, path, body, key = self.daemon.request_calls[-1]
+        self.assertEqual((method, path, body),
+                         ("POST", "contact-requests", {"recipientRef": "sealed-ref-retry", "message": ""}))
+        self.assertTrue(key.startswith("cc-add-"))
+        self.assertIn("已向 Carol 发送微信好友请求", ok_cb.answers[-1][0])
+        self.assertIsNone(ok_cb.edits[-1][0])
+        new_buttons = ok_cb.edits[-1][1]["buttons"]
+        self.assertEqual(self.labels(new_buttons), [["📨 已发送好友请求"]])
+
+        # Tapping the settled button does not send another request
+        calls_before = len(self.daemon.request_calls)
+        again_cb = await self.click(new_buttons, "已发送好友请求")
+        self.assertEqual(len(self.daemon.request_calls), calls_before)
+        self.assertIn("已发送过好友请求", again_cb.answers[-1][0])
+
+    async def test_contact_card_avatar_fallback_and_already_friend_state(self):
+        self.daemon.add_thread("wxid_alice", "Alice")
+        self.b.store.link("wxid_alice", -702, "Alice")
+        # 1) avatarAvailable=True but card-avatar returns 404 -> falls back cleanly to text card + button
+        self.daemon.add_message(
+            "m_card_noav", "wxid_alice", body="[Shared contact]\nDave", type_=42,
+            sender="wxid_alice", server="5002", createdAt="2099-01-01T00:00:00+00:00",
+            summary={
+                "kind": "contact_card",
+                "cardKind": "personal",
+                "nickname": "Dave",
+                "avatarAvailable": True,
+                "recipientRef": "ref-dave",
+            },
+        )
+        await self.b.handle_event({
+            "cursor": "21", "kind": "message.committed",
+            "data": {"messageId": "m_card_noav", "threadId": "wxid_alice", "origin": "live", "direction": "incoming"},
+        })
+        sent = self.b.bot.sent[-1]
+        self.assertIsNone(sent.file)
+        self.assertIn("🪪 <b>个人名片</b>", sent.text)
+        self.assertIn("<b>Dave</b>", sent.text)
+        self.assertEqual(self.labels(sent.kwargs["buttons"]), [["➕ 添加微信好友"]])
+
+        # Before clicking, Dave already became our WeChat friend on the phone -> switches button to open chat
+        self.daemon.messages["m_card_noav"]["summary"]["contactId"] = "wxid_dave"
+        self.daemon.messages["m_card_noav"]["summary"].pop("recipientRef", None)
+        cb = await self.click(sent.kwargs["buttons"], "添加微信好友")
+        self.assertEqual(self.daemon.request_calls, [])
+        self.assertIn("已经是你的微信好友", cb.answers[-1][0])
+        self.assertIn("发起聊天", cb.edits[-1][1]["buttons"][0][0].text)
+
+        # 2) Self card has "本人" badge and no add-friend button
+        self.daemon.add_message(
+            "m_card_self", "wxid_alice", body="[Shared contact]\nMe", type_=42,
+            sender="wxid_alice", server="5003", createdAt="2099-01-01T00:00:00+00:00",
+            summary={
+                "kind": "contact_card",
+                "cardKind": "personal",
+                "nickname": "Me",
+                "isSelf": True,
+                "contactId": "wxid_me",
+            },
+        )
+        await self.b.handle_event({
+            "cursor": "22", "kind": "message.committed",
+            "data": {"messageId": "m_card_self", "threadId": "wxid_alice", "origin": "live", "direction": "incoming"},
+        })
+        self_sent = self.b.bot.sent[-1]
+        self.assertIn("🪪 <b>个人名片</b> · 本人", self_sent.text)
+        self.assertIsNone(self_sent.kwargs.get("buttons"))
+
+    async def test_card_command_sends_self_friend_and_oa_cards_with_echo_suppression(self):
+        self.daemon.add_thread("9@chatroom", "Team", kind="group")
+        self.daemon.add_contact("wxid_bob", "Bob Remark", nickname="Bobby", remark="Bob Remark", relation="friend")
+        self.daemon.add_contact("gh_news", "Tech News", relation="friend",
+                                classification={"category": "business"})
+        self.daemon.add_contact("wxid_stranger", "Stranger", relation="non_contact")
+        self.daemon.add_contact("u1@openim", "WeCom User", relation="friend")
+        self.b.store.link("9@chatroom", -710, "👥 Team")
+
+        # 1) /card me -> sends kind=contact_card, contactId="self" immediately and suppresses outgoing echo
+        await self.b.on_tg_message(tg_event(-710, 100, "/card me"))
+        body, key = self.daemon.sends[-1]
+        self.assertEqual(body, {"kind": "contact_card", "threadId": "9@chatroom", "contactId": "self"})
+        self.assertTrue(key.startswith("tg-card-"))
+        self.assertIn("已发送<b>我的微信名片</b>", self.b.bot.sent[-1].text)
+        sent_count_before = len(self.b.bot.sent)
+
+        # Outgoing echo with matching serverId ("901") is dropped, not echoed back to Telegram
+        self.daemon.add_message(
+            "m_echo_1", "9@chatroom", body="[Shared contact]\nMe", type_=42,
+            direction="outgoing", sender="wxid_me", server="901", createdAt="2099-01-01T00:00:00+00:00",
+            summary={"kind": "contact_card", "cardKind": "personal", "nickname": "Me", "isSelf": True},
+        )
+        await self.b.handle_event({
+            "cursor": "30", "kind": "message.committed",
+            "data": {"messageId": "m_echo_1", "threadId": "9@chatroom", "origin": "local_send", "direction": "outgoing"},
+        })
+        self.assertEqual(len(self.b.bot.sent), sent_count_before)
+
+        # 2) Direct /sharecard wxid_bob -> sends immediately with resolved name
+        await self.b.on_tg_message(tg_event(-710, 101, "/sharecard wxid_bob"))
+        self.assertEqual(self.daemon.sends[-1][0],
+                         {"kind": "contact_card", "threadId": "9@chatroom", "contactId": "wxid_bob"})
+        self.assertIn("已发送 <b>Bob Remark</b> 的微信名片", self.b.bot.sent[-1].text)
+
+        # 3) /card (no args) -> picker includes self + friend + OA, excludes WeCom & non_contact
+        await self.b.on_tg_message(tg_event(-710, 102, "/card"))
+        picker = self.b.bot.sent[-1]
+        flat_labels = [lbl for row in self.labels(picker.kwargs["buttons"]) for lbl in row]
+        self.assertTrue(any("发送我的名片" in lbl for lbl in flat_labels))
+        self.assertTrue(any("Bob Remark" in lbl for lbl in flat_labels))
+        self.assertTrue(any("Tech News" in lbl for lbl in flat_labels))
+        self.assertFalse(any("Stranger" in lbl for lbl in flat_labels))
+        self.assertFalse(any("WeCom User" in lbl for lbl in flat_labels))
+
+        cb = await self.click(picker.kwargs["buttons"], "Tech News")
+        self.assertEqual(self.daemon.sends[-1][0],
+                         {"kind": "contact_card", "threadId": "9@chatroom", "contactId": "gh_news"})
+        self.assertIn("已发送 <b>Tech News</b> 的微信名片", cb.edits[-1][0])
+
+        # 4) /card <keyword> single match -> confirmation button -> sends card
+        await self.b.on_tg_message(tg_event(-710, 103, "/card Bob"))
+        confirm_msg = self.b.bot.sent[-1]
+        self.assertIn("确认向当前会话发送 <b>Bob Remark</b>", confirm_msg.text)
+        cb2 = await self.click(confirm_msg.kwargs["buttons"], "发送 Bob Remark")
+        self.assertEqual(self.daemon.sends[-1][0],
+                         {"kind": "contact_card", "threadId": "9@chatroom", "contactId": "wxid_bob"})
+        self.assertIn("已发送 <b>Bob Remark</b> 的微信名片", cb2.edits[-1][0])
+
+        # 5) Unsupported targets & < 3.9.0 daemon fallback hint & private chat guidance
+        await self.b.on_tg_message(tg_event(-710, 104, "/card u1@openim"))
+        self.assertIn("不支持群聊或企业微信联系人", self.b.bot.sent[-1].text)
+
+        self.daemon.send_error = (400, "invalid_request")
+        await self.b.on_tg_message(tg_event(-710, 105, "/card me"))
+        self.assertIn("v3.9.0", self.b.bot.sent[-1].text)
+        self.daemon.send_error = None
+
+        priv_text, _ = await self.cmd("/card")
+        self.assertIn("/card [关键词 | me]", priv_text)
 
 
 if __name__ == "__main__":

@@ -115,6 +115,8 @@ def decode_wxcm_frame(data: bytes) -> dict | None:
 
 # WeChat numeric message types (NativeMessage.type)
 TEXT, IMAGE, VOICE, VIDEO, STICKER, LOCATION, APP, SYSTEM = 1, 3, 34, 43, 47, 48, 49, 10000
+CONTACT_CARD, WECOM_CARD, KEFU_CARD = 42, 66, 67
+CONTACT_CARD_TYPES = (CONTACT_CARD, WECOM_CARD, KEFU_CARD)
 APP_FILE, APP_FORWARDED, APP_BIG_XML, APP_CHANNELS, APP_QUOTE, APP_UPLOAD_NOTICE = 6, 19, 40, 51, 57, 74
 
 
@@ -684,6 +686,17 @@ class WeChatClient:
             return None
         return r.content if r.headers.get("content-type", "").startswith("image/") else None
 
+    async def card_avatar(self, message_id: str, *, max_bytes: int = 4 * 1024 * 1024) -> bytes | None:
+        """Fetch the avatar image for a saved contact-card message (`GET /messages/{id}/card-avatar`)."""
+        try:
+            r = await self._req("GET", self._a(f"messages/{_id(message_id)}/card-avatar"), raw=True)
+        except (WeChatError, httpx.HTTPError):
+            return None
+        ct = r.headers.get("content-type", "").split(";")[0].strip().lower()
+        if not ct.startswith("image/") or not r.content or len(r.content) > max_bytes:
+            return None
+        return r.content
+
     async def fetch_avatar(self, username: str, wait: float = 60.0,
                            retry_delays: tuple[float, ...] = (1, 2, 4)) -> tuple[bytes | None, str]:
         """(avatar, "") — or (None, why not). The daemon only caches avatars it has seen, so ask WeChat first."""
@@ -775,6 +788,14 @@ class WeChatClient:
                                  timeout=_SEND_TIMEOUT)
         res = await self._wait(intent, lambda i: f"sends/{_id(i['id'])}", SEND_DONE, 120)
         _log_send_failure("text", thread_id, key, res)
+        return res
+
+    async def send_contact_card(self, thread_id: str, contact_id: str, key: str) -> dict:
+        body = {"kind": "contact_card", "threadId": thread_id, "contactId": contact_id}
+        intent = await self._req("POST", self._a("sends"), json=body, headers={"Idempotency-Key": key},
+                                 timeout=_SEND_TIMEOUT)
+        res = await self._wait(intent, lambda i: f"sends/{_id(i['id'])}", SEND_DONE, 120)
+        _log_send_failure("contact_card", contact_id, key, res)
         return res
 
     async def _upload_media(self, media: Media) -> dict:

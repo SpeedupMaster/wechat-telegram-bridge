@@ -8,9 +8,10 @@ import logging
 import secrets
 import time
 
-from telethon import Button
+from telethon import Button, errors
 
-from .wechat import OP_OK, WeChatError, is_group_id
+from .formatting import MEDIA_REASONS, _is_official_account, _is_openim
+from .wechat import OP_OK, SEND_OK, WeChatError, is_group_id
 
 log = logging.getLogger("contacts")
 
@@ -43,6 +44,14 @@ CONTACT_ERRORS = {
     "auth_required": "微信未登录",
     "idempotency_key_expired": "操作已过期，请重新操作",
     "operation_expired": "操作已过期，请重新操作",
+    "invalid_contact_card_request": "名片发送参数无效",
+    "unsupported_contact_card_target": "暂不支持发送该类型联系人的名片（仅支持微信好友、公众号或本人）",
+    "contact_not_found": "找不到该微信联系人",
+}
+
+_CARD_SYSTEM_IDS = {
+    "filehelper", "fmessage", "medianote", "floatbottle",
+    "qmessage", "tmessage", "newsapp", "weibo", "qqmail", "weixin",
 }
 
 RELATIONS = {"friend": "✅ 微信好友", "non_contact": "⚠️ 不是微信好友", "unknown": "❔ 好友关系未知"}
@@ -500,6 +509,7 @@ class ContactsMixin:
             "ct_noop": self._ui_noop,
             "ct_remove_ask": self._ui_contact_remove_ask,
             "ct_remove": self._ui_contact_remove,
+            "ct_card_send": self._ui_card_send,
         }.get(action)
         if handler is None:
             await event.answer()
@@ -686,3 +696,387 @@ class ContactsMixin:
             return
         noun = self._thread_noun(p["wx_id"])
         await self._edit_ui_msg(event, f"🗑 已删除微信好友 <b>{_esc(name)}</b>。聊天记录和当前{noun}的绑定都保留。")
+
+    # --- shared contact cards: incoming add-friend button & /card sending ------------
+    def _make_card_add_token(self, wx_msg_id: str, name: str, recipient_ref: str) -> bytes:
+        tokens = self._card_add_tokens
+        while len(tokens) >= 400:
+            tokens.popitem(last=False)
+        tok = secrets.token_hex(6)
+        tokens[tok] = (wx_msg_id, name, recipient_ref)
+        return f"ccadd:{tok}".encode()
+
+    def _contact_card_buttons(self, msg: dict) -> list | None:
+        """Inline button to add an unsaved personal WeChat contact card (`recipientRef`)."""
+        summary = msg.get("summary")
+        if not isinstance(summary, dict) or summary.get("kind") != "contact_card":
+            return None
+        if summary.get("isSelf") is True or summary.get("contactId"):
+            return None
+        ref = str(summary.get("recipientRef") or "").strip()
+        if not ref:
+            return None
+        name = (
+            str(summary.get("nickname") or "").strip()
+            or str(summary.get("alias") or "").strip()
+            or str(summary.get("username") or "").strip()
+            or "对方"
+        )
+        return [[Button.inline("➕ 添加微信好友", self._make_card_add_token(str(msg.get("id") or ""), name, ref))]]
+
+    async def _edit_card_buttons(self, event, buttons) -> None:
+        """Update only the inline buttons of a bridged contact-card message (photo or text)."""
+        if not hasattr(event, "edit"):
+            return
+        try:
+            await event.edit(buttons=buttons)
+        except errors.MessageNotModifiedError:
+            pass
+        except Exception as e:
+            log.debug("Could not update contact-card buttons: %s", e)
+
+    async def _on_card_add_callback(self, event, token: str) -> None:
+        if event.sender_id != self.owner_id:
+            await event.answer("只有桥接账号本人可以操作", alert=True)
+            return
+        if token == "sent":
+            await event.answer("已发送过好友请求，请等待对方通过")
+            return
+        if not self.wx_ready:
+            await event.answer("微信还没有登录，请先 /wxlogin", alert=True)
+            return
+        hit = self._card_add_tokens.get(token)
+        wx_msg_id, name, cached_ref = hit if hit else ("", "", "")
+        if not wx_msg_id:
+            msg_id = (
+                getattr(event, "message_id", None)
+                or getattr(event, "msg_id", None)
+                or getattr(getattr(event, "message", None), "id", None)
+            )
+            if event.chat_id is not None and msg_id is not None:
+                entry = self.store.wx_entry_for_tg(event.chat_id, msg_id, side="bot")
+                if entry and entry[1]:
+                    wx_msg_id = entry[1]
+        fresh_ref = ""
+        if wx_msg_id:
+            try:
+                fresh = await self.wx.message(wx_msg_id)
+            except WeChatError:
+                fresh = None
+            fsum = fresh.get("summary") if isinstance(fresh, dict) else None
+            if isinstance(fsum, dict) and fsum.get("kind") == "contact_card":
+                fname = (
+                    str(fsum.get("nickname") or "").strip()
+                    or str(fsum.get("alias") or "").strip()
+                    or str(fsum.get("username") or "").strip()
+                )
+                if fname:
+                    name = fname
+                if fsum.get("isSelf") is True:
+                    await self._edit_card_buttons(event, None)
+                    await event.answer("这是你自己的微信名片", alert=True)
+                    return
+                if contact_id := str(fsum.get("contactId") or "").strip():
+                    await self._edit_card_buttons(event, [self._open_chat_button(contact_id, name or contact_id)])
+                    await event.answer(f"🤝 {name or contact_id} 已经是你的微信好友了")
+                    return
+                fresh_ref = str(fsum.get("recipientRef") or "").strip()
+        ref = fresh_ref or cached_ref
+        name = name or "对方"
+        if not ref:
+            await event.answer("无法获取该名片的添加凭证（名片可能已撤回或不支持直接添加）", alert=True)
+            return
+        key = f"cc-add-{_digest(wx_msg_id, ref)}"
+        try:
+            op = await self.wx.send_contact_request(ref, "", key)
+        except WeChatError as e:
+            reason = (
+                "名片添加凭证已过期，请稍后重试"
+                if e.code in ("stale_recipient_reference", "invalid_recipient_reference")
+                else friendly(e.code)
+            )
+            await event.answer(f"⚠️ 发送失败：{reason}", alert=True)
+            return
+        if op.get("state") not in OP_OK:
+            res_obj = op.get("result") if isinstance(op.get("result"), dict) else {}
+            err_obj = op.get("error") if isinstance(op.get("error"), dict) else {}
+            code = res_obj.get("code") or op.get("reason") or err_obj.get("code")
+            reason = (
+                "名片添加凭证已过期，请稍后重试"
+                if code in ("stale_recipient_reference", "invalid_recipient_reference")
+                else op_error(op)
+            )
+            await event.answer(f"⚠️ 发送失败：{reason}", alert=True)
+            return
+        self._card_add_tokens.pop(token, None)
+        await self._edit_card_buttons(event, [[Button.inline("📨 已发送好友请求", b"ccadd:sent")]])
+        await event.answer(f"✅ 已向 {name[:32]} 发送微信好友请求")
+
+    def _is_shareable_card_contact(self, cid: str, raw: dict) -> bool:
+        if not cid or len(cid) > 256 or any(ch.isspace() for ch in cid):
+            return False
+        if cid == self._self_wxid or cid in _CARD_SYSTEM_IDS:
+            return False
+        if is_group_id(cid) or _is_openim(cid) or cid.endswith("@stranger"):
+            return False
+        cls = raw.get("classification") or {}
+        if cls.get("category") == "system":
+            return False
+        if raw.get("relation") == "non_contact" and not _is_official_account(raw):
+            return False
+        return True
+
+    async def _card_share_candidates(self, query: str, limit: int = 8) -> list[dict]:
+        q = query.strip()
+        items: list[dict] = []
+        seen: set[str] = set()
+
+        def add(raw: dict) -> None:
+            cid = str(raw.get("id") or "").strip()
+            if not cid or cid in seen or not self._is_shareable_card_contact(cid, raw):
+                return
+            seen.add(cid)
+            remark = self._known_remark(cid)
+            name = (
+                remark
+                or str(raw.get("displayName") or "").strip()
+                or str(raw.get("remark") or "").strip()
+                or str(raw.get("nickname") or "").strip()
+                or cid
+            )
+            items.append({
+                "id": cid,
+                "name": name,
+                "is_oa": _is_official_account(raw) or _is_official_account(cid),
+            })
+
+        if not q:
+            try:
+                for t in await self.wx.list_threads(limit=30):
+                    if t.get("kind") != "group":
+                        add(t)
+                        if len(items) >= limit:
+                            return items
+            except WeChatError:
+                pass
+            try:
+                for c in await self.wx.search_contacts("", limit=limit, relation="friend"):
+                    add(c)
+                    if len(items) >= limit:
+                        break
+            except WeChatError:
+                pass
+            return items[:limit]
+
+        try:
+            for c in await self.wx.search_contacts(q, limit=limit, relation="friend"):
+                add(c)
+        except WeChatError:
+            pass
+        if len(items) < limit:
+            try:
+                for c in await self.wx.search_contacts(q, limit=limit, relation="all"):
+                    if _is_official_account(c) or c.get("relation") in (None, "friend"):
+                        add(c)
+            except WeChatError:
+                pass
+        if len(items) < limit:
+            ql = q.lower()
+            try:
+                for t in await self.wx.list_threads(limit=30):
+                    if t.get("kind") == "group":
+                        continue
+                    name = str(t.get("displayName") or "")
+                    tid = str(t.get("id") or "")
+                    if ql in name.lower() or ql in tid.lower():
+                        add(t)
+            except WeChatError:
+                pass
+        return items[:limit]
+
+    async def _send_wx_card(self, chat_id: int | None, thread_id: str, contact_id: str, key: str,
+                            *, user_msg_id: int | None = None) -> tuple[bool, str, dict | None]:
+        self.pending_sends[thread_id] += 1
+        try:
+            try:
+                res = await self.wx.send_contact_card(thread_id, contact_id, key)
+            except WeChatError as e:
+                if e.status == 400 and e.code == "invalid_request":
+                    return False, "daemon 暂不支持发送名片（请将 agent-wechat 升级至 v3.9.0 及以上）", None
+                reason = MEDIA_REASONS.get(e.code) or CONTACT_ERRORS.get(e.code) or e.code
+                display = f"{reason}（{e.code}）" if reason != e.code else e.code
+                return False, _esc(display), None
+            state = res.get("state")
+            if state not in SEND_OK:
+                err_obj = res.get("error") if isinstance(res.get("error"), dict) else {}
+                raw_reason = str(res.get("errorCode") or res.get("reason") or err_obj.get("code") or state)
+                reason = MEDIA_REASONS.get(raw_reason) or CONTACT_ERRORS.get(raw_reason) or raw_reason
+                display = f"{reason}（{raw_reason}）" if reason != raw_reason else raw_reason
+                hint = "（结果未知，请在手机上确认，不要重复发送）" if state == "needs_review" else ""
+                return False, _esc(display + hint), res
+            res_inner = res.get("result") if isinstance(res.get("result"), dict) else {}
+            server = self.store._norm_id(
+                res.get("serverMessageId") or res_inner.get("serverMessageId")
+                or res.get("serverId") or res_inner.get("serverId")
+            )
+            if server:
+                self.store.add_sent(thread_id, server)
+            if chat_id is not None and user_msg_id is not None:
+                self._record_send(chat_id, user_msg_id, thread_id, res)
+            if self.cfg.bridge.mark_read_on_reply:
+                try:
+                    await self.wx.mark_read(thread_id)
+                except Exception:
+                    pass
+            return True, "", res
+        finally:
+            self.pending_sends[thread_id] -= 1
+
+    def _map_card_bot_msg(self, chat_id: int | None, bot_msg_id: int | None,
+                          thread_id: str, res: dict | None) -> None:
+        if chat_id is None or bot_msg_id is None or not isinstance(res, dict):
+            return
+        res_inner = res.get("result") if isinstance(res.get("result"), dict) else {}
+        server = self.store._norm_id(
+            res.get("serverMessageId") or res_inner.get("serverMessageId")
+            or res.get("serverId") or res_inner.get("serverId")
+        )
+        local = self.store._norm_id(res.get("localMessageId") or res_inner.get("messageId"))
+        if not (server or local):
+            return
+        self.store.map_message(chat_id, "bot", bot_msg_id, thread_id, local, server)
+        if chat_id < -1000000000000:
+            self.store.map_message(chat_id, "user", bot_msg_id, thread_id, local, server)
+
+    async def cmd_card(self, chat_id: int, reply_to: int | None, user_msg_id: int | None,
+                       thread_id: str, arg: str) -> None:
+        async def say(text: str, buttons=None):
+            return await self.bot.send_message(
+                chat_id, text, parse_mode="html", reply_to=reply_to, buttons=buttons, link_preview=False,
+            )
+
+        if not self.wx_ready:
+            await say("🔐 微信尚未登录，登录后再发送名片。")
+            return
+        q = arg.strip()
+        key = f"tg-card-{chat_id}-{user_msg_id if user_msg_id is not None else secrets.token_hex(4)}"
+        if q.lower() in ("me", "self") or q in ("我", "自己", "本人"):
+            ok, err, res = await self._send_wx_card(chat_id, thread_id, "self", key, user_msg_id=user_msg_id)
+            if not ok:
+                await say(f"⚠️ 发送名片失败：{err}")
+                return
+            sent = await say("🪪 已发送<b>我的微信名片</b>。")
+            self._map_card_bot_msg(chat_id, getattr(sent, "id", None), thread_id, res)
+            return
+
+        if q and " " not in q and q.startswith(("wxid_", "gh_")):
+            name = self._known_remark(q)
+            if not name:
+                try:
+                    c = await self.wx.contact(q)
+                    name = str(c.get("displayName") or c.get("remark") or c.get("nickname") or "").strip()
+                except WeChatError:
+                    name = ""
+            ok, err, res = await self._send_wx_card(chat_id, thread_id, q, key, user_msg_id=user_msg_id)
+            if not ok:
+                await say(f"⚠️ 发送名片失败：{err}")
+                return
+            label = f"<b>{_esc(name)}</b>" if name and name != q else f"<code>{_esc(q)}</code>"
+            sent = await say(f"🪪 已发送 {label} 的微信名片。")
+            self._map_card_bot_msg(chat_id, getattr(sent, "id", None), thread_id, res)
+            return
+
+        if q and (_is_openim(q) or is_group_id(q) or q.endswith("@stranger")):
+            await say("⚠️ 微信名片发送仅支持<b>个人好友、公众号或本人</b>，不支持群聊或企业微信联系人。")
+            return
+
+        cands = await self._card_share_candidates(q, limit=7 if not q else 8)
+        if not q:
+            buttons: list[list] = [[
+                Button.inline(
+                    "🪪 发送我的名片",
+                    self._make_ui_token({
+                        "action": "ct_card_send", "thread_id": thread_id,
+                        "contact_id": "self", "name": "我的微信名片", "is_self": True, "cmd_msg": user_msg_id,
+                    }),
+                )
+            ]]
+            for c in cands:
+                icon = "📰" if c["is_oa"] else "👤"
+                buttons.append([Button.inline(
+                    f"{icon} {c['name'][:24]}",
+                    self._make_ui_token({
+                        "action": "ct_card_send", "thread_id": thread_id,
+                        "contact_id": c["id"], "name": c["name"], "cmd_msg": user_msg_id,
+                    }),
+                )])
+            buttons.append([Button.inline("❌ 取消", self._make_ui_token({"action": "cancel"}))])
+            await say(
+                "🪪 <b>向当前会话发送微信名片</b>\n\n"
+                "请点选要发送的名片（也可发 <code>/card 关键词</code> 搜索好友或公众号，"
+                "或发 <code>/card me</code> 直接发送自己的名片）：",
+                buttons=buttons,
+            )
+            return
+
+        if not cands:
+            await say(
+                f"没有找到匹配「{_esc(q)}」的可分享微信好友或公众号。\n"
+                "💡 发送自己的名片请发 <code>/card me</code>，也可直接发 <code>/card wxid_xxx</code>。"
+            )
+            return
+
+        if len(cands) == 1:
+            c = cands[0]
+            buttons = [[
+                Button.inline(
+                    f"🪪 发送 {c['name'][:18]}",
+                    self._make_ui_token({
+                        "action": "ct_card_send", "thread_id": thread_id,
+                        "contact_id": c["id"], "name": c["name"], "cmd_msg": user_msg_id,
+                    }),
+                ),
+                Button.inline("❌ 取消", self._make_ui_token({"action": "cancel"})),
+            ]]
+            await say(
+                f"🪪 确认向当前会话发送 <b>{_esc(c['name'])}</b>（<code>{_esc(c['id'])}</code>）的微信名片？",
+                buttons=buttons,
+            )
+            return
+
+        buttons = [
+            [Button.inline(
+                f"{'📰' if c['is_oa'] else '👤'} {c['name'][:24]}",
+                self._make_ui_token({
+                    "action": "ct_card_send", "thread_id": thread_id,
+                    "contact_id": c["id"], "name": c["name"], "cmd_msg": user_msg_id,
+                }),
+            )]
+            for c in cands
+        ]
+        buttons.append([Button.inline("❌ 取消", self._make_ui_token({"action": "cancel"}))])
+        await say(f"🪪 找到多个匹配「<b>{_esc(q)}</b>」的联系人，请点选要发送的名片：", buttons=buttons)
+
+    async def _ui_card_send(self, event, p: dict) -> None:
+        thread_id = p["thread_id"]
+        contact_id = p["contact_id"]
+        name = p.get("name") or contact_id
+        is_self = bool(p.get("is_self"))
+        cmd_msg = p.get("cmd_msg")
+        chat_id = getattr(event, "chat_id", None)
+        await event.answer("正在发送名片…")
+        key = f"tg-card-ui-{_digest(thread_id, contact_id, p.get('nonce') or id(p))}"
+        ok, err, res = await self._send_wx_card(
+            chat_id, thread_id, contact_id, key, user_msg_id=cmd_msg if isinstance(cmd_msg, int) else None,
+        )
+        if not ok:
+            await self._edit_ui_msg(event, f"⚠️ 发送名片失败：{err}")
+            return
+        done = "🪪 已发送<b>我的微信名片</b>。" if is_self else f"🪪 已发送 <b>{_esc(name)}</b> 的微信名片。"
+        await self._edit_ui_msg(event, done)
+        msg_id = (
+            getattr(event, "message_id", None)
+            or getattr(event, "msg_id", None)
+            or getattr(getattr(event, "message", None), "id", None)
+        )
+        self._map_card_bot_msg(chat_id, msg_id, thread_id, res)
