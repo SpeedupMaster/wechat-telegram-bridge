@@ -253,7 +253,6 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
             _callweb().CallWeb(self, b.call_web_url, b.call_web_listen, b.call_web_app)
             if b.call_web_url else None)
         self._ui_tokens: dict[str, dict] = {}
-        self._fwd_picks: OrderedDict[str, dict] = OrderedDict()
         self._fwd_expected: OrderedDict[tuple[str, str, str], float] = OrderedDict()
         self._delivering_wx_msgs: set[str] = set()
         self._native_fwd_batches: dict[tuple[int, str], dict] = {}
@@ -267,7 +266,6 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
         self._chat_share_reqs: OrderedDict[int, dict] = OrderedDict()
         self._next_chat_req_id: int = (int(time.time() * 1000) & 0x3FFFFFFF) or 1
         self._recall_notice_ttl: float = 5.0
-        self._fwd_notice_ttl: float = 5.0
         self._notice_tasks: set[asyncio.Task] = set()
         self._bg_tasks: set[asyncio.Task] = set()
         self._event_concurrency: int = EVENT_CONCURRENCY
@@ -518,9 +516,6 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
         if data.startswith(b"ccadd:"):
             await self._on_card_add_callback(event, data[6:].decode("utf-8", errors="ignore"))
             return
-        if data.startswith(b"fwdp:"):
-            await self._on_fwd_callback(event, data[5:].decode("utf-8", errors="ignore"))
-            return
         if data.startswith(b"ui:"):
             await self._on_ui_callback(event, data[3:].decode("utf-8", errors="ignore"))
             return
@@ -768,7 +763,7 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
         return msg.get("direction") == "outgoing" and msg.get("type") != SYSTEM
 
     def _note_fwd_expected(self, thread_id: str, *, local_id: str = "", server_id: str = "") -> None:
-        """Allow `/fwd`-created outgoing messages (`origin='local_send'`) to render in their target Telegram chat."""
+        """Allow natively-forwarded outgoing messages (`origin='local_send'`) to render in their target Telegram chat."""
         now = time.monotonic()
         exp = now + 600.0
         while self._fwd_expected:
@@ -787,7 +782,7 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
             self._fwd_expected.move_to_end(k)
 
     def _is_fwd_delivery(self, msg: dict) -> bool:
-        """True when `msg` was created by `/fwd` and should be displayed in its destination Telegram chat."""
+        """True when `msg` was created by native forwarding and should be displayed in its destination Telegram chat."""
         tid = str(msg.get("threadId") or "")
         if not tid or not self._fwd_expected:
             return False
@@ -2571,11 +2566,6 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
             if cmd_name in ("/card", "/sharecard"):
                 await self.cmd_card(
                     chat_id, await self._bot_reply_id(chat_id, msg.id), msg.id, thread_id, arg,
-                )
-                return
-            if cmd_name in ("/fwd", "/forward"):
-                await self.cmd_forward(
-                    chat_id, await self._bot_reply_id(chat_id, msg.id), msg.id, _reply_target(msg), thread_id, arg,
                 )
                 return
             if cmd_name in ("/call", "/vcall"):
