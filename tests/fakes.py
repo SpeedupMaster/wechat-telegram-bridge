@@ -546,6 +546,7 @@ class FakeUser:
         self.dialogs: list = []
         self.invited: list[int] = []
         self.sent_msgs: list[tuple[int, str]] = []
+        self.deleted: list[int] = []
         self.on_invite = None
 
     async def iter_dialogs(self, limit=80):
@@ -555,6 +556,9 @@ class FakeUser:
     async def send_message(self, chat, text, **kw):
         self.sent_msgs.append((chat, text))
         return Sent(chat, text=text, kwargs=kw)
+
+    async def delete_messages(self, chat, ids):
+        self.deleted.extend(ids)
 
     async def __call__(self, request):
         if isinstance(request, functions.messages.CreateChatRequest):

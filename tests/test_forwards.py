@@ -1,6 +1,7 @@
 """Tests for WeChat 49/19 chat-history cards, Mini App viewer, and /fwd forwarding."""
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import io
@@ -456,6 +457,8 @@ class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
         self.daemon.add_thread("filehelper", "文件传输助手", kind="direct")
         self.daemon.group_members[room] = [{"id": "wxid_alice", "displayName": "Alice"}]
         self.b.store.link(room, -810, "项目群")
+        self.b.store.link("filehelper", -811, "文件传输助手")
+        self.b._fwd_notice_ttl = 0.01
 
         sheet_png = _png(200, 120, (240, 250, 240))
         self.daemon.add_message(
@@ -477,7 +480,15 @@ class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
         )
         self.b.store.map_message(-810, "user", 501, room, "m1", "1001")
 
-        # 1) Reply shortcut: `/fwd 文件传输助手 | 请核对` -> separate single-message forward
+        # 1) Reply shortcut: `/fwd 文件传输助手 | 请核对` -> separate single-message forward to filehelper
+        self.daemon.add_message(
+            "local-fwd-1-0", "filehelper", "对账单见下图", type_=1, direction="outgoing",
+            sender="wxid_self", server="960010", createdAt="2026-12-03T11:50:30+08:00",
+        )
+        self.daemon.add_message(
+            "local-note-1", "filehelper", "请核对", type_=1, direction="outgoing",
+            sender="wxid_self", server="97001", createdAt="2026-12-03T11:50:31+08:00",
+        )
         await self.b.on_tg_message(tg_event(-810, 601, "/fwd 文件传输助手 | 请核对", reply_to=501))
         self.assertEqual(len(self.daemon.forwards), 1)
         fbody, _ = self.daemon.forwards[-1]
@@ -485,9 +496,19 @@ class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(fbody["mode"], "separate")
         self.assertEqual(fbody["messageIds"], ["m1"])
         self.assertEqual(fbody["note"], "请核对")
-        self.assertIn("逐条转发", self.b.bot.sent[-1].text)
+        src_notice_1 = [s for s in self.b.bot.sent if s.chat == -810][-1]
+        self.assertIn("逐条转发", src_notice_1.text)
+        self.assertIsNone(src_notice_1.kwargs.get("buttons"))
+        self.assertIn(601, self.b.user.deleted)
+        fh_msgs_1 = [s for s in self.b.bot.sent if s.chat == -811]
+        self.assertEqual(len(fh_msgs_1), 2)
+        self.assertIn("<b>我</b>（转发）：", fh_msgs_1[0].text)
+        self.assertIn("对账单见下图", fh_msgs_1[0].text)
+        self.assertIn("请核对", fh_msgs_1[1].text)
+        await asyncio.sleep(0.05)
+        self.assertIn(src_notice_1.id, self.b.bot.deleted)
 
-        # 2) Batch combine shortcut: `/fwd 3 filehelper | 汇总` -> combine forward + Mini App inline image!
+        # 2) Batch combine shortcut: `/fwd 3 filehelper | 汇总` -> card renders in filehelper, NOT in source chat!
         self.daemon.add_message(
             "local-comb-2",
             "filehelper",
@@ -499,16 +520,45 @@ class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
             server="95002",
             createdAt="2026-12-03T11:51:00+08:00",
         )
+        self.daemon.add_message(
+            "local-note-2", "filehelper", "汇总", type_=1, direction="outgoing",
+            sender="wxid_self", server="97002", createdAt="2026-12-03T11:51:01+08:00",
+        )
         await self.b.on_tg_message(tg_event(-810, 602, "/fwd 3 filehelper | 汇总"))
         self.assertEqual(len(self.daemon.forwards), 2)
         cbody, _ = self.daemon.forwards[-1]
         self.assertEqual(cbody["mode"], "combine")
         self.assertEqual(cbody["messageIds"], ["m1", "m2", "m3"])
-        done_msg = self.b.bot.sent[-1]
-        self.assertIn("合并转发", done_msg.text)
-        btn = done_msg.kwargs["buttons"][0][0]
+
+        # Source chat (-810) only gets a temporary text notice with NO chat-history button, and /fwd (602) is deleted
+        src_notice_2 = [s for s in self.b.bot.sent if s.chat == -810][-1]
+        self.assertIn("合并转发", src_notice_2.text)
+        self.assertIsNone(src_notice_2.kwargs.get("buttons"))
+        self.assertIn(602, self.b.user.deleted)
+        await asyncio.sleep(0.05)
+        self.assertIn(src_notice_2.id, self.b.bot.deleted)
+
+        # Target chat (-811, filehelper) receives the rendered WeChat-style PNG card + Mini App button + note!
+        fh_new = [s for s in self.b.bot.sent if s.chat == -811][2:]
+        self.assertEqual(len(fh_new), 2)
+        card_msg, note_msg = fh_new
+        self.assertIsNotNone(card_msg.file)
+        self.assertEqual(getattr(card_msg.file, "name", ""), "chat-history-card.png")
+        self.assertIn("<b>我</b>（转发）：", card_msg.kwargs.get("caption") or "")
+        self.assertIn("汇总", note_msg.text)
+        btn = card_msg.kwargs["buttons"][0][0]
+        self.assertIn("查看聊天记录（3 条）", btn.text)
         url = btn.url if hasattr(btn, "url") else btn.type.url
         hid = url.split("startapp=h_", 1)[1]
+
+        # Subsequent SSE `local_send` echo for the same message must NOT duplicate it in filehelper
+        fh_before = len([s for s in self.b.bot.sent if s.chat == -811])
+        await self.b.handle_event({
+            "cursor": "20",
+            "kind": "message.committed",
+            "data": {"messageId": "local-comb-2", "threadId": "filehelper", "origin": "local_send", "direction": "outgoing"},
+        })
+        self.assertEqual(len([s for s in self.b.bot.sent if s.chat == -811]), fh_before)
 
         good_init = _make_init_data(self.bot_token, 999)
         async with self.http.post(f"{self.base}/history/{hid}/data", json={"initData": good_init}) as resp:
@@ -527,6 +577,8 @@ class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
         self.daemon.add_thread("wxid_alice", "Alice")
         self.daemon.add_thread("wxid_bob", "Bob")
         self.b.store.link("wxid_alice", -820, "Alice")
+        self.b.store.link("wxid_bob", -821, "Bob")
+        self.b._fwd_notice_ttl = 0.01
 
         self.daemon.add_message("c1", "wxid_alice", "第一条消息", type_=1, server="2001")
         self.daemon.add_message(
@@ -560,6 +612,7 @@ class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.daemon.forwards), 1)
         _, submitted_key = self.daemon.forwards[-1]
         self.assertIn("查看转发结果", panel.kwargs["buttons"][0][0].text)
+        self.assertNotIn(701, self.b.user.deleted)  # not deleted while still needs_review
 
         # Daemon later settles operation as succeeded; clicking "查看转发结果" inspects by key without re-posting
         self.daemon.forward_ops_by_key[submitted_key] = {
@@ -584,8 +637,27 @@ class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
         await self.click(-820, panel.id, panel.kwargs["buttons"], "查看转发结果")
         self.assertEqual(len(self.daemon.forwards), 1)  # no duplicate POST /forwards
         self.assertIn("✅ 已<b>合并转发</b> 2 条消息至 <b>Bob</b>", panel.text)
+        self.assertIsNone(panel.kwargs.get("buttons"))
+        self.assertIn(701, self.b.user.deleted)
+        await asyncio.sleep(0.05)
+        self.assertIn(panel.id, self.b.bot.deleted)
 
-    async def test_browser_sig_fallback_and_same_thread_echo_suppression(self):
+        # When daemon commits `local-c13` via SSE (`origin="local_send"`), it renders in Bob's Telegram chat (-821)
+        self.daemon.add_message(
+            "local-c13", "wxid_bob", "[Chat History] Alice的聊天记录\nAlice: 第一条消息\nAlice: 第三条消息",
+            type_=49, appMessageType=19, direction="outgoing", sender="wxid_self", server="98001",
+        )
+        await self.b.handle_event({
+            "cursor": "21",
+            "kind": "message.committed",
+            "data": {"messageId": "local-c13", "threadId": "wxid_bob", "origin": "local_send", "direction": "outgoing"},
+        })
+        bob_sent = [s for s in self.b.bot.sent if s.chat == -821]
+        self.assertEqual(len(bob_sent), 1)
+        self.assertIsNotNone(bob_sent[0].file)
+        self.assertIn("查看聊天记录（2 条）", bob_sent[0].kwargs["buttons"][0][0].text)
+
+    async def test_browser_sig_fallback_and_same_thread_delivery_dedup(self):
         # Without call_web_app, history_link uses HMAC-signed /history/{hid}?sig=...
         await self.make_bridge(
             call_web_url="http://127.0.0.1/wxcall",
@@ -596,11 +668,26 @@ class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
         self.b.store.link("wxid_alice", -830, "Alice")
         self.daemon.add_message("s1", "wxid_alice", "一条消息", type_=1, server="3001")
         self.daemon.add_message("s2", "wxid_alice", "二条消息", type_=1, server="3002")
+        self.daemon.add_message(
+            "local-comb-1",
+            "wxid_alice",
+            "[Chat History] 聊天记录\nAlice: 一条消息\nAlice: 二条消息",
+            type_=49,
+            appMessageType=19,
+            direction="outgoing",
+            sender="wxid_self",
+            server="95001",
+        )
 
         await self.b.on_tg_message(tg_event(-830, 801, "/fwd 2 here"))
         self.assertEqual(len(self.daemon.forwards), 1)
-        sent = self.b.bot.sent[-1]
-        btn = sent.kwargs["buttons"][0][0]
+        # /fwd command (801) and temporary "正在转发" panel are auto-deleted; real card renders in place
+        self.assertIn(801, self.b.user.deleted)
+        panel_sent = next(s for s in self.b.bot.sent if s.chat == -830 and s.file is None)
+        self.assertIn(panel_sent.id, self.b.bot.deleted)
+        card = next(s for s in self.b.bot.sent if s.chat == -830 and s.file is not None)
+        self.assertEqual(getattr(card.file, "name", ""), "chat-history-card.png")
+        btn = card.kwargs["buttons"][0][0]
         url = btn.url if hasattr(btn, "url") else btn.type.url
         self.assertIn("/history/", url)
         self.assertIn("?sig=", url)
@@ -612,24 +699,119 @@ class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
         async with self.http.post(f"{self.base}/history/{hid_part}/data", json={"sig": sig}) as r:
             self.assertEqual(r.status, 200)
 
-        # Outgoing SSE echo on the same thread is suppressed because `add_sent` claimed serverId "95001"
+        # Outgoing SSE echo on the same thread (both local_send and live) is deduplicated via seen_wx_msg
+        before = len(self.b.bot.sent)
+        for origin in ("local_send", "live"):
+            await self.b.handle_event({
+                "cursor": "10",
+                "kind": "message.committed",
+                "data": {"messageId": "local-comb-1", "threadId": "wxid_alice", "origin": origin, "direction": "outgoing"},
+            })
+        self.assertEqual(len(self.b.bot.sent), before)
+
+    async def test_cross_thread_fwd_local_send_sse_bot_only_and_forward_outgoing_false(self):
+        """Regression test: cross-thread `/fwd` to filehelper must render in filehelper even when
+        `origin='local_send'`, `forward_outgoing=False`, and the message commits asynchronously via SSE;
+        `/fwd@mybot` is auto-deleted via bot in bot-only mode; unrelated `local_send` echoes stay blocked."""
+        await self.make_bridge(
+            call_web_url="http://127.0.0.1/wxcall",
+            call_web_listen="127.0.0.1:0",
+            call_web_app="wxcall",
+            forward_outgoing=False,
+        )
+        self.b.bot_only = True
+        self.b.user = None
+        self.b._fwd_notice_ttl = 0.01
+
+        self.daemon.add_thread("wxid_alice", "Alice")
+        self.daemon.add_thread("filehelper", "文件传输助手", kind="direct")
+        self.b.store.link("wxid_alice", -1009990001, "Alice")
+        self.b.store.link("filehelper", -1009990002, "文件传输助手")
+        self.daemon.add_message("a1", "wxid_alice", "上午好", type_=1, server="4001")
+        self.daemon.add_message("a2", "wxid_alice", "文档发你了", type_=1, server="4002")
+
+        # User sends `/fwd@mybot` in Alice's chat, picks 2 messages, clicks "📁 发文件助手"
+        await self.b.on_tg_message(tg_event(-1009990001, 901, "/fwd@mybot"))
+        panel = self.b.bot.sent[-1]
+        await self.click(-1009990001, panel.id, panel.kwargs["buttons"], "上午好")
+        await self.click(-1009990001, panel.id, panel.kwargs["buttons"], "文档发你了")
+        # Deliberately do NOT add `local-comb-1` to daemon yet -> direct fetch misses, SSE delivers later
+        await self.click(-1009990001, panel.id, panel.kwargs["buttons"], "发文件助手")
+
+        # Command `/fwd@mybot` (901) auto-deleted immediately via bot; source notice has no button and auto-deletes
+        self.assertIn(901, self.b.bot.deleted)
+        self.assertIn("合并转发", panel.text)
+        self.assertIsNone(panel.kwargs.get("buttons"))
+        await asyncio.sleep(0.05)
+        self.assertIn(panel.id, self.b.bot.deleted)
+
+        # Now agent-wechat commits the forwarded 49/19 message with `origin="local_send"`
         self.daemon.add_message(
             "local-comb-1",
-            "wxid_alice",
-            "[Chat History] 聊天记录\nAlice: 一条消息\nAlice: 二条消息",
+            "filehelper",
+            "[Chat History] Alice的聊天记录\nAlice: 上午好\nAlice: 文档发你了",
             type_=49,
             appMessageType=19,
             direction="outgoing",
             sender="wxid_self",
             server="95001",
         )
-        before = len(self.b.bot.sent)
         await self.b.handle_event({
-            "cursor": "10",
+            "cursor": "30",
             "kind": "message.committed",
-            "data": {"messageId": "local-comb-1", "threadId": "wxid_alice", "origin": "live", "direction": "outgoing"},
+            "data": {"messageId": "local-comb-1", "threadId": "filehelper", "origin": "local_send", "direction": "outgoing"},
         })
-        self.assertEqual(len(self.b.bot.sent), before)
+        fh_sent = [s for s in self.b.bot.sent if s.chat == -1009990002]
+        self.assertEqual(len(fh_sent), 1)
+        self.assertIsNotNone(fh_sent[0].file)
+        self.assertEqual(getattr(fh_sent[0].file, "name", ""), "chat-history-card.png")
+        self.assertIn("<b>我</b>（转发）：", fh_sent[0].kwargs.get("caption") or "")
+        self.assertIn("查看聊天记录（2 条）", fh_sent[0].kwargs["buttons"][0][0].text)
+
+        # Unrelated `origin="local_send"` outgoing message without `/fwd` registration must still be dropped
+        self.daemon.add_message(
+            "local-unrelated", "filehelper", "should not echo", type_=1,
+            direction="outgoing", sender="wxid_self", server="99999",
+        )
+        await self.b.handle_event({
+            "cursor": "31",
+            "kind": "message.committed",
+            "data": {"messageId": "local-unrelated", "threadId": "filehelper", "origin": "local_send", "direction": "outgoing"},
+        })
+        self.assertEqual(len([s for s in self.b.bot.sent if s.chat == -1009990002]), 1)
+
+    async def test_cancel_fwd_deletes_command_and_panel_messages(self):
+        self.daemon.add_thread("wxid_alice", "Alice")
+        self.b.store.link("wxid_alice", -840, "Alice")
+        self.daemon.add_message("x1", "wxid_alice", "hello", type_=1, server="5001")
+
+        # 1) User+bot mode: cancelling deletes both `/fwd` command (via user client) and picker panel (via bot)
+        await self.b.on_tg_message(tg_event(-840, 910, "/fwd@mybot"))
+        panel = self.b.bot.sent[-1]
+        cb = await self.click(-840, panel.id, panel.kwargs["buttons"], "取消")
+        self.assertIn("已取消", cb.answers[0][0] or "")
+        self.assertIn(910, self.b.user.deleted)
+        self.assertIn(panel.id, self.b.bot.deleted)
+        self.assertEqual(len(self.daemon.forwards), 0)
+
+        # 2) Bot-only mode (e.g. topics / bot-only group): cancelling deletes both `/fwd` command and panel via bot
+        self.b.bot_only = True
+        self.b.user = None
+        self.b.store.link("wxid_alice", -1009990009, "Alice")
+        await self.b.on_tg_message(tg_event(-1009990009, 912, "/fwd@mybot"))
+        panel2 = self.b.bot.sent[-1]
+        cb2 = await self.click(-1009990009, panel2.id, panel2.kwargs["buttons"], "取消")
+        self.assertIn("已取消", cb2.answers[0][0] or "")
+        self.assertIn(912, self.b.bot.deleted)
+        self.assertIn(panel2.id, self.b.bot.deleted)
+
+        # 3) Expired panel: clicking cancel still deletes the stale panel cleanly
+        await self.b.on_tg_message(tg_event(-1009990009, 913, "/fwd@mybot"))
+        panel3 = self.b.bot.sent[-1]
+        self.b._fwd_picks.clear()
+        cb3 = await self.click(-1009990009, panel3.id, panel3.kwargs["buttons"], "取消")
+        self.assertIn("已取消", cb3.answers[0][0] or "")
+        self.assertIn(panel3.id, self.b.bot.deleted)
 
 
 if __name__ == "__main__":

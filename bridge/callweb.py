@@ -2203,6 +2203,16 @@ class CallWeb:
 
         if msg is not None:
             parsed = parse_chat_history(msg.get("body") or "", msg.get("appMessageType"))
+            if not parsed.items and sources:
+                parsed.unavailable = False
+                parsed.items = [
+                    ChatHistoryItem(
+                        sender=str(s.get("senderName") or ""),
+                        body=str(s.get("preview") or ""),
+                        is_media=s.get("type") in (IMAGE, STICKER),
+                    )
+                    for s in sources
+                ]
         elif sources:
             synth_items = [
                 ChatHistoryItem(
