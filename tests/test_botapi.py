@@ -322,6 +322,7 @@ class BotApiBridgeIntegrationTests(unittest.IsolatedAsyncioTestCase):
             poll_timeout=0,
         )
         self.b = Bridge(cfg, bot_client=bot)
+        self.b._card_commit_wait = 0.0
         bot._resolve_reply = self.b._resolve_bot_api_reply
         await self.b.wx.http.aclose()
         self.b.wx.http = httpx.AsyncClient(

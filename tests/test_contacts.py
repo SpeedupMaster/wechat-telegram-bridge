@@ -41,6 +41,7 @@ class ContactsTests(unittest.IsolatedAsyncioTestCase):
         self.b.wx._avatar_poll_interval = 0.0
         self.b._remark_poll = 0.0
         self.b._bot_pair_wait = 0.0
+        self.b._card_commit_wait = 0.0
         self.b.bot_input = object()
         self.b.bot_me = SimpleNamespace(username="mybot")
         self.b.owner_id = 999
@@ -933,6 +934,213 @@ class ContactsTests(unittest.IsolatedAsyncioTestCase):
         rec_btn = cb_ok.edits[0][1]["buttons"][0][0]
         rec_url = getattr(getattr(rec_btn, "type", None), "url", None) or getattr(rec_btn, "url", None)
         self.assertEqual(rec_url, "https://t.me/+recovered709")
+
+    async def test_sent_contact_card_recovers_region_from_committed_message_by_server_id_and_echo(self):
+        import asyncio
+        from unittest import mock
+        from tests.fakes import _png
+
+        self.b._card_commit_wait = 1.0
+        self.b._card_commit_poll = 0.05
+        self.daemon.add_thread("9@chatroom", "Team", kind="group")
+        # Contact endpoint returns NO region (matching real agent-wechat /contacts/{id});
+        # region only lives in the committed type-42 contact_card message summary.
+        self.daemon.add_contact(
+            "wxid_demo_chen", "陈示例", nickname="星河·示例号", remark="陈示例",
+            alias="demo_chen_01", relation="friend",
+        )
+        self.daemon.add_contact(
+            "wxid_ken", "Ken Remark", nickname="Kenji", remark="Ken Remark",
+            alias="ken_wx", relation="friend",
+        )
+        self.b.store.link("9@chatroom", -710, "👥 Team")
+
+        # 1) POST /sends returns only serverId="901" (no localMessageId), while committed message is in thread_messages
+        self.daemon.card_avatars["m_card_901"] = (AVATAR, "image/png")
+        self.daemon.add_message(
+            "m_card_901", "9@chatroom", body="[Shared contact]\n星河·示例号", type_=42,
+            direction="outgoing", sender="wxid_me", server="901", createdAt="2099-01-01T00:00:00+00:00",
+            summary={
+                "kind": "contact_card", "cardKind": "personal",
+                "nickname": "星河·示例号", "alias": "demo_chen_01",
+                "region": "Shanghai", "contactId": "wxid_demo_chen", "avatarAvailable": True,
+            },
+        )
+        with mock.patch("bridge.cards.render_contact_card", return_value=_png(800, 220, (255, 255, 255))) as render_mock:
+            await self.b.on_tg_message(tg_event(-710, 6001, "/card wxid_demo_chen"))
+        self.assertEqual(render_mock.call_args.kwargs["region"], "Shanghai")
+        self.assertEqual(render_mock.call_args.kwargs["remark"], "陈示例")
+        self.assertEqual(render_mock.call_args.kwargs["avatar_bytes"], AVATAR)
+        self.assertIn("m_card_901", self.daemon.card_avatar_requests)
+        sent_card = self.b.user.sent[-1]
+        self.assertEqual(self.b.store.wx_entry_for_tg(-710, sent_card.id), ("9@chatroom", "m_card_901", "901"))
+
+        # 2) Committed message is NOT yet in thread_messages when /sends settles; arrives asynchronously via
+        #    message.committed echo (serverId="902") -> wakes waiter immediately, populates region="Tokyo",
+        #    and the echo itself is NOT forwarded as a duplicate bot message.
+        bot_count_before = len(self.b.bot.sent)
+
+        async def push_echo_soon():
+            await asyncio.sleep(0.03)
+            self.daemon.add_message(
+                "m_card_902", "9@chatroom", body="[Shared contact]\nKenji", type_=42,
+                direction="outgoing", sender="wxid_me", server="902", createdAt="2099-01-01T00:00:00+00:00",
+                summary={
+                    "kind": "contact_card", "cardKind": "personal",
+                    "nickname": "Kenji", "alias": "ken_wx",
+                    "region": "Tokyo", "contactId": "wxid_ken",
+                },
+            )
+            await self.b.handle_event({
+                "cursor": "60", "kind": "message.committed",
+                "data": {"messageId": "m_card_902", "threadId": "9@chatroom", "origin": "local_send", "direction": "outgoing"},
+            })
+
+        with mock.patch("bridge.cards.render_contact_card", return_value=_png(800, 220, (255, 255, 255))) as render_mock2:
+            echo_task = asyncio.create_task(push_echo_soon())
+            try:
+                await self.b.on_tg_message(tg_event(-710, 6002, "/card wxid_ken"))
+            finally:
+                await echo_task
+        self.assertEqual(render_mock2.call_args.kwargs["region"], "Tokyo")
+        self.assertEqual(len(self.b.bot.sent), bot_count_before)
+        sent_card2 = self.b.user.sent[-1]
+        self.assertEqual(self.b.store.wx_entry_for_tg(-710, sent_card2.id), ("9@chatroom", "m_card_902", "902"))
+
+        # 3) Previously seen contact card caches region ("Paris") as a last-resort fallback if a later
+        #    outgoing send commits without summary.region and /contacts/{id} has no region either.
+        self.daemon.add_contact("wxid_cached", "Cached Remark", nickname="Pierre", alias="pierre_wx", relation="friend")
+        self.daemon.add_message(
+            "m_card_in_paris", "9@chatroom", body="[Shared contact]\nPierre", type_=42,
+            direction="incoming", sender="wxid_other", server="7771", createdAt="2099-01-01T00:00:00+00:00",
+            summary={
+                "kind": "contact_card", "cardKind": "personal",
+                "nickname": "Pierre", "alias": "pierre_wx",
+                "region": "Paris", "contactId": "wxid_cached",
+            },
+        )
+        with mock.patch("bridge.cards.render_contact_card", return_value=_png(800, 220, (255, 255, 255))):
+            await self.b.handle_event({
+                "cursor": "61", "kind": "message.committed",
+                "data": {"messageId": "m_card_in_paris", "threadId": "9@chatroom", "origin": "live", "direction": "incoming"},
+            })
+        self.b._card_commit_wait = 0.0
+        with mock.patch("bridge.cards.render_contact_card", return_value=_png(800, 220, (255, 255, 255))) as render_mock3:
+            await self.b.on_tg_message(tg_event(-710, 6003, "/card wxid_cached"))
+        self.assertEqual(render_mock3.call_args.kwargs["region"], "Paris")
+
+    async def test_card_command_uses_bot_inline_mode_with_buttons_and_falls_back_cleanly(self):
+        from unittest import mock
+        from telethon import errors, types
+        from tests.fakes import _FakeInlineQueryEvent, _png
+
+        self.daemon.add_thread("9@chatroom", "Team", kind="group")
+        self.daemon.add_contact(
+            "wxid_bob", "Bob Remark", nickname="Bobby", remark="Bob Remark",
+            alias="bob_wx", region="Shanghai", relation="friend",
+        )
+        self.daemon.add_contact(
+            "wxid_unbound", "Unbound", nickname="Unbound Nick", alias="unbound_wx", relation="friend",
+        )
+        self.b.store.link("9@chatroom", -710, "👥 Team")
+        self.b.store.link("wxid_bob", -720, "Bob Remark")
+        self.b.user.invite_links[-720] = "https://t.me/+bob720"
+
+        # Wire real inline handler between FakeUser and FakeBot
+        self.b.bot.inline_handler = self.b.on_bot_inline_query
+        self.b.user.inline_bot = self.b.bot
+        self.b.user.inline_sender_id = self.b.owner_id
+
+        # Echo every user send back into on_tg_message (including via_bot_id) to guarantee zero WeChat loops
+        async def echo_user_send(sent_obj):
+            await self.b.on_tg_message(tg_event(
+                sent_obj.chat, sent_obj.id, sent_obj.message,
+                media=sent_obj.media, media_uid=sent_obj._media_uid,
+                via_bot_id=sent_obj.via_bot_id,
+            ))
+        self.b.user.on_send = echo_user_send
+
+        with mock.patch("bridge.cards.render_contact_card", return_value=_png(800, 220, (255, 255, 255))):
+            # 1) Bound friend -> uploads photo via UploadMediaRequest (testing peer fallback from chat_id to owner_id),
+            #    answers inline query with cache_time=0 & private=True, and posts via inline mode with URL button
+            self.b.bot.upload_media_errors = [errors.PeerIdInvalidError(request=None)]
+            self.b.user.ops.clear()
+            sends_before = len(self.daemon.sends)
+            await self.b.on_tg_message(tg_event(-710, 7001, "/card wxid_bob"))
+            self.assertEqual(len(self.daemon.sends), sends_before + 1)
+            self.assertEqual([op for op, _ in self.b.user.ops], ["delete_messages", "send_inline"])
+            self.assertEqual(len(self.b.bot.upload_media_peers), 2)
+            self.assertIsInstance(self.b.bot.upload_media_peers[0], types.InputPeerChat)
+            self.assertIsInstance(self.b.bot.upload_media_peers[1], types.InputPeerUser)
+            self.assertEqual(self.b.bot.inline_events[-1].answered[-1]["cache_time"], 0)
+            self.assertTrue(self.b.bot.inline_events[-1].answered[-1]["private"])
+            inline_msg = self.b.user.inline_sent[-1]
+            self.assertIsNotNone(inline_msg.via_bot_id)
+            self.assertEqual(inline_msg.file.name, "contact-card.png")
+            self.assertEqual(inline_msg.kwargs["caption"], "微信号：bob_wx")
+            self.assertNotIn("打开聊天", inline_msg.kwargs["caption"])
+            btn0 = inline_msg.reply_markup.rows[0].buttons[0]
+            self.assertEqual(btn0.text, "💬 打开聊天")
+            self.assertEqual(btn0.type.url, "https://t.me/+bob720")
+            self.assertIsNotNone(self.b.store.wx_for_tg(-710, inline_msg.id))
+
+            # 2) Unbound friend -> posts via inline mode with "💬 发起聊天（建群）" callback button
+            await self.b.on_tg_message(tg_event(-710, 7002, "/card wxid_unbound"))
+            unbound_msg = self.b.user.inline_sent[-1]
+            btn_u = unbound_msg.reply_markup.rows[0].buttons[0]
+            self.assertIn("发起聊天", btn_u.text)
+            self.assertTrue(btn_u.type.data.startswith(b"ui:"))
+
+            # 3) /card me (no action button) -> sends directly via self.user.send_file WITHOUT inline query / via_bot
+            queries_before = len(self.b.user.inline_queries)
+            await self.b.on_tg_message(tg_event(-710, 7003, "/card me"))
+            self.assertEqual(len(self.b.user.inline_queries), queries_before)
+            me_msg = self.b.user.sent[-1]
+            self.assertIsNone(me_msg.via_bot_id)
+            self.assertEqual(me_msg.file.name, "contact-card.png")
+
+            # 4) Text-only mode (`link_card_images = False`) -> sends inline article with URL button
+            self.b.cfg.bridge.link_card_images = False
+            try:
+                await self.b.on_tg_message(tg_event(-710, 7004, "/card wxid_bob"))
+                text_inline = self.b.user.inline_sent[-1]
+                self.assertIsNone(text_inline.file)
+                self.assertIn("个人名片", text_inline.text)
+                self.assertIn("Bobby", text_inline.text)
+                self.assertEqual(text_inline.reply_markup.rows[0].buttons[0].type.url, "https://t.me/+bob720")
+            finally:
+                self.b.cfg.bridge.link_card_images = True
+
+            # 5) BotInlineDisabledError -> cleanly falls back to direct self.user.send_file with caption jump link
+            self.b.user.inline_error = errors.BotInlineDisabledError(request=None)
+            self.b.user.ops.clear()
+            try:
+                await self.b.on_tg_message(tg_event(-710, 7005, "/card wxid_bob"))
+            finally:
+                self.b.user.inline_error = None
+            self.assertEqual([op for op, _ in self.b.user.ops], ["delete_messages", "send_file"])
+            fb_msg = self.b.user.sent[-1]
+            self.assertIsNone(fb_msg.via_bot_id)
+            self.assertIn("微信号：<code>bob_wx</code>", fb_msg.kwargs["caption"])
+            self.assertIn('href="https://t.me/+bob720"', fb_msg.kwargs["caption"])
+
+            # 6) ChatSendInlineForbiddenError on click() -> cleanly falls back to direct send_file (no duplicate)
+            self.b.user.inline_click_error = [errors.ChatSendInlineForbiddenError(request=None)]
+            self.b.user.ops.clear()
+            await self.b.on_tg_message(tg_event(-710, 7006, "/card wxid_bob"))
+            self.assertEqual([op for op, _ in self.b.user.ops], ["delete_messages", "send_file"])
+            fb2 = self.b.user.sent[-1]
+            self.assertIsNone(fb2.via_bot_id)
+            self.assertIn('href="https://t.me/+bob720"', fb2.kwargs["caption"])
+
+        # 7) Non-owner inline query is rejected with empty results and does not consume owner's pending token
+        self.b._inline_cards["card:secret"] = {
+            "photo": None, "caption": "secret", "buttons": None, "title": "secret", "expires": 1e18,
+        }
+        stranger_ev = _FakeInlineQueryEvent(self.b.bot, sender_id=123456, text="card:secret")
+        await self.b.on_bot_inline_query(stranger_ev)
+        self.assertEqual(stranger_ev.answered[-1]["results"], [])
+        self.assertIn("card:secret", self.b._inline_cards)
 
 
 if __name__ == "__main__":

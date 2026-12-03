@@ -1318,6 +1318,146 @@ class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("foot-dot", html_page)
         self.assertNotIn("'共 ' + items.length + ' 条'", html_page)
 
+    async def test_user_owned_combine_card_uses_bot_inline_mode_supports_chained_forward_and_falls_back(self):
+        from datetime import datetime, timezone
+        from telethon import errors, types as tl_types
+
+        await self.make_bridge(
+            call_web_url="http://127.0.0.1/wxcall",
+            call_web_listen="127.0.0.1:0",
+            call_web_app="app",
+            forward_outgoing=False,
+        )
+        self.daemon.add_thread("wxid_alice", "Alice")
+        self.daemon.add_thread("wxid_charlie", "Charlie")
+        self.daemon.add_thread("filehelper", "文件传输助手", kind="direct")
+        self.b.store.link("wxid_alice", -890, "Alice")
+        self.b.store.link("filehelper", -891, "文件传输助手")
+        self.b.store.link("wxid_charlie", -892, "Charlie")
+        self.daemon.add_message("h1", "wxid_alice", "第一条", type_=1, server="8401")
+        self.daemon.add_message("h2", "wxid_alice", "第二条", type_=1, server="8402")
+        for cur, mid in (("1", "h1"), ("2", "h2")):
+            await self.b.handle_event({
+                "cursor": cur, "kind": "message.committed",
+                "data": {"messageId": mid, "threadId": "wxid_alice", "origin": "live", "direction": "incoming"},
+            })
+        t1, t2 = self.b.bot.sent[-2], self.b.bot.sent[-1]
+
+        # Wire real inline handler between FakeUser and FakeBot
+        self.b.bot.inline_handler = self.b.on_bot_inline_query
+        self.b.user.inline_bot = self.b.bot
+        self.b.user.inline_sender_id = self.b.owner_id
+
+        async def echo_user_send(sent_obj):
+            await self.b.on_tg_message(tg_event(
+                sent_obj.chat, sent_obj.id, sent_obj.message,
+                media=sent_obj.media, media_uid=sent_obj._media_uid,
+                via_bot_id=sent_obj.via_bot_id,
+            ))
+        self.b.user.on_send = echo_user_send
+
+        # 1) Multi-select combine forward -> uploads chat-history-card.png and sends via inline mode with URL button
+        self.b.user.ops.clear()
+        for msg_id, src in ((971, t1), (972, t2)):
+            await self.b.on_tg_message(tg_event(
+                -891, msg_id, src.message,
+                fwd_from=tl_types.MessageFwdHeader(
+                    date=datetime.fromtimestamp(src.date, tz=timezone.utc),
+                    from_id=tl_types.PeerUser(user_id=777),
+                ),
+            ))
+        await self._wait_native_fwd_idle(-891, "filehelper")
+        self.assertEqual(len(self.daemon.forwards), 1)
+        self.assertEqual(self.daemon.forwards[0][0]["mode"], "combine")
+        self.assertEqual([s for s in self.b.bot.sent if s.chat == -891], [])
+        self.assertEqual(self.b.bot.uploaded_files[-1][1], "chat-history-card.png")
+        self.assertEqual(self.b.bot.inline_events[-1].answered[-1]["cache_time"], 0)
+        self.assertTrue(self.b.bot.inline_events[-1].answered[-1]["private"])
+        inline_card = self.b.user.inline_sent[-1]
+        self.assertEqual(inline_card.chat, -891)
+        self.assertEqual(inline_card.via_bot_id, 777)
+        self.assertEqual(inline_card.file.name, "chat-history-card.png")
+        self.assertEqual(inline_card.kwargs.get("caption"), "")
+        btn0 = inline_card.reply_markup.rows[0].buttons[0]
+        self.assertEqual(btn0.text, "📜 查看聊天记录（2 条）")
+        self.assertIn("startapp=h_", btn0.type.url)
+        self.assertIsNotNone(self.b.store.wx_for_tg(-891, inline_card.id))
+
+        # 2) Chained native forward of that via-@bot inline card (Telegram keeps via_bot_id=777 on forwarded copy!)
+        self.daemon.add_message(
+            "local-comb-1", "filehelper", "[Chat History] Alice的聊天记录\nAlice: 第一条\nAlice: 第二条",
+            type_=49, appMessageType=19, direction="outgoing", sender="wxid_self", server="96001",
+        )
+        await self.b.on_tg_message(tg_event(
+            -892, 973, inline_card.message,
+            media=inline_card.media,
+            media_uid=inline_card._media_uid,
+            via_bot_id=777,
+            fwd_from=tl_types.MessageFwdHeader(
+                date=datetime.fromtimestamp(inline_card.date, tz=timezone.utc),
+                from_id=tl_types.PeerUser(user_id=self.b.owner_id),
+            ),
+        ))
+        await self._wait_native_fwd_idle(-892, "wxid_charlie")
+        self.assertEqual(len(self.daemon.forwards), 2)
+        self.assertEqual(self.daemon.forwards[1][0]["mode"], "separate")
+        self.assertEqual(self.daemon.forwards[1][0]["messageIds"], ["local-comb-1"])
+        chained_card = self.b.user.inline_sent[-1]
+        self.assertEqual(chained_card.chat, -892)
+        self.assertEqual(chained_card.reply_markup.rows[0].buttons[0].text, "📜 查看聊天记录（2 条）")
+
+        # 3) Forwarding an unrelated third-party inline bot message (via_bot_id != our bot) is still ignored
+        sends_before = len(self.daemon.sends)
+        await self.b.on_tg_message(tg_event(
+            -892, 974, "third-party inline",
+            via_bot_id=888,
+            fwd_from=tl_types.MessageFwdHeader(
+                date=datetime.fromtimestamp(inline_card.date + 10, tz=timezone.utc),
+                from_id=tl_types.PeerUser(user_id=self.b.owner_id),
+            ),
+        ))
+        self.assertEqual(len(self.daemon.sends), sends_before)
+        self.assertEqual(len(self.daemon.forwards), 2)
+
+        # 4) Text-only mode (`link_card_images = False`) -> sends inline article with URL button
+        self.b.cfg.bridge.link_card_images = False
+        try:
+            for msg_id, src in ((975, t1), (976, t2)):
+                await self.b.on_tg_message(tg_event(
+                    -891, msg_id, src.message,
+                    fwd_from=tl_types.MessageFwdHeader(
+                        date=datetime.fromtimestamp(src.date, tz=timezone.utc),
+                        from_id=tl_types.PeerUser(user_id=777),
+                    ),
+                ))
+            await self._wait_native_fwd_idle(-891, "filehelper")
+            text_inline = self.b.user.inline_sent[-1]
+            self.assertIsNone(text_inline.file)
+            self.assertIn("第一条", text_inline.text)
+            self.assertEqual(text_inline.reply_markup.rows[0].buttons[0].text, "📜 查看聊天记录（2 条）")
+            self.assertIn("startapp=h_", text_inline.reply_markup.rows[0].buttons[0].type.url)
+        finally:
+            self.b.cfg.bridge.link_card_images = True
+
+        # 5) BotInlineDisabledError -> falls back cleanly to direct send_file with caption link
+        self.b.user.inline_error = errors.BotInlineDisabledError(request=None)
+        try:
+            for msg_id, src in ((977, t1), (978, t2)):
+                await self.b.on_tg_message(tg_event(
+                    -891, msg_id, src.message,
+                    fwd_from=tl_types.MessageFwdHeader(
+                        date=datetime.fromtimestamp(src.date, tz=timezone.utc),
+                        from_id=tl_types.PeerUser(user_id=777),
+                    ),
+                ))
+            await self._wait_native_fwd_idle(-891, "filehelper")
+        finally:
+            self.b.user.inline_error = None
+        fb_card = self.b.user.sent[-1]
+        self.assertIsNone(fb_card.via_bot_id)
+        self.assertEqual(fb_card.file.name, "chat-history-card.png")
+        self.assertIn("查看聊天记录（2 条）", fb_card.kwargs.get("caption") or "")
+
 
 if __name__ == "__main__":
     unittest.main()
