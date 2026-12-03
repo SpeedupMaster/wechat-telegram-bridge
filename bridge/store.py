@@ -280,12 +280,18 @@ class Store:
         """Drop message mappings of a thread in a chat (its topic was deleted: those messages are gone)."""
         self.db.execute("DELETE FROM msgmap WHERE tg_chat=? AND wx_thread=?", (tg_chat, wx_thread))
 
-    def unmap_messages(self, tg_chat: int, tg_msgs: list[int]) -> None:
-        """Drop specific Telegram message mappings after their placeholder messages were deleted."""
+    def unmap_messages(self, tg_chat: int, tg_msgs: list[int], side: str | None = None) -> None:
+        """Drop specific Telegram message mappings after their messages were deleted."""
         if not tg_msgs:
             return
         marks = ",".join("?" for _ in tg_msgs)
-        self.db.execute(f"DELETE FROM msgmap WHERE tg_chat=? AND tg_msg IN ({marks})", (tg_chat, *tg_msgs))
+        if side is None:
+            self.db.execute(f"DELETE FROM msgmap WHERE tg_chat=? AND tg_msg IN ({marks})", (tg_chat, *tg_msgs))
+        else:
+            self.db.execute(
+                f"DELETE FROM msgmap WHERE tg_chat=? AND side=? AND tg_msg IN ({marks})",
+                (tg_chat, side, *tg_msgs),
+            )
 
     # --- messages ---------------------------------------------------------
     @staticmethod

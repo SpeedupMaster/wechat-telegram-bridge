@@ -2691,10 +2691,12 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
                     return
                 ok, info = await self._recall_tg_msg(chat_id, reply_id, thread_id, hit[0], hit[1], "recall-cmd")
                 if ok:
-                    target_reply = await self._bot_reply_id(chat_id, reply_id, wait=False)
-                    if target_reply is None:
-                        target_reply = await self._bot_reply_id(chat_id, msg.id)
-                    await self.bot.send_message(chat_id, "↩️ " + info, reply_to=target_reply, silent=True)
+                    deleted, fallback_reply = await self._delete_recalled_tg_msgs(
+                        chat_id, reply_id, msg.id, thread_id, hit[0], hit[1], tg_side=tg_side,
+                    )
+                    await self._send_recall_notice(
+                        chat_id, thread_id, info, reply_to=None if deleted else fallback_reply,
+                    )
                 else:
                     await self._report(chat_id, await self._bot_reply_id(chat_id, msg.id), info)
                 return
@@ -3066,6 +3068,136 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
             return False, "撤回结果未确认（needs_review），请在手机微信确认"
         return False, f"撤回状态未确认（{state or 'unknown'}），请在手机微信确认"
 
+    async def _delete_recalled_tg_msgs(
+        self,
+        chat_id: int,
+        reply_id: int,
+        cmd_msg_id: int | None,
+        thread_id: str,
+        wx_msg: str | None,
+        wx_server: str | None,
+        *,
+        tg_side: str,
+    ) -> tuple[bool, int | None]:
+        """Unmap and remove the recalled Telegram message(s) and triggering `/recall` command."""
+        resolved = self.store.wx_for_tg(chat_id, reply_id, side=tg_side)
+        if resolved:
+            wx_msg = resolved[0] or wx_msg
+            wx_server = resolved[1] or wx_server
+
+        is_super = chat_id < -1000000000000
+
+        def _dedup(seq) -> list[int]:
+            out: list[int] = []
+            seen: set[int] = set()
+            for item in seq:
+                if item is None:
+                    continue
+                val = int(item)
+                if val not in seen:
+                    seen.add(val)
+                    out.append(val)
+            return out
+
+        user_hit = self.store.tg_msgs_for_wx(thread_id, wx_msg, wx_server, side="user", tg_chat=chat_id)
+        bot_hit = self.store.tg_msgs_for_wx(thread_id, wx_msg, wx_server, side="bot", tg_chat=chat_id)
+
+        if self.bot_only:
+            user_targets: list[int] = []
+            bot_targets = _dedup([
+                reply_id,
+                *(bot_hit[1] if bot_hit else ()),
+                *(user_hit[1] if (is_super and user_hit) else ()),
+            ])
+        else:
+            user_targets = _dedup([
+                reply_id,
+                *(user_hit[1] if user_hit else ()),
+                *(bot_hit[1] if (is_super and bot_hit) else ()),
+            ])
+            bot_targets = _dedup([
+                *(bot_hit[1] if bot_hit else ()),
+                *(
+                    user_targets
+                    if is_super
+                    else [await self._bot_reply_id(chat_id, uid, wait=False) for uid in user_targets]
+                ),
+            ])
+
+        # Unmap before deleting so Telegram's MessageDeleted echo cannot trigger a duplicate WeChat recall.
+        if is_super:
+            self.store.unmap_messages(chat_id, _dedup([*user_targets, *bot_targets]))
+        else:
+            if user_targets:
+                self.store.unmap_messages(chat_id, user_targets, side="user")
+            if bot_targets:
+                self.store.unmap_messages(chat_id, bot_targets, side="bot")
+
+        user_ids = _dedup([*user_targets, cmd_msg_id]) if not self.bot_only else []
+        fallback_reply: int | None = bot_targets[0] if bot_targets else None
+        deleted = False
+        try:
+            user_client = getattr(self, "user", None)
+            if not self.bot_only and user_ids and user_client is not None and hasattr(user_client, "delete_messages"):
+                try:
+                    await user_client.delete_messages(chat_id, user_ids)
+                    return True, None
+                except Exception as e:
+                    log.debug("Could not delete recalled TG messages %s via user client in %s: %s", user_ids, chat_id, e)
+
+            if not self.bot_only and not is_super and not bot_targets:
+                bot_targets = _dedup([await self._bot_reply_id(chat_id, uid, wait=False) for uid in user_targets])
+            bot_cmd_id = (
+                cmd_msg_id if (self.bot_only or is_super)
+                else (await self._bot_reply_id(chat_id, cmd_msg_id) if cmd_msg_id is not None else None)
+            )
+            if fallback_reply is None:
+                fallback_reply = bot_targets[0] if bot_targets else bot_cmd_id
+            bot_ids = _dedup([*bot_targets, bot_cmd_id])
+            bot_batch_ok = False
+            if bot_ids:
+                try:
+                    await self.bot.delete_messages(chat_id, bot_ids)
+                    bot_batch_ok = True
+                    if bot_targets:
+                        return True, None
+                except Exception as e:
+                    log.info("Could not delete recalled TG messages %s via bot in %s: %s", bot_ids, chat_id, e)
+
+            target_user_set = set(user_targets)
+            target_bot_set = set(bot_targets)
+            deleted_user_ids: set[int] = set()
+            if not self.bot_only and user_client is not None and hasattr(user_client, "delete_messages") and len(user_ids) > 1:
+                retry_user_ids = user_targets if (bot_batch_ok and bot_cmd_id is not None) else user_ids
+                for uid in retry_user_ids:
+                    try:
+                        await user_client.delete_messages(chat_id, [uid])
+                        deleted_user_ids.add(uid)
+                        if uid in target_user_set:
+                            deleted = True
+                    except Exception as e:
+                        log.debug("Could not delete recalled TG message %s via user client in %s: %s", uid, chat_id, e)
+
+            if not bot_batch_ok:
+                deleted_bot_pairs = {
+                    uid if is_super else self._user_to_bot_msg.get((chat_id, uid))
+                    for uid in deleted_user_ids
+                }
+                remaining_bot_ids = [bid for bid in bot_ids if bid not in deleted_bot_pairs]
+                if remaining_bot_ids and (len(bot_ids) > 1 or remaining_bot_ids != bot_ids):
+                    for bid in remaining_bot_ids:
+                        try:
+                            await self.bot.delete_messages(chat_id, [bid])
+                            if bid in target_bot_set:
+                                deleted = True
+                        except Exception as e:
+                            log.debug("Could not delete recalled TG message %s via bot in %s: %s", bid, chat_id, e)
+            return deleted, fallback_reply
+        finally:
+            if not self.bot_only and not is_super:
+                for uid in user_ids:
+                    self._user_to_bot_msg.pop((chat_id, uid), None)
+
     def _schedule_delete_notice(self, chat_id: int, msg_id: int, delay: float, *, label: str = "recall notice") -> None:
         async def _drop() -> None:
             try:
@@ -3080,6 +3212,26 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
         task = asyncio.create_task(_drop())
         self._notice_tasks.add(task)
         task.add_done_callback(self._notice_tasks.discard)
+
+    async def _send_recall_notice(
+        self, chat_id: int, thread_id: str, info: str, *, reply_to: int | None = None,
+    ) -> None:
+        topic = self._topic_for(chat_id, thread_id)
+        if topic is not None and reply_to is not None and reply_to != topic:
+            remember = getattr(self.bot, "_remember_msg_thread", None)
+            if callable(remember):
+                remember(chat_id, reply_to, topic)
+        target = reply_to if reply_to is not None else topic
+        try:
+            notice = await self.bot.send_message(
+                chat_id, "↩️ " + info, silent=True,
+                **({"reply_to": target} if target is not None else {}),
+            )
+        except Exception as e:
+            log.info("Could not notify recall in chat %s: %s", chat_id, e)
+            return
+        if notice is not None and getattr(notice, "id", None) is not None:
+            self._schedule_delete_notice(chat_id, notice.id, self._recall_notice_ttl)
 
     async def on_tg_delete(self, event) -> None:
         deleted = getattr(event, "deleted_ids", None) or []
@@ -3096,18 +3248,10 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
         if not (wx_server and self.store.is_sent(thread_id, wx_server)):
             return
         ok, info = await self._recall_tg_msg(chat_id, tg_msg, thread_id, wx_msg, wx_server, "recall-del")
-        topic = self._topic_for(chat_id, thread_id)
         if ok:
-            try:
-                notice = await self.bot.send_message(chat_id, "↩️ " + info, silent=True,
-                                                     **({"reply_to": topic} if topic else {}))
-            except Exception as e:
-                log.info("Could not notify recall in chat %s: %s", chat_id, e)
-                return
-            if notice is not None and getattr(notice, "id", None) is not None:
-                self._schedule_delete_notice(chat_id, notice.id, self._recall_notice_ttl)
+            await self._send_recall_notice(chat_id, thread_id, info)
         else:
-            await self._report(chat_id, None, info, topic=topic)
+            await self._report(chat_id, None, info, topic=self._topic_for(chat_id, thread_id))
 
     async def _report(self, chat_id: int, reply_to: int | None, text: str, *, topic: int | None = None) -> None:
         try:
