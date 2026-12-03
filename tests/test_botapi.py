@@ -464,6 +464,8 @@ class BotApiBridgeIntegrationTests(unittest.IsolatedAsyncioTestCase):
         sent_server = self.b.store.wx_for_tg(FORUM, 201, side="bot")[1]
         self.daemon.add_message("wx_local_201", "wxid_bob", "plain topic msg", direction="outgoing", server=sent_server)
         await self._wx_event("wx_local_201", "wxid_bob", direction="outgoing")
+        self.b._recall_notice_ttl = 0.01
+        calls_before_recall = len(self.tg_server.calls)
         await self.b.bot.process_update({
             "update_id": 5,
             "message": {
@@ -478,6 +480,15 @@ class BotApiBridgeIntegrationTests(unittest.IsolatedAsyncioTestCase):
         })
         await self._flush_handlers()
         self.assertEqual(self.daemon.recalls[-1][0], "wx_local_201")
+        notice_msg_id = self.tg_server.next_msg_id
+        await asyncio.sleep(0.05)
+        recall_calls = self.tg_server.calls[calls_before_recall:]
+        self.assertIn(("deleteMessages", {"chat_id": FORUM, "message_ids": [201, 203]}, []), recall_calls)
+        notice_sends = [p for m, p, _ in recall_calls if m == "sendMessage" and "↩️ 已从微信撤回" in p.get("text", "")]
+        self.assertEqual(len(notice_sends), 1)
+        self.assertEqual(notice_sends[0].get("message_thread_id"), topic_id)
+        self.assertNotIn("reply_parameters", notice_sends[0])
+        self.assertIn(("deleteMessage", {"chat_id": FORUM, "message_id": notice_msg_id}, []), recall_calls)
 
         # 7) Deleted topic in Telegram triggers TopicDeletedError and recreates a fresh topic.
         self.tg_server.deleted_topics.add((FORUM, topic_id))
@@ -836,6 +847,8 @@ class BotApiBridgeIntegrationTests(unittest.IsolatedAsyncioTestCase):
         sent_srv = self.b.store.wx_for_tg(-701, 601, side="bot")[1]
         self.daemon.add_message("wx_echo_601", "wxid_bob", "reply in group", direction="outgoing", server=sent_srv)
         await self._wx_event("wx_echo_601", "wxid_bob", direction="outgoing")
+        self.b._recall_notice_ttl = 0.01
+        calls_before_recall = len(self.tg_server.calls)
         await self.b.bot.process_update({
             "update_id": 104,
             "message": {
@@ -848,6 +861,14 @@ class BotApiBridgeIntegrationTests(unittest.IsolatedAsyncioTestCase):
         })
         await self._flush_handlers()
         self.assertEqual(self.daemon.recalls[-1][0], "wx_echo_601")
+        notice_msg_id = self.tg_server.next_msg_id
+        await asyncio.sleep(0.05)
+        recall_calls = self.tg_server.calls[calls_before_recall:]
+        self.assertIn(("deleteMessages", {"chat_id": -701, "message_ids": [601, 602]}, []), recall_calls)
+        notice_sends = [p for m, p, _ in recall_calls if m == "sendMessage" and "↩️ 已从微信撤回" in p.get("text", "")]
+        self.assertEqual(len(notice_sends), 1)
+        self.assertNotIn("reply_parameters", notice_sends[0])
+        self.assertIn(("deleteMessage", {"chat_id": -701, "message_id": notice_msg_id}, []), recall_calls)
 
         # 5) Binding a WeChat group via `?startgroup=wx_<tok>` (`/start@mybot wx_<tok>`) in group -702.
         self.daemon.add_thread("999@chatroom", "Family", kind="group")

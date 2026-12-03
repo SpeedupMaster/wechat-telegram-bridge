@@ -1,6 +1,7 @@
 """Tests for topics mode (forum supergroup, standalone groups, and official-accounts forum)."""
 from __future__ import annotations
 
+import asyncio
 import tempfile
 import unittest
 from pathlib import Path
@@ -251,10 +252,17 @@ class TopicModeTests(unittest.IsolatedAsyncioTestCase):
         await self.event("q_back", "wxid_bob")
         self.assertEqual((self.b.bot.sent[-1].chat, self.b.bot.sent[-1].kwargs.get("reply_to")), (-601, 9302))
 
-        # /recall and /wx in basic standalone group -601 use bot-side ids directly.
+        # /recall and /wx in basic standalone group -601 use bot-side ids directly;
+        # successful /recall deletes the recalled message & `/recall`, and auto-deletes `↩️ 已从微信撤回` after TTL.
+        self.b._recall_notice_ttl = 0.01
         await self.b.on_forum_message(forum_event(-601, 9304, "/recall", reply_to=9302, is_forum=False))
         self.assertEqual(self.daemon.recalls[-1][0], "echo_9302")
-        self.assertEqual(self.b.bot.sent[-1].kwargs.get("reply_to"), 9302)
+        self.assertEqual(self.b.bot.deleted[-2:], [9302, 9304])
+        recall_notice = self.b.bot.sent[-1]
+        self.assertIn("↩️ 已从微信撤回", recall_notice.text)
+        self.assertIsNone(recall_notice.kwargs.get("reply_to"))
+        await asyncio.sleep(0.05)
+        self.assertIn(recall_notice.id, self.b.bot.deleted)
         await self.b.on_forum_message(forum_event(-601, 9305, "/wx", is_forum=False))
         self.assertIn("wxid_bob", self.b.bot.sent[-1].text)
         self.assertEqual(self.b.bot.sent[-1].kwargs.get("reply_to"), 9305)
