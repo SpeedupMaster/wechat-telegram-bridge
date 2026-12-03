@@ -478,6 +478,21 @@ class Store:
                 if row:
                     return row[0]
 
+    def find_history_id(self, wx_msg: str, wx_thread: str, wx_server: str | int | None = None) -> str | None:
+        """Look up an existing chat-history ID without creating a new row."""
+        row = self.db.execute("SELECT id FROM chat_histories WHERE wx_msg=?", (wx_msg,)).fetchone()
+        if row:
+            return row[0]
+        norm_srv = self._norm_id(wx_server) or ""
+        if norm_srv:
+            srv_row = self.db.execute(
+                "SELECT id FROM chat_histories WHERE wx_thread=? AND wx_server=? LIMIT 1",
+                (wx_thread, norm_srv),
+            ).fetchone()
+            if srv_row:
+                return srv_row[0]
+        return None
+
     def history_id(self, wx_msg: str, wx_thread: str, wx_server: str | int | None = None) -> str:
         """Stable 16-char alphanumeric ID for a WeChat `49/19` or `49/40` message."""
         norm_srv = self._norm_id(wx_server) or ""

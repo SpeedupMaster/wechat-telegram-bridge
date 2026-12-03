@@ -542,9 +542,11 @@ class ForwardsMixin:
                     "appMessageType": anchor_msg.get("appMessageType"),
                     "createdAt": anchor_msg.get("createdAt"),
                 }]
-            pid = self._new_fwd_pick({
+            pick = {
                 "chat_id": chat_id,
                 "cmd_msg_id": user_msg_id,
+                "cmd_bot_msg_id": reply_to,
+                "panel_msg_id": None,
                 "source_thread": thread_id,
                 "source_title": source_title,
                 "messages": chosen,
@@ -558,10 +560,12 @@ class ForwardsMixin:
                 "stage": "msgs",
                 "idem_key": "",
                 "idem_sig": "",
-            })
+            }
+            pid = self._new_fwd_pick(pick)
             sent = await say("⏳ 正在转发消息到微信…")
+            pick["panel_msg_id"] = getattr(sent, "id", None)
             await self._execute_fwd_pick(
-                pid, exact_dest, chat_id=chat_id, panel_msg_id=getattr(sent, "id", None), event=None,
+                pid, exact_dest, chat_id=chat_id, panel_msg_id=pick["panel_msg_id"], event=None,
             )
             return
 
@@ -609,6 +613,8 @@ class ForwardsMixin:
         pick = {
             "chat_id": chat_id,
             "cmd_msg_id": user_msg_id,
+            "cmd_bot_msg_id": reply_to,
+            "panel_msg_id": None,
             "source_thread": thread_id,
             "source_title": source_title,
             "messages": entries,
@@ -631,8 +637,9 @@ class ForwardsMixin:
         # Shortcut: `/fwd <N> <exact_dest> [| note]` -> execute immediately!
         if parsed_arg["count"] and exact_dest is not None and selected:
             sent = await say("⏳ 正在转发消息到微信…")
+            pick["panel_msg_id"] = getattr(sent, "id", None)
             await self._execute_fwd_pick(
-                pid, exact_dest, chat_id=chat_id, panel_msg_id=getattr(sent, "id", None), event=None,
+                pid, exact_dest, chat_id=chat_id, panel_msg_id=pick["panel_msg_id"], event=None,
             )
             return
 
@@ -642,23 +649,91 @@ class ForwardsMixin:
             text, buttons = self._render_fwd_dest_panel(pid, pick)
         else:
             text, buttons = self._render_fwd_msgs_panel(pid, pick)
-        await say(text, buttons=buttons)
+        panel = await say(text, buttons=buttons)
+        pick["panel_msg_id"] = getattr(panel, "id", None)
 
     async def _edit_fwd_panel(
         self, event, chat_id: int | None, panel_msg_id: int | None, text: str, buttons=None,
-    ) -> None:
+        *, source_thread: str | None = None,
+    ) -> int | None:
         if event is not None and hasattr(event, "edit"):
             await self._edit_ui_msg(event, text, buttons=buttons)
-            return
+            return panel_msg_id
         if chat_id is not None and panel_msg_id is not None:
             try:
                 await self.bot.edit_message(chat_id, panel_msg_id, text, parse_mode="html",
                                             buttons=buttons, link_preview=False)
-                return
+                return panel_msg_id
             except Exception:
                 pass
         if chat_id is not None:
-            await self.bot.send_message(chat_id, text, parse_mode="html", buttons=buttons, link_preview=False)
+            top = self._topic_for(chat_id, source_thread) if source_thread else None
+            sent = await self.bot.send_message(
+                chat_id, text, parse_mode="html", buttons=buttons, link_preview=False,
+                **({"reply_to": top} if top else {}),
+            )
+            return getattr(sent, "id", None)
+        return None
+
+    async def _delete_fwd_cmd_msg(self, chat_id: int | None, pick: dict) -> None:
+        """Delete the user's `/fwd` command message after a successful forward."""
+        if chat_id is None:
+            return
+        user_mid = pick.pop("cmd_msg_id", None)
+        bot_mid = pick.pop("cmd_bot_msg_id", None)
+        if not self.bot_only and user_mid is not None:
+            user_client = getattr(self, "user", None)
+            if user_client is not None and hasattr(user_client, "delete_messages"):
+                try:
+                    await user_client.delete_messages(chat_id, [user_mid])
+                    return
+                except Exception as e:
+                    log.debug("Could not delete /fwd command %s via user client in %s: %s", user_mid, chat_id, e)
+        del_mid = (
+            bot_mid
+            if bot_mid is not None
+            else (user_mid if (self.bot_only or chat_id < -1000000000000) else None)
+        )
+        if del_mid is not None:
+            try:
+                await self.bot.delete_messages(chat_id, [del_mid])
+            except Exception as e:
+                log.info("Could not auto-delete /fwd command %s in %s: %s", del_mid, chat_id, e)
+
+    async def _delete_fwd_panel(self, chat_id: int | None, panel_msg_id: int | None) -> bool:
+        if chat_id is None or panel_msg_id is None:
+            return False
+        try:
+            await self.bot.delete_messages(chat_id, [panel_msg_id])
+            return True
+        except Exception as e:
+            log.debug("Could not delete /fwd panel %s in %s: %s", panel_msg_id, chat_id, e)
+            return False
+
+    async def _deliver_fwd_targets(self, dest_id: str, steps: list[dict]) -> int:
+        """Deliver accepted `/fwd` messages directly to the destination Telegram chat (deduplicated with SSE)."""
+        delivered = 0
+        for step in steps:
+            loc = Store._norm_id(step.get("localMessageId")) or ""
+            if not loc:
+                continue
+            if self.store.seen_wx_msg(loc) or loc in self._delivering_wx_msgs:
+                delivered += 1
+                continue
+            try:
+                msg = await self.wx.message(loc)
+            except WeChatError as e:
+                log.debug("Forwarded message %s in %s not ready for direct fetch (%s); waiting for SSE", loc, dest_id, e.code)
+                continue
+            except Exception as e:
+                log.debug("Could not fetch forwarded message %s in %s: %s", loc, dest_id, e)
+                continue
+            try:
+                if await self._maybe_forward(msg, "local_send") or self.store.seen_wx_msg(loc):
+                    delivered += 1
+            except Exception as e:
+                log.warning("Could not deliver forwarded message %s to target chat for %s: %s", loc, dest_id, e)
+        return delivered
 
     def _apply_forward_result(
         self,
@@ -669,8 +744,8 @@ class ForwardsMixin:
         *,
         chat_id: int | None,
         panel_msg_id: int | None,
-    ) -> tuple[str, str, list[list] | None]:
-        """Return `(status_kind, html_text, buttons)` for a settled or pending `message_forward` operation."""
+    ) -> tuple[str, str, list[list] | None, list[dict]]:
+        """Return `(status_kind, html_text, buttons, deliver_steps)` for a settled or pending `message_forward` op."""
         state = str(op.get("state") or "unknown")
         res = op.get("result") if isinstance(op.get("result"), dict) else {}
         err = op.get("error") if isinstance(op.get("error"), dict) else {}
@@ -687,28 +762,27 @@ class ForwardsMixin:
             first_srv = ""
             first_loc = ""
             comb_hid: str | None = None
+            deliver_steps: list[dict] = []
             for step in items_out:
+                if step.get("state") not in (None, "", "accepted"):
+                    continue
                 srv = Store._norm_id(step.get("serverId")) or ""
                 loc = Store._norm_id(step.get("localMessageId")) or ""
                 if not first_srv and srv:
                     first_srv = srv
                 if not first_loc and loc:
                     first_loc = loc
-                if same_thread and srv:
-                    self.store.add_sent(dest_id, srv)
+                if loc or srv:
+                    self._note_fwd_expected(dest_id, local_id=loc, server_id=srv)
+                    deliver_steps.append({"localMessageId": loc, "serverId": srv, "kind": step.get("kind")})
                 if mode == "combine" and step.get("kind") == "combined_record" and (loc or srv):
                     comb_hid = self.store.save_history_sources(
                         dest_id, wx_msg=loc, wx_server=srv, sources=ordered_msgs,
                     )
             if mode == "combine" and comb_hid is None and (first_loc or first_srv):
-                comb_hid = self.store.save_history_sources(
+                self.store.save_history_sources(
                     dest_id, wx_msg=first_loc, wx_server=first_srv, sources=ordered_msgs,
                 )
-
-            if same_thread and chat_id is not None and panel_msg_id is not None and (first_srv or first_loc):
-                self.store.map_message(chat_id, "bot", panel_msg_id, dest_id, first_loc or None, first_srv or None)
-                if chat_id < -1000000000000:
-                    self.store.map_message(chat_id, "user", panel_msg_id, dest_id, first_loc or None, first_srv or None)
 
             if self.cfg.bridge.mark_read_on_reply and same_thread:
                 self._spawn_mark_read(dest_id)
@@ -718,11 +792,7 @@ class ForwardsMixin:
             done_text = (
                 f"✅ 已<b>{action_desc}</b> {len(ordered_msgs)} 条消息至 <b>{_esc(dest_name)}</b>。{note_tail}"
             )
-            done_buttons = None
-            if mode == "combine" and comb_hid and self.call_web is not None:
-                url = self.call_web.history_link(comb_hid)
-                done_buttons = [[Button.url(f"📜 查看聊天记录（{len(ordered_msgs)} 条）", url)]]
-            return "ok", done_text, done_buttons
+            return "ok", done_text, None, deliver_steps
 
         code = str(
             res.get("code")
@@ -744,15 +814,22 @@ class ForwardsMixin:
                 ],
                 [Button.inline("❌ 关闭", f"fwdp:{pid}:x".encode())],
             ] if pid else None
-            return "failed", f"⚠️ 转发到 <b>{_esc(dest_name)}</b> 失败：{why}", retry_btns
+            return "failed", f"⚠️ 转发到 <b>{_esc(dest_name)}</b> 失败：{why}", retry_btns, []
 
         # Uncertain (`needs_review`, `partial == True`, or still running after timeout): keep idem_key!
         pid = pick.get("pid", "")
         accepted_cnt = sum(1 for it in items_out if it.get("state") == "accepted" and it.get("kind") != "note")
+        deliver_steps = []
         for step in items_out:
+            if step.get("state") != "accepted":
+                continue
             srv = Store._norm_id(step.get("serverId")) or ""
-            if same_thread and srv:
-                self.store.add_sent(dest_id, srv)
+            loc = Store._norm_id(step.get("localMessageId")) or ""
+            if loc or srv:
+                self._note_fwd_expected(dest_id, local_id=loc, server_id=srv)
+                deliver_steps.append({"localMessageId": loc, "serverId": srv, "kind": step.get("kind")})
+            if mode == "combine" and step.get("kind") == "combined_record" and (loc or srv):
+                self.store.save_history_sources(dest_id, wx_msg=loc, wx_server=srv, sources=ordered_msgs)
         if partial:
             detail = (
                 f"⚠️ 转发到 <b>{_esc(dest_name)}</b> 仅部分完成"
@@ -772,7 +849,44 @@ class ForwardsMixin:
             Button.inline("🔍 查看转发结果", f"fwdp:{pid}:chk".encode()),
             Button.inline("关闭", f"fwdp:{pid}:x".encode()),
         ]] if pid else None
-        return "review", detail, chk_btns
+        return "review", detail, chk_btns, deliver_steps
+
+    async def _complete_fwd_ui(
+        self,
+        pid: str,
+        pick: dict,
+        dest: dict,
+        kind: str,
+        html_txt: str,
+        btns: list[list] | None,
+        deliver_steps: list[dict],
+        *,
+        chat_id: int | None,
+        panel_msg_id: int | None,
+        event=None,
+    ) -> None:
+        panel_msg_id = panel_msg_id or pick.get("panel_msg_id")
+        delivered = 0
+        if deliver_steps:
+            delivered = await self._deliver_fwd_targets(dest["id"], deliver_steps)
+        if kind == "ok":
+            self._fwd_store().pop(pid, None)
+            await self._delete_fwd_cmd_msg(chat_id, pick)
+            same_thread = dest["id"] == pick["source_thread"]
+            if same_thread and delivered > 0 and chat_id is not None and panel_msg_id is not None:
+                if await self._delete_fwd_panel(chat_id, panel_msg_id):
+                    return
+            notice_id = await self._edit_fwd_panel(
+                event, chat_id, panel_msg_id, html_txt, buttons=btns, source_thread=pick.get("source_thread"),
+            )
+            if chat_id is not None and notice_id is not None and getattr(self, "_fwd_notice_ttl", 5.0) >= 0:
+                self._schedule_delete_notice(
+                    chat_id, notice_id, getattr(self, "_fwd_notice_ttl", 5.0), label="forward notice",
+                )
+            return
+        await self._edit_fwd_panel(
+            event, chat_id, panel_msg_id, html_txt, buttons=btns, source_thread=pick.get("source_thread"),
+        )
 
     def _spawn_mark_read(self, thread_id: str) -> None:
         import asyncio
@@ -819,6 +933,7 @@ class ForwardsMixin:
         key = pick["idem_key"]
 
         dest_id = dest["id"]
+        panel_msg_id = panel_msg_id or pick.get("panel_msg_id")
         self.pending_sends[dest_id] += 1
         try:
             try:
@@ -863,15 +978,16 @@ class ForwardsMixin:
                     buttons=chk_btns,
                 )
                 return
+            kind, html_txt, btns, deliver_steps = self._apply_forward_result(
+                pick, dest, ordered_msgs, op, chat_id=chat_id, panel_msg_id=panel_msg_id,
+            )
         finally:
             self.pending_sends[dest_id] -= 1
 
-        kind, html_txt, btns = self._apply_forward_result(
-            pick, dest, ordered_msgs, op, chat_id=chat_id, panel_msg_id=panel_msg_id,
+        await self._complete_fwd_ui(
+            pid, pick, dest, kind, html_txt, btns, deliver_steps,
+            chat_id=chat_id, panel_msg_id=panel_msg_id, event=event,
         )
-        if kind == "ok":
-            self._fwd_store().pop(pid, None)
-        await self._edit_fwd_panel(event, chat_id, panel_msg_id, html_txt, buttons=btns)
 
     async def _on_fwd_callback(self, event, raw_payload: str) -> None:
         if event.sender_id != self.owner_id:
@@ -886,28 +1002,38 @@ class ForwardsMixin:
             await event.answer()
             return
 
-        pick = self._fwd_store().get(pid)
-        if not pick:
-            await event.answer("该转发面板已过期，请重新发送 /fwd", alert=True)
-            await self._edit_ui_msg(event, "<i>（转发面板已过期，请重新发送 <code>/fwd</code>）</i>")
-            return
-
-        if act == "x":
-            self._fwd_store().pop(pid, None)
-            await self._edit_ui_msg(event, "已取消转发。")
-            await event.answer("已取消")
-            return
-
-        if not self.wx_ready:
-            await event.answer("微信还没有登录，请先 /wxlogin", alert=True)
-            return
-
-        chat_id = getattr(event, "chat_id", None) or pick.get("chat_id")
+        chat_id = getattr(event, "chat_id", None)
         panel_msg_id = (
             getattr(event, "message_id", None)
             or getattr(event, "msg_id", None)
             or getattr(getattr(event, "message", None), "id", None)
         )
+
+        pick = self._fwd_store().get(pid)
+        if not pick:
+            if act == "x":
+                await event.answer("已取消")
+                if not await self._delete_fwd_panel(chat_id, panel_msg_id):
+                    await self._edit_ui_msg(event, "已取消转发。")
+                return
+            await event.answer("该转发面板已过期，请重新发送 /fwd", alert=True)
+            await self._edit_ui_msg(event, "<i>（转发面板已过期，请重新发送 <code>/fwd</code>）</i>")
+            return
+
+        chat_id = chat_id or pick.get("chat_id")
+        panel_msg_id = panel_msg_id or pick.get("panel_msg_id")
+
+        if act == "x":
+            self._fwd_store().pop(pid, None)
+            await event.answer("已取消")
+            await self._delete_fwd_cmd_msg(chat_id, pick)
+            if not await self._delete_fwd_panel(chat_id, panel_msg_id):
+                await self._edit_ui_msg(event, "已取消转发。")
+            return
+
+        if not self.wx_ready:
+            await event.answer("微信还没有登录，请先 /wxlogin", alert=True)
+            return
 
         if act == "t" and arg.isdigit():
             idx = int(arg)
@@ -1058,15 +1184,14 @@ class ForwardsMixin:
                 await event.answer(f"查询失败：{_forward_err_text(e.code)}", alert=True)
                 return
             ordered_msgs = [m for m in pick["messages"] if m["id"] in pick["selected"]][:FWD_MAX_ITEMS]
-            kind, html_txt, btns = self._apply_forward_result(
+            kind, html_txt, btns, deliver_steps = self._apply_forward_result(
                 pick, dest, ordered_msgs, op, chat_id=chat_id, panel_msg_id=panel_msg_id,
             )
-            if kind == "ok":
-                self._fwd_store().pop(pid, None)
-                await event.answer("转发已完成")
-            else:
-                await event.answer("已刷新状态")
-            await self._edit_ui_msg(event, html_txt, buttons=btns)
+            await self._complete_fwd_ui(
+                pid, pick, dest, kind, html_txt, btns, deliver_steps,
+                chat_id=chat_id, panel_msg_id=panel_msg_id, event=event,
+            )
+            await event.answer("转发已完成" if kind == "ok" else "已刷新状态")
             return
 
         await event.answer()

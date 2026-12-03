@@ -84,6 +84,7 @@ from .formatting import (
     _topic_gone,
     _unsupported_label,  # noqa: F401
     contact_card_caption_tail,
+    ChatHistoryItem,
     format_chat_history_chunks,
     format_chat_history_compact,
     format_wx_body,
@@ -253,6 +254,8 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
             if b.call_web_url else None)
         self._ui_tokens: dict[str, dict] = {}
         self._fwd_picks: OrderedDict[str, dict] = OrderedDict()
+        self._fwd_expected: OrderedDict[tuple[str, str, str], float] = OrderedDict()
+        self._delivering_wx_msgs: set[str] = set()
         self._card_add_tokens: OrderedDict[str, tuple[str, str, str]] = OrderedDict()
         self._link_wait: dict | None = None
         self._pending_group_msgs: OrderedDict[str, list[dict]] = OrderedDict()
@@ -260,6 +263,7 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
         self._chat_share_reqs: OrderedDict[int, dict] = OrderedDict()
         self._next_chat_req_id: int = (int(time.time() * 1000) & 0x3FFFFFFF) or 1
         self._recall_notice_ttl: float = 5.0
+        self._fwd_notice_ttl: float = 5.0
         self._notice_tasks: set[asyncio.Task] = set()
         self._bg_tasks: set[asyncio.Task] = set()
         self._event_concurrency: int = EVENT_CONCURRENCY
@@ -422,11 +426,34 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
             log.exception("Could not create a chat-history link for %s", msg_id)
             return None
 
+    def _parse_chat_history(self, msg: dict):
+        parsed = parse_chat_history(msg.get("body") or "", msg.get("appMessageType"))
+        if parsed.items or parsed.description:
+            return parsed
+        msg_id = str(msg.get("id") or "").strip()
+        thread_id = str(msg.get("threadId") or "").strip()
+        if not msg_id or not thread_id:
+            return parsed
+        hid = self.store.find_history_id(msg_id, thread_id, msg.get("serverId"))
+        row = self.store.get_history(hid) if hid else None
+        sources = row.get("sources") if isinstance(row, dict) and isinstance(row.get("sources"), list) else []
+        if sources:
+            parsed.unavailable = False
+            parsed.items = [
+                ChatHistoryItem(
+                    sender=str(s.get("senderName") or ""),
+                    body=str(s.get("preview") or ""),
+                    is_media=s.get("type") in (IMAGE, STICKER),
+                )
+                for s in sources
+            ]
+        return parsed
+
     def _history_buttons(self, msg: dict, parsed=None) -> list | None:
         url = self._history_link(msg)
         if not url:
             return None
-        p = parsed if parsed is not None else parse_chat_history(msg.get("body") or "", msg.get("appMessageType"))
+        p = parsed if parsed is not None else self._parse_chat_history(msg)
         label = f"📜 查看聊天记录（{len(p.items)} 条）" if p.items else "📜 查看聊天记录"
         return [[Button.url(label, url)]]
 
@@ -730,8 +757,44 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
         """True for messages sent by our own account (never WeChat type-10000 system notices)."""
         return msg.get("direction") == "outgoing" and msg.get("type") != SYSTEM
 
+    def _note_fwd_expected(self, thread_id: str, *, local_id: str = "", server_id: str = "") -> None:
+        """Allow `/fwd`-created outgoing messages (`origin='local_send'`) to render in their target Telegram chat."""
+        now = time.monotonic()
+        exp = now + 600.0
+        while self._fwd_expected:
+            oldest = next(iter(self._fwd_expected))
+            if self._fwd_expected[oldest] <= now or len(self._fwd_expected) >= 1000:
+                self._fwd_expected.pop(oldest, None)
+            else:
+                break
+        if loc := Store._norm_id(local_id):
+            k = (thread_id, "id", loc)
+            self._fwd_expected[k] = exp
+            self._fwd_expected.move_to_end(k)
+        if srv := Store._norm_id(server_id):
+            k = (thread_id, "srv", srv)
+            self._fwd_expected[k] = exp
+            self._fwd_expected.move_to_end(k)
+
+    def _is_fwd_delivery(self, msg: dict) -> bool:
+        """True when `msg` was created by `/fwd` and should be displayed in its destination Telegram chat."""
+        tid = str(msg.get("threadId") or "")
+        if not tid or not self._fwd_expected:
+            return False
+        now = time.monotonic()
+        for kind, raw in (("id", msg.get("id")), ("srv", msg.get("serverId"))):
+            val = Store._norm_id(raw)
+            if not val:
+                continue
+            exp = self._fwd_expected.get((tid, kind, val))
+            if exp is not None:
+                if exp > now:
+                    return True
+                self._fwd_expected.pop((tid, kind, val), None)
+        return False
+
     async def on_wx_message(self, message_id: str, origin: str | None) -> None:
-        if self.store.seen_wx_msg(message_id):
+        if self.store.seen_wx_msg(message_id) or message_id in self._delivering_wx_msgs:
             return
         msg = await self.wx.message(message_id)
         thread_id = msg["threadId"]
@@ -746,32 +809,43 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
                 return
         await self._maybe_forward(msg, origin)
 
-    async def _maybe_forward(self, msg: dict, origin: str | None) -> None:
-        thread_id = msg["threadId"]
-        skip = None
-        if self._is_user_outgoing(msg) and not self.cfg.bridge.forward_outgoing:
-            skip = "outgoing (forward_outgoing = false)"
-        elif not self._is_new(msg, origin):
-            skip = f"history (origin {origin}, created {msg.get('createdAt')})"
-        elif msg.get("recall"):
-            skip = "recalled"
-        elif msg.get("type") == APP and msg.get("appMessageType") == APP_UPLOAD_NOTICE:
-            skip = "file upload notice"
-        thread = None
-        if skip is None:
-            thread = await self.wx.thread(thread_id)
-            if not self._allowed(thread):
-                skip = f"filtered (kind {thread.get('kind')}, {(thread.get('classification') or {}).get('category')})"
-        if skip is not None:
-            log.info("Skipped WeChat message %s in %s: %s", msg["id"], thread_id, skip)
-            return
-        chat = await self.ensure_chat(thread)
-        if chat is None:
-            if self._needs_manual_group_bind(thread):
-                await self._queue_pending_group_msg(thread, msg)
-            return
-        await self.forward_to_tg(chat, thread, msg)
-        log.info("Forwarded WeChat message %s from %s to Telegram %s", msg["id"], thread_id, chat)
+    async def _maybe_forward(self, msg: dict, origin: str | None) -> bool:
+        mid = str(msg.get("id") or "")
+        if mid:
+            if self.store.seen_wx_msg(mid) or mid in self._delivering_wx_msgs:
+                return False
+            self._delivering_wx_msgs.add(mid)
+        try:
+            thread_id = msg["threadId"]
+            is_fwd = self._is_fwd_delivery(msg)
+            skip = None
+            if self._is_user_outgoing(msg) and not self.cfg.bridge.forward_outgoing and not is_fwd:
+                skip = "outgoing (forward_outgoing = false)"
+            elif not is_fwd and not self._is_new(msg, origin):
+                skip = f"history (origin {origin}, created {msg.get('createdAt')})"
+            elif msg.get("recall"):
+                skip = "recalled"
+            elif msg.get("type") == APP and msg.get("appMessageType") == APP_UPLOAD_NOTICE:
+                skip = "file upload notice"
+            thread = None
+            if skip is None:
+                thread = await self.wx.thread(thread_id)
+                if not self._allowed(thread):
+                    skip = f"filtered (kind {thread.get('kind')}, {(thread.get('classification') or {}).get('category')})"
+            if skip is not None:
+                log.info("Skipped WeChat message %s in %s: %s", msg["id"], thread_id, skip)
+                return False
+            chat = await self.ensure_chat(thread)
+            if chat is None:
+                if self._needs_manual_group_bind(thread):
+                    await self._queue_pending_group_msg(thread, msg)
+                return False
+            await self.forward_to_tg(chat, thread, msg)
+            log.info("Forwarded WeChat message %s from %s to Telegram %s", msg["id"], thread_id, chat)
+            return True
+        finally:
+            if mid:
+                self._delivering_wx_msgs.discard(mid)
 
     async def _deferred_outgoing(self, msg: dict, origin: str | None) -> None:
         """Wait until in-flight Telegram sends for this chat settle, then decide whether msg is an echo."""
@@ -782,7 +856,7 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
             await asyncio.sleep(0.5)
         if msg.get("serverId") and self.store.claim_echo(tid, msg["serverId"], msg["id"]):
             return
-        if not self.store.seen_wx_msg(msg["id"]):
+        if not self.store.seen_wx_msg(msg["id"]) and msg["id"] not in self._delivering_wx_msgs:
             await self._maybe_forward(msg, origin)
 
     # --- group creation ---------------------------------------------------
@@ -1504,6 +1578,8 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
         if msg.get("type") == SYSTEM:
             return ""
         if msg.get("direction") == "outgoing":
+            if self._is_fwd_delivery(msg):
+                return "<b>我</b>（转发）：\n"
             return "<b>我</b>（手机端）：\n"
         if thread.get("kind") == "group" and msg.get("senderId"):
             mentions = msg.get("mentions") if isinstance(msg.get("mentions"), dict) else {}
@@ -1666,7 +1742,7 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
             and self.cfg.bridge.link_card_images
             and self._history_link(msg)
         ):
-            parsed_hist = parse_chat_history(msg.get("body") or "", msg.get("appMessageType"))
+            parsed_hist = self._parse_chat_history(msg)
             if not parsed_hist.unavailable:
                 card_png = await asyncio.to_thread(
                     cards.render_chat_history_card,
@@ -1836,10 +1912,7 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
                 card_buttons = self._contact_card_buttons(msg) if is_contact_card else None
                 is_channels = t == APP and msg.get("appMessageType") == APP_CHANNELS
                 is_chat_history = t == APP and msg.get("appMessageType") in (APP_FORWARDED, APP_BIG_XML)
-                parsed_hist = (
-                    parse_chat_history(msg.get("body") or "", msg.get("appMessageType"))
-                    if is_chat_history else None
-                )
+                parsed_hist = self._parse_chat_history(msg) if is_chat_history else None
                 hist_buttons = self._history_buttons(msg, parsed_hist) if is_chat_history else None
                 link, link_app_type, _ = _msg_link(msg)
                 is_link = link is not None
@@ -2255,7 +2328,7 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
         reply_to, prefix = await self._resolve_quote(chat_id, msg)
         is_chat_history = t == APP and msg.get("appMessageType") in (APP_FORWARDED, APP_BIG_XML)
         if is_chat_history:
-            parsed_hist = parse_chat_history(msg.get("body") or "", msg.get("appMessageType"))
+            parsed_hist = self._parse_chat_history(msg)
             hist_buttons = self._history_buttons(msg, parsed_hist)
             if hist_buttons and not parsed_hist.unavailable and self.cfg.bridge.link_card_images:
                 card_png = await asyncio.to_thread(
@@ -2896,7 +2969,7 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
             return False, "撤回结果未确认（needs_review），请在手机微信确认"
         return False, f"撤回状态未确认（{state or 'unknown'}），请在手机微信确认"
 
-    def _schedule_delete_notice(self, chat_id: int, msg_id: int, delay: float) -> None:
+    def _schedule_delete_notice(self, chat_id: int, msg_id: int, delay: float, *, label: str = "recall notice") -> None:
         async def _drop() -> None:
             try:
                 if delay > 0:
@@ -2905,7 +2978,7 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
             except asyncio.CancelledError:
                 raise
             except Exception as e:
-                log.info("Could not auto-delete recall notice %s in chat %s: %s", msg_id, chat_id, e)
+                log.info("Could not auto-delete %s %s in chat %s: %s", label, msg_id, chat_id, e)
 
         task = asyncio.create_task(_drop())
         self._notice_tasks.add(task)
