@@ -115,6 +115,9 @@ class FakeDaemon:
         self.contact_syncs = 0
         self.contact_searches: list[dict] = []
         self.media_errors: dict[str, str] = {}  # message id -> 409 error code for its media list
+        self.card_avatars: dict[str, tuple[bytes, str] | tuple[int, str]] = {}
+        self.card_avatar_requests: list[str] = []
+        self.send_error: tuple[int, str] | None = None
         self.daemon_version: str = "3.6.0"
 
     def add_thread(self, tid, name, kind="direct"):
@@ -157,6 +160,16 @@ class FakeDaemon:
         rest = parts[2:]
         if rest[0] == "messages" and len(rest) == 2:
             return httpx.Response(200, json=self.messages[rest[1]])
+        if rest[0] == "messages" and len(rest) == 3 and rest[2] == "card-avatar" and m == "GET":
+            mid = rest[1]
+            self.card_avatar_requests.append(mid)
+            entry = self.card_avatars.get(mid)
+            if entry is None:
+                return httpx.Response(404, json={"error": {"code": "contact_card_avatar_unavailable"}})
+            if isinstance(entry[0], int):
+                return httpx.Response(entry[0], json={"error": {"code": entry[1]}})
+            raw, ctype = entry
+            return httpx.Response(200, content=raw, headers={"content-type": ctype})
         if rest[0] == "messages" and len(rest) == 3 and rest[2] == "recall" and m == "POST":
             if self.recall_error:
                 st, code = self.recall_error
@@ -339,6 +352,9 @@ class FakeDaemon:
             return httpx.Response(200, json={"id": rest[1], "kind": "sticker_prepare", "state": "available",
                                              "result": {"id": rest[1], "width": 240, "height": 240}})
         if rest[0] == "sends" and m == "POST":
+            if self.send_error:
+                st, code = self.send_error
+                return httpx.Response(st, json={"error": {"code": code}})
             body = json.loads(request.content)
             if body.get("kind") == "sticker":
                 pid = (body.get("source") or {}).get("preparationId")
@@ -657,17 +673,18 @@ class _FakeCallsSocket:
 
 
 class _CallbackEvent:
-    def __init__(self, sender_id: int, data: bytes, chat_id: int | None = None):
+    def __init__(self, sender_id: int, data: bytes, chat_id: int | None = None, msg_id: int | None = None):
         self.sender_id = sender_id
         self.chat_id = sender_id if chat_id is None else chat_id
+        self.msg_id = msg_id
         self.data = data
         self.answers: list[tuple[str | None, bool]] = []
-        self.edits: list[tuple[str, dict]] = []
+        self.edits: list[tuple[str | None, dict]] = []
 
     async def answer(self, message: str | None = None, *, alert: bool = False) -> None:
         self.answers.append((message, alert))
 
-    async def edit(self, text: str, **kw) -> None:
+    async def edit(self, text: str | None = None, **kw) -> None:
         self.edits.append((text, kw))
 
 

@@ -181,6 +181,14 @@ class FakeTelegramBotApiServer:
             return httpx.Response(200, json={"ok": True, "result": True})
         if method in ("deleteMessage", "deleteMessages"):
             return httpx.Response(200, json={"ok": True, "result": True})
+        if method == "editMessageReplyMarkup":
+            return httpx.Response(200, json={
+                "ok": True,
+                "result": {
+                    "message_id": int(params["message_id"]),
+                    "chat": {"id": int(params["chat_id"])},
+                },
+            })
         if method == "editMessageText":
             return httpx.Response(200, json={
                 "ok": True,
@@ -870,6 +878,38 @@ class BotApiBridgeIntegrationTests(unittest.IsolatedAsyncioTestCase):
             if m == "sendMessage" and p["chat_id"] == OWNER and "微信语音来电" in p.get("text", "")
         ]
         self.assertEqual(len(call_cards), 1)
+
+        # 7) Photo-backed stranger contact card in Bot API mode uses sendPhoto + editMessageReplyMarkup on add-friend tap.
+        self.daemon.add_message(
+            "g_card", "999@chatroom", "[Shared contact]\nEva", type_=42, sender="wxid_alice", server="7001",
+            summary={
+                "kind": "contact_card", "cardKind": "personal", "nickname": "Eva",
+                "region": "北京", "avatarAvailable": True, "recipientRef": "botapi-ref-1",
+            },
+        )
+        self.daemon.card_avatars["g_card"] = (_png(96, 96), "image/png")
+        await self._wx_event("g_card", "999@chatroom")
+        photo_call = [p for m, p, _ in self.tg_server.calls if m == "sendPhoto" and p["chat_id"] == -702][-1]
+        self.assertIn("地区：北京", photo_call["caption"])
+        cb_data = photo_call["reply_markup"]["inline_keyboard"][0][0]["callback_data"]
+        await self.b.bot.process_update({
+            "update_id": 106,
+            "callback_query": {
+                "id": "cb_card_1",
+                "from": {"id": OWNER},
+                "message": {"message_id": self.tg_server.next_msg_id, "chat": {"id": -702, "type": "group"}},
+                "data": cb_data,
+            },
+        })
+        await self._flush_handlers()
+        self.assertEqual(self.daemon.request_calls[-1][:3],
+                         ("POST", "contact-requests", {"recipientRef": "botapi-ref-1", "message": ""}))
+        markup_edits = [p for m, p, _ in self.tg_server.calls if m == "editMessageReplyMarkup"]
+        self.assertEqual(len(markup_edits), 1)
+        self.assertEqual(
+            markup_edits[-1]["reply_markup"]["inline_keyboard"][0][0]["text"],
+            "📨 已发送好友请求",
+        )
 
 
 if __name__ == "__main__":

@@ -100,6 +100,7 @@ from .wechat import (
     APP_FILE,
     APP_QUOTE,
     APP_UPLOAD_NOTICE,
+    CONTACT_CARD_TYPES,
     IMAGE,
     LOCATION,
     SEND_OK,
@@ -244,6 +245,7 @@ class Bridge(ContactsMixin, GroupsMixin, CallsMixin, CommandsMixin, LoginMixin):
             _callweb().CallWeb(self, b.call_web_url, b.call_web_listen, b.call_web_app)
             if b.call_web_url and b.call_notifications else None)
         self._ui_tokens: dict[str, dict] = {}
+        self._card_add_tokens: OrderedDict[str, tuple[str, str, str]] = OrderedDict()
         self._link_wait: dict | None = None
         self._pending_group_msgs: OrderedDict[str, list[dict]] = OrderedDict()
         self._pending_group_cards: dict[str, int] = {}
@@ -449,6 +451,9 @@ class Bridge(ContactsMixin, GroupsMixin, CallsMixin, CommandsMixin, LoginMixin):
             return
         if data.startswith(b"dialp:"):
             await self._on_dial_pick_callback(event, data[6:].decode("utf-8", errors="ignore"))
+            return
+        if data.startswith(b"ccadd:"):
+            await self._on_card_add_callback(event, data[6:].decode("utf-8", errors="ignore"))
             return
         if data.startswith(b"ui:"):
             await self._on_ui_callback(event, data[3:].decode("utf-8", errors="ignore"))
@@ -1412,6 +1417,15 @@ class Bridge(ContactsMixin, GroupsMixin, CallsMixin, CommandsMixin, LoginMixin):
         tid = msg.get("threadId") or ""
         if isinstance(rid, str) and rid.strip() and tid and rid.strip() != self._self_wxid:
             await self._sender_name({"threadId": tid, "senderId": rid.strip()})
+        cid = summary.get("contactId")
+        if (
+            summary.get("kind") == "contact_card"
+            and isinstance(cid, str)
+            and cid.strip()
+            and not summary.get("isSelf")
+            and cid.strip() != self._self_wxid
+        ):
+            await self._contact_names(cid.strip())
 
     def _body(self, msg: dict) -> str:
         tid = msg.get("threadId") or ""
@@ -1515,6 +1529,8 @@ class Bridge(ContactsMixin, GroupsMixin, CallsMixin, CommandsMixin, LoginMixin):
         channels_video_err = ""
         wx_dl_s = 0.0
         t = msg.get("type")
+        summary = msg.get("summary") if isinstance(msg.get("summary"), dict) else {}
+        is_contact_card = summary.get("kind") == "contact_card"
         is_channels = t == APP and msg.get("appMessageType") == APP_CHANNELS
         dl_cap = self._wx_to_tg_max_media
         if t in (IMAGE, VIDEO, VOICE, STICKER) or (t == APP and msg.get("appMessageType") == APP_FILE):
@@ -1568,6 +1584,17 @@ class Bridge(ContactsMixin, GroupsMixin, CallsMixin, CommandsMixin, LoginMixin):
             self._schedule_card_cache_clear()
             if card_png:
                 media = Media(card_png, "image/png", "link-card.png")
+        elif is_contact_card and summary.get("avatarAvailable") is True:
+            t_dl0 = time.monotonic()
+            async with self._media_dl_sem:
+                avatar_bytes = await self.wx.card_avatar(msg["id"])
+            wx_dl_s = time.monotonic() - t_dl0
+            if avatar_bytes:
+                media = (
+                    Media(avatar_bytes, "image/x-wxgf", "card-avatar.wxgf")
+                    if avatar_bytes.startswith(b"wxgf")
+                    else _guess_image_media(avatar_bytes, "card-avatar")
+                )
 
         silent = outgoing and self.cfg.bridge.outgoing_silent
         media_size = media.size if isinstance(media, Media) else 0
@@ -1722,6 +1749,9 @@ class Bridge(ContactsMixin, GroupsMixin, CallsMixin, CommandsMixin, LoginMixin):
                 top = self._topic_for(chat_id, thread["id"])
                 reply = reply_to if reply_to is not None else top
                 t = msg.get("type")
+                summary = msg.get("summary") if isinstance(msg.get("summary"), dict) else {}
+                is_contact_card = summary.get("kind") == "contact_card"
+                card_buttons = self._contact_card_buttons(msg) if is_contact_card else None
                 is_channels = t == APP and msg.get("appMessageType") == APP_CHANNELS
                 link, link_app_type, _ = _msg_link(msg)
                 is_link = link is not None
@@ -1823,10 +1853,13 @@ class Bridge(ContactsMixin, GroupsMixin, CallsMixin, CommandsMixin, LoginMixin):
                         except Exception as e:
                             log.info("Could not decode wxgf media of WeChat message %s: %s", msg["id"], e)
                             send_media = "wxgf_decode_failed"
+                    if is_contact_card and isinstance(send_media, str):
+                        send_media = None
                 if isinstance(send_media, Media):
                     caption = (
                         header + prefix
-                        + (self._body(msg) if t == APP and msg.get("appMessageType") != APP_FILE else "")
+                        + (self._body(msg)
+                           if (t == APP and msg.get("appMessageType") != APP_FILE) or is_contact_card else "")
                         + channels_err_note
                     )
                     if t == STICKER:
@@ -1889,6 +1922,7 @@ class Bridge(ContactsMixin, GroupsMixin, CallsMixin, CommandsMixin, LoginMixin):
                         silent=silent, voice_note=is_voice, supports_streaming=is_video,
                         force_document=(t == APP and msg.get("appMessageType") == APP_FILE) or (
                             t == VOICE and not send_media.mime.startswith("audio/")),
+                        buttons=card_buttons if (is_contact_card and len(cap_parts) == 1 and card_buttons) else None,
                     )
                     if is_voice and voice_meta is not None:
                         vdur, vwave = voice_meta
@@ -1934,33 +1968,44 @@ class Bridge(ContactsMixin, GroupsMixin, CallsMixin, CommandsMixin, LoginMixin):
                     try:
                         first_media = await self.bot.send_file(chat_id, f, **kwargs)
                     except BotApiFileTooBigError:
-                        send_media = (
-                            f"超过 Telegram Bot API 上传大小限制"
-                            f"（配置 TG_API_ID 和 TG_API_HASH 可提升至 {self.cfg.bridge.max_media_mb} MB）"
-                        )
-                    except errors.RPCError as e:
-                        if _dead_chat(e) or _topic_gone(e) or kwargs["force_document"]:
-                            raise
-                        # e.g. a photo too large/odd-sized for Telegram's photo type: send it as a file instead
-                        log.info("Telegram refused media as-is (%s); sending as a file", e)
-                        f = uploaded_handle if uploaded_handle is not None else send_media.tg_file()
-                        kwargs.update(force_document=True, voice_note=False, supports_streaming=False, nosound_video=None)
-                        kwargs.pop("attributes", None)
-                        kwargs.pop("thumb", None)
-                        try:
-                            first_media = await self.bot.send_file(chat_id, f, **kwargs)
-                        except BotApiFileTooBigError:
+                        if is_contact_card:
+                            send_media = None
+                        else:
                             send_media = (
                                 f"超过 Telegram Bot API 上传大小限制"
                                 f"（配置 TG_API_ID 和 TG_API_HASH 可提升至 {self.cfg.bridge.max_media_mb} MB）"
                             )
+                    except errors.RPCError as e:
+                        if _dead_chat(e) or _topic_gone(e) or kwargs["force_document"]:
+                            raise
+                        if is_contact_card:
+                            log.info("Telegram refused contact card avatar (%s); falling back to text card", e)
+                            send_media = None
+                        else:
+                            # e.g. a photo too large/odd-sized for Telegram's photo type: send it as a file instead
+                            log.info("Telegram refused media as-is (%s); sending as a file", e)
+                            f = uploaded_handle if uploaded_handle is not None else send_media.tg_file()
+                            kwargs.update(
+                                force_document=True, voice_note=False, supports_streaming=False, nosound_video=None,
+                            )
+                            kwargs.pop("attributes", None)
+                            kwargs.pop("thumb", None)
+                            try:
+                                first_media = await self.bot.send_file(chat_id, f, **kwargs)
+                            except BotApiFileTooBigError:
+                                send_media = (
+                                    f"超过 Telegram Bot API 上传大小限制"
+                                    f"（配置 TG_API_ID 和 TG_API_HASH 可提升至 {self.cfg.bridge.max_media_mb} MB）"
+                                )
                     if first_media is not None:
                         out.append(first_media)
                         cont_reply = getattr(first_media, "id", None) or top
-                        for extra in cap_parts[1:]:
+                        rest_caps = cap_parts[1:]
+                        for idx, extra in enumerate(rest_caps):
                             out.append(await self.bot.send_message(
                                 chat_id, extra, parse_mode="html", reply_to=cont_reply,
                                 silent=silent, link_preview=False,
+                                buttons=card_buttons if (is_contact_card and idx == len(rest_caps) - 1) else None,
                             ))
                         if send_size >= tgtransfer.LOG_MEDIA_MIN_BYTES:
                             t_up = time.monotonic() - t_up0
@@ -2001,7 +2046,7 @@ class Bridge(ContactsMixin, GroupsMixin, CallsMixin, CommandsMixin, LoginMixin):
                     buttons = self._card_buttons(link, link_app_type)
                     text = header + prefix + link_note + _link_body(link, link_app_type, inline_url=not buttons)
                 else:
-                    buttons = None
+                    buttons = card_buttons
                     text = header + prefix + self._body(msg) + channels_err_note
                 parts = _chunks(text)
                 try:
@@ -2013,11 +2058,13 @@ class Bridge(ContactsMixin, GroupsMixin, CallsMixin, CommandsMixin, LoginMixin):
                             link_preview=False,
                         ))
                 except errors.RPCError as e:
-                    if _dead_chat(e) or _topic_gone(e) or not (is_link and buttons):
+                    if _dead_chat(e) or _topic_gone(e) or not ((is_link or is_contact_card) and buttons):
                         raise
                     out.clear()
-                    fallback_parts = _chunks(header + prefix + link_note + _link_body(
-                        link, link_app_type, inline_url=True))
+                    fallback_parts = (
+                        _chunks(header + prefix + link_note + _link_body(link, link_app_type, inline_url=True))
+                        if is_link else parts
+                    )
                     for i, part in enumerate(fallback_parts):
                         out.append(await self.bot.send_message(
                             chat_id, part, parse_mode="html", silent=silent,
@@ -2072,7 +2119,7 @@ class Bridge(ContactsMixin, GroupsMixin, CallsMixin, CommandsMixin, LoginMixin):
         if t == VOICE:
             await self._on_wx_voice_updated(msg, data)
             return
-        if t in (IMAGE, VIDEO, STICKER) or (t == APP and msg.get("appMessageType") == APP_FILE):
+        if t in (IMAGE, VIDEO, STICKER, *CONTACT_CARD_TYPES) or (t == APP and msg.get("appMessageType") == APP_FILE):
             return
         if not thread_id:
             return
@@ -2249,6 +2296,11 @@ class Bridge(ContactsMixin, GroupsMixin, CallsMixin, CommandsMixin, LoginMixin):
                         card = f"⚠️ 读取联系人资料失败：{_esc(contact_error(e.code))}"
                 await self.bot.send_message(chat_id, card, parse_mode="html", buttons=buttons, link_preview=False,
                                             reply_to=await self._bot_reply_id(chat_id, msg.id))
+                return
+            if cmd_name in ("/card", "/sharecard"):
+                await self.cmd_card(
+                    chat_id, await self._bot_reply_id(chat_id, msg.id), msg.id, thread_id, arg,
+                )
                 return
             if cmd_name in ("/call", "/vcall"):
                 await self._start_dial(

@@ -652,7 +652,7 @@ class BotCallbackEvent:
         except Exception as e:
             log.debug("answerCallbackQuery failed: %s", e)
 
-    async def edit(self, text: str, **kw) -> BotSentMessage | None:
+    async def edit(self, text: str | None = None, **kw) -> BotSentMessage | None:
         if self.chat_id is None or self.msg_id is None:
             return None
         if "buttons" not in kw:
@@ -1001,13 +1001,27 @@ class BotApiClient:
         self,
         chat: int,
         msg_id: int,
-        text: str,
+        text: str | None = None,
         *,
         parse_mode: Any = None,
         buttons: Any = _UNSET,
         link_preview: bool = True,
         **_: Any,
     ) -> BotSentMessage:
+        if text is None:
+            markup_body: dict[str, Any] = {
+                "chat_id": int(chat),
+                "message_id": int(msg_id),
+                "reply_markup": (
+                    {"inline_keyboard": []}
+                    if buttons in (None, _UNSET)
+                    else serialize_buttons(buttons)
+                ),
+            }
+            res = await self._api("editMessageReplyMarkup", json_body=markup_body)
+            if isinstance(res, dict):
+                return self._note_sent_raw(res)
+            return BotSentMessage({"message_id": int(msg_id), "chat": {"id": int(chat)}})
         body: dict[str, Any] = {
             "chat_id": int(chat),
             "message_id": int(msg_id),

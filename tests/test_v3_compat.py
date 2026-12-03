@@ -1868,6 +1868,68 @@ class PaymentExpiryV370Tests(unittest.IsolatedAsyncioTestCase):
             "[红包] 新年快乐",
         )
 
+    def test_v39_contact_card_summary_region_self_remark_and_error_codes(self):
+        from bridge.formatting import MEDIA_REASONS, format_wx_body, quote_inline_text, quote_msg_summary
+
+        self_card = format_wx_body({
+            "type": 42,
+            "body": "[Shared contact]\nNick",
+            "summary": {
+                "kind": "contact_card",
+                "cardKind": "personal",
+                "nickname": "Nick",
+                "alias": "nick_id",
+                "region": "Hangzhou, Zhejiang",
+                "contactId": "wxid_self",
+                "isSelf": True,
+                "avatarAvailable": True,
+            },
+        }, resolve_name=lambda uid: "我")
+        self.assertIn("🪪 <b>个人名片</b> · 本人", self_card)
+        self.assertIn("地区：Hangzhou, Zhejiang", self_card)
+        self.assertIn("微信号：<code>nick_id</code>", self_card)
+        self.assertNotIn("备注：", self_card)
+
+        friend_card = format_wx_body({
+            "type": 42,
+            "body": "[Shared contact]\nDan Nick",
+            "summary": {
+                "kind": "contact_card",
+                "cardKind": "personal",
+                "nickname": "Dan Nick",
+                "region": "上海",
+                "contactId": "wxid_dan",
+            },
+        }, resolve_name=lambda uid: "阿丹" if uid == "wxid_dan" else "")
+        self.assertIn("<b>Dan Nick</b>", friend_card)
+        self.assertIn("备注：阿丹", friend_card)
+        self.assertIn("地区：上海", friend_card)
+
+        self.assertEqual(
+            quote_inline_text({
+                "embeddedSummary": {
+                    "kind": "contact_card", "cardKind": "personal", "nickname": "Nick", "isSelf": True,
+                },
+            }),
+            "[个人名片·本人] Nick",
+        )
+        self.assertEqual(
+            quote_msg_summary({
+                "type": 42,
+                "summary": {"kind": "contact_card", "cardKind": "personal", "nickname": "Nick", "isSelf": True},
+            }),
+            "[个人名片·本人] Nick",
+        )
+        for code in (
+            "invalid_contact_card_request",
+            "unsupported_contact_card_target",
+            "contact_not_found",
+            "contact_card_avatar_unavailable",
+        ):
+            self.assertIn(code, MEDIA_REASONS)
+            self.assertNotEqual(MEDIA_REASONS[code], code)
+
+
 
 
 
