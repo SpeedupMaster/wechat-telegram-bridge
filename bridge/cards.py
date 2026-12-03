@@ -954,9 +954,13 @@ def render_chat_history_card(
 ) -> bytes | None:
     """Render a WeChat-style white chat-history card PNG (`49/19`), or None if CJK fonts are unavailable."""
     reg_path, bold_path, _, has_cjk = _font_paths()
-    title_text = " ".join((title or "").split()) or "聊天记录"
+    default_title = "聊天记录" if has_cjk else "Chat History"
+    title_text = " ".join((title or "").split()) or default_title
     clean_previews = [" ".join(line.split()) for line in (preview_lines or []) if line and line.strip()]
-    footer_label = f"聊天记录 · 共 {item_count} 条" if item_count > 0 else "聊天记录"
+    if has_cjk:
+        footer_label = f"聊天记录 · 共 {item_count} 条" if item_count > 0 else "聊天记录"
+    else:
+        footer_label = f"Chat History ({item_count})" if item_count > 0 else "Chat History"
 
     if not has_cjk and any(_NON_ASCII_RE.search(t) for t in (title_text, footer_label, *clean_previews)):
         return None
