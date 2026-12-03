@@ -83,21 +83,27 @@ from .formatting import (
     _tg_text_to_wx,
     _topic_gone,
     _unsupported_label,  # noqa: F401
+    format_chat_history_chunks,
+    format_chat_history_compact,
     format_wx_body,
     forum_setup_text,
+    parse_chat_history,
     quote_inline_text,
     quote_msg_summary,
     wav_to_ogg,
     wav_voice_meta,
 )
+from .forwards import ForwardsMixin
 from .groups import GROUP_COMMANDS, GroupsMixin
 from .login import LoginMixin
 from .mem import maybe_trim_memory
 from .store import Store
 from .wechat import (
     APP,
+    APP_BIG_XML,
     APP_CHANNELS,
     APP_FILE,
+    APP_FORWARDED,
     APP_QUOTE,
     APP_UPLOAD_NOTICE,
     CONTACT_CARD_TYPES,
@@ -161,7 +167,7 @@ def _tune_tg_session(client: TelegramClient | None) -> None:
             pass
 
 
-class Bridge(ContactsMixin, GroupsMixin, CallsMixin, CommandsMixin, LoginMixin):
+class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixin, LoginMixin):
     def __init__(self, cfg: Config, *, user_client: object = _UNSET, bot_client: object = _UNSET):
         self.cfg = cfg
         self._init_login()
@@ -243,8 +249,9 @@ class Bridge(ContactsMixin, GroupsMixin, CallsMixin, CommandsMixin, LoginMixin):
         b = cfg.bridge
         self.call_web: CallWeb | None = (
             _callweb().CallWeb(self, b.call_web_url, b.call_web_listen, b.call_web_app)
-            if b.call_web_url and b.call_notifications else None)
+            if b.call_web_url else None)
         self._ui_tokens: dict[str, dict] = {}
+        self._fwd_picks: OrderedDict[str, dict] = OrderedDict()
         self._card_add_tokens: OrderedDict[str, tuple[str, str, str]] = OrderedDict()
         self._link_wait: dict | None = None
         self._pending_group_msgs: OrderedDict[str, list[dict]] = OrderedDict()
@@ -398,17 +405,41 @@ class Bridge(ContactsMixin, GroupsMixin, CallsMixin, CommandsMixin, LoginMixin):
         in_place = bool(open_url) and self.call_web.reader_kind(_link_url(link)) == "link"
         return _link_buttons(link, app_type, open_url, original=in_place)
 
+    def _history_link(self, msg: dict) -> str | None:
+        """Mini App / web viewer URL for a `49/19` or `49/40` combined chat-history message."""
+        if self.call_web is None or msg.get("type") != APP:
+            return None
+        if msg.get("appMessageType") not in (APP_FORWARDED, APP_BIG_XML):
+            return None
+        msg_id = str(msg.get("id") or "").strip()
+        if not msg_id:
+            return None
+        try:
+            hid = self.store.history_id(msg_id, str(msg.get("threadId") or ""), msg.get("serverId"))
+            return self.call_web.history_link(hid)
+        except Exception:
+            log.exception("Could not create a chat-history link for %s", msg_id)
+            return None
+
+    def _history_buttons(self, msg: dict, parsed=None) -> list | None:
+        url = self._history_link(msg)
+        if not url:
+            return None
+        p = parsed if parsed is not None else parse_chat_history(msg.get("body") or "", msg.get("appMessageType"))
+        label = f"📜 查看聊天记录（{len(p.items)} 条）" if p.items else "📜 查看聊天记录"
+        return [[Button.url(label, url)]]
+
     async def wechat_side(self) -> None:
         await self.ensure_wechat()
         log.info("WeChat is logged in; bridging messages")
         tasks = [self.event_loop(), self.wechat_monitor()]
         if self.cfg.bridge.call_notifications:
             tasks.append(self.calls_loop())
-            if self.call_web is not None:
-                try:
-                    await self.call_web.start()
-                except OSError as e:
-                    log.error("Could not start the call answering page on %s: %s", self.cfg.bridge.call_web_listen, e)
+        if self.call_web is not None:
+            try:
+                await self.call_web.start()
+            except OSError as e:
+                log.error("Could not start the call answering page on %s: %s", self.cfg.bridge.call_web_listen, e)
         await asyncio.gather(*tasks)
 
     async def on_bot_private(self, event) -> None:
@@ -454,6 +485,9 @@ class Bridge(ContactsMixin, GroupsMixin, CallsMixin, CommandsMixin, LoginMixin):
             return
         if data.startswith(b"ccadd:"):
             await self._on_card_add_callback(event, data[6:].decode("utf-8", errors="ignore"))
+            return
+        if data.startswith(b"fwdp:"):
+            await self._on_fwd_callback(event, data[5:].decode("utf-8", errors="ignore"))
             return
         if data.startswith(b"ui:"):
             await self._on_ui_callback(event, data[3:].decode("utf-8", errors="ignore"))
@@ -1595,6 +1629,23 @@ class Bridge(ContactsMixin, GroupsMixin, CallsMixin, CommandsMixin, LoginMixin):
                     if avatar_bytes.startswith(b"wxgf")
                     else _guess_image_media(avatar_bytes, "card-avatar")
                 )
+        elif (
+            t == APP
+            and msg.get("appMessageType") in (APP_FORWARDED, APP_BIG_XML)
+            and self.cfg.bridge.link_card_images
+            and self._history_link(msg)
+        ):
+            parsed_hist = parse_chat_history(msg.get("body") or "", msg.get("appMessageType"))
+            if not parsed_hist.unavailable:
+                card_png = await asyncio.to_thread(
+                    cards.render_chat_history_card,
+                    title=replace_wx_emojis(parsed_hist.title),
+                    preview_lines=parsed_hist.preview_lines(max_items=4),
+                    item_count=len(parsed_hist.items),
+                )
+                self._schedule_card_cache_clear()
+                if card_png:
+                    media = Media(card_png, "image/png", "chat-history-card.png")
 
         silent = outgoing and self.cfg.bridge.outgoing_silent
         media_size = media.size if isinstance(media, Media) else 0
@@ -1753,6 +1804,12 @@ class Bridge(ContactsMixin, GroupsMixin, CallsMixin, CommandsMixin, LoginMixin):
                 is_contact_card = summary.get("kind") == "contact_card"
                 card_buttons = self._contact_card_buttons(msg) if is_contact_card else None
                 is_channels = t == APP and msg.get("appMessageType") == APP_CHANNELS
+                is_chat_history = t == APP and msg.get("appMessageType") in (APP_FORWARDED, APP_BIG_XML)
+                parsed_hist = (
+                    parse_chat_history(msg.get("body") or "", msg.get("appMessageType"))
+                    if is_chat_history else None
+                )
+                hist_buttons = self._history_buttons(msg, parsed_hist) if is_chat_history else None
                 link, link_app_type, _ = _msg_link(msg)
                 is_link = link is not None
                 link_note = f"{_fmt_wx_text(link['note'])}\n" if (link and link.get("note")) else ""
@@ -1761,11 +1818,11 @@ class Bridge(ContactsMixin, GroupsMixin, CallsMixin, CommandsMixin, LoginMixin):
                     f"\n<i>（视频无法获取：{_esc(MEDIA_REASONS.get(channels_video_err, channels_video_err))}）</i>"
                     if is_channels and channels_video_err else ""
                 )
-                if isinstance(send_media, Media) and is_link:
+                if isinstance(send_media, Media) and (is_link or is_chat_history):
                     f = send_media.tg_file()
-                    caption = (header + prefix + link_note).rstrip("\n")
+                    caption = (header + prefix + (link_note if is_link else "")).rstrip("\n")
                     cap_parts = _chunks(caption, TG_CAPTION_LIMIT, rest_size=TG_TEXT_LIMIT) if caption else [""]
-                    buttons = self._card_buttons(link, link_app_type)
+                    buttons = self._card_buttons(link, link_app_type) if is_link else hist_buttons
                     kw = dict(caption=cap_parts[0] or None, parse_mode="html", reply_to=reply,
                               silent=silent, force_document=False, buttons=buttons)
                     first_card = None
@@ -1777,11 +1834,16 @@ class Bridge(ContactsMixin, GroupsMixin, CallsMixin, CommandsMixin, LoginMixin):
                         if _dead_chat(e) or _topic_gone(e):
                             raise
                         if buttons:
-                            url = _link_url(link)
-                            src = cards.identify_link_source(link, link_app_type)
-                            link_line = f'<a href="{_esc(url)}"><b>{_esc(src.button_label)}</b></a>'
-                            fallback_cap = f"{caption}\n{link_line}" if caption else link_line
-                            fb_parts = _chunks(fallback_cap, TG_CAPTION_LIMIT, rest_size=TG_TEXT_LIMIT)
+                            if is_link:
+                                url = _link_url(link)
+                                src = cards.identify_link_source(link, link_app_type)
+                                btn_label = src.button_label
+                            else:
+                                url = self._history_link(msg) or ""
+                                btn_label = buttons[0][0].text if buttons and buttons[0] else "📜 查看聊天记录"
+                            link_line = f'<a href="{_esc(url)}"><b>{_esc(btn_label)}</b></a>' if url else ""
+                            fallback_cap = f"{caption}\n{link_line}".strip("\n") if link_line else caption
+                            fb_parts = _chunks(fallback_cap, TG_CAPTION_LIMIT, rest_size=TG_TEXT_LIMIT) if fallback_cap else [""]
                             f = send_media.tg_file()
                             kw["buttons"] = None
                             kw["caption"] = fb_parts[0] or None
@@ -1791,9 +1853,9 @@ class Bridge(ContactsMixin, GroupsMixin, CallsMixin, CommandsMixin, LoginMixin):
                             except errors.RPCError as e2:
                                 if _dead_chat(e2) or _topic_gone(e2):
                                     raise
-                                log.info("Telegram refused link card photo (%s); falling back to text", e2)
+                                log.info("Telegram refused card photo (%s); falling back to text", e2)
                         else:
-                            log.info("Telegram refused link card photo (%s); falling back to text", e)
+                            log.info("Telegram refused card photo (%s); falling back to text", e)
                     if first_card is not None:
                         out.append(first_card)
                         cont_reply = getattr(first_card, "id", None) or top
@@ -2042,13 +2104,22 @@ class Bridge(ContactsMixin, GroupsMixin, CallsMixin, CommandsMixin, LoginMixin):
                 if isinstance(send_media, str):
                     text = header + prefix + _media_failure_text(msg, send_media)
                     buttons = None
+                    parts = _chunks(text)
                 elif is_link:
                     buttons = self._card_buttons(link, link_app_type)
                     text = header + prefix + link_note + _link_body(link, link_app_type, inline_url=not buttons)
+                    parts = _chunks(text)
+                elif is_chat_history and parsed_hist is not None:
+                    buttons = hist_buttons
+                    if buttons:
+                        text = header + prefix + format_chat_history_compact(parsed_hist)
+                        parts = _chunks(text)
+                    else:
+                        parts = format_chat_history_chunks(parsed_hist, header=header, prefix=prefix)
                 else:
                     buttons = card_buttons
                     text = header + prefix + self._body(msg) + channels_err_note
-                parts = _chunks(text)
+                    parts = _chunks(text)
                 try:
                     for i, part in enumerate(parts):
                         out.append(await self.bot.send_message(
@@ -2058,13 +2129,15 @@ class Bridge(ContactsMixin, GroupsMixin, CallsMixin, CommandsMixin, LoginMixin):
                             link_preview=False,
                         ))
                 except errors.RPCError as e:
-                    if _dead_chat(e) or _topic_gone(e) or not ((is_link or is_contact_card) and buttons):
+                    if _dead_chat(e) or _topic_gone(e) or not ((is_link or is_contact_card or is_chat_history) and buttons):
                         raise
                     out.clear()
-                    fallback_parts = (
-                        _chunks(header + prefix + link_note + _link_body(link, link_app_type, inline_url=True))
-                        if is_link else parts
-                    )
+                    if is_link:
+                        fallback_parts = _chunks(header + prefix + link_note + _link_body(link, link_app_type, inline_url=True))
+                    elif is_chat_history and parsed_hist is not None:
+                        fallback_parts = format_chat_history_chunks(parsed_hist, header=header, prefix=prefix)
+                    else:
+                        fallback_parts = parts
                     for i, part in enumerate(fallback_parts):
                         out.append(await self.bot.send_message(
                             chat_id, part, parse_mode="html", silent=silent,
@@ -2134,20 +2207,68 @@ class Bridge(ContactsMixin, GroupsMixin, CallsMixin, CommandsMixin, LoginMixin):
             thread = {"id": thread_id, "kind": "group" if is_group_id(thread_id) else "direct"}
         header = await self._msg_header(thread, msg)
         await self._warm_summary_names(msg)
-        _, prefix = await self._resolve_quote(chat_id, msg)
-        parts = _chunks(header + prefix + self._body(msg))
-        for msg_id, part in zip(msg_ids, parts):
+        reply_to, prefix = await self._resolve_quote(chat_id, msg)
+        is_chat_history = t == APP and msg.get("appMessageType") in (APP_FORWARDED, APP_BIG_XML)
+        if is_chat_history:
+            parsed_hist = parse_chat_history(msg.get("body") or "", msg.get("appMessageType"))
+            hist_buttons = self._history_buttons(msg, parsed_hist)
+            if hist_buttons and not parsed_hist.unavailable and self.cfg.bridge.link_card_images:
+                card_png = await asyncio.to_thread(
+                    cards.render_chat_history_card,
+                    title=replace_wx_emojis(parsed_hist.title),
+                    preview_lines=parsed_hist.preview_lines(max_items=4),
+                    item_count=len(parsed_hist.items),
+                )
+                self._schedule_card_cache_clear()
+                if card_png:
+                    card_media = Media(card_png, "image/png", "chat-history-card.png")
+                    try:
+                        sent_cards = await self._send_tg(
+                            chat_id, thread, header, prefix, msg, card_media, reply_to, True,
+                        )
+                    finally:
+                        card_media.close()
+                    if sent_cards:
+                        try:
+                            await self.bot.delete_messages(chat_id, msg_ids)
+                        except Exception as e:
+                            log.info("Could not delete stale chat-history stub %s/%s: %s", chat_id, msg_ids, e)
+                        else:
+                            self.store.unmap_messages(chat_id, msg_ids)
+                        for m in sent_cards:
+                            self.store.map_message(chat_id, "bot", m.id, thread_id, msg["id"], msg.get("serverId"))
+                            if chat_id < -1000000000000:
+                                self.store.map_message(chat_id, "user", m.id, thread_id, msg["id"], msg.get("serverId"))
+                            if not self.bot_only:
+                                self._pair(chat_id, _fingerprint(m), bot=(thread_id, msg["id"], msg.get("serverId")))
+                        return
+            parts = (
+                _chunks(header + prefix + format_chat_history_compact(parsed_hist))
+                if hist_buttons
+                else format_chat_history_chunks(parsed_hist, header=header, prefix=prefix)
+            )
+            edit_buttons = hist_buttons
+        else:
+            parts = _chunks(header + prefix + self._body(msg))
+            edit_buttons = None
+        for idx, (msg_id, part) in enumerate(zip(msg_ids, parts)):
+            is_last_existing = idx == min(len(msg_ids), len(parts)) - 1 and len(parts) <= len(msg_ids)
+            kw_edit = {"parse_mode": "html", "link_preview": False}
+            if edit_buttons is not None and is_last_existing:
+                kw_edit["buttons"] = edit_buttons
             try:
-                await self.bot.edit_message(chat_id, msg_id, part, parse_mode="html", link_preview=False)
+                await self.bot.edit_message(chat_id, msg_id, part, **kw_edit)
             except errors.MessageNotModifiedError:
                 continue
             except Exception as e:
                 log.info("Could not update Telegram message %s/%s for WeChat %s: %s", chat_id, msg_id, message_id, e)
                 return
-        for extra in parts[len(msg_ids):]:
+        extra_parts = parts[len(msg_ids):]
+        for idx, extra in enumerate(extra_parts):
             try:
                 sent = await self.bot.send_message(
                     chat_id, extra, parse_mode="html", reply_to=msg_ids[0], silent=True, link_preview=False,
+                    buttons=edit_buttons if (edit_buttons is not None and idx == len(extra_parts) - 1) else None,
                 )
             except Exception as e:
                 log.info("Could not send overflow chunk for updated WeChat %s: %s", message_id, e)
@@ -2300,6 +2421,11 @@ class Bridge(ContactsMixin, GroupsMixin, CallsMixin, CommandsMixin, LoginMixin):
             if cmd_name in ("/card", "/sharecard"):
                 await self.cmd_card(
                     chat_id, await self._bot_reply_id(chat_id, msg.id), msg.id, thread_id, arg,
+                )
+                return
+            if cmd_name in ("/fwd", "/forward"):
+                await self.cmd_forward(
+                    chat_id, await self._bot_reply_id(chat_id, msg.id), msg.id, _reply_target(msg), thread_id, arg,
                 )
                 return
             if cmd_name in ("/call", "/vcall"):

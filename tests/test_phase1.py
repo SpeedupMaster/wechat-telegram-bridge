@@ -105,18 +105,22 @@ class StoreHardeningTests(unittest.TestCase):
 
     def test_prune_trims_unbounded_tables_by_rowid(self):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
-            st = Store(Path(tmp) / "s.db", max_sent=3, max_msgmap=4, max_articles=2, prune_interval=1000)
+            st = Store(
+                Path(tmp) / "s.db",
+                max_sent=3, max_msgmap=4, max_articles=2, max_histories=2, prune_interval=1000,
+            )
             try:
                 for i in range(6):
                     st.add_sent("t", f"srv{i}")
                 for i in range(7):
                     st.map_message(-10, "bot", i + 1, "t", f"m{i}", f"s{i}")
                 aids = [st.article_id(f"https://example.com/{i}") for i in range(5)]
+                hids = [st.history_id(f"hmsg{i}", "t") for i in range(5)]
 
                 removed = st.prune()
-                self.assertEqual(removed, {"sent": 3, "msgmap": 3, "articles": 3})
+                self.assertEqual(removed, {"sent": 3, "msgmap": 3, "articles": 3, "chat_histories": 3})
                 # Second prune is an O(log N) fast-path no-op without opening a write transaction
-                self.assertEqual(st.prune(), {"sent": 0, "msgmap": 0, "articles": 0})
+                self.assertEqual(st.prune(), {"sent": 0, "msgmap": 0, "articles": 0, "chat_histories": 0})
 
                 self.assertFalse(st.is_sent("t", "srv0"))
                 self.assertTrue(st.is_sent("t", "srv5"))
@@ -124,6 +128,8 @@ class StoreHardeningTests(unittest.TestCase):
                 self.assertIsNotNone(st.tg_for_wx("t", "m6", None))
                 self.assertIsNone(st.article_url(aids[0]))
                 self.assertEqual(st.article_url(aids[-1]), "https://example.com/4")
+                self.assertIsNone(st.get_history(hids[0]))
+                self.assertIsNotNone(st.get_history(hids[-1]))
             finally:
                 st.close()
 

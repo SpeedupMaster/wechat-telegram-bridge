@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import contextlib
+import json
 import secrets
 import sqlite3
 import time
@@ -10,6 +11,7 @@ from pathlib import Path
 SENT_MAX_ROWS = 5_000
 MSGMAP_MAX_ROWS = 100_000
 ARTICLES_MAX_ROWS = 20_000
+HISTORIES_MAX_ROWS = 20_000
 PRUNE_EVERY_WRITES = 200
 
 SCHEMA = """
@@ -70,6 +72,16 @@ CREATE TABLE IF NOT EXISTS article_cache (
     accessed_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS article_cache_accessed ON article_cache (accessed_at);
+-- Combined chat-history records (`49/19`, `49/40`) opened through the Mini App viewer (`?startapp=h_<id>`).
+CREATE TABLE IF NOT EXISTS chat_histories (
+    id          TEXT PRIMARY KEY,
+    wx_msg      TEXT NOT NULL UNIQUE,
+    wx_thread   TEXT NOT NULL,
+    wx_server   TEXT NOT NULL DEFAULT '',
+    source_json TEXT NOT NULL DEFAULT '',
+    created_at  INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS chat_histories_server ON chat_histories (wx_thread, wx_server);
 CREATE INDEX IF NOT EXISTS msgmap_wx_msg ON msgmap (wx_msg);
 CREATE INDEX IF NOT EXISTS msgmap_wx_server ON msgmap (wx_thread, wx_server);
 """
@@ -78,6 +90,7 @@ CREATE INDEX IF NOT EXISTS msgmap_wx_server ON msgmap (wx_thread, wx_server);
 class Store:
     def __init__(self, path: Path, *, max_sent: int = SENT_MAX_ROWS,
                  max_msgmap: int = MSGMAP_MAX_ROWS, max_articles: int = ARTICLES_MAX_ROWS,
+                 max_histories: int = HISTORIES_MAX_ROWS,
                  prune_interval: int = PRUNE_EVERY_WRITES):
         self.db = sqlite3.connect(path, isolation_level=None)
         self.db.execute("PRAGMA journal_mode=WAL")
@@ -90,6 +103,7 @@ class Store:
         self._max_sent = max(0, int(max_sent))
         self._max_msgmap = max(0, int(max_msgmap))
         self._max_articles = max(0, int(max_articles))
+        self._max_histories = max(0, int(max_histories))
         self._prune_interval = max(0, int(prune_interval))
         self._write_count = 0
 
@@ -137,12 +151,13 @@ class Store:
         return max(0, cur.rowcount)
 
     def prune(self, *, max_sent: int | None = None, max_msgmap: int | None = None,
-              max_articles: int | None = None) -> dict[str, int]:
+              max_articles: int | None = None, max_histories: int | None = None) -> dict[str, int]:
         """Trim unbounded history tables down to their latest `rowid` high-water marks."""
         limits = (
             ("sent", self._max_sent if max_sent is None else max(0, int(max_sent))),
             ("msgmap", self._max_msgmap if max_msgmap is None else max(0, int(max_msgmap))),
             ("articles", self._max_articles if max_articles is None else max(0, int(max_articles))),
+            ("chat_histories", self._max_histories if max_histories is None else max(0, int(max_histories))),
         )
         candidates = [(t, k) for t, k in limits if self._table_may_exceed(t, k)]
         removed = {t: 0 for t, _ in limits}
@@ -353,6 +368,11 @@ class Store:
             return False
         self.db.execute("UPDATE msgmap SET wx_msg=? WHERE wx_thread=? AND wx_server=? AND wx_msg IS NULL",
                         (wx_msg, wx_thread, wx_server))
+        if wx_msg:
+            self.db.execute(
+                "UPDATE OR IGNORE chat_histories SET wx_msg=? WHERE wx_thread=? AND wx_server=? AND wx_msg LIKE 'srv:%'",
+                (wx_msg, wx_thread, wx_server),
+            )
         return True
 
     def seen_wx_msg(self, wx_msg: str) -> bool:
@@ -439,3 +459,87 @@ class Store:
 
     def delete_cached_article(self, url: str) -> None:
         self.db.execute("DELETE FROM article_cache WHERE url=?", (url,))
+
+    # --- combined chat-history records (`49/19`, `49/40`) -----------------
+    def _mint_history_id(self, wx_msg: str, wx_thread: str, wx_server: str = "", source_json: str = "") -> str:
+        alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+        while True:
+            hid = "".join(secrets.choice(alphabet) for _ in range(16))
+            try:
+                self.db.execute(
+                    "INSERT INTO chat_histories(id, wx_msg, wx_thread, wx_server, source_json, created_at) "
+                    "VALUES(?,?,?,?,?,?)",
+                    (hid, wx_msg, wx_thread, wx_server, source_json, int(time.time())),
+                )
+                self._maybe_prune()
+                return hid
+            except sqlite3.IntegrityError:
+                row = self.db.execute("SELECT id FROM chat_histories WHERE wx_msg=?", (wx_msg,)).fetchone()
+                if row:
+                    return row[0]
+
+    def history_id(self, wx_msg: str, wx_thread: str, wx_server: str | int | None = None) -> str:
+        """Stable 16-char alphanumeric ID for a WeChat `49/19` or `49/40` message."""
+        norm_srv = self._norm_id(wx_server) or ""
+        row = self.db.execute("SELECT id, wx_server FROM chat_histories WHERE wx_msg=?", (wx_msg,)).fetchone()
+        if row:
+            if norm_srv and not row[1]:
+                self.db.execute("UPDATE chat_histories SET wx_server=? WHERE id=?", (norm_srv, row[0]))
+            return row[0]
+        if norm_srv:
+            srv_row = self.db.execute(
+                "SELECT id, wx_msg FROM chat_histories WHERE wx_thread=? AND wx_server=? LIMIT 1",
+                (wx_thread, norm_srv),
+            ).fetchone()
+            if srv_row:
+                if wx_msg and not wx_msg.startswith("srv:") and srv_row[1] != wx_msg:
+                    with contextlib.suppress(sqlite3.IntegrityError):
+                        self.db.execute("UPDATE chat_histories SET wx_msg=? WHERE id=?", (wx_msg, srv_row[0]))
+                return srv_row[0]
+        return self._mint_history_id(wx_msg, wx_thread, norm_srv)
+
+    def save_history_sources(
+        self,
+        wx_thread: str,
+        *,
+        wx_msg: str | None = None,
+        wx_server: str | int | None = None,
+        sources: list[dict],
+    ) -> str | None:
+        """Attach local source-message metadata to a combine-forwarded `49/19` record."""
+        norm_msg = self._norm_id(wx_msg)
+        norm_srv = self._norm_id(wx_server) or ""
+        if not (norm_msg or norm_srv):
+            return None
+        payload = json.dumps(sources or [], ensure_ascii=False, separators=(",", ":"))
+        key_msg = norm_msg or f"srv:{wx_thread}:{norm_srv}"
+        hid = self.history_id(key_msg, wx_thread, norm_srv)
+        self.db.execute(
+            "UPDATE chat_histories SET source_json=?, wx_server=CASE WHEN ?!='' THEN ? ELSE wx_server END WHERE id=?",
+            (payload, norm_srv, norm_srv, hid),
+        )
+        return hid
+
+    def get_history(self, hid: str) -> dict | None:
+        row = self.db.execute(
+            "SELECT id, wx_msg, wx_thread, wx_server, source_json, created_at FROM chat_histories WHERE id=?",
+            (hid,),
+        ).fetchone()
+        if not row:
+            return None
+        sources: list[dict] = []
+        if row[4]:
+            try:
+                parsed = json.loads(row[4])
+                if isinstance(parsed, list):
+                    sources = [x for x in parsed if isinstance(x, dict)]
+            except ValueError:
+                sources = []
+        return {
+            "id": row[0],
+            "wx_msg": "" if str(row[1]).startswith("srv:") else row[1],
+            "wx_thread": row[2],
+            "wx_server": row[3],
+            "sources": sources,
+            "created_at": row[5],
+        }

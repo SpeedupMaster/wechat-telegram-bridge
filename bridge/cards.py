@@ -925,3 +925,113 @@ def render_link_card(
     out = io.BytesIO()
     canvas.save(out, "PNG", optimize=True)
     return out.getvalue()
+
+
+def _draw_history_badge(canvas: Image.Image, x: int, y: int, size: int) -> None:
+    _ensure_pil()
+    scale = 4
+    s = size * scale
+    badge = Image.new("RGBA", (s, s), (0, 0, 0, 0))
+    d = ImageDraw.Draw(badge)
+    d.rounded_rectangle((0, 0, s - 1, s - 1), radius=round(s * 0.24), fill=(242, 243, 245, 255))
+    fg = (132, 136, 142, 255)
+    for idx, ratio in enumerate((0.33, 0.50, 0.67)):
+        right = 0.58 if idx == 2 else 0.74
+        d.rounded_rectangle(
+            (round(s * 0.26), round(s * ratio - s * 0.045), round(s * right), round(s * ratio + s * 0.045)),
+            radius=round(s * 0.04),
+            fill=fg,
+        )
+    badge = badge.resize((size, size), Image.LANCZOS)
+    canvas.paste(badge, (x, y), badge)
+
+
+def render_chat_history_card(
+    *,
+    title: str | None,
+    preview_lines: list[str] | None,
+    item_count: int = 0,
+) -> bytes | None:
+    """Render a WeChat-style white chat-history card PNG (`49/19`), or None if CJK fonts are unavailable."""
+    reg_path, bold_path, _, has_cjk = _font_paths()
+    title_text = " ".join((title or "").split()) or "聊天记录"
+    clean_previews = [" ".join(line.split()) for line in (preview_lines or []) if line and line.strip()]
+    footer_label = f"聊天记录 · 共 {item_count} 条" if item_count > 0 else "聊天记录"
+
+    if not has_cjk and any(_NON_ASCII_RE.search(t) for t in (title_text, footer_label, *clean_previews)):
+        return None
+
+    title_font = _load_font(bold_path, TITLE_SIZE)
+    faux_bold = bool(reg_path and bold_path == reg_path)
+    desc_font = _load_font(reg_path, DESC_SIZE)
+    source_font = _load_font(reg_path, SOURCE_SIZE)
+
+    inner_w = CARD_WIDTH - PAD_X * 2
+    title_lines = _wrap_lines(title_text, title_font, TITLE_SIZE, inner_w, max_lines=2)
+
+    max_desc_lines = 4
+    desc_lines: list[str] = []
+    overflowed = False
+    for idx, raw_item in enumerate(clean_previews):
+        rem = max_desc_lines - len(desc_lines)
+        if rem <= 0:
+            overflowed = True
+            break
+        per_item = min(2, rem)
+        wrapped = _wrap_lines(raw_item, desc_font, DESC_SIZE, inner_w, max_lines=per_item)
+        desc_lines.extend(wrapped)
+        if len(desc_lines) >= max_desc_lines and idx + 1 < len(clean_previews):
+            overflowed = True
+            break
+    if overflowed and desc_lines and not desc_lines[-1].endswith("…"):
+        last = desc_lines[-1].rstrip(" .…")
+        desc_lines[-1] = (last[:-1] if len(last) > 12 else last) + "…"
+
+    title_h = len(title_lines) * TITLE_LINE_H
+    desc_h = len(desc_lines) * DESC_LINE_H
+    has_body = desc_h > 0
+    divider_gap_top = 18
+    divider_gap_bottom = 14
+    total_h = (
+        PAD_TOP
+        + title_h
+        + (SECTION_GAP + desc_h if has_body else 0)
+        + divider_gap_top
+        + 2
+        + divider_gap_bottom
+        + BADGE_SIZE
+        + PAD_BOTTOM
+    )
+
+    canvas = Image.new("RGB", (CARD_WIDTH, total_h), BG_COLOR)
+    draw = ImageDraw.Draw(canvas)
+
+    y = PAD_TOP
+    for line in title_lines:
+        _draw_mixed_text(canvas, draw, (PAD_X, y), line, title_font, TITLE_SIZE, TITLE_COLOR,
+                         faux_bold_path=reg_path if faux_bold else None)
+        y += TITLE_LINE_H
+
+    if has_body:
+        y += SECTION_GAP
+        for line in desc_lines:
+            _draw_mixed_text(canvas, draw, (PAD_X, y), line, desc_font, DESC_SIZE, DESC_COLOR)
+            y += DESC_LINE_H
+
+    y += divider_gap_top
+    draw.line([(PAD_X, y), (CARD_WIDTH - PAD_X, y)], fill=(238, 238, 238), width=2)
+    y += 2 + divider_gap_bottom
+
+    _draw_history_badge(canvas, PAD_X, y, BADGE_SIZE)
+    try:
+        bbox = source_font.getbbox(footer_label)
+        ink_mid = (bbox[1] + bbox[3]) / 2
+        source_y = round(y + BADGE_SIZE / 2 - ink_mid)
+    except Exception:
+        source_y = y + max(0, (BADGE_SIZE - SOURCE_SIZE) // 2) - 3
+    _draw_mixed_text(canvas, draw, (PAD_X + BADGE_SIZE + 12, source_y), footer_label,
+                     source_font, SOURCE_SIZE, SOURCE_COLOR)
+
+    out = io.BytesIO()
+    canvas.save(out, "PNG", optimize=True)
+    return out.getvalue()

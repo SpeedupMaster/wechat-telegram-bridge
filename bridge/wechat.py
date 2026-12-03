@@ -118,6 +118,40 @@ TEXT, IMAGE, VOICE, VIDEO, STICKER, LOCATION, APP, SYSTEM = 1, 3, 34, 43, 47, 48
 CONTACT_CARD, WECOM_CARD, KEFU_CARD = 42, 66, 67
 CONTACT_CARD_TYPES = (CONTACT_CARD, WECOM_CARD, KEFU_CARD)
 APP_FILE, APP_FORWARDED, APP_BIG_XML, APP_CHANNELS, APP_QUOTE, APP_UPLOAD_NOTICE = 6, 19, 40, 51, 57, 74
+FORWARDABLE_APP_SUBTYPES = frozenset({
+    1, 3, 4, 5, 6, 8, 19, 24, 33, 36, 50, 51, 53, 57, 63, 68, 82, 87, 92, 93,
+    101, 105, 111, 130, 132, 135, 139,
+})
+
+
+def can_forward_message(msg: dict | None) -> bool:
+    """True when `agent-wechat >= 3.9.0` supports forwarding a stored message (`POST /forwards`)."""
+    if not isinstance(msg, dict) or msg.get("recall"):
+        return False
+    t = msg.get("type")
+    if not isinstance(t, int) or t >= SYSTEM:
+        return False
+    if t in (VOICE, 35, 50, WECOM_CARD):
+        return False
+    if t in (CONTACT_CARD, KEFU_CARD):
+        summary = msg.get("summary")
+        if isinstance(summary, dict) and summary.get("kind") == "contact_card" and summary.get("cardKind") == "wecom":
+            return False
+        return True
+    if t in (TEXT, IMAGE, VIDEO, STICKER, LOCATION):
+        return True
+    if t == APP:
+        sub = msg.get("appMessageType")
+        return isinstance(sub, int) and sub in FORWARDABLE_APP_SUBTYPES
+    return False
+
+
+def can_combine_message(msg: dict | None) -> bool:
+    """True when `msg` can be included in a combine-and-forward (`49/19`) record."""
+    if not can_forward_message(msg):
+        return False
+    # Contact cards (42 personal/OA, 67 customer support) can be forwarded one-by-one, never combined.
+    return msg.get("type") not in (CONTACT_CARD, KEFU_CARD)
 
 
 def is_wecom_group_id(wx_id: str | None) -> bool:
@@ -797,6 +831,40 @@ class WeChatClient:
         res = await self._wait(intent, lambda i: f"sends/{_id(i['id'])}", SEND_DONE, 120)
         _log_send_failure("contact_card", contact_id, key, res)
         return res
+
+    async def forward_messages(
+        self,
+        destination: str,
+        message_ids: list[str],
+        mode: str,
+        key: str,
+        *,
+        source_thread_id: str | None = None,
+        title: str | None = None,
+        note: str | None = None,
+        timeout: float = 180.0,
+    ) -> dict:
+        """Forward 1..=100 stored messages (`mode`: `'separate'` or `'combine'`) via `POST /forwards`."""
+        body: dict[str, Any] = {
+            "destination": destination,
+            "messageIds": list(message_ids),
+            "mode": mode,
+        }
+        if source_thread_id:
+            body["sourceThreadId"] = source_thread_id
+        if title and mode == "combine":
+            body["title"] = title
+        if note:
+            body["note"] = note
+        op = await self._req("POST", self._a("forwards"), json=body, headers={"Idempotency-Key": key},
+                             timeout=_SEND_TIMEOUT)
+        res = await self._wait_operation(op, timeout)
+        _log_send_failure(f"forward-{mode}", destination, key, res)
+        return res
+
+    async def forward_by_key(self, key: str) -> dict:
+        """Inspect a previously submitted `message_forward` operation by its `Idempotency-Key`."""
+        return await self._req("GET", self._a("forwards/by-idempotency-key"), params={"key": key})
 
     async def _upload_media(self, media: Media) -> dict:
         if media.path is not None:
