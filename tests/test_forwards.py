@@ -506,10 +506,13 @@ class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
         await self._wait_native_fwd_idle(-830, "wxid_alice")
         self.assertEqual(len(self.daemon.forwards), 1)
         self.assertEqual(self.b.user.deleted[-2:], [801, 802])
-        card = next(s for s in self.b.bot.sent if s.chat == -830 and s.file is not None)
+        self.assertEqual([s for s in self.b.bot.sent if s.chat == -830 and s.file is not None], [])
+        card = next(s for s in self.b.user.sent if s.chat == -830 and s.file is not None)
         self.assertEqual(getattr(card.file, "name", ""), "chat-history-card.png")
-        btn = card.kwargs["buttons"][0][0]
-        url = btn.url if hasattr(btn, "url") else btn.type.url
+        import re
+        m_url = re.search(r'href="([^"]+)"', card.kwargs.get("caption") or "")
+        self.assertIsNotNone(m_url)
+        url = m_url.group(1)
         self.assertIn("/history/", url)
         self.assertIn("?sig=", url)
         hid_part, sig = url.rsplit("/history/", 1)[1].split("?sig=", 1)
@@ -530,10 +533,10 @@ class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
             })
         self.assertEqual(len(self.b.bot.sent), before)
 
-    async def test_cross_thread_native_fwd_async_local_send_sse_and_forward_outgoing_false(self):
-        """Regression test: cross-thread native forward to filehelper must render in filehelper even when
-        `origin='local_send'`, `forward_outgoing=False`, and the message commits asynchronously via SSE;
-        unrelated `local_send` echoes stay blocked; legacy `/fwd` command is no longer active."""
+    async def test_cross_thread_native_fwd_bot_only_async_commit_and_forward_outgoing_false(self):
+        """Bot-only native combine forward renders immediately from saved sources even when `forward_outgoing=False`
+        and the WeChat message has not committed yet, without legacy `/fwd` prefix; later `local_send` SSE is
+        suppressed as an echo, unrelated `local_send` stays dropped, and `/fwd` stays inactive."""
         from datetime import datetime, timezone
         from telethon import types as tl_types
 
@@ -565,7 +568,7 @@ class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.b.bot.sent), sent_before_cmd)
         self.assertEqual(len(self.daemon.forwards), 0)
 
-        # Native multi-select forward into filehelper; deliberately do NOT add `local-comb-1` yet so SSE delivers it
+        # Native multi-select forward into filehelper; deliberately do NOT add `local-comb-1` yet
         await self.b.on_tg_message(tg_event(
             -1009990002, 901, tg_a1.message,
             fwd_from=tl_types.MessageFwdHeader(
@@ -584,8 +587,15 @@ class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.daemon.forwards), 1)
         self.assertIn(901, self.b.bot.deleted)
         self.assertIn(902, self.b.bot.deleted)
+        # Bot-only mode renders immediately from saved sources without waiting for SSE or adding `我（转发）：`
+        fh_sent = [s for s in self.b.bot.sent if s.chat == -1009990002]
+        self.assertEqual(len(fh_sent), 1)
+        self.assertIsNotNone(fh_sent[0].file)
+        self.assertEqual(getattr(fh_sent[0].file, "name", ""), "chat-history-card.png")
+        self.assertNotIn("我", fh_sent[0].kwargs.get("caption") or "")
+        self.assertIn("查看聊天记录（2 条）", fh_sent[0].kwargs["buttons"][0][0].text)
 
-        # Now agent-wechat commits the forwarded 49/19 message with `origin="local_send"`
+        # When agent-wechat later commits `local-comb-1` via SSE, it must be suppressed as an echo (no duplicate)
         self.daemon.add_message(
             "local-comb-1",
             "filehelper",
@@ -601,12 +611,7 @@ class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
             "kind": "message.committed",
             "data": {"messageId": "local-comb-1", "threadId": "filehelper", "origin": "local_send", "direction": "outgoing"},
         })
-        fh_sent = [s for s in self.b.bot.sent if s.chat == -1009990002]
-        self.assertEqual(len(fh_sent), 1)
-        self.assertIsNotNone(fh_sent[0].file)
-        self.assertEqual(getattr(fh_sent[0].file, "name", ""), "chat-history-card.png")
-        self.assertIn("<b>我</b>（转发）：", fh_sent[0].kwargs.get("caption") or "")
-        self.assertIn("查看聊天记录（2 条）", fh_sent[0].kwargs["buttons"][0][0].text)
+        self.assertEqual(len([s for s in self.b.bot.sent if s.chat == -1009990002]), 1)
 
         # Unrelated `origin="local_send"` outgoing message without forward registration must still be dropped
         self.daemon.add_message(
@@ -620,10 +625,12 @@ class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
         })
         self.assertEqual(len([s for s in self.b.bot.sent if s.chat == -1009990002]), 1)
 
-    async def test_native_tg_forward_multi_select_auto_combines_and_replaces_with_card(self):
+    async def test_native_tg_forward_multi_select_auto_combines_and_replaces_with_user_owned_card(self):
         """Selecting multiple bridged messages and using Telegram's native Forward auto-combines them into 49/19,
-        deletes the individual forwarded Telegram bubbles, renders the WeChat-style card in the target chat,
-        and preserves inline image previews in the Mini App."""
+        deletes the individual forwarded bubbles before sending a user-owned chat-history card (via `self.user`,
+        never `self.bot`, with a clickable Mini App caption link), suppresses self-send & SSE echoes, resists
+        `message.updated` bot overwrite, supports delete-to-recall, and preserves inline images in the Mini App."""
+        import re
         from datetime import datetime, timezone
         from telethon import types as tl_types
 
@@ -678,6 +685,22 @@ class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
             createdAt="2026-12-03T16:15:00+08:00",
         )
 
+        # Simulate Telethon firing `UpdateNewMessage` on `self.user` BEFORE `user.send_file` returns!
+        async def _simulate_telethon_self_echo(sent_obj):
+            raw_cap = sent_obj.kwargs.get("caption") or sent_obj.text or ""
+            m_href = re.search(r'href="([^"]+)"', raw_cap)
+            plain_cap = re.sub(r"<[^>]+>", "", raw_cap)
+            ents = (
+                [tl_types.MessageEntityTextUrl(offset=0, length=len(plain_cap), url=m_href.group(1))]
+                if m_href else []
+            )
+            await self.b.on_tg_message(tg_event(
+                sent_obj.chat, sent_obj.id, plain_cap,
+                date=sent_obj.date, media=sent_obj.media, media_uid=sent_obj._media_uid, entities=ents,
+            ))
+
+        self.b.user.on_send = _simulate_telethon_self_echo
+
         # 2) User natively multi-selects all 3 messages in Telegram and forwards them into filehelper (-851)!
         await self.b.on_tg_message(tg_event(
             -851, 801, tg_nf1.message,
@@ -714,22 +737,31 @@ class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(fbody["mode"], "combine")
         self.assertEqual(fbody["sourceThreadId"], room)
         self.assertEqual(fbody["messageIds"], ["nf1", "nf2", "local1"])
-        # No extra re-upload via POST /sends (only the earlier user send `local1`)
+        # No extra re-upload via POST /sends (only the earlier user send `local1` — self-echo was suppressed!)
         self.assertEqual(len(self.daemon.sends), 1)
 
-        # The 3 temporary natively-forwarded Telegram bubbles are deleted; combined card renders in filehelper (-851)!
+        # Original bubbles are deleted BEFORE sending the replacement card, and the card belongs to `self.user`!
         self.assertEqual(self.b.user.deleted[-3:], [801, 802, 803])
-        fh_sent = [s for s in self.b.bot.sent if s.chat == -851]
-        self.assertEqual(len(fh_sent), 1)
-        card = fh_sent[0]
+        op_names = [op[0] for op in self.b.user.ops]
+        self.assertIn("delete_messages", op_names)
+        self.assertIn("send_file", op_names)
+        self.assertLess(op_names.index("delete_messages"), op_names.index("send_file"))
+
+        # Bot sent NOTHING in filehelper (-851); user sent the chat-history card with caption hyperlink!
+        self.assertEqual([s for s in self.b.bot.sent if s.chat == -851], [])
+        fh_user_sent = [s for s in self.b.user.sent if s.chat == -851]
+        self.assertEqual(len(fh_user_sent), 1)
+        card = fh_user_sent[0]
         self.assertEqual(getattr(card.file, "name", ""), "chat-history-card.png")
-        self.assertIn("<b>我</b>（转发）：", card.kwargs.get("caption") or "")
-        btn = card.kwargs["buttons"][0][0]
-        self.assertIn("查看聊天记录（3 条）", btn.text)
+        caption = card.kwargs.get("caption") or ""
+        self.assertNotIn("我（转发）", caption)
+        self.assertIsNone(card.kwargs.get("buttons"))
+        self.assertIn("查看聊天记录（3 条）", caption)
+        m_url = re.search(r'href="([^"]+)"', caption)
+        self.assertIsNotNone(m_url)
 
         # Mini App serves inline image for nf2 & exact timestamps from saved history sources!
-        url = btn.url if hasattr(btn, "url") else btn.type.url
-        hid = url.split("startapp=h_", 1)[1]
+        hid = m_url.group(1).split("startapp=h_", 1)[1]
         good_init = _make_init_data(self.bot_token, 999)
         async with self.http.post(f"{self.base}/history/{hid}/data", json={"initData": good_init}) as resp:
             self.assertEqual(resp.status, 200)
@@ -742,12 +774,26 @@ class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(resp.status, 200)
             self.assertEqual(await resp.read(), pic_png)
 
-        # SSE `local_send` echo for `local-comb-1` does NOT duplicate the card
+        # Late post-return `UpdateNewMessage` for the same card id is also suppressed
+        await _simulate_telethon_self_echo(card)
+        self.assertEqual(len(self.daemon.sends), 1)
+
+        # SSE `local_send` echo AND `message.updated` for `local-comb-1` do NOT duplicate or overwrite via bot!
         await self.b.handle_event({
             "cursor": "99", "kind": "message.committed",
             "data": {"messageId": "local-comb-1", "threadId": "filehelper", "origin": "local_send", "direction": "outgoing"},
         })
-        self.assertEqual(len([s for s in self.b.bot.sent if s.chat == -851]), 1)
+        await self.b.handle_event({
+            "cursor": "100", "kind": "message.updated",
+            "data": {"messageId": "local-comb-1", "threadId": "filehelper"},
+        })
+        self.assertEqual([s for s in self.b.bot.sent if s.chat == -851], [])
+        self.assertEqual(len([s for s in self.b.user.sent if s.chat == -851]), 1)
+
+        # Deleting the user-owned card recalls `local-comb-1` on WeChat
+        await self.b.on_tg_delete(SimpleNamespace(chat_id=-851, deleted_ids=[card.id]))
+        self.assertEqual(len(self.daemon.recalls), 1)
+        self.assertEqual(self.daemon.recalls[0][0], "local-comb-1")
 
     async def test_native_tg_forward_single_separate_followup_flush_contact_card_and_external_fallback(self):
         """Test single native forward (`separate`, keeps bubble & suppresses echo), immediate flush when followed by
@@ -934,9 +980,9 @@ class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(61, self.b.bot.deleted)
         await bot_api.disconnect()
 
-    async def test_native_tg_forward_single_history_card_restores_button_and_disambiguates_text(self):
-        """Forwarding a single 49/19 chat-history card natively restores its Mini App button in the target chat;
-        identical text sent at the same second in two chats is disambiguated by sibling messages in the same batch."""
+    async def test_native_tg_forward_single_history_card_user_owned_chained_and_disambiguates_text(self):
+        """Forwarding a single 49/19 chat-history card natively replaces it with a user-owned card + Mini App link,
+        which can itself be natively forwarded onward; identical text at the same second is disambiguated by siblings."""
         from datetime import datetime, timezone
         from telethon import types as tl_types
 
@@ -947,7 +993,7 @@ class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
         self.b.store.link("wxid_charlie", -871, "Charlie")
         self.b.store.link("filehelper", -872, "文件传输助手")
 
-        # 1) Single 49/19 chat-history card natively forwarded to filehelper restores its Mini App button
+        # 1) Single 49/19 chat-history card natively forwarded to filehelper becomes a user-owned card + caption link
         self.daemon.add_message(
             "m_hist_orig", "wxid_alice",
             "[Chat History] 讨论记录\nAlice: 第一点\nBob: 第二点",
@@ -976,9 +1022,32 @@ class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.daemon.forwards), 1)
         self.assertEqual(self.daemon.forwards[0][0]["mode"], "separate")
         self.assertIn(950, self.b.user.deleted)
-        fh_card = [s for s in self.b.bot.sent if s.chat == -872][-1]
+        self.assertEqual([s for s in self.b.bot.sent if s.chat == -872], [])
+        fh_card = [s for s in self.b.user.sent if s.chat == -872][-1]
         self.assertEqual(getattr(fh_card.file, "name", ""), "chat-history-card.png")
-        self.assertIn("查看聊天记录（2 条）", fh_card.kwargs["buttons"][0][0].text)
+        self.assertIn("查看聊天记录（2 条）", fh_card.kwargs.get("caption") or "")
+        self.assertIn("startapp=h_", fh_card.kwargs.get("caption") or "")
+
+        # Chained forward: natively forwarding that user-owned card to Charlie resolves via sender_kind='user'!
+        self.daemon.add_message(
+            "local-fwd-2-0", "wxid_charlie",
+            "[Chat History] 讨论记录\nAlice: 第一点\nBob: 第二点",
+            type_=49, appMessageType=19, direction="outgoing", sender="wxid_self", server="960020",
+        )
+        await self.b.on_tg_message(tg_event(
+            -871, 955, fh_card.message,
+            media=tl_types.MessageMediaDocument(),
+            media_uid=fh_card._media_uid,
+            fwd_from=tl_types.MessageFwdHeader(
+                date=datetime.fromtimestamp(fh_card.date, tz=timezone.utc),
+                from_id=tl_types.PeerUser(user_id=999),
+            ),
+        ))
+        await self._wait_native_fwd_idle(-871, "wxid_charlie")
+        self.assertEqual(len(self.daemon.forwards), 2)
+        self.assertEqual(self.daemon.forwards[1][0]["sourceThreadId"], "filehelper")
+        self.assertEqual(self.daemon.forwards[1][0]["messageIds"], ["local-fwd-1-0"])
+        self.assertEqual(len([s for s in self.b.user.sent if s.chat == -871]), 1)
 
         # 2) Same text "收到" sent at identical timestamp in Alice & Charlie -> disambiguated by Alice sibling!
         same_ts = 1733229999
@@ -1018,9 +1087,105 @@ class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
             ),
         ))
         await self._wait_native_fwd_idle(-872, "filehelper")
-        self.assertEqual(len(self.daemon.forwards), 2)
-        self.assertEqual(self.daemon.forwards[1][0]["mode"], "combine")
-        self.assertEqual(self.daemon.forwards[1][0]["messageIds"], ["m_dup_a", "m_uniq_a"])
+        self.assertEqual(len(self.daemon.forwards), 3)
+        self.assertEqual(self.daemon.forwards[2][0]["mode"], "combine")
+        self.assertEqual(self.daemon.forwards[2][0]["messageIds"], ["m_dup_a", "m_uniq_a"])
+
+    async def test_user_owned_combine_card_text_fallbacks_and_immediate_render_without_wx_body(self):
+        """Verify user-owned combine forwarding when (a) WeChat hasn't indexed the created 49/19 message yet,
+        (b) link_card_images=False falls back to user-sent compact HTML + link, and (c) call_web=None falls
+        back to user-sent expandable blockquote chunks."""
+        from datetime import datetime, timezone
+        from telethon import types as tl_types
+
+        # (a) wx.message(loc) returns 404 & forward_outgoing=False -> still renders immediately as user-owned card
+        await self.make_bridge(
+            call_web_url="http://127.0.0.1/wxcall",
+            call_web_listen="127.0.0.1:0",
+            call_web_app="app",
+            forward_outgoing=False,
+        )
+        self.daemon.add_thread("wxid_alice", "Alice")
+        self.daemon.add_thread("filehelper", "文件传输助手", kind="direct")
+        self.b.store.link("wxid_alice", -880, "Alice")
+        self.b.store.link("filehelper", -881, "文件传输助手")
+        self.daemon.add_message("u1", "wxid_alice", "第一条", type_=1, server="8301")
+        self.daemon.add_message("u2", "wxid_alice", "第二条", type_=1, server="8302")
+        for cur, mid in (("1", "u1"), ("2", "u2")):
+            await self.b.handle_event({
+                "cursor": cur, "kind": "message.committed",
+                "data": {"messageId": mid, "threadId": "wxid_alice", "origin": "live", "direction": "incoming"},
+            })
+        t1, t2 = self.b.bot.sent[-2], self.b.bot.sent[-1]
+
+        await self.b.on_tg_message(tg_event(
+            -881, 961, t1.message,
+            fwd_from=tl_types.MessageFwdHeader(
+                date=datetime.fromtimestamp(t1.date, tz=timezone.utc),
+                from_id=tl_types.PeerUser(user_id=777),
+            ),
+        ))
+        await self.b.on_tg_message(tg_event(
+            -881, 962, t2.message,
+            fwd_from=tl_types.MessageFwdHeader(
+                date=datetime.fromtimestamp(t2.date, tz=timezone.utc),
+                from_id=tl_types.PeerUser(user_id=777),
+            ),
+        ))
+        await self._wait_native_fwd_idle(-881, "filehelper")
+        self.assertEqual([s for s in self.b.bot.sent if s.chat == -881], [])
+        user_cards = [s for s in self.b.user.sent if s.chat == -881]
+        self.assertEqual(len(user_cards), 1)
+        self.assertEqual(getattr(user_cards[0].file, "name", ""), "chat-history-card.png")
+        self.assertIn("查看聊天记录（2 条）", user_cards[0].kwargs.get("caption") or "")
+
+        # (b) link_card_images=False -> user sends compact HTML + clickable hyperlink (never bot)
+        self.b.cfg.bridge.link_card_images = False
+        await self.b.on_tg_message(tg_event(
+            -881, 963, t1.message,
+            fwd_from=tl_types.MessageFwdHeader(
+                date=datetime.fromtimestamp(t1.date, tz=timezone.utc),
+                from_id=tl_types.PeerUser(user_id=777),
+            ),
+        ))
+        await self.b.on_tg_message(tg_event(
+            -881, 964, t2.message,
+            fwd_from=tl_types.MessageFwdHeader(
+                date=datetime.fromtimestamp(t2.date, tz=timezone.utc),
+                from_id=tl_types.PeerUser(user_id=777),
+            ),
+        ))
+        await self._wait_native_fwd_idle(-881, "filehelper")
+        self.assertEqual([s for s in self.b.bot.sent if s.chat == -881], [])
+        compact_msg = self.b.user.sent[-1]
+        self.assertIsNone(compact_msg.file)
+        self.assertIn("startapp=h_", compact_msg.text or "")
+        self.assertIn("第一条", compact_msg.text or "")
+        self.assertIs(compact_msg.kwargs.get("link_preview"), False)
+
+        # (c) call_web=None -> user sends expandable blockquote chunks (never bot)
+        self.b.call_web = None
+        await self.b.on_tg_message(tg_event(
+            -881, 965, t1.message,
+            fwd_from=tl_types.MessageFwdHeader(
+                date=datetime.fromtimestamp(t1.date, tz=timezone.utc),
+                from_id=tl_types.PeerUser(user_id=777),
+            ),
+        ))
+        await self.b.on_tg_message(tg_event(
+            -881, 966, t2.message,
+            fwd_from=tl_types.MessageFwdHeader(
+                date=datetime.fromtimestamp(t2.date, tz=timezone.utc),
+                from_id=tl_types.PeerUser(user_id=777),
+            ),
+        ))
+        await self._wait_native_fwd_idle(-881, "filehelper")
+        self.assertEqual([s for s in self.b.bot.sent if s.chat == -881], [])
+        quote_msg = self.b.user.sent[-1]
+        self.assertIsNone(quote_msg.file)
+        self.assertIn("<blockquote expandable>", quote_msg.text or "")
+        self.assertIn("第一条", quote_msg.text or "")
+        self.assertIn("第二条", quote_msg.text or "")
 
 
 if __name__ == "__main__":

@@ -253,11 +253,12 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
             _callweb().CallWeb(self, b.call_web_url, b.call_web_listen, b.call_web_app)
             if b.call_web_url else None)
         self._ui_tokens: dict[str, dict] = {}
-        self._fwd_expected: OrderedDict[tuple[str, str, str], float] = OrderedDict()
         self._delivering_wx_msgs: set[str] = set()
+        self._self_sent_user_msgs: OrderedDict[tuple[int, int], float] = OrderedDict()
+        self._pending_self_user_sends: dict[int, list[dict]] = defaultdict(list)
         self._native_fwd_batches: dict[tuple[int, str], dict] = {}
         self._native_fwd_inflight: dict[tuple[int, str], asyncio.Task] = {}
-        self._native_fwd_debounce: float = 0.8
+        self._native_fwd_debounce: float = 0.4
         self._native_fwd_max_wait: float = 3.5
         self._card_add_tokens: OrderedDict[str, tuple[str, str, str]] = OrderedDict()
         self._link_wait: dict | None = None
@@ -568,6 +569,8 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
         for t in list(self._native_fwd_inflight.values()):
             _collect(t)
         self._native_fwd_inflight.clear()
+        self._pending_self_user_sends.clear()
+        self._self_sent_user_msgs.clear()
         for task in tasks:
             task.cancel()
         if tasks:
@@ -762,42 +765,6 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
         """True for messages sent by our own account (never WeChat type-10000 system notices)."""
         return msg.get("direction") == "outgoing" and msg.get("type") != SYSTEM
 
-    def _note_fwd_expected(self, thread_id: str, *, local_id: str = "", server_id: str = "") -> None:
-        """Allow natively-forwarded outgoing messages (`origin='local_send'`) to render in their target Telegram chat."""
-        now = time.monotonic()
-        exp = now + 600.0
-        while self._fwd_expected:
-            oldest = next(iter(self._fwd_expected))
-            if self._fwd_expected[oldest] <= now or len(self._fwd_expected) >= 1000:
-                self._fwd_expected.pop(oldest, None)
-            else:
-                break
-        if loc := Store._norm_id(local_id):
-            k = (thread_id, "id", loc)
-            self._fwd_expected[k] = exp
-            self._fwd_expected.move_to_end(k)
-        if srv := Store._norm_id(server_id):
-            k = (thread_id, "srv", srv)
-            self._fwd_expected[k] = exp
-            self._fwd_expected.move_to_end(k)
-
-    def _is_fwd_delivery(self, msg: dict) -> bool:
-        """True when `msg` was created by native forwarding and should be displayed in its destination Telegram chat."""
-        tid = str(msg.get("threadId") or "")
-        if not tid or not self._fwd_expected:
-            return False
-        now = time.monotonic()
-        for kind, raw in (("id", msg.get("id")), ("srv", msg.get("serverId"))):
-            val = Store._norm_id(raw)
-            if not val:
-                continue
-            exp = self._fwd_expected.get((tid, kind, val))
-            if exp is not None:
-                if exp > now:
-                    return True
-                self._fwd_expected.pop((tid, kind, val), None)
-        return False
-
     async def on_wx_message(self, message_id: str, origin: str | None) -> None:
         if self.store.seen_wx_msg(message_id) or message_id in self._delivering_wx_msgs:
             return
@@ -822,11 +789,10 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
             self._delivering_wx_msgs.add(mid)
         try:
             thread_id = msg["threadId"]
-            is_fwd = self._is_fwd_delivery(msg)
             skip = None
-            if self._is_user_outgoing(msg) and not self.cfg.bridge.forward_outgoing and not is_fwd:
+            if self._is_user_outgoing(msg) and not self.cfg.bridge.forward_outgoing:
                 skip = "outgoing (forward_outgoing = false)"
-            elif not is_fwd and not self._is_new(msg, origin):
+            elif not self._is_new(msg, origin):
                 skip = f"history (origin {origin}, created {msg.get('createdAt')})"
             elif msg.get("recall"):
                 skip = "recalled"
@@ -1583,8 +1549,6 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
         if msg.get("type") == SYSTEM:
             return ""
         if msg.get("direction") == "outgoing":
-            if self._is_fwd_delivery(msg):
-                return "<b>我</b>（转发）：\n"
             return "<b>我</b>（手机端）：\n"
         if thread.get("kind") == "group" and msg.get("senderId"):
             mentions = msg.get("mentions") if isinstance(msg.get("mentions"), dict) else {}
@@ -2322,6 +2286,8 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
             return
         if not thread_id:
             return
+        if self._is_user_outgoing(msg) and msg.get("serverId") and self.store.is_sent(thread_id, msg["serverId"]):
+            return
         dest = self._dest_for_thread(thread_id)
         hit = self.store.tg_msgs_for_wx(thread_id, message_id, msg.get("serverId"), tg_chat=dest[0] if dest else None)
         if not hit:
@@ -2515,6 +2481,8 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
         if msg.action or msg.via_bot_id:
             return
         chat_id = event.chat_id
+        if not self.bot_only and self._consume_self_sent_user_msg(chat_id, msg):
+            return
         thread_id = self._thread_for_event(event)
         if not thread_id:
             return

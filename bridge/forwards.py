@@ -2,10 +2,11 @@
 
 Recognizes messages natively forwarded inside Telegram between bridged WeChat chats/topics:
 - A single bridged message is forwarded natively via `POST /forwards` (`mode="separate"`), avoiding media re-upload
-  and restoring the Mini App button when forwarding a `49/19` chat-history card.
+  and restoring the Mini App link when forwarding a `49/19` chat-history card.
 - Multiple bridged messages selected and forwarded together are debounced into one batch and automatically
   combine-forwarded (`mode="combine"`, `49/19` chat-history card), replacing the scattered Telegram bubbles in the
-  destination chat with the rendered WeChat-style summary card + Mini App viewer button.
+  destination chat with the rendered WeChat-style summary card + clickable Mini App viewer link owned by the user
+  (`self.user` in MTProto mode, falling back to `self.bot` only in bot-only modes).
 - Unmatched (external Telegram) forwards, unforwardable WeChat types (e.g. voice notes), and pre-3.9.0 daemons
   seamlessly fall back to regular Telegram -> WeChat sending.
 """
@@ -15,21 +16,42 @@ import asyncio
 from collections import Counter
 from datetime import datetime
 import hashlib
+import html
 import logging
+import re
 import time
 
-from telethon import types, utils
+from telethon import errors, types, utils
 
+from . import cards
+from .botapi import BotApiFileTooBigError
 from .contacts import CONTACT_ERRORS
 from .emojis import replace_wx_emojis
-from .formatting import MEDIA_REASONS, quote_msg_summary
+from .formatting import (
+    MEDIA_REASONS,
+    TG_CAPTION_LIMIT,
+    TG_TEXT_LIMIT,
+    ChatHistoryItem,
+    _chunks,
+    _dead_chat,
+    _esc,
+    _fingerprint,
+    _tg_msg_fingerprint,
+    _topic_gone,
+    format_chat_history_chunks,
+    format_chat_history_compact,
+    quote_msg_summary,
+)
 from .groups import GROUP_ERRORS
 from .store import Store
 from .wechat import (
     APP,
     APP_BIG_XML,
     APP_FORWARDED,
+    IMAGE,
     OP_OK,
+    STICKER,
+    Media,
     WeChatError,
     can_combine_message,
     can_forward_message,
@@ -39,6 +61,20 @@ from .wechat import (
 log = logging.getLogger("forwards")
 
 FWD_MAX_ITEMS = 100
+_HTML_TAG_RE = re.compile(r"<[^>]+>")
+
+
+def _strip_html_plain(text: str | None) -> str:
+    return html.unescape(_HTML_TAG_RE.sub("", text or "")).strip()
+
+
+def _extract_entity_urls(msg: object) -> set[str]:
+    urls: set[str] = set()
+    for ent in getattr(msg, "entities", None) or ():
+        u = getattr(ent, "url", None)
+        if isinstance(u, str) and u:
+            urls.add(u)
+    return urls
 
 
 def _digest(*parts: object) -> str:
@@ -198,30 +234,333 @@ class ForwardsMixin:
         except RuntimeError:
             pass
 
-    async def _deliver_fwd_targets(self, dest_id: str, steps: list[dict]) -> int:
-        """Deliver accepted forwarded messages directly to the destination Telegram chat (deduplicated with SSE)."""
-        delivered = 0
-        for step in steps:
-            loc = Store._norm_id(step.get("localMessageId")) or ""
-            if not loc:
+    def _remember_self_sent_user_msg(self, chat_id: int, msg_id: int) -> None:
+        now = time.monotonic()
+        exp = now + 120.0
+        while self._self_sent_user_msgs:
+            oldest = next(iter(self._self_sent_user_msgs))
+            if self._self_sent_user_msgs[oldest] <= now or len(self._self_sent_user_msgs) >= 1000:
+                self._self_sent_user_msgs.pop(oldest, None)
+            else:
+                break
+        key = (chat_id, int(msg_id))
+        self._self_sent_user_msgs[key] = exp
+        self._self_sent_user_msgs.move_to_end(key)
+
+    def _consume_self_sent_user_msg(self, chat_id: int, msg: object) -> bool:
+        """True if `msg` is a bridge-authored outgoing user message that must not loop back to WeChat."""
+        now = time.monotonic()
+        msg_id = getattr(msg, "id", None)
+        if msg_id is not None:
+            key = (chat_id, int(msg_id))
+            exp = self._self_sent_user_msgs.get(key)
+            if exp is not None:
+                if exp > now:
+                    return True
+                self._self_sent_user_msgs.pop(key, None)
+
+        pending = self._pending_self_user_sends.get(chat_id)
+        if not pending or getattr(msg, "fwd_from", None) is not None:
+            return False
+        pending[:] = [p for p in pending if p["expires"] > now]
+        if not pending:
+            self._pending_self_user_sends.pop(chat_id, None)
+            return False
+
+        raw_media = getattr(msg, "media", None)
+        has_media = raw_media is not None and not isinstance(
+            raw_media, (types.MessageMediaWebPage, types.MessageMediaEmpty),
+        )
+        raw_text = getattr(msg, "message", None) or ""
+        plain = _strip_html_plain(raw_text)
+        urls = _extract_entity_urls(msg)
+
+        for idx, entry in enumerate(pending):
+            if entry["has_media"] != has_media:
                 continue
-            if self.store.seen_wx_msg(loc) or loc in self._delivering_wx_msgs:
-                delivered += 1
-                continue
+            url = entry["url"]
+            matched = (
+                (bool(url) and (url in urls or url in raw_text))
+                or plain == entry["plain"]
+            )
+            if matched:
+                pending.pop(idx)
+                if not pending:
+                    self._pending_self_user_sends.pop(chat_id, None)
+                if msg_id is not None:
+                    self._remember_self_sent_user_msg(chat_id, int(msg_id))
+                return True
+        return False
+
+    async def _send_as_user_guarded(
+        self,
+        chat_id: int,
+        send_factory,
+        *,
+        has_media: bool,
+        html_text: str = "",
+        url: str = "",
+    ):
+        """Send via `self.user` while suppressing any concurrent/late `UpdateNewMessage` self-echo."""
+        entry = {
+            "has_media": has_media,
+            "plain": _strip_html_plain(html_text),
+            "url": url,
+            "expires": time.monotonic() + 30.0,
+        }
+        queue = self._pending_self_user_sends[chat_id]
+        queue.append(entry)
+        try:
+            sent = await send_factory()
+        finally:
+            if entry in queue:
+                queue.remove(entry)
+            if not queue and self._pending_self_user_sends.get(chat_id) is queue:
+                self._pending_self_user_sends.pop(chat_id, None)
+        sent_id = getattr(sent, "id", None)
+        if sent_id is not None:
+            self._remember_self_sent_user_msg(chat_id, int(sent_id))
+        return sent
+
+    def _synthesize_combine_title(self, src_thread: str) -> str:
+        if is_group_id(src_thread):
+            return "群聊的聊天记录"
+        peer = self._known_remark(src_thread) or self._link_title(src_thread) or ""
+        return f"{peer}的聊天记录" if peer else "聊天记录"
+
+    async def _deliver_replaced_history_card(
+        self,
+        chat_id: int,
+        dest_id: str,
+        src_thread: str,
+        entries: list[dict],
+        *,
+        mode: str,
+        ordered_meta: list[dict],
+        loc: str,
+        srv: str,
+        delete_items: list[dict] | None,
+    ) -> list:
+        """Delete temporary native-forward bubbles and directly post the combined/49-19 card in `chat_id`.
+
+        In MTProto user mode (`not self.bot_only`), sends directly via `self.user` so the message belongs to
+        the user (right-aligned, no bot avatar, no `我（转发）：` prefix) with a clickable Mini App caption link.
+        In `bot_only` mode, falls back to `self.bot` with an inline button and no legacy `/fwd` prefix.
+        """
+        wx_msg: dict | None = None
+        if loc:
             try:
-                msg = await self.wx.message(loc)
+                wx_msg = await self.wx.message(loc)
             except WeChatError as e:
-                log.debug("Forwarded message %s in %s not ready for direct fetch (%s); waiting for SSE", loc, dest_id, e.code)
-                continue
+                log.debug("Forwarded message %s in %s not ready for direct fetch (%s); synthesizing card", loc, dest_id, e.code)
             except Exception as e:
-                log.debug("Could not fetch forwarded message %s in %s: %s", loc, dest_id, e)
-                continue
-            try:
-                if await self._maybe_forward(msg, "local_send") or self.store.seen_wx_msg(loc):
-                    delivered += 1
-            except Exception as e:
-                log.warning("Could not deliver forwarded message %s to target chat for %s: %s", loc, dest_id, e)
-        return delivered
+                log.debug("Could not fetch forwarded message %s in %s: %s; synthesizing card", loc, dest_id, e)
+
+        if mode == "separate" and entries and (loc or srv):
+            src_msg = entries[0]["wx_msg"]
+            src_hid = self.store.find_history_id(
+                str(src_msg.get("id") or ""), src_thread, src_msg.get("serverId"),
+            )
+            src_row = self.store.get_history(src_hid) if src_hid else None
+            src_sources = src_row.get("sources") if isinstance(src_row, dict) else None
+            if src_sources:
+                self.store.save_history_sources(dest_id, wx_msg=loc, wx_server=srv, sources=src_sources)
+
+        msg_id = loc or (f"srv:{dest_id}:{srv}" if srv else "")
+        if wx_msg is None:
+            if mode == "separate" and entries:
+                src_msg = entries[0]["wx_msg"]
+                wx_msg = {
+                    "id": msg_id,
+                    "threadId": dest_id,
+                    "serverId": srv or None,
+                    "type": APP,
+                    "appMessageType": src_msg.get("appMessageType") or APP_FORWARDED,
+                    "direction": "outgoing",
+                    "body": src_msg.get("body") or "",
+                }
+            else:
+                wx_msg = {
+                    "id": msg_id,
+                    "threadId": dest_id,
+                    "serverId": srv or None,
+                    "type": APP,
+                    "appMessageType": APP_FORWARDED,
+                    "direction": "outgoing",
+                    "body": "",
+                }
+
+        parsed_hist = self._parse_chat_history(wx_msg)
+        if mode == "combine" and not parsed_hist.items and ordered_meta:
+            parsed_hist.unavailable = False
+            parsed_hist.items = [
+                ChatHistoryItem(
+                    sender=str(s.get("senderName") or ""),
+                    body=str(s.get("preview") or ""),
+                    is_media=s.get("type") in (IMAGE, STICKER),
+                )
+                for s in ordered_meta
+            ]
+        if mode == "combine" and (not parsed_hist.title or parsed_hist.title == "聊天记录"):
+            parsed_hist.title = self._synthesize_combine_title(src_thread)
+        if mode == "separate" and not parsed_hist.items and not parsed_hist.description and entries:
+            src_parsed = self._parse_chat_history(entries[0]["wx_msg"])
+            if src_parsed.items or src_parsed.description:
+                parsed_hist = src_parsed
+
+        history_url = self._history_link(wx_msg)
+        label = f"📜 查看聊天记录（{len(parsed_hist.items)} 条）" if parsed_hist.items else "📜 查看聊天记录"
+        link_html = f'<a href="{_esc(history_url)}"><b>{_esc(label)}</b></a>' if history_url else ""
+
+        card_png: bytes | None = None
+        if history_url and self.cfg.bridge.link_card_images and not parsed_hist.unavailable:
+            card_png = await asyncio.to_thread(
+                cards.render_chat_history_card,
+                title=replace_wx_emojis(parsed_hist.title),
+                preview_lines=parsed_hist.preview_lines(max_items=4),
+                item_count=len(parsed_hist.items),
+            )
+            self._schedule_card_cache_clear()
+
+        if delete_items:
+            await self._delete_tg_msgs(chat_id, delete_items)
+
+        top = self._topic_for(chat_id, dest_id)
+        silent = self.cfg.bridge.outgoing_silent
+        user_client = getattr(self, "user", None)
+        use_user = (
+            not self.bot_only
+            and user_client is not None
+            and hasattr(user_client, "send_file")
+            and hasattr(user_client, "send_message")
+        )
+
+        sent_msgs: list = []
+        sent_by_user = False
+
+        if use_user:
+            sent_by_user = True
+            if card_png:
+                card_media = Media(card_png, "image/png", "chat-history-card.png")
+                try:
+                    cap_parts = _chunks(link_html, TG_CAPTION_LIMIT, rest_size=TG_TEXT_LIMIT) if link_html else [""]
+                    kw_u = dict(
+                        caption=cap_parts[0] or None,
+                        parse_mode="html",
+                        reply_to=top,
+                        silent=silent,
+                        force_document=False,
+                    )
+                    try:
+                        first_card = await self._send_as_user_guarded(
+                            chat_id,
+                            lambda f=card_media.tg_file(), kw=kw_u: user_client.send_file(chat_id, f, **kw),
+                            has_media=True,
+                            html_text=cap_parts[0],
+                            url=history_url or "",
+                        )
+                        sent_msgs.append(first_card)
+                        for extra in cap_parts[1:]:
+                            sent_msgs.append(await self._send_as_user_guarded(
+                                chat_id,
+                                lambda p=extra: user_client.send_message(
+                                    chat_id, p, parse_mode="html", reply_to=top, silent=silent, link_preview=False,
+                                ),
+                                has_media=False,
+                                html_text=extra,
+                                url=history_url or "",
+                            ))
+                    except errors.RPCError as e:
+                        if _dead_chat(e) or _topic_gone(e):
+                            raise
+                        log.info("Telegram refused user-sent chat-history card photo (%s); falling back to text", e)
+                finally:
+                    card_media.close()
+            if not sent_msgs:
+                if history_url:
+                    parts = _chunks(f"{format_chat_history_compact(parsed_hist)}\n{link_html}")
+                else:
+                    parts = format_chat_history_chunks(parsed_hist, header="", prefix="")
+                for part in parts:
+                    sent_msgs.append(await self._send_as_user_guarded(
+                        chat_id,
+                        lambda p=part: user_client.send_message(
+                            chat_id, p, parse_mode="html", reply_to=top, silent=silent, link_preview=False,
+                        ),
+                        has_media=False,
+                        html_text=part,
+                        url=history_url or "",
+                    ))
+        else:
+            hist_buttons = self._history_buttons(wx_msg, parsed_hist)
+            if card_png:
+                card_media = Media(card_png, "image/png", "chat-history-card.png")
+                try:
+                    kw_b = dict(
+                        caption=None,
+                        parse_mode="html",
+                        reply_to=top,
+                        silent=silent,
+                        force_document=False,
+                        buttons=hist_buttons,
+                    )
+                    try:
+                        sent_msgs.append(await self.bot.send_file(chat_id, card_media.tg_file(), **kw_b))
+                    except BotApiFileTooBigError:
+                        log.info("Chat-history card photo exceeded Bot API size limit; falling back to text")
+                    except errors.RPCError as e:
+                        if _dead_chat(e) or _topic_gone(e):
+                            raise
+                        if hist_buttons and link_html:
+                            kw_b["buttons"] = None
+                            kw_b["caption"] = link_html
+                            try:
+                                sent_msgs.append(await self.bot.send_file(chat_id, card_media.tg_file(), **kw_b))
+                            except errors.RPCError as e2:
+                                if _dead_chat(e2) or _topic_gone(e2):
+                                    raise
+                                log.info("Telegram refused bot chat-history card photo (%s); falling back to text", e2)
+                        else:
+                            log.info("Telegram refused bot chat-history card photo (%s); falling back to text", e)
+                finally:
+                    card_media.close()
+            if not sent_msgs:
+                if hist_buttons:
+                    parts = _chunks(format_chat_history_compact(parsed_hist))
+                else:
+                    parts = format_chat_history_chunks(parsed_hist, header="", prefix="")
+                try:
+                    for idx, part in enumerate(parts):
+                        sent_msgs.append(await self.bot.send_message(
+                            chat_id, part, parse_mode="html", silent=silent, reply_to=top,
+                            buttons=hist_buttons if (hist_buttons and idx == len(parts) - 1) else None,
+                            link_preview=False,
+                        ))
+                except errors.RPCError as e:
+                    if _dead_chat(e) or _topic_gone(e) or not hist_buttons:
+                        raise
+                    sent_msgs.clear()
+                    fb_parts = format_chat_history_chunks(parsed_hist, header="", prefix="")
+                    for part in fb_parts:
+                        sent_msgs.append(await self.bot.send_message(
+                            chat_id, part, parse_mode="html", silent=silent, reply_to=top, link_preview=False,
+                        ))
+
+        res_like = {"serverId": srv or None, "localMessageId": loc or None}
+        for m in sent_msgs:
+            if sent_by_user:
+                self._pair_tg_user_msg(chat_id, _tg_msg_fingerprint(m), user_id=m.id)
+                self._record_send(chat_id, m.id, dest_id, res_like, tg_msg_obj=m)
+            else:
+                if srv:
+                    self.store.add_sent(dest_id, srv)
+                self.store.map_message(chat_id, "bot", m.id, dest_id, loc or None, srv or None)
+                if chat_id < -1000000000000:
+                    self.store.map_message(chat_id, "user", m.id, dest_id, loc or None, srv or None)
+                self._index_tg_fwd_msg(chat_id, "bot", m, dest_id, loc or None, srv or None, sender_kind="bot")
+                if not self.bot_only:
+                    self._pair(chat_id, _fingerprint(m), bot=(dest_id, loc or None, srv or None))
+        return sent_msgs
 
     def _index_tg_fwd_msg(
         self,
@@ -376,7 +715,7 @@ class ForwardsMixin:
             self._spawn_native_fwd_flush(key, batch)
             return True
 
-        debounce = max(0.0, float(getattr(self, "_native_fwd_debounce", 0.8)))
+        debounce = max(0.0, float(getattr(self, "_native_fwd_debounce", 0.4)))
         max_wait = max(debounce, float(getattr(self, "_native_fwd_max_wait", 3.5)))
         remaining = max(0.0, max_wait - (now - batch["started_at"]))
         delay = min(debounce, remaining)
@@ -567,7 +906,8 @@ class ForwardsMixin:
         key = f"tg-nfwd-{chat_id}-{first_tg_id}-{sig}"
 
         self.pending_sends[dest_id] += 1
-        deliver_steps: list[dict] = []
+        deliver_step: tuple[str, str] | None = None
+        guarded_loc = ""
         fallback_all = False
         err_report = ""
         settled_ok = False
@@ -604,27 +944,32 @@ class ForwardsMixin:
                     if should_replace_tg:
                         first_loc = ""
                         first_srv = ""
-                        comb_hid = None
+                        chosen_loc = ""
+                        chosen_srv = ""
                         for step in items_out:
                             if step.get("state") not in (None, "", "accepted"):
                                 continue
                             srv = Store._norm_id(step.get("serverId")) or ""
                             loc = Store._norm_id(step.get("localMessageId")) or ""
+                            if srv:
+                                self.store.add_sent(dest_id, srv)
                             if not first_loc and loc:
                                 first_loc = loc
                             if not first_srv and srv:
                                 first_srv = srv
-                            if loc or srv:
-                                self._note_fwd_expected(dest_id, local_id=loc, server_id=srv)
-                                deliver_steps.append({"localMessageId": loc, "serverId": srv, "kind": step.get("kind")})
                             if mode == "combine" and step.get("kind") == "combined_record" and (loc or srv):
-                                comb_hid = self.store.save_history_sources(
-                                    dest_id, wx_msg=loc, wx_server=srv, sources=ordered_meta,
-                                )
-                        if mode == "combine" and comb_hid is None and (first_loc or first_srv):
+                                chosen_loc, chosen_srv = loc, srv
+                        target_loc = chosen_loc or first_loc
+                        target_srv = chosen_srv or first_srv
+                        if target_loc:
+                            self._delivering_wx_msgs.add(target_loc)
+                            guarded_loc = target_loc
+                        if mode == "combine" and (target_loc or target_srv):
                             self.store.save_history_sources(
-                                dest_id, wx_msg=first_loc, wx_server=first_srv, sources=ordered_meta,
+                                dest_id, wx_msg=target_loc, wx_server=target_srv, sources=ordered_meta,
                             )
+                        if target_loc or target_srv:
+                            deliver_step = (target_loc, target_srv)
                     else:
                         # Keep the user's natively-forwarded Telegram bubble(s): suppress echo & map for quote/recall.
                         accepted_steps = [s for s in items_out if s.get("state") in (None, "", "accepted")]
@@ -653,39 +998,66 @@ class ForwardsMixin:
                         err_report = f"转发到微信失败：{_forward_err_text(code)}"
                 else:
                     # Partial or needs_review: preserve accepted outputs and warn user.
+                    first_loc = ""
+                    first_srv = ""
+                    chosen_loc = ""
+                    chosen_srv = ""
                     for step in items_out:
                         if step.get("state") != "accepted":
                             continue
                         srv = Store._norm_id(step.get("serverId")) or ""
                         loc = Store._norm_id(step.get("localMessageId")) or ""
-                        if should_replace_tg:
-                            if loc or srv:
-                                self._note_fwd_expected(dest_id, local_id=loc, server_id=srv)
-                                deliver_steps.append({"localMessageId": loc, "serverId": srv, "kind": step.get("kind")})
-                            if mode == "combine" and step.get("kind") == "combined_record" and (loc or srv):
-                                self.store.save_history_sources(
-                                    dest_id, wx_msg=loc, wx_server=srv, sources=ordered_meta,
-                                )
-                        elif srv:
+                        if srv:
                             self.store.add_sent(dest_id, srv)
+                        if should_replace_tg:
+                            if not first_loc and loc:
+                                first_loc = loc
+                            if not first_srv and srv:
+                                first_srv = srv
+                            if mode == "combine" and step.get("kind") == "combined_record" and (loc or srv):
+                                chosen_loc, chosen_srv = loc, srv
+                    if should_replace_tg:
+                        target_loc = chosen_loc or first_loc
+                        target_srv = chosen_srv or first_srv
+                        if target_loc:
+                            self._delivering_wx_msgs.add(target_loc)
+                            guarded_loc = target_loc
+                        if mode == "combine" and (target_loc or target_srv):
+                            self.store.save_history_sources(
+                                dest_id, wx_msg=target_loc, wx_server=target_srv, sources=ordered_meta,
+                            )
+                        if target_loc or target_srv:
+                            deliver_step = (target_loc, target_srv)
                     err_report = (
                         f"转发到微信仅部分完成（{_forward_err_text(code)}），请在手机微信确认。"
                         if partial
                         else f"转发结果未确认（{_forward_err_text(code)}），请在手机微信确认，勿重复转发。"
                     )
+
+            if deliver_step is not None:
+                await self._deliver_replaced_history_card(
+                    chat_id,
+                    dest_id,
+                    src_thread,
+                    entries,
+                    mode=mode,
+                    ordered_meta=ordered_meta,
+                    loc=deliver_step[0],
+                    srv=deliver_step[1],
+                    delete_items=tg_items if settled_ok else None,
+                )
+            elif settled_ok and should_replace_tg:
+                await self._delete_tg_msgs(chat_id, tg_items)
         finally:
+            if guarded_loc:
+                self._delivering_wx_msgs.discard(guarded_loc)
             self.pending_sends[dest_id] -= 1
 
         if fallback_all:
             await self._fallback_send_native_items(chat_id, dest_id, tg_items)
             return
 
-        if deliver_steps:
-            await self._deliver_fwd_targets(dest_id, deliver_steps)
-
         if settled_ok:
-            if should_replace_tg:
-                await self._delete_tg_msgs(chat_id, tg_items)
             if self.cfg.bridge.mark_read_on_reply:
                 self._spawn_mark_read(dest_id)
             return

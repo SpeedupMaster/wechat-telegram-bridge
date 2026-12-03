@@ -164,7 +164,10 @@ class FakeDaemon:
         assert parts[:2] == ["accounts", ACC], path
         rest = parts[2:]
         if rest[0] == "messages" and len(rest) == 2:
-            return httpx.Response(200, json=self.messages[rest[1]])
+            msg_obj = self.messages.get(rest[1])
+            return httpx.Response(200, json=msg_obj) if msg_obj is not None else httpx.Response(
+                404, json={"error": {"code": "not_found"}},
+            )
         if rest[0] == "messages" and len(rest) == 3 and rest[2] == "card-avatar" and m == "GET":
             mid = rest[1]
             self.card_avatar_requests.append(mid)
@@ -547,9 +550,12 @@ class FakeUser:
         self.titles: list = []
         self.dialogs: list = []
         self.invited: list[int] = []
+        self.sent: list[Sent] = []
         self.sent_msgs: list[tuple[int, str]] = []
         self.deleted: list[int] = []
+        self.ops: list[tuple[str, object]] = []
         self.on_invite = None
+        self.on_send = None
 
     async def iter_dialogs(self, limit=80):
         for d in self.dialogs[:limit]:
@@ -557,10 +563,24 @@ class FakeUser:
 
     async def send_message(self, chat, text, **kw):
         self.sent_msgs.append((chat, text))
-        return Sent(chat, text=text, kwargs=kw)
+        s = Sent(chat, text=text, kwargs=kw)
+        self.ops.append(("send_message", s))
+        if self.on_send:
+            await self.on_send(s)
+        self.sent.append(s)
+        return s
+
+    async def send_file(self, chat, file, **kw):
+        s = Sent(chat, file=file, kwargs=kw)
+        self.ops.append(("send_file", s))
+        if self.on_send:
+            await self.on_send(s)
+        self.sent.append(s)
+        return s
 
     async def delete_messages(self, chat, ids):
         self.deleted.extend(ids)
+        self.ops.append(("delete_messages", list(ids)))
 
     async def __call__(self, request):
         if isinstance(request, functions.messages.CreateChatRequest):
@@ -588,7 +608,7 @@ class FakeUser:
         raise AssertionError(f"unexpected request {request}")
 
 
-def tg_event(chat_id, msg_id, text, reply_to=None, *, date=None, fwd_from=None, media=None, media_uid=""):
+def tg_event(chat_id, msg_id, text, reply_to=None, *, date=None, fwd_from=None, media=None, media_uid="", entities=None):
     msg = SimpleNamespace(
         id=msg_id,
         message=text,
@@ -597,6 +617,7 @@ def tg_event(chat_id, msg_id, text, reply_to=None, *, date=None, fwd_from=None, 
         action=None,
         via_bot_id=None,
         media=media,
+        entities=entities or [],
         _media_uid=media_uid,
         reply_to=SimpleNamespace(reply_to_msg_id=reply_to) if reply_to else None,
     )
