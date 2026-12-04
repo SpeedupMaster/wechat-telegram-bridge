@@ -1536,6 +1536,237 @@ class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(self.daemon.forwards[-1][0].get("title"), "群聊的聊天记录")
             self.assertEqual(card_mock.call_args.kwargs["title"], "群聊的聊天记录")
 
+    async def test_fetch_avatar_passes_room_id_only_for_openim_and_falls_back_on_legacy_400(self):
+        # OpenIM member with group context sends {"roomId": ...}
+        self.daemon.avatar_require_room["25984@openim"] = {"12345@im.chatroom"}
+        data, why = await self.b.wx.fetch_avatar("25984@openim", room_id="12345@im.chatroom", retry_delays=(0,))
+        self.assertEqual(data, AVATAR)
+        self.assertEqual(why, "")
+        self.assertEqual(self.daemon.avatar_refresh_requests[-1], ("25984@openim", {"roomId": "12345@im.chatroom"}))
+
+        # Ordinary WeChat ID and @kefu.openim never attach roomId
+        data_wx, _ = await self.b.wx.fetch_avatar("wxid_alice", room_id="12345@chatroom", retry_delays=(0,))
+        self.assertEqual(data_wx, AVATAR)
+        self.assertEqual(self.daemon.avatar_refresh_requests[-1], ("wxid_alice", {}))
+
+        data_kf, _ = await self.b.wx.fetch_avatar("kf_1@kefu.openim", room_id="12345@im.chatroom", retry_delays=(0,))
+        self.assertEqual(data_kf, AVATAR)
+        self.assertEqual(self.daemon.avatar_refresh_requests[-1], ("kf_1@kefu.openim", {}))
+
+        # Older agent-wechat returning 400 on {"roomId": ...} falls back cleanly to {}
+        self.daemon.avatar_reject_room_id = True
+        try:
+            data_old, why_old = await self.b.wx.fetch_avatar(
+                "99901@openim", room_id="12345@chatroom", retry_delays=(0,),
+            )
+            self.assertEqual(data_old, AVATAR)
+            self.assertEqual(why_old, "")
+            self.assertEqual(self.daemon.avatar_refresh_requests[-1], ("99901@openim", {}))
+        finally:
+            self.daemon.avatar_reject_room_id = False
+
+    async def test_history_viewer_fetches_openim_avatars_with_room_context_across_group_and_cross_chat_forwards(self):
+        import re
+        from datetime import datetime, timezone
+        from telethon import types as tl_types
+
+        good_init = _make_init_data(self.bot_token, 999)
+        self.daemon.add_contact("wxid_self", "淡淡定定有钱剩", nickname="淡淡定定有钱剩")
+        self.daemon.add_thread("filehelper", "文件传输助手", kind="direct")
+        self.b.store.link("filehelper", -910, "文件传输助手")
+
+        # --- Case A: Incoming 49/19 inside a WeCom external group (@im.chatroom) ---
+        room_a = "10001@im.chatroom"
+        uid_a = "25984@openim"
+        self.daemon.add_thread(room_a, "外部项目群", kind="group")
+        self.b.store.link(room_a, -911, "👥 外部项目群")
+        self.daemon.group_members[room_a] = [
+            {"id": uid_a, "displayName": "企微同事小张", "nickname": "企微同事小张"},
+            {"id": "wxid_self", "displayName": "淡淡定定有钱剩"},
+        ]
+        self.daemon.avatar_require_room[uid_a] = {room_a}
+        self.daemon.add_message(
+            "m_oi_a",
+            room_a,
+            "[Chat History] 群聊的聊天记录\n企微同事小张: 附件已发邮件\n淡淡定定有钱剩: 收到",
+            type_=49,
+            appMessageType=19,
+            sender=uid_a,
+            server="91001",
+        )
+        hid_a = self.b.store.history_id("m_oi_a", room_a, "91001")
+        async with self.http.post(f"{self.base}/history/{hid_a}/data", json={"initData": good_init}) as resp:
+            self.assertEqual(resp.status, 200)
+            p_a = await resp.json()
+        self.assertEqual(p_a["items"][0]["senderId"], uid_a)
+        av_a = p_a["items"][0]["avatarUrl"]
+        self.assertTrue(av_a)
+        async with self.http.get(f"http://127.0.0.1:{self.b.call_web.bound_port}{av_a}") as resp:
+            self.assertEqual(resp.status, 200)
+            self.assertEqual(await resp.read(), AVATAR)
+        self.assertIn((uid_a, {"roomId": room_a}), self.daemon.avatar_refresh_requests)
+
+        # --- Case B: Native Telegram multi-select combine forward from @im.chatroom to filehelper ---
+        room_b = "10002@im.chatroom"
+        uid_b = "35984@openim"
+        self.daemon.add_thread(room_b, "供应商群", kind="group")
+        self.b.store.link(room_b, -912, "👥 供应商群")
+        self.daemon.group_members[room_b] = [
+            {"id": uid_b, "displayName": "王经理", "nickname": "王经理"},
+            {"id": "wxid_self", "displayName": "淡淡定定有钱剩"},
+        ]
+        self.daemon.avatar_require_room[uid_b] = {room_b}
+        self.daemon.add_message(
+            "oi_b1", room_b, "报价单已更新", type_=1, sender=uid_b, server="92001",
+            createdAt="2026-12-03T10:00:00+08:00",
+        )
+        self.daemon.add_message(
+            "oi_b2", room_b, "请确认价格", type_=1, sender=uid_b, server="92002",
+            createdAt="2026-12-03T10:01:00+08:00",
+        )
+        for cur, mid in (("11", "oi_b1"), ("12", "oi_b2")):
+            await self.b.handle_event({
+                "cursor": cur, "kind": "message.committed",
+                "data": {"messageId": mid, "threadId": room_b, "origin": "live", "direction": "incoming"},
+            })
+        tg_b1, tg_b2 = self.b.bot.sent[-2], self.b.bot.sent[-1]
+        self.daemon.add_message(
+            "local-comb-1", "filehelper",
+            "[Chat History] 群聊的聊天记录\n王经理: 报价单已更新\n王经理: 请确认价格",
+            type_=49, appMessageType=19, direction="outgoing", sender="wxid_self", server="95001",
+        )
+        for mid_tg, src_tg in ((1101, tg_b1), (1102, tg_b2)):
+            await self.b.on_tg_message(tg_event(
+                -910, mid_tg, src_tg.message,
+                fwd_from=tl_types.MessageFwdHeader(
+                    date=datetime.fromtimestamp(src_tg.date, tz=timezone.utc),
+                    from_id=tl_types.PeerUser(user_id=777),
+                ),
+            ))
+        await self._wait_native_fwd_idle(-910, "filehelper")
+        user_card = self.b.user.sent[-1]
+        m_url = re.search(r'startapp=h_([A-Za-z0-9]+)', user_card.kwargs.get("caption") or "")
+        self.assertIsNotNone(m_url)
+        hid_b = m_url.group(1)
+        saved_b = self.b.store.get_history(hid_b)
+        self.assertEqual(saved_b["sources"][0]["threadId"], room_b)
+        async with self.http.post(f"{self.base}/history/{hid_b}/data", json={"initData": good_init}) as resp:
+            self.assertEqual(resp.status, 200)
+            p_b = await resp.json()
+        self.assertEqual(p_b["items"][0]["senderId"], uid_b)
+        async with self.http.get(
+            f"http://127.0.0.1:{self.b.call_web.bound_port}{p_b['items'][0]['avatarUrl']}"
+        ) as resp:
+            self.assertEqual(resp.status, 200)
+            self.assertEqual(await resp.read(), AVATAR)
+        self.assertIn((uid_b, {"roomId": room_b}), self.daemon.avatar_refresh_requests)
+
+        # --- Case C: Phone-forwarded 49/19 to filehelper with @Company suffix, roomDisplayName, & non-contact.db OpenIM ---
+        room_c1 = "10003@chatroom"
+        room_c2 = "10004@im.chatroom"
+        uid_c1 = "45984@openim"  # only in room_c1 roster with roomDisplayName, missing from contact.db
+        uid_c2 = "55984@openim"  # shares nickname "小王" with ordinary wxid_wang; 49/19 has "小王@腾讯科技"
+        uid_c3 = "65984@openim"  # direct OpenIM thread missing from contact.db
+        self.daemon.add_thread(room_c1, "华毅跟单群", kind="group")
+        self.daemon.add_thread(room_c2, "销售对接群", kind="group")
+        self.daemon.add_thread(uid_c3, "企微客服小陈", kind="direct")
+        self.daemon.missing_contacts.update({uid_c1, uid_c3})
+        self.daemon.add_contact("wxid_wang", "小王", nickname="小王", relation="friend")
+        self.daemon.add_contact(
+            uid_c2, "小王", nickname="小王", relation="non_contact",
+            classification={"category": "openim", "openIm": {"wordings": [{"languageId": 1, "text": "腾讯科技"}]}},
+        )
+        self.daemon.group_members[room_c1] = [
+            {"id": uid_c1, "displayName": "华毅跟单-小蒋", "roomDisplayName": "华毅跟单-小蒋", "nickname": "小蒋"},
+        ]
+        self.daemon.group_members[room_c2] = [
+            {"id": uid_c2, "displayName": "小王", "nickname": "小王"},
+        ]
+        self.daemon.avatar_require_room[uid_c1] = {room_c1}
+        self.daemon.avatar_require_room[uid_c2] = {room_c2}
+
+        self.daemon.add_message(
+            "m_oi_c",
+            "filehelper",
+            (
+                "[Chat History] 群聊的聊天记录\n"
+                "华毅跟单-小蒋: 这批货周五发\n"
+                "小王@腾讯科技: 合同已签\n"
+                "企微客服小陈: 已为您登记"
+            ),
+            type_=49, appMessageType=19, direction="outgoing", sender="wxid_self", server="93001",
+        )
+        hid_c = self.b.store.history_id("m_oi_c", "filehelper", "93001")
+        async with self.http.post(f"{self.base}/history/{hid_c}/data", json={"initData": good_init}) as resp:
+            self.assertEqual(resp.status, 200)
+            p_c = await resp.json()
+        self.assertEqual([it["senderId"] for it in p_c["items"]], [uid_c1, uid_c2, uid_c3])
+        for it in p_c["items"]:
+            self.assertTrue(it["avatarUrl"])
+            async with self.http.get(
+                f"http://127.0.0.1:{self.b.call_web.bound_port}{it['avatarUrl']}"
+            ) as resp:
+                self.assertEqual(resp.status, 200)
+                self.assertEqual(await resp.read(), AVATAR)
+        self.assertIn((uid_c1, {"roomId": room_c1}), self.daemon.avatar_refresh_requests)
+        self.assertIn((uid_c2, {"roomId": room_c2}), self.daemon.avatar_refresh_requests)
+        self.assertIn((uid_c3, {}), self.daemon.avatar_refresh_requests)
+
+        # --- Case D: Legacy sources without threadId + cross-group forward where wx_thread doesn't contain OpenIM user ---
+        room_d_legacy = "10005@im.chatroom"
+        uid_d_legacy = "75984@openim"
+        self.daemon.add_thread(room_d_legacy, "历史旧群", kind="group")
+        self.daemon.add_message("orig_m7", room_d_legacy, "旧记录消息", type_=1, sender=uid_d_legacy, server="94001")
+        self.daemon.avatar_require_room[uid_d_legacy] = {room_d_legacy}
+        self.daemon.add_message(
+            "m_oi_d_legacy", "filehelper",
+            "[Chat History] 群聊的聊天记录\n旧群企微: 旧记录消息",
+            type_=49, appMessageType=19, direction="outgoing", sender="wxid_self", server="94002",
+        )
+        hid_d_legacy = self.b.store.save_history_sources(
+            "filehelper",
+            wx_msg="m_oi_d_legacy",
+            wx_server="94002",
+            sources=[{"id": "orig_m7", "senderId": uid_d_legacy, "senderName": "旧群企微", "createdAt": "2026-12-02T09:00:00+08:00"}],
+        )
+        async with self.http.post(f"{self.base}/history/{hid_d_legacy}/data", json={"initData": good_init}) as resp:
+            self.assertEqual(resp.status, 200)
+            p_d1 = await resp.json()
+        async with self.http.get(
+            f"http://127.0.0.1:{self.b.call_web.bound_port}{p_d1['items'][0]['avatarUrl']}"
+        ) as resp:
+            self.assertEqual(resp.status, 200)
+            self.assertEqual(await resp.read(), AVATAR)
+        self.assertIn((uid_d_legacy, {"roomId": room_d_legacy}), self.daemon.avatar_refresh_requests)
+
+        room_d_other = "10006@chatroom"
+        room_d_real = "10007@im.chatroom"
+        uid_d_cross = "85984@openim"
+        self.daemon.add_thread(room_d_other, "无关群", kind="group")
+        self.daemon.add_thread(room_d_real, "真正所在企微群", kind="group")
+        self.daemon.group_members[room_d_other] = [{"id": "wxid_self", "displayName": "淡淡定定有钱剩"}]
+        self.daemon.group_members[room_d_real] = [{"id": uid_d_cross, "displayName": "跨群企微", "nickname": "跨群企微"}]
+        self.daemon.add_contact(uid_d_cross, "跨群企微", nickname="跨群企微", relation="non_contact")
+        self.daemon.avatar_require_room[uid_d_cross] = {room_d_real}
+        self.daemon.add_message(
+            "m_oi_d_cross", room_d_other,
+            "[Chat History] 群聊的聊天记录\n跨群企微: 转到另一个群看下",
+            type_=49, appMessageType=19, sender="wxid_self", server="94003",
+        )
+        hid_d_cross = self.b.store.history_id("m_oi_d_cross", room_d_other, "94003")
+        async with self.http.post(f"{self.base}/history/{hid_d_cross}/data", json={"initData": good_init}) as resp:
+            self.assertEqual(resp.status, 200)
+            p_d2 = await resp.json()
+        self.assertEqual(p_d2["items"][0]["senderId"], uid_d_cross)
+        async with self.http.get(
+            f"http://127.0.0.1:{self.b.call_web.bound_port}{p_d2['items'][0]['avatarUrl']}"
+        ) as resp:
+            self.assertEqual(resp.status, 200)
+            self.assertEqual(await resp.read(), AVATAR)
+        self.assertIn((uid_d_cross, {"roomId": room_d_real}), self.daemon.avatar_refresh_requests)
+        # Must NOT waste a refresh attempt with `room_d_other` because `group_members(room_d_other)` excluded uid_d_cross
+        self.assertNotIn((uid_d_cross, {"roomId": room_d_other}), self.daemon.avatar_refresh_requests)
+
 
 if __name__ == "__main__":
     unittest.main()

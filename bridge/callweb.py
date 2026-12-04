@@ -32,7 +32,7 @@ from aiohttp import WSMsgType, web
 from . import article as articles
 from . import bilibili, douyin, stickers, xhs
 from .emojis import replace_wx_emojis, unicode_to_wx_emojis
-from .formatting import ChatHistoryItem, _avatar_photo, parse_chat_history, quote_msg_summary
+from .formatting import ChatHistoryItem, _avatar_photo, _is_openim, parse_chat_history, quote_msg_summary
 from .store import Store
 from .web import load_text
 from .wechat import (
@@ -54,6 +54,7 @@ from .wechat import (
     WeChatError,
     encode_wxcm_frame,
     is_group_id,
+    is_wecom_group_id,
 )
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -332,6 +333,62 @@ def _norm_hist_match(text: str | None) -> str:
     return " ".join(replace_wx_emojis(text or "").split())
 
 
+def _openim_wordings(obj: object) -> list[str]:
+    """Extract localized WeCom company/org labels from `agent-wechat`'s `classification.openIm.wordings`."""
+    if not isinstance(obj, dict):
+        return []
+    cls = obj.get("classification")
+    if not isinstance(cls, dict):
+        return []
+    oi = cls.get("openIm")
+    if not isinstance(oi, dict):
+        return []
+    out: list[str] = []
+    for w in oi.get("wordings") or ():
+        if not isinstance(w, dict):
+            continue
+        txt = str(w.get("text") or w.get("wording") or "").strip()
+        if txt and txt not in out:
+            out.append(txt)
+    return out
+
+
+def _sender_name_stems(name: str) -> tuple[list[str], bool]:
+    """Derive fallback name stems by stripping WeCom `@公司` / `＠公司` and parenthetical suffixes.
+
+    Returns `(stems, prefer_openim)`. Callers always try an exact match on `name` first.
+    """
+    stems: list[str] = []
+    prefer_openim = False
+
+    def add(val: str) -> None:
+        v = val.strip()
+        if v and v != name and v not in stems:
+            stems.append(v)
+
+    for sep in ("@", "＠"):
+        if sep in name:
+            left = name.split(sep, 1)[0].strip()
+            if left:
+                prefer_openim = True
+                add(left)
+                for psep in ("（", "("):
+                    if psep in left:
+                        add(left.split(psep, 1)[0])
+    for psep in ("（", "("):
+        if psep in name:
+            left = name.split(psep, 1)[0].strip()
+            if left:
+                add(left)
+                for sep in ("@", "＠"):
+                    if sep in left:
+                        inner = left.split(sep, 1)[0].strip()
+                        if inner:
+                            prefer_openim = True
+                            add(inner)
+    return stems, prefer_openim
+
+
 def _extract_msg_structured_sources(msg: dict | None) -> list[dict]:
     """Extract per-item metadata (including timestamps) if `agent-wechat` returns structured 49/19 items."""
     if not isinstance(msg, dict):
@@ -354,6 +411,7 @@ def _extract_msg_structured_sources(msg: dict | None) -> list[dict]:
                 out.append({
                     "id": str(x.get("id") or x.get("messageId") or ""),
                     "serverId": Store._norm_id(x.get("serverId")) or "",
+                    "threadId": str(x.get("threadId") or x.get("realChatName") or x.get("roomId") or ""),
                     "senderId": str(x.get("senderId") or ""),
                     "type": x.get("type"),
                     "appMessageType": x.get("appMessageType"),
@@ -474,10 +532,17 @@ def _match_history_items_to_thread_messages(
         return []
     out: list[dict] = []
     for m in matched_msgs:
+        m_sender = str(m.get("senderId") or "").strip()
+        if not m_sender:
+            if m.get("direction") == "outgoing":
+                m_sender = self_id
+            elif direct_thread:
+                m_sender = cand_thread
         out.append({
             "id": str(m.get("id") or ""),
             "serverId": Store._norm_id(m.get("serverId")) or "",
-            "senderId": str(m.get("senderId") or (self_id if m.get("direction") == "outgoing" else "")),
+            "threadId": str(m.get("threadId") or cand_thread or ""),
+            "senderId": m_sender,
             "type": m.get("type"),
             "appMessageType": m.get("appMessageType"),
             "createdAt": _source_ts_raw(m),
@@ -1262,9 +1327,12 @@ class CallWeb:
         self.article_cache = articles.ArticleCache()
         self.article_fetcher = articles.ArticleFetcher(proxy=bridge.cfg.bridge.article_proxy)
         self._article_fetches: dict[str, asyncio.Task] = {}
-        self._history_allowed: OrderedDict[str, tuple[set[str], set[str]]] = OrderedDict()
+        self._history_allowed: OrderedDict[
+            str, tuple[set[str], set[str], dict[str, list[str]], dict[str, list[str]]]
+        ] = OrderedDict()
         self._avatar_cache: OrderedDict[str, tuple[bytes, str, float]] = OrderedDict()
         self._avatar_fetches: dict[str, asyncio.Task] = {}
+        self._openim_rooms: OrderedDict[str, list[str]] = OrderedDict()
 
     # ------------------------------------------------------------------ links / tokens
     def link(self, token: str) -> str:
@@ -2161,15 +2229,61 @@ class CallWeb:
             return row, ""
         return None, "请从 Telegram 机器人消息中的按钮打开聊天记录"
 
-    def _remember_history_assets(self, hid: str, avatars: set[str], media_ids: set[str]) -> None:
+    def _remember_history_assets(
+        self,
+        hid: str,
+        avatars: set[str],
+        media_ids: set[str],
+        avatar_rooms: dict[str, list[str]] | None = None,
+        avatar_source_mids: dict[str, list[str]] | None = None,
+    ) -> None:
         prev = self._history_allowed.get(hid)
+        rooms: dict[str, list[str]] = {}
+        src_mids: dict[str, list[str]] = {}
         if prev is not None:
             avatars = set(avatars) | prev[0]
             media_ids = set(media_ids) | prev[1]
-        self._history_allowed[hid] = (avatars, media_ids)
+            for uid, rlist in prev[2].items():
+                rooms[uid] = list(rlist)
+            for uid, mlist in prev[3].items():
+                src_mids[uid] = list(mlist)
+        for uid, rlist in (avatar_rooms or {}).items():
+            dst = rooms.setdefault(uid, [])
+            for r in rlist:
+                if r and is_group_id(r) and r not in dst:
+                    dst.append(r)
+        for uid, mlist in (avatar_source_mids or {}).items():
+            dst = src_mids.setdefault(uid, [])
+            for mid in mlist:
+                if mid and mid not in dst:
+                    dst.append(mid)
+        self._history_allowed[hid] = (avatars, media_ids, rooms, src_mids)
         self._history_allowed.move_to_end(hid)
         while len(self._history_allowed) > 256:
             self._history_allowed.popitem(last=False)
+
+    def _remember_openim_room(self, uid: str, room_id: str) -> None:
+        if not uid or not uid.endswith("@openim") or not is_group_id(room_id):
+            return
+        cur = [r for r in self._openim_rooms.get(uid, ()) if r != room_id]
+        cur.insert(0, room_id)
+        self._openim_rooms[uid] = cur[:4]
+        self._openim_rooms.move_to_end(uid)
+        while len(self._openim_rooms) > 256:
+            self._openim_rooms.popitem(last=False)
+
+    def _strip_direct_title_affix(self, title: str) -> str:
+        s = (title or "").strip()
+        if not s:
+            return ""
+        tpl = str(getattr(getattr(getattr(self.bridge, "cfg", None), "bridge", None), "title_direct", "{name}") or "{name}")
+        if "{name}" in tpl:
+            pfx, sfx = tpl.split("{name}", 1)
+            if pfx and s.startswith(pfx):
+                s = s[len(pfx):]
+            if sfx and s.endswith(sfx):
+                s = s[:-len(sfx)]
+        return s.strip()
 
     async def _resolve_history_senders(
         self,
@@ -2178,17 +2292,33 @@ class CallWeb:
         *,
         msg_sender: str = "",
         msg_outgoing: bool = False,
-    ) -> tuple[dict[str, str], dict[str, str], str]:
-        """Best-effort mapping of sender display names in a `49/19` record to WeChat contact IDs, remarks, and self ID."""
+        sources: list[dict] | None = None,
+    ) -> tuple[dict[str, str], dict[str, str], str, dict[str, list[str]], set[str] | None]:
+        """Best-effort mapping of sender display names in a `49/19` record to WeChat contact IDs, remarks, self ID, and group contexts."""
         self_id = getattr(self.bridge, "_self_wxid", "") or (
             msg_sender if (msg_outgoing and msg_sender and not is_group_id(msg_sender)) else ""
         )
+        sender_rooms: dict[str, list[str]] = {}
+        wx_thread_members: set[str] | None = None
+
+        def note_room(uid: str, room_id: str) -> None:
+            if not uid or is_group_id(uid) or not is_group_id(room_id):
+                return
+            dst = sender_rooms.setdefault(uid, [])
+            if room_id not in dst:
+                dst.append(room_id)
+
+        for src in sources or ():
+            if isinstance(src, dict):
+                note_room(str(src.get("senderId") or "").strip(), str(src.get("threadId") or "").strip())
+
         wanted = {n.strip() for n in names if n and n.strip()}
         if not wanted or not getattr(self.bridge, "wx_ready", True):
-            return {}, {}, self_id
+            return {}, {}, self_id, sender_rooms, wx_thread_members
         resolved: dict[str, str] = {}
         remarks: dict[str, str] = {}
         by_alias: dict[str, str] = {}
+        openim_by_alias: dict[str, str] = {}
 
         def note_remark(uid: str, remark: object) -> None:
             if not uid or is_group_id(uid) or not isinstance(remark, str):
@@ -2197,9 +2327,9 @@ class CallWeb:
             if clean and clean != uid:
                 remarks.setdefault(uid, clean)
 
-        def register_alias(uid: str, *candidates: object) -> None:
+        def register_alias(uid: str, *candidates: object, wordings: list[str] | tuple[str, ...] = ()) -> bool:
             if not uid or is_group_id(uid):
-                return
+                return False
             vals: list[str] = []
             for c in candidates:
                 if not isinstance(c, str):
@@ -2207,14 +2337,47 @@ class CallWeb:
                 for variant in (c.strip(), replace_wx_emojis(c).strip()):
                     if variant and variant != uid and variant not in vals:
                         vals.append(variant)
+            if not vals:
+                return False
+            is_oi = _is_openim(uid)
             for v in vals:
                 by_alias.setdefault(v, uid)
+                if is_oi:
+                    openim_by_alias.setdefault(v, uid)
             if len(vals) >= 2:
                 for a in vals:
                     for b in vals:
                         if a != b:
                             by_alias.setdefault(f"{a}（{b}）", uid)
                             by_alias.setdefault(f"{a} ({b})", uid)
+                            if is_oi:
+                                openim_by_alias.setdefault(f"{a}（{b}）", uid)
+                                openim_by_alias.setdefault(f"{a} ({b})", uid)
+            if wordings:
+                for v in vals:
+                    for w in wordings:
+                        for suffix in (f"@{w}", f" @{w}", f"＠{w}"):
+                            by_alias.setdefault(f"{v}{suffix}", uid)
+                            if is_oi:
+                                openim_by_alias.setdefault(f"{v}{suffix}", uid)
+            return True
+
+        def match_name(name: str) -> str | None:
+            if hit := by_alias.get(name):
+                return hit
+            stems, prefer_openim = _sender_name_stems(name)
+            for stem in stems:
+                if prefer_openim and (hit := openim_by_alias.get(stem)):
+                    return hit
+                if hit := by_alias.get(stem):
+                    return hit
+            return None
+
+        for src in sources or ():
+            if isinstance(src, dict):
+                sid = str(src.get("senderId") or "").strip()
+                if sid and not is_group_id(sid):
+                    register_alias(sid, src.get("senderName"))
 
         for cached_uid, cached_pair in list(getattr(self.bridge, "_contact_name_cache", {}).items()):
             if isinstance(cached_pair, tuple) and len(cached_pair) >= 2:
@@ -2241,15 +2404,23 @@ class CallWeb:
             by_alias.setdefault("我", self_id)
             try:
                 me_ct = await self.bridge.wx.contact(self_id)
-                register_alias(self_id, me_ct.get("nickname"), me_ct.get("displayName"), me_ct.get("remark"))
+                if isinstance(me_ct, dict):
+                    register_alias(self_id, me_ct.get("nickname"), me_ct.get("displayName"), me_ct.get("remark"))
             except Exception:
                 pass
 
         if msg_sender and not is_group_id(msg_sender) and msg_sender not in (self_id, wx_thread):
             try:
                 ms_ct = await self.bridge.wx.contact(msg_sender)
-                note_remark(msg_sender, ms_ct.get("remark"))
-                register_alias(msg_sender, ms_ct.get("remark"), ms_ct.get("displayName"), ms_ct.get("nickname"))
+                if isinstance(ms_ct, dict):
+                    note_remark(msg_sender, ms_ct.get("remark"))
+                    register_alias(
+                        msg_sender,
+                        ms_ct.get("remark"),
+                        ms_ct.get("displayName"),
+                        ms_ct.get("nickname"),
+                        wordings=_openim_wordings(ms_ct),
+                    )
             except Exception:
                 pass
 
@@ -2257,38 +2428,68 @@ class CallWeb:
             if is_group_id(wx_thread):
                 for (tid, uid), cached_name in list(getattr(self.bridge, "names", {}).items()):
                     if tid == wx_thread:
+                        note_room(uid, wx_thread)
                         register_alias(uid, cached_name)
-                if any(w not in by_alias for w in wanted):
+                if any(match_name(w) is None for w in wanted):
                     try:
-                        for m in await self.bridge.wx.group_members(wx_thread):
+                        members = await self.bridge.wx.group_members(wx_thread)
+                        wx_thread_members = set()
+                        for m in members:
                             uid = str(m.get("id") or m.get("username") or "").strip()
+                            if uid:
+                                wx_thread_members.add(uid)
+                            note_room(uid, wx_thread)
                             note_remark(uid, m.get("remark"))
                             register_alias(
                                 uid,
                                 m.get("roomDisplayName"),
                                 m.get("displayName"),
+                                m.get("mentionName"),
                                 m.get("remark"),
                                 m.get("nickname"),
+                                wordings=_openim_wordings(m),
                             )
                     except Exception:
                         pass
             else:
+                ct_had_alias = False
                 try:
                     ct = await self.bridge.wx.contact(wx_thread)
-                    note_remark(wx_thread, ct.get("remark"))
-                    register_alias(wx_thread, ct.get("remark"), ct.get("displayName"), ct.get("nickname"))
+                    if isinstance(ct, dict):
+                        note_remark(wx_thread, ct.get("remark"))
+                        ct_had_alias = register_alias(
+                            wx_thread,
+                            ct.get("remark"),
+                            ct.get("displayName"),
+                            ct.get("nickname"),
+                            wordings=_openim_wordings(ct),
+                        )
                 except Exception:
                     pass
+                if wx_thread != "filehelper":
+                    try:
+                        link_title = self._strip_direct_title_affix(self.bridge._link_title(wx_thread))
+                    except Exception:
+                        link_title = ""
+                    if link_title and register_alias(wx_thread, link_title):
+                        ct_had_alias = True
+                    if not ct_had_alias:
+                        try:
+                            th = await self.bridge.wx.thread(wx_thread)
+                            if isinstance(th, dict):
+                                register_alias(
+                                    wx_thread, th.get("displayName"), wordings=_openim_wordings(th),
+                                )
+                        except Exception:
+                            pass
 
-        def match_name(name: str) -> str | None:
-            if hit := by_alias.get(name):
-                return hit
-            for sep in ("（", "("):
-                if sep in name:
-                    stem = name.split(sep, 1)[0].strip()
-                    if stem and (hit := by_alias.get(stem)):
-                        return hit
-            return None
+        # Also consult cached group member names from other bridged groups (lower priority than `wx_thread`),
+        # which captures both room display names and OpenIM group membership for cross-chat forwards.
+        for (tid, uid), cached_name in list(getattr(self.bridge, "names", {}).items()):
+            if tid == wx_thread:
+                continue
+            note_room(uid, tid)
+            register_alias(uid, cached_name)
 
         missing: list[str] = []
         for n in wanted:
@@ -2301,58 +2502,199 @@ class CallWeb:
             if uid := match_name(n):
                 resolved[n] = uid
                 continue
-            q = n.split("（", 1)[0].split("(", 1)[0].strip() or n
+            stems, prefer_openim = _sender_name_stems(n)
+            q = stems[0] if stems else n
             cands: list[dict] = []
             try:
-                cands = await self.bridge.wx.search_contacts(q, limit=5, relation="all")
+                cands = await self.bridge.wx.search_contacts(q, limit=10, relation="all")
             except Exception:
                 cands = []
             if not cands:
                 wx_q = unicode_to_wx_emojis(q)
                 if wx_q != q:
                     try:
-                        cands = await self.bridge.wx.search_contacts(wx_q, limit=5, relation="all")
+                        cands = await self.bridge.wx.search_contacts(wx_q, limit=10, relation="all")
                     except Exception:
                         cands = []
             for c in cands:
                 cid = str(c.get("id") or "").strip()
                 note_remark(cid, c.get("remark"))
-                register_alias(cid, c.get("remark"), c.get("displayName"), c.get("nickname"))
+                register_alias(
+                    cid,
+                    c.get("remark"),
+                    c.get("displayName"),
+                    c.get("nickname"),
+                    wordings=_openim_wordings(c),
+                )
             if uid := match_name(n):
                 resolved[n] = uid
                 continue
             # `GET /contacts` list items often expose `displayName` (= remark) without `nickname`.
             # Hydrate full contact records so a friend matched by WeChat nickname resolves reliably.
-            for c in cands[:4]:
+            for c in cands[:6]:
                 cid = str(c.get("id") or "").strip()
-                if not cid or is_group_id(cid) or (c.get("nickname") is not None and c.get("remark") is not None):
+                if not cid or is_group_id(cid) or (
+                    c.get("nickname") is not None
+                    and c.get("remark") is not None
+                    and not (prefer_openim and _is_openim(cid))
+                ):
                     continue
                 try:
                     detail = await self.bridge.wx.contact(cid)
                 except Exception:
                     continue
+                if not isinstance(detail, dict):
+                    continue
                 note_remark(cid, detail.get("remark"))
-                register_alias(cid, detail.get("remark"), detail.get("displayName"), detail.get("nickname"))
+                register_alias(
+                    cid,
+                    detail.get("remark"),
+                    detail.get("displayName"),
+                    detail.get("nickname"),
+                    wordings=_openim_wordings(detail),
+                )
                 if uid := match_name(n):
                     resolved[n] = uid
                     break
             else:
-                if len(cands) == 1 and len(q) >= 2:
+                if prefer_openim and len(q) >= 2:
+                    oi_ids = [
+                        str(c.get("id") or "").strip()
+                        for c in cands
+                        if _is_openim(str(c.get("id") or "").strip()) and not is_group_id(str(c.get("id") or "").strip())
+                    ]
+                    if len(oi_ids) == 1:
+                        resolved[n] = oi_ids[0]
+                if n not in resolved and len(cands) == 1 and len(q) >= 2:
                     only_id = str(cands[0].get("id") or "").strip()
                     if only_id and not is_group_id(only_id):
                         resolved[n] = only_id
 
-        # Ensure resolved non-self contacts have remarks hydrated when available locally.
-        for uid in list(dict.fromkeys(resolved.values()))[:8]:
+        still_missing = [n for n in missing[:8] if n not in resolved]
+        if still_missing:
+            # Direct chats (especially OpenIM contacts absent from `contact.db`) may still be known via links or threads.
+            linked_groups: list[str] = []
+            try:
+                for tid, title, _ in self.bridge._link_rows():
+                    if is_group_id(tid):
+                        linked_groups.append(tid)
+                    elif tid and tid != "filehelper":
+                        register_alias(tid, self._strip_direct_title_affix(title))
+            except Exception:
+                pass
+            for n in list(still_missing):
+                if uid := match_name(n):
+                    resolved[n] = uid
+                    still_missing.remove(n)
+
+            recent_threads: list[dict] = []
+            if still_missing:
+                try:
+                    recent_threads = await self.bridge.wx.list_threads(limit=100)
+                except Exception:
+                    recent_threads = []
+                for th in recent_threads:
+                    if not isinstance(th, dict):
+                        continue
+                    tid = str(th.get("id") or "").strip()
+                    if tid and not is_group_id(tid) and tid != "filehelper":
+                        register_alias(tid, th.get("displayName"), wordings=_openim_wordings(th))
+                for n in list(still_missing):
+                    if uid := match_name(n):
+                        resolved[n] = uid
+                        still_missing.remove(n)
+
+            if still_missing:
+                # Cross-chat group forwards may use a member's `roomDisplayName` or an OpenIM member only present in a group roster.
+                cand_src: list[str] = []
+                cand_im: list[str] = []
+                cand_std: list[str] = []
+                seen_rooms: set[str] = set()
+                if wx_thread and wx_thread_members is not None:
+                    seen_rooms.add(wx_thread)
+
+                def add_cand_room(room: str, *, priority: bool = False) -> None:
+                    if not room or not is_group_id(room) or room in seen_rooms:
+                        return
+                    seen_rooms.add(room)
+                    if priority:
+                        cand_src.append(room)
+                    elif is_wecom_group_id(room):
+                        cand_im.append(room)
+                    else:
+                        cand_std.append(room)
+
+                for src in sources or ():
+                    if isinstance(src, dict):
+                        add_cand_room(str(src.get("threadId") or "").strip(), priority=True)
+                for th in recent_threads:
+                    if isinstance(th, dict):
+                        add_cand_room(str(th.get("id") or "").strip())
+                for rid in linked_groups:
+                    add_cand_room(rid)
+                if len(cand_src) + len(cand_im) + len(cand_std) < 10:
+                    try:
+                        for grp in await self.bridge.wx.search_groups("", limit=30):
+                            if isinstance(grp, dict):
+                                add_cand_room(str(grp.get("id") or grp.get("roomId") or "").strip())
+                    except Exception:
+                        pass
+
+                queries_left = 16
+                for room in (cand_src + cand_im + cand_std)[:10]:
+                    if not still_missing or queries_left <= 0:
+                        break
+                    for n in list(still_missing)[:3]:
+                        if queries_left <= 0:
+                            break
+                        stems, _ = _sender_name_stems(n)
+                        q = stems[0] if stems else n
+                        queries_left -= 1
+                        try:
+                            found_members = await self.bridge.wx.group_members(room, search=q)
+                        except Exception:
+                            found_members = []
+                        if not found_members and queries_left > 0:
+                            wx_q = unicode_to_wx_emojis(q)
+                            if wx_q != q:
+                                queries_left -= 1
+                                try:
+                                    found_members = await self.bridge.wx.group_members(room, search=wx_q)
+                                except Exception:
+                                    found_members = []
+                        for m in found_members:
+                            uid = str(m.get("id") or m.get("username") or "").strip()
+                            note_room(uid, room)
+                            note_remark(uid, m.get("remark"))
+                            register_alias(
+                                uid,
+                                m.get("roomDisplayName"),
+                                m.get("displayName"),
+                                m.get("mentionName"),
+                                m.get("remark"),
+                                m.get("nickname"),
+                                wordings=_openim_wordings(m),
+                            )
+                        if uid := match_name(n):
+                            resolved[n] = uid
+                            still_missing.remove(n)
+
+        # Ensure resolved non-self contacts (including those coming from saved `sources`) have remarks hydrated when available locally.
+        hydrate_uids = list(dict.fromkeys([
+            *resolved.values(),
+            *(str(s.get("senderId") or "").strip() for s in (sources or ()) if isinstance(s, dict)),
+        ]))
+        for uid in hydrate_uids[:8]:
             if not uid or uid == self_id or is_group_id(uid) or uid in remarks:
                 continue
             try:
                 detail = await self.bridge.wx.contact(uid)
             except Exception:
                 continue
-            note_remark(uid, detail.get("remark"))
+            if isinstance(detail, dict):
+                note_remark(uid, detail.get("remark"))
 
-        return resolved, remarks, self_id
+        return resolved, remarks, self_id, sender_rooms, wx_thread_members
 
     async def _recover_history_sources(
         self,
@@ -2364,6 +2706,7 @@ class CallWeb:
         *,
         sender_map: dict[str, str],
         self_id: str,
+        sender_rooms: dict[str, list[str]] | None = None,
     ) -> list[dict]:
         """Recover original source timestamps/media IDs for external or phone-forwarded 49/19 bundles when possible."""
         if not parsed.items:
@@ -2384,6 +2727,15 @@ class CallWeb:
         if looks_group:
             if wx_thread and is_group_id(wx_thread):
                 candidates.append(wx_thread)
+            if sender_rooms:
+                room_counts: dict[str, int] = {}
+                for uid in non_self:
+                    for rid in sender_rooms.get(uid, ()):
+                        if is_group_id(rid) and rid not in candidates:
+                            room_counts[rid] = room_counts.get(rid, 0) + 1
+                for rid, _ in sorted(room_counts.items(), key=lambda kv: (-kv[1], kv[0])):
+                    if rid not in candidates:
+                        candidates.append(rid)
         else:
             if len(non_self) == 1:
                 candidates.append(non_self[0])
@@ -2416,7 +2768,73 @@ class CallWeb:
                 return recovered
         return []
 
-    async def _get_history_avatar(self, uid: str) -> tuple[bytes, str] | None:
+    async def _discover_openim_rooms(self, uid: str, *, exclude: set[str] | None = None) -> list[str]:
+        """Find group chats (`@im.chatroom` / `@chatroom`) that contain OpenIM member `uid`."""
+        skip = set(exclude or ())
+        found: list[str] = []
+
+        def add_found(room: str) -> None:
+            if room and is_group_id(room) and room not in skip and room not in found:
+                found.append(room)
+
+        for tid, cached_uid in list(getattr(self.bridge, "names", {}).keys()):
+            if cached_uid == uid and is_group_id(tid):
+                add_found(tid)
+        if found:
+            return found
+
+        cand_im: list[str] = []
+        cand_std: list[str] = []
+        seen_cands: set[str] = set(skip)
+
+        def add_cand(room: str) -> None:
+            if not room or not is_group_id(room) or room in seen_cands:
+                return
+            seen_cands.add(room)
+            if is_wecom_group_id(room):
+                cand_im.append(room)
+            else:
+                cand_std.append(room)
+
+        try:
+            for tid, _, _ in self.bridge._link_rows():
+                add_cand(tid)
+        except Exception:
+            pass
+        try:
+            for th in await self.bridge.wx.list_threads(limit=100):
+                if isinstance(th, dict):
+                    add_cand(str(th.get("id") or "").strip())
+        except Exception:
+            pass
+        if len(cand_im) + len(cand_std) < 25:
+            try:
+                for grp in await self.bridge.wx.search_groups("", limit=50):
+                    if isinstance(grp, dict):
+                        add_cand(str(grp.get("id") or grp.get("roomId") or "").strip())
+            except Exception:
+                pass
+
+        for room in (cand_im + cand_std)[:30]:
+            try:
+                member = await self.bridge.wx.group_member(room, uid)
+            except Exception:
+                member = None
+            if isinstance(member, dict):
+                mid = str(member.get("id") or member.get("username") or "").strip()
+                if not mid or mid == uid:
+                    add_found(room)
+                    if len(found) >= 2:
+                        break
+        return found
+
+    async def _get_history_avatar(
+        self,
+        uid: str,
+        *,
+        room_ids: tuple[str, ...] = (),
+        source_msg_ids: tuple[str, ...] = (),
+    ) -> tuple[bytes, str] | None:
         """Return `(image_bytes, content_type)` for `uid`, refreshing via `agent-wechat` on cache miss."""
         now = time.monotonic()
         cached = self._avatar_cache.get(uid)
@@ -2428,16 +2846,83 @@ class CallWeb:
 
         task = self._avatar_fetches.get(uid)
         if task is None:
-            task = asyncio.create_task(self._fetch_and_decode_avatar(uid))
+            task = asyncio.create_task(
+                self._fetch_and_decode_avatar(uid, room_ids=room_ids, source_msg_ids=source_msg_ids)
+            )
             self._avatar_fetches[uid] = task
             task.add_done_callback(lambda _t, k=uid: self._avatar_fetches.pop(k, None))
         return await asyncio.shield(task)
 
-    async def _fetch_and_decode_avatar(self, uid: str) -> tuple[bytes, str] | None:
+    async def _fetch_and_decode_avatar(
+        self,
+        uid: str,
+        *,
+        room_ids: tuple[str, ...] = (),
+        source_msg_ids: tuple[str, ...] = (),
+    ) -> tuple[bytes, str] | None:
         raw = await self.bridge.wx.avatar(uid)
+        last_why = ""
         if not raw and getattr(self.bridge, "wx_ready", True):
-            raw, _ = await self.bridge.wx.fetch_avatar(uid, wait=15.0, retry_delays=(0.4, 0.8, 1.5))
+            if uid.endswith("@openim"):
+                candidates: list[str] = []
+
+                def add_room(rid: str) -> None:
+                    if rid and is_group_id(rid) and rid not in candidates:
+                        candidates.append(rid)
+
+                for rid in room_ids:
+                    add_room(rid)
+                for rid in self._openim_rooms.get(uid, ()):
+                    add_room(rid)
+                for tid, cached_uid in list(getattr(self.bridge, "names", {}).keys()):
+                    if cached_uid == uid and is_group_id(tid):
+                        add_room(tid)
+                if not candidates and source_msg_ids:
+                    for mid in source_msg_ids[:2]:
+                        try:
+                            src_msg = await self.bridge.wx.message(mid)
+                        except Exception:
+                            continue
+                        if isinstance(src_msg, dict):
+                            add_room(str(src_msg.get("threadId") or "").strip())
+                            if candidates:
+                                break
+
+                tried_rooms: set[str] = set()
+                if candidates:
+                    for rid in candidates[:2]:
+                        tried_rooms.add(rid)
+                        raw, last_why = await self.bridge.wx.fetch_avatar(
+                            uid, wait=15.0, retry_delays=(0.4, 0.8, 1.5), room_id=rid,
+                        )
+                        if raw:
+                            self._remember_openim_room(uid, rid)
+                            break
+                    if not raw:
+                        raw, last_why = await self.bridge.wx.fetch_avatar(
+                            uid, wait=15.0, retry_delays=(0.4, 0.8, 1.5),
+                        )
+                else:
+                    raw, last_why = await self.bridge.wx.fetch_avatar(
+                        uid, wait=15.0, retry_delays=(0.4, 0.8, 1.5),
+                    )
+
+                if not raw:
+                    for rid in (await self._discover_openim_rooms(uid, exclude=tried_rooms))[:2]:
+                        tried_rooms.add(rid)
+                        raw, last_why = await self.bridge.wx.fetch_avatar(
+                            uid, wait=15.0, retry_delays=(0.4, 0.8, 1.5), room_id=rid,
+                        )
+                        if raw:
+                            self._remember_openim_room(uid, rid)
+                            break
+            else:
+                raw, last_why = await self.bridge.wx.fetch_avatar(
+                    uid, wait=15.0, retry_delays=(0.4, 0.8, 1.5),
+                )
         if not raw:
+            if last_why:
+                log.info("History avatar unavailable for %s: %s", uid, last_why)
             return None
         if raw.startswith(b"wxgf"):
             try:
@@ -2512,8 +2997,8 @@ class CallWeb:
         collect_names(parsed.items)
         msg_sender = str(msg.get("senderId") or "").strip() if isinstance(msg, dict) else ""
         msg_outgoing = bool(isinstance(msg, dict) and msg.get("direction") == "outgoing")
-        sender_map, remark_map, self_id = await self._resolve_history_senders(
-            wx_thread, all_names, msg_sender=msg_sender, msg_outgoing=msg_outgoing,
+        sender_map, remark_map, self_id, sender_rooms, wx_thread_members = await self._resolve_history_senders(
+            wx_thread, all_names, msg_sender=msg_sender, msg_outgoing=msg_outgoing, sources=sources,
         )
         if not sources and parsed.items:
             sources = await self._recover_history_sources(
@@ -2524,6 +3009,7 @@ class CallWeb:
                 parsed,
                 sender_map=sender_map,
                 self_id=self_id,
+                sender_rooms=sender_rooms,
             )
 
         # Compute date range & same-day vs multi-day strictly from the forwarded source messages' timestamps
@@ -2551,7 +3037,16 @@ class CallWeb:
 
         allowed_avatars: set[str] = set()
         allowed_media: set[str] = set()
+        avatar_rooms: dict[str, list[str]] = {}
+        avatar_src_mids: dict[str, list[str]] = {}
         q_ticket = quote(ticket, safe="")
+
+        def note_avatar_room(uid: str, room_id: str) -> None:
+            if not uid or is_group_id(uid) or not is_group_id(room_id):
+                return
+            dst = avatar_rooms.setdefault(uid, [])
+            if room_id not in dst:
+                dst.append(room_id)
 
         def format_sender_display(sender_raw: str, sender_id: str) -> str:
             if not sender_raw or not sender_id or sender_id == self_id or is_group_id(sender_id):
@@ -2570,9 +3065,19 @@ class CallWeb:
                 sender_id = str(src.get("senderId") or "").strip() or sender_map.get(sender_raw, "")
                 sender_display = format_sender_display(sender_raw, sender_id)
                 avatar_url = ""
+                src_mid = str(src.get("id") or "").strip()
                 if sender_id and not is_group_id(sender_id):
                     allowed_avatars.add(sender_id)
                     avatar_url = f"{self.prefix}/history/{quote(hid)}/avatar/{quote(sender_id, safe='')}?ticket={q_ticket}"
+                    note_avatar_room(sender_id, str(src.get("threadId") or "").strip())
+                    for rid in sender_rooms.get(sender_id, ()):
+                        note_avatar_room(sender_id, rid)
+                    if is_group_id(wx_thread) and (wx_thread_members is None or sender_id in wx_thread_members):
+                        note_avatar_room(sender_id, wx_thread)
+                    if src_mid:
+                        mlist = avatar_src_mids.setdefault(sender_id, [])
+                        if src_mid not in mlist:
+                            mlist.append(src_mid)
 
                 src_ts = _parse_ts(_source_ts_raw(src))
                 if src_ts > 0:
@@ -2582,7 +3087,6 @@ class CallWeb:
 
                 media_url = ""
                 media_label = ""
-                src_mid = str(src.get("id") or "").strip()
                 src_type = src.get("type")
                 if src_mid and src_type in (IMAGE, STICKER):
                     allowed_media.add(src_mid)
@@ -2609,7 +3113,13 @@ class CallWeb:
             return out
 
         items_json = serialize_items(parsed.items, top_level=True)
-        self._remember_history_assets(hid, allowed_avatars, allowed_media)
+        self._remember_history_assets(
+            hid,
+            allowed_avatars,
+            allowed_media,
+            avatar_rooms=avatar_rooms,
+            avatar_source_mids=avatar_src_mids,
+        )
 
         return {
             "title": replace_wx_emojis(parsed.title) or "聊天记录",
@@ -2655,7 +3165,9 @@ class CallWeb:
         allowed = self._history_allowed.get(hid)
         if allowed is None or uid not in allowed[0]:
             return web.Response(status=403, text="forbidden")
-        got = await self._get_history_avatar(uid)
+        room_ids = tuple(allowed[2].get(uid, ()))
+        source_msg_ids = tuple(allowed[3].get(uid, ()))
+        got = await self._get_history_avatar(uid, room_ids=room_ids, source_msg_ids=source_msg_ids)
         if got is None:
             return web.Response(status=404, text="not found")
         raw, content_type = got
