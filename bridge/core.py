@@ -54,6 +54,7 @@ from .formatting import (
     _describe_tg_msg,
     _dice_text,
     _esc,
+    _filename_ext,
     _fingerprint,
     _fmt_wx_text,
     _format_duration,  # noqa: F401
@@ -2981,8 +2982,10 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
                 "（如需收发大文件可补充配置 TG_API_ID 和 TG_API_HASH）"
             )
         mime = (f.mime_type if f and f.mime_type else "application/octet-stream").lower()
-        ext = (getattr(f, "ext", None) or "").lower()
-        name = (f.name if f and f.name else None) or f"telegram{ext}"
+        raw_name = f.name if f and f.name else None
+        raw_ext = (getattr(f, "ext", None) or "").lower()
+        ext = _filename_ext(raw_name) or raw_ext
+        name = raw_name or f"telegram{ext}"
         needs_bytes = bool(msg.sticker or (msg.gif and self.cfg.bridge.gif_as_sticker))
         spill_to_disk = bool(size and size > wechat.MEDIA_SPILL_BYTES and not needs_bytes)
         media_path: str | None = None

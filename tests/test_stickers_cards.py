@@ -930,6 +930,97 @@ class StickerTests(unittest.IsolatedAsyncioTestCase):
         kind_pdf, media_pdf = await b._tg_media(make_msg(pdf, "application/pdf", "doc.pdf", ".pdf"))
         self.assertEqual((kind_pdf, media_pdf.filename, media_pdf.data), ("file", "doc.pdf", pdf))
 
+    async def test_pasted_image_document_with_octet_stream_and_telethon_bin_ext(self):
+        """Pasted Telegram images sent as octet-stream documents (Telethon File.ext == '.bin') become WeChat images."""
+        import io
+        import os
+        import tempfile
+        from PIL import Image
+        from telethon.tl.custom.file import File
+        from bridge.formatting import _image_from_file
+
+        b = Bridge.__new__(Bridge)
+        b.max_media = 50 * 1048576
+
+        jpg_buf = io.BytesIO()
+        Image.new("RGB", (1200, 900), (40, 120, 200)).save(jpg_buf, "JPEG", quality=92)
+        jpg = jpg_buf.getvalue()
+        png = _png(640, 480, (220, 80, 50))
+
+        def make_telethon_doc_msg(payload: bytes, mime: str, filename: str | None):
+            attrs = [types.DocumentAttributeFilename(filename)] if filename is not None else []
+            doc = types.Document(
+                id=1, access_hash=1, file_reference=b"", date=0,
+                mime_type=mime, size=len(payload), dc_id=1, attributes=attrs,
+            )
+
+            async def download_media(file=None):
+                return payload
+
+            return SimpleNamespace(
+                file=File(doc),
+                sticker=None, photo=None, voice=None, video=None, video_note=None, gif=None,
+                download_media=download_media,
+            )
+
+        # 1) Exact repro: real Telethon File reports ext='.bin' for application/octet-stream + IMG000.jpg
+        msg_pasted = make_telethon_doc_msg(jpg, "application/octet-stream", "IMG000.jpg")
+        self.assertEqual(msg_pasted.file.ext, ".bin")
+        kind, media = await b._tg_media(msg_pasted)
+        self.assertEqual((kind, media.mime, media.filename, media.data), ("image", "image/jpeg", "IMG000.jpg", jpg))
+
+        # Direct helper call with ext='.bin' also prefers the filename extension
+        direct = _image_from_file(jpg, "application/octet-stream", "IMG000.jpg", ".bin")
+        self.assertIsNotNone(direct)
+        self.assertEqual((direct.mime, direct.filename, direct.data), ("image/jpeg", "IMG000.jpg", jpg))
+
+        # 2) Extensionless / unnamed octet-stream pasted images -> detected by magic bytes with normalized ext
+        kind_unnamed_jpg, media_unnamed_jpg = await b._tg_media(
+            make_telethon_doc_msg(jpg, "application/octet-stream", None)
+        )
+        self.assertEqual(
+            (kind_unnamed_jpg, media_unnamed_jpg.mime, media_unnamed_jpg.filename, media_unnamed_jpg.data),
+            ("image", "image/jpeg", "telegram.jpg", jpg),
+        )
+        kind_unnamed_png, media_unnamed_png = await b._tg_media(
+            make_telethon_doc_msg(png, "application/octet-stream", "Screenshot 2026.12.04")
+        )
+        self.assertEqual(
+            (kind_unnamed_png, media_unnamed_png.mime, media_unnamed_png.filename, media_unnamed_png.data),
+            ("image", "image/png", "Screenshot 2026.12.04.png", png),
+        )
+
+        # 3) Non-standard MIME (e.g. UTI / application/binary) & mismatched PNG bytes under .jpg name
+        kind_uti, media_uti = await b._tg_media(make_telethon_doc_msg(jpg, "public.jpeg", "IMG000.jpg"))
+        self.assertEqual((kind_uti, media_uti.mime, media_uti.filename), ("image", "image/jpeg", "IMG000.jpg"))
+        kind_mismatch, media_mismatch = await b._tg_media(
+            make_telethon_doc_msg(png, "application/octet-stream", "IMG000.jpg")
+        )
+        self.assertEqual(
+            (kind_mismatch, media_mismatch.mime, media_mismatch.filename, media_mismatch.data),
+            ("image", "image/png", "IMG000.png", png),
+        )
+
+        # 4) Disk-spilled octet-stream image without filename validates from disk without copying into RAM
+        with tempfile.TemporaryDirectory() as tmp:
+            spilled = os.path.join(tmp, "telegram.bin")
+            with open(spilled, "wb") as fp:
+                fp.write(jpg)
+            spilled_media = _image_from_file(b"", "application/octet-stream", "telegram.bin", ".bin", path=spilled)
+            self.assertIsNotNone(spilled_media)
+            self.assertEqual((spilled_media.mime, spilled_media.filename, spilled_media.data, spilled_media.path),
+                             ("image/jpeg", "telegram.jpg", b"", spilled))
+
+        # 5) Non-image octet-stream documents (PDF, SVG, raw binary) stay `file`
+        for payload, fname in (
+            (b"%PDF-1.4...", "doc.pdf"),
+            (b"<svg xmlns='http://www.w3.org/2000/svg'></svg>", "icon.svg"),
+            (b"\x00\x01\x02\x03not-an-image", None),
+        ):
+            k, m = await b._tg_media(make_telethon_doc_msg(payload, "application/octet-stream", fname))
+            self.assertEqual(k, "file")
+            self.assertEqual(m.data, payload)
+
     async def test_gif_to_wechat_sticker_mp4_and_gif(self):
         import io
         from PIL import Image
