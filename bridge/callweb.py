@@ -1685,6 +1685,7 @@ class CallWeb:
                 thread_id=req["thread_id"], stage="dialing", revision=0,
             )
             entry.update(direction="outgoing", chat_id=req.get("chat_id"), msg_id=req.get("msg_id"),
+                         cmd_msg_id=req.get("cmd_msg_id"), bot_cmd_msg_id=req.get("bot_cmd_msg_id"),
                          answered_by_tg=True, status_text="📞 正在发起群通话…" if conf else "📞 正在呼叫…")
             if conf:
                 names = req.get("names") or {}

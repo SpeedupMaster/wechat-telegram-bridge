@@ -282,6 +282,7 @@ class ForwardsMixin:
             matched = (
                 (bool(url) and (url in urls or url in raw_text))
                 or plain == entry["plain"]
+                or raw_text.strip() == entry["plain"]
             )
             if matched:
                 pending.pop(idx)
