@@ -901,12 +901,22 @@ class CallWebTests(unittest.IsolatedAsyncioTestCase):
         await self._until(lambda: self.sock.commands[-1]["type"] == "call.cancel")
         self.assertEqual(self.sock.commands[-1]["expectedRevision"], 2)
         await self._until(lambda: "已在 Telegram 取消呼叫" in msg.text)
+        user_sent_before = len(self.b.user.sent)
+        user_del_before = len(self.b.user.deleted)
+        bot_del_before = len(self.b.bot.deleted)
         await self.b.handle_call_event({"type": "call.state", "call": {
             "callId": "out-1", "revision": 3, "kind": "direct", "callType": "voice",
             "direction": "outgoing", "state": "ended", "ownedByThisClient": True}})
         await self._next(ws, pred=lambda m: m["phase"] == "ended")
-        self.assertIn("已在 Telegram 取消呼叫", msg.text)
-        self.assertIsNone(msg.kwargs["buttons"])
+        self.assertEqual(self.b.user.deleted[user_del_before:], [10])
+        self.assertEqual(self.b.bot.deleted[bot_del_before:], [msg.id])
+        self.assertEqual(len(self.b.user.sent) - user_sent_before, 1)
+        user_rec = self.b.user.sent[-1]
+        self.assertEqual(user_rec.chat, chat)
+        self.assertIn("微信语音通话", user_rec.text)
+        self.assertIn("呼叫：<b>Alice</b>", user_rec.text)
+        self.assertIn("已在 Telegram 取消呼叫", user_rec.text)
+        self.assertNotIn("buttons", user_rec.kwargs)
         self.assertEqual(self.media_calls, [])
         self.assertFalse(self.sock.commands[-1]["ready"])  # readiness withdrawn
         await ws.close()
@@ -956,16 +966,24 @@ class CallWebTests(unittest.IsolatedAsyncioTestCase):
             "direction": "outgoing", "state": "ringing", "ownedByThisClient": True}})
         self.assertIn("对方手机已响铃", msg.text)
 
+        user_sent_before = len(self.b.user.sent)
+        user_del_before = len(self.b.user.deleted)
+        bot_del_before = len(self.b.bot.deleted)
         await self.b.handle_call_event({**ps, "status": {"code": 5, "kind": "rejected"}})
         await self.b.handle_call_event({"type": "call.state", "call": {
             "callId": "out-ps", "revision": 4, "kind": "direct", "callType": "voice",
             "direction": "outgoing", "state": "ended", "ownedByThisClient": True}})
         st = await self._next(ws, pred=lambda m: m["phase"] == "ended")
         self.assertIn("对方已拒绝", st["status"])
-        self.assertIn("呼叫未接通（对方已拒绝）", msg.text)
+        self.assertEqual(self.b.user.deleted[user_del_before:], [10])
+        self.assertEqual(self.b.bot.deleted[bot_del_before:], [msg.id])
+        self.assertEqual(len(self.b.user.sent) - user_sent_before, 1)
+        user_rec = self.b.user.sent[-1]
+        self.assertIn("呼叫未接通（对方已拒绝）", user_rec.text)
         # Events after the call ended change nothing
         await self.b.handle_call_event({**ps, "status": {"code": 4, "kind": "left"}})
-        self.assertIn("呼叫未接通（对方已拒绝）", msg.text)
+        self.assertEqual(len(self.b.user.sent) - user_sent_before, 1)
+        self.assertIn("呼叫未接通（对方已拒绝）", user_rec.text)
         await ws.close()
 
     async def test_dial_unanswered_busy_cancel_and_expiry(self):
@@ -975,13 +993,19 @@ class CallWebTests(unittest.IsolatedAsyncioTestCase):
         # The other side never picks up
         self._on_dial("out-3", "dialing", "ringing", "ended")
         msg, token = await self._call_card(chat)
+        user_sent_before = len(self.b.user.sent)
+        user_del_before = len(self.b.user.deleted)
+        bot_del_before = len(self.b.bot.deleted)
         ws = await self._page(token)
         await self._next(ws)
         await ws.send_json({"type": "dial"})
         st = await self._next(ws, pred=lambda m: m["phase"] == "ended")
         self.assertIn("呼叫未接通", st["status"])
-        await self._until(lambda: msg.kwargs["buttons"] is None)
-        self.assertIn("呼叫未接通", msg.text)
+        await self._until(lambda: len(self.b.user.sent) > user_sent_before)
+        self.assertEqual(len(self.b.user.sent) - user_sent_before, 1)
+        self.assertIn("呼叫未接通", self.b.user.sent[-1].text)
+        self.assertEqual(self.b.user.deleted[user_del_before:], [10])
+        self.assertEqual(self.b.bot.deleted[bot_del_before:], [msg.id])
         await ws.close()
 
         # Busy: the error is shown and the card stays usable
@@ -1213,11 +1237,22 @@ class CallWebTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("邀请失败", self.b.bot.sent[-1].text)
         self.assertIn("➕ 发送邀请（1 人）", _button_texts(picker))  # still usable
 
-        # The call ends: the open list closes and the card loses its buttons
+        # The call ends: the open list closes, `/call` & bot card are removed, and user posts the final record
+        user_sent_before = len(self.b.user.sent)
+        user_del_before = len(self.b.user.deleted)
+        bot_del_before = len(self.b.bot.deleted)
         await self.b.handle_call_event(state(2, "ended", []))
         await self._until(lambda: picker.kwargs["buttons"] is None)
         self.assertIn("群通话已结束", picker.text)
-        await self._until(lambda: card.kwargs["buttons"] is None)
+        await self._until(lambda: len(self.b.user.sent) > user_sent_before)
+        self.assertEqual(self.b.user.deleted[user_del_before:], [10])
+        self.assertEqual(self.b.bot.deleted[bot_del_before:], [card.id])
+        group_rec = self.b.user.sent[-1]
+        self.assertEqual(group_rec.chat, chat)
+        self.assertIn("微信群语音通话", group_rec.text)
+        self.assertIn("群：<b>Team</b>", group_rec.text)
+        self.assertIn("邀请（3 人）：Bob、Alice、Carol", group_rec.text)
+        self.assertIn("通话已结束", group_rec.text)
         await ws.close()
 
     async def test_group_dial_no_match_and_empty(self):
@@ -1355,6 +1390,230 @@ class CallWebTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("已取消", card_err.text)
         self.assertIsNone(card_err.kwargs["buttons"])
         self.b.bot.delete_messages = orig_bot_del
+
+    async def test_outgoing_call_end_deletes_command_and_reposts_as_user(self):
+        from bridge import tghtml
+
+        chat = self._link_alice()
+        self.b._calls_caps = {
+            **self.b._calls_caps,
+            "directVideo": True, "conferenceCreate": True, "conferenceVideo": True,
+        }
+
+        async def _dial_call(chat_id: int, cmd_id: int, cmd_text: str, call_id: str, *,
+                             call_type: str = "voice", connected: bool = True,
+                             kind: str = "direct", group_id: str | None = None,
+                             topic: int | None = None):
+            from tests.fakes import forum_event
+
+            async def on_cmd(cmd):
+                if cmd["type"] == "call.dial":
+                    call_payload = {
+                        "callId": call_id, "revision": 1, "kind": kind, "callType": call_type,
+                        "direction": "outgoing", "state": "connected" if connected else "ringing",
+                        "ownedByThisClient": True,
+                    }
+                    if group_id:
+                        call_payload["groupId"] = group_id
+                        call_payload["participants"] = []
+                    await self.b.handle_call_event({"type": "call.state", "call": call_payload})
+                    return {"type": "command.result", "status": "accepted", "callId": call_id,
+                            "ownerToken": "own-" + call_id}
+                return None
+
+            self.sock.on_command = on_cmd
+            ev = forum_event(chat_id, cmd_id, cmd_text, topic=topic) if topic is not None else tg_event(chat_id, cmd_id, cmd_text)
+            await self.b.on_tg_message(ev)
+            card = self.b.bot.sent[-1]
+            token = _button_urls(card)[0].rsplit("/", 1)[1]
+            ws = await self._page(token)
+            await self._next(ws)
+            await ws.send_json({"type": "dial"})
+            await self._next(ws, pred=lambda m: m["phase"] == ("active" if connected else "calling"))
+            return card, ws
+
+        # 1) Direct /vcall connects, hangs up, ends via `ending` -> `ended`:
+        # deletes `/vcall` and bot card, reposts once as user with duration, silent=outgoing_silent,
+        # and suppresses both concurrent and late UpdateNewMessage self-echoes (even with `<Alice>`).
+        self.daemon.threads["wxid_alice"]["displayName"] = "<Alice>"
+        self.b.cfg.bridge.outgoing_silent = True
+        self.daemon.sends.clear()
+        card1, ws1 = await _dial_call(chat, 40, "/vcall", "out-v1", call_type="video", connected=True)
+        self.b._active_calls["out-v1"]["connected_at"] -= 65
+        await self.b.on_bot_callback(_CallbackEvent(999, f"callhup:{self.b._active_calls['out-v1']['token']}".encode()))
+
+        concurrent_echoes: list[int] = []
+
+        async def _concurrent_echo(sent):
+            # Simulate Telethon UpdateNewMessage delivering parsed plain text before send_message returns
+            plain, _ = tghtml.HTML.parse(sent.text)
+            concurrent_echoes.append(sent.id)
+            await self.b.on_tg_message(tg_event(sent.chat, sent.id, plain))
+
+        self.b.user.on_send = _concurrent_echo
+        user_sent_before = len(self.b.user.sent)
+        user_del_before = len(self.b.user.deleted)
+        bot_del_before = len(self.b.bot.deleted)
+        try:
+            await self.b.handle_call_event({"type": "call.state", "call": {
+                "callId": "out-v1", "revision": 2, "kind": "direct", "callType": "video",
+                "direction": "outgoing", "state": "ending", "ownedByThisClient": True}})
+            await self.b.handle_call_event({"type": "call.state", "call": {
+                "callId": "out-v1", "revision": 3, "kind": "direct", "callType": "video",
+                "direction": "outgoing", "state": "ended", "ownedByThisClient": True}})
+        finally:
+            self.b.user.on_send = None
+        await ws1.close()
+
+        self.assertEqual(self.b.user.deleted[user_del_before:], [40])
+        self.assertEqual(self.b.bot.deleted[bot_del_before:], [card1.id])
+        self.assertEqual(len(self.b.user.sent) - user_sent_before, 1)
+        rec1 = self.b.user.sent[-1]
+        self.assertEqual(rec1.chat, chat)
+        self.assertTrue(rec1.kwargs.get("silent"))
+        self.assertFalse(rec1.kwargs.get("link_preview"))
+        self.assertIn("📹 <b>微信视频通话</b>", rec1.text)
+        self.assertIn("呼叫：<b>&lt;Alice&gt;</b>", rec1.text)
+        self.assertIn("已在 Telegram 挂断", rec1.text)
+        self.assertIn("时长：<b>1:05</b>", rec1.text)
+        self.assertIn("<tg-time ", rec1.text)
+        self.assertEqual(concurrent_echoes, [rec1.id])
+        # Late UpdateNewMessage with the same message ID is also ignored
+        plain1, _ = tghtml.HTML.parse(rec1.text)
+        await self.b.on_tg_message(tg_event(chat, rec1.id, plain1))
+        self.assertEqual(self.daemon.sends, [])
+        self.daemon.threads["wxid_alice"]["displayName"] = "Alice"
+        self.b.cfg.bridge.outgoing_silent = False
+
+        # 2) Basic group: user command delete fails -> falls back to bot deletion with bot-side cmd ID,
+        # while the final call record is still posted by user and old bot card is deleted.
+        self.b._record_user_bot_pair(chat, 41, 441)
+        card2, ws2 = await _dial_call(chat, 41, f"/call@{self.b.bot_me.username}", "out-fb-del", connected=False)
+        orig_user_del = self.b.user.delete_messages
+
+        async def fail_user_del(c, ids):
+            raise RuntimeError("user delete failed")
+
+        self.b.user.delete_messages = fail_user_del
+        user_sent_before = len(self.b.user.sent)
+        bot_del_before = len(self.b.bot.deleted)
+        try:
+            await self.b.handle_call_event({"type": "call.state", "call": {
+                "callId": "out-fb-del", "revision": 2, "kind": "direct", "callType": "voice",
+                "direction": "outgoing", "state": "ended", "ownedByThisClient": True}})
+        finally:
+            self.b.user.delete_messages = orig_user_del
+        await ws2.close()
+        self.assertEqual(len(self.b.user.sent) - user_sent_before, 1)
+        self.assertEqual(self.b.bot.deleted[bot_del_before:], [441, card2.id])
+        self.assertIn("呼叫未接通", self.b.user.sent[-1].text)
+
+        # 3) Forum topics mode: reposted user call record targets the thread's topic via reply_to.
+        forum_id = -1009000000009
+        topic_id = 777
+        self.b.topics = True
+        self.b.forum_chat = forum_id
+        self.b.store.link_topic("wxid_alice", forum_id, topic_id, "Alice")
+        card3, ws3 = await _dial_call(forum_id, 42, "/call", "out-topic", connected=False, topic=topic_id)
+        user_sent_before = len(self.b.user.sent)
+        user_del_before = len(self.b.user.deleted)
+        bot_del_before = len(self.b.bot.deleted)
+        await self.b.handle_call_event({"type": "call.state", "call": {
+            "callId": "out-topic", "revision": 2, "kind": "direct", "callType": "voice",
+            "direction": "outgoing", "state": "ended", "ownedByThisClient": True}})
+        await ws3.close()
+        self.assertEqual(self.b.user.deleted[user_del_before:], [42])
+        self.assertEqual(self.b.bot.deleted[bot_del_before:], [card3.id])
+        self.assertEqual(len(self.b.user.sent) - user_sent_before, 1)
+        self.assertEqual(self.b.user.sent[-1].chat, forum_id)
+        self.assertEqual(self.b.user.sent[-1].kwargs.get("reply_to"), topic_id)
+        self.b.store.unlink_topic("wxid_alice")
+        self.b.topics = False
+        self.b.forum_chat = None
+
+        # 4) Bot-only mode: `/call` command is deleted via bot, while the final record stays on the bot card.
+        self.b.bot_only = True
+        card4, ws4 = await _dial_call(chat, 43, "/call", "out-botonly", connected=False)
+        user_sent_before = len(self.b.user.sent)
+        bot_del_before = len(self.b.bot.deleted)
+        await self.b.handle_call_event({"type": "call.state", "call": {
+            "callId": "out-botonly", "revision": 2, "kind": "direct", "callType": "voice",
+            "direction": "outgoing", "state": "ended", "ownedByThisClient": True}})
+        await ws4.close()
+        self.b.bot_only = False
+        self.assertEqual(len(self.b.user.sent), user_sent_before)
+        self.assertEqual(self.b.bot.deleted[bot_del_before:], [43])
+        self.assertNotIn(card4.id, self.b.bot.deleted)
+        self.assertIn("呼叫未接通", card4.text)
+        self.assertIsNone(card4.kwargs["buttons"])
+
+        # 5) User send failure falls back to editing the bot card without deleting it (command still removed).
+        card5, ws5 = await _dial_call(chat, 44, "/call", "out-send-err", connected=False)
+        orig_user_send = self.b.user.send_message
+
+        async def fail_user_send(*args, **kw):
+            raise RuntimeError("user send failed")
+
+        self.b.user.send_message = fail_user_send
+        user_del_before = len(self.b.user.deleted)
+        bot_del_before = len(self.b.bot.deleted)
+        try:
+            await self.b.handle_call_event({"type": "call.state", "call": {
+                "callId": "out-send-err", "revision": 2, "kind": "direct", "callType": "voice",
+                "direction": "outgoing", "state": "ended", "ownedByThisClient": True}})
+        finally:
+            self.b.user.send_message = orig_user_send
+        await ws5.close()
+        self.assertEqual(self.b.user.deleted[user_del_before:], [44])
+        self.assertEqual(self.b.bot.deleted[bot_del_before:], [])
+        self.assertIn("呼叫未接通", card5.text)
+        self.assertIsNone(card5.kwargs["buttons"])
+
+        # 6) Bot card delete failure after user repost still leaves user record and strips bot buttons.
+        card6, ws6 = await _dial_call(chat, 45, "/call", "out-botdel-err", connected=False)
+        orig_bot_del = self.b.bot.delete_messages
+
+        async def fail_bot_del(c, ids):
+            raise RuntimeError("bot delete failed")
+
+        self.b.bot.delete_messages = fail_bot_del
+        user_sent_before = len(self.b.user.sent)
+        user_del_before = len(self.b.user.deleted)
+        try:
+            await self.b.handle_call_event({"type": "call.state", "call": {
+                "callId": "out-botdel-err", "revision": 2, "kind": "direct", "callType": "voice",
+                "direction": "outgoing", "state": "ended", "ownedByThisClient": True}})
+        finally:
+            self.b.bot.delete_messages = orig_bot_del
+        await ws6.close()
+        self.assertEqual(self.b.user.deleted[user_del_before:], [45])
+        self.assertEqual(len(self.b.user.sent) - user_sent_before, 1)
+        self.assertIsNone(card6.kwargs["buttons"])
+
+        # 7) Calls WebSocket reconnect `hello` dropping an active outgoing call also cleans up & reposts as user.
+        card7, ws7 = await _dial_call(chat, 46, "/call", "out-hello-reset", connected=True)
+        user_sent_before = len(self.b.user.sent)
+        user_del_before = len(self.b.user.deleted)
+        bot_del_before = len(self.b.bot.deleted)
+        await self.b.handle_call_event({"type": "hello", "clientId": "ctl-2"})
+        await ws7.close()
+        self.assertEqual(self.b.user.deleted[user_del_before:], [46])
+        self.assertEqual(self.b.bot.deleted[bot_del_before:], [card7.id])
+        self.assertEqual(len(self.b.user.sent) - user_sent_before, 1)
+        self.assertIn("通话已结束", self.b.user.sent[-1].text)
+
+        # 8) Incoming call ending stays on the bot card (never reposted by user).
+        user_sent_before = len(self.b.user.sent)
+        await self.b.handle_call_event({"type": "call.offered", "offer": {
+            "callId": "in-stay-1", "revision": 1, "kind": "direct", "callType": "voice", "callerId": "wxid_alice"}})
+        in_card = self.b.bot.sent[-1]
+        await self.b.handle_call_event({"type": "call.state", "call": {
+            "callId": "in-stay-1", "revision": 2, "kind": "direct", "callType": "voice",
+            "direction": "incoming", "state": "ended", "ownedByThisClient": False}})
+        self.assertEqual(len(self.b.user.sent), user_sent_before)
+        self.assertNotIn(in_card.id, self.b.bot.deleted)
+        self.assertIn("来电已结束", in_card.text)
+        self.assertIsNone(in_card.kwargs["buttons"])
 
 
 class CallMediaSocketTests(unittest.IsolatedAsyncioTestCase):

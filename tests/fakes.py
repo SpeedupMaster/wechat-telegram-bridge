@@ -700,6 +700,7 @@ class FakeUser:
         self.invited: list[int] = []
         self.sent: list[Sent] = []
         self.sent_msgs: list[tuple[int, str]] = []
+        self.edited: list[tuple[int, int, str, dict]] = []
         self.deleted: list[int] = []
         self.ops: list[tuple[str, object]] = []
         self.on_invite = None
@@ -754,6 +755,16 @@ class FakeUser:
             await self.on_send(s)
         self.sent.append(s)
         return s
+
+    async def edit_message(self, chat, msg_id, text, **kw):
+        self.edited.append((chat, msg_id, text, kw))
+        for s in self.sent:
+            if s.chat == chat and s.id == msg_id:
+                s.text = text
+                s.message = text
+                s.kwargs.update(kw)
+                return s
+        return Sent(chat, text=text, kwargs=kw)
 
     async def delete_messages(self, chat, ids):
         self.deleted.extend(ids)

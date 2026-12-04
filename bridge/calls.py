@@ -406,6 +406,67 @@ class CallsMixin:
     def _render_key(text: str, buttons: list | None) -> tuple:
         return text, tuple(getattr(b, "text", "") for row in (buttons or []) for b in row)
 
+    async def _finalize_outgoing_call_msg(self, entry: dict, text: str, render_key: tuple) -> bool:
+        """Delete `/call`/`/vcall` and repost the ended outgoing call record from the user's own account.
+
+        Returns True when the user-side call record now owns the entry (no bot edit needed).
+        """
+        chat_id = entry["chat_id"]
+        cmd_msg_id = entry.get("cmd_msg_id")
+        bot_cmd_msg_id = entry.get("bot_cmd_msg_id")
+        if isinstance(cmd_msg_id, int):
+            entry["cmd_msg_id"] = None
+            entry["bot_cmd_msg_id"] = None
+            await self._delete_call_cmd_msg(chat_id, cmd_msg_id, bot_cmd_msg_id)
+
+        user_client = getattr(self, "user", None)
+        use_user = (
+            not self.bot_only
+            and user_client is not None
+            and hasattr(user_client, "send_message")
+        )
+        if not use_user:
+            return False
+
+        old_bot_msg_id = entry.get("msg_id")
+        topic = self._topic_for(chat_id, entry["thread_id"])
+        silent = bool(getattr(getattr(self, "cfg", None), "bridge", None) and self.cfg.bridge.outgoing_silent)
+        send_kw: dict = {"link_preview": False, "silent": silent}
+        if topic is not None:
+            send_kw["reply_to"] = topic
+
+        try:
+            sent = await self._send_as_user_guarded(
+                chat_id,
+                lambda: self._rich_call_msg(user_client.send_message, chat_id, text, **send_kw),
+                has_media=False,
+                html_text=text,
+            )
+        except Exception as e:
+            log.info("Could not repost outgoing call record %s via user client in %s: %s",
+                     entry["call_id"], chat_id, e)
+            return False
+
+        sent_id = getattr(sent, "id", None)
+        entry["msg_owner"] = "user"
+        entry["msg_id"] = sent_id if isinstance(sent_id, int) else None
+        entry["_last_render"] = render_key
+
+        if isinstance(old_bot_msg_id, int):
+            try:
+                await self.bot.delete_messages(chat_id, [old_bot_msg_id])
+            except Exception as e:
+                log.info("Could not delete outgoing bot call card %s in %s: %s",
+                         old_bot_msg_id, chat_id, e)
+                try:
+                    await self._rich_call_msg(
+                        self.bot.edit_message, chat_id, old_bot_msg_id, text,
+                        buttons=None, link_preview=False,
+                    )
+                except Exception:
+                    pass
+        return True
+
     async def _sync_call_msg(self, entry: dict) -> None:
         if self.call_web is not None:
             try:
@@ -416,20 +477,44 @@ class CallsMixin:
             await self._close_call_invites(entry)
         if entry["terminal"] and entry.get("connected_at") and not entry.get("ended_at"):
             entry["ended_at"] = time.time()
-        if not entry.get("chat_id") or not entry.get("msg_id"):
-            return
-        text, buttons = self._render_call(entry)
-        render_key = self._render_key(text, buttons)
-        if entry.get("_last_render") == render_key:
-            return
-        try:
-            await self._rich_call_msg(self.bot.edit_message, entry["chat_id"], entry["msg_id"], text,
-                                      buttons=buttons, link_preview=False)
-            entry["_last_render"] = render_key
-        except errors.MessageNotModifiedError:
-            entry["_last_render"] = render_key
-        except Exception as e:
-            log.info("Could not update call notification message for %s: %s", entry["call_id"], e)
+        lock = entry.setdefault("_msg_lock", asyncio.Lock())
+        async with lock:
+            if not entry.get("chat_id") or not entry.get("msg_id"):
+                return
+            text, buttons = self._render_call(entry)
+            render_key = self._render_key(text, buttons)
+            if (
+                entry["terminal"]
+                and entry.get("direction") == "outgoing"
+                and not entry.get("_outgoing_finalized")
+            ):
+                entry["_outgoing_finalized"] = True
+                if await self._finalize_outgoing_call_msg(entry, text, render_key):
+                    return
+            if entry.get("_last_render") == render_key:
+                return
+            if entry.get("msg_owner") == "user":
+                user_client = getattr(self, "user", None)
+                if user_client is None or not hasattr(user_client, "edit_message"):
+                    entry["_last_render"] = render_key
+                    return
+                try:
+                    await self._rich_call_msg(user_client.edit_message, entry["chat_id"], entry["msg_id"], text,
+                                              link_preview=False)
+                    entry["_last_render"] = render_key
+                except errors.MessageNotModifiedError:
+                    entry["_last_render"] = render_key
+                except Exception as e:
+                    log.info("Could not update user call record message for %s: %s", entry["call_id"], e)
+                return
+            try:
+                await self._rich_call_msg(self.bot.edit_message, entry["chat_id"], entry["msg_id"], text,
+                                          buttons=buttons, link_preview=False)
+                entry["_last_render"] = render_key
+            except errors.MessageNotModifiedError:
+                entry["_last_render"] = render_key
+            except Exception as e:
+                log.info("Could not update call notification message for %s: %s", entry["call_id"], e)
 
     def _prune_calls(self) -> None:
         if len(self._active_calls) <= 200:
@@ -458,6 +543,9 @@ class CallsMixin:
             "revision": revision,
             "chat_id": None,
             "msg_id": None,
+            "msg_owner": "bot",
+            "cmd_msg_id": None,
+            "bot_cmd_msg_id": None,
             "terminal": False,
             "rejected_by_tg": False,
             "rejecting": False,
@@ -469,6 +557,8 @@ class CallsMixin:
             "offered_event": asyncio.Event(),
             "status_text": "🔔 响铃中…",
             "_last_render": None,
+            "_outgoing_finalized": False,
+            "_msg_lock": asyncio.Lock(),
         }
         if stage == "offered":
             entry["offered_event"].set()
@@ -1103,41 +1193,47 @@ class CallsMixin:
                 delete_msgs=True,
             )
 
+    async def _delete_call_cmd_msg(
+        self, chat_id: int, cmd_msg_id: int | None, bot_cmd_msg_id: int | None = None,
+    ) -> None:
+        """Delete the triggering `/call` or `/vcall` command message (user client first, bot fallback)."""
+        if not isinstance(cmd_msg_id, int):
+            return
+        user_client = getattr(self, "user", None)
+        if not self.bot_only and user_client is not None and hasattr(user_client, "delete_messages"):
+            try:
+                await user_client.delete_messages(chat_id, [cmd_msg_id])
+            except Exception as e:
+                log.debug("Could not delete /call command message %s via user client in %s: %s",
+                          cmd_msg_id, chat_id, e)
+                fallback_cmd = (
+                    bot_cmd_msg_id if isinstance(bot_cmd_msg_id, int)
+                    else await self._bot_reply_id(chat_id, cmd_msg_id, wait=False)
+                )
+                if isinstance(fallback_cmd, int):
+                    try:
+                        await self.bot.delete_messages(chat_id, [fallback_cmd])
+                    except Exception as e2:
+                        log.debug("Could not delete /call command message %s via bot in %s: %s",
+                                  fallback_cmd, chat_id, e2)
+        else:
+            target_cmd = bot_cmd_msg_id if isinstance(bot_cmd_msg_id, int) else cmd_msg_id
+            try:
+                await self.bot.delete_messages(chat_id, [target_cmd])
+            except Exception as e:
+                log.debug("Could not delete /call command message %s via bot in %s: %s",
+                          target_cmd, chat_id, e)
+        if not self.bot_only and chat_id >= -1000000000000:
+            self._user_to_bot_msg.pop((chat_id, cmd_msg_id), None)
+
     async def _delete_dial_msgs(self, req: dict) -> bool:
         """Delete the triggering `/call`/`/vcall` command message and bot dial card; returns True if card deleted."""
         chat_id = req["chat_id"]
-        cmd_msg_id = req.get("cmd_msg_id")
-        bot_cmd_msg_id = req.get("bot_cmd_msg_id")
+        await self._delete_call_cmd_msg(chat_id, req.get("cmd_msg_id"), req.get("bot_cmd_msg_id"))
+        req["cmd_msg_id"] = None
+        req["bot_cmd_msg_id"] = None
+
         bot_msg_id = req.get("msg_id")
-
-        if isinstance(cmd_msg_id, int):
-            user_client = getattr(self, "user", None)
-            if not self.bot_only and user_client is not None and hasattr(user_client, "delete_messages"):
-                try:
-                    await user_client.delete_messages(chat_id, [cmd_msg_id])
-                except Exception as e:
-                    log.debug("Could not delete /call command message %s via user client in %s: %s",
-                              cmd_msg_id, chat_id, e)
-                    fallback_cmd = (
-                        bot_cmd_msg_id if isinstance(bot_cmd_msg_id, int)
-                        else await self._bot_reply_id(chat_id, cmd_msg_id, wait=False)
-                    )
-                    if isinstance(fallback_cmd, int):
-                        try:
-                            await self.bot.delete_messages(chat_id, [fallback_cmd])
-                        except Exception as e2:
-                            log.debug("Could not delete /call command message %s via bot in %s: %s",
-                                      fallback_cmd, chat_id, e2)
-            else:
-                target_cmd = bot_cmd_msg_id if isinstance(bot_cmd_msg_id, int) else cmd_msg_id
-                try:
-                    await self.bot.delete_messages(chat_id, [target_cmd])
-                except Exception as e:
-                    log.debug("Could not delete /call command message %s via bot in %s: %s",
-                              target_cmd, chat_id, e)
-            if not self.bot_only and chat_id >= -1000000000000:
-                self._user_to_bot_msg.pop((chat_id, cmd_msg_id), None)
-
         if isinstance(bot_msg_id, int):
             try:
                 await self.bot.delete_messages(chat_id, [bot_msg_id])
