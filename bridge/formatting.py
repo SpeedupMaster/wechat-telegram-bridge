@@ -1204,20 +1204,106 @@ _IMAGE_EXT_MIME = {
     ".tif": "image/tiff", ".tiff": "image/tiff", ".heic": "image/heic",
     ".heif": "image/heif", ".avif": "image/avif",
 }
+_GENERIC_MIMES = frozenset({
+    "",
+    "application/octet-stream",
+    "binary/octet-stream",
+    "application/binary",
+    "application/x-octet-stream",
+    "application/force-download",
+    "application/unknown",
+    "unknown/unknown",
+})
+_GENERIC_EXTS = frozenset({"", ".bin", ".tmp", ".dat", ".img", ".image"})
+_HEIF_AVIF_BRANDS = frozenset({
+    b"heic", b"heix", b"hevc", b"hevx", b"heim", b"heis", b"hevm", b"hevs",
+    b"mif1", b"msf1", b"avif", b"avis",
+})
+_DIRECT_IMAGE_FORMATS: dict[str, tuple[str, tuple[str, ...]]] = {
+    "PNG": ("image/png", (".png",)),
+    "WEBP": ("image/webp", (".webp",)),
+    "GIF": ("image/gif", (".gif",)),
+}
+
+
+def _filename_ext(name: str | None) -> str:
+    """Return a lowercase extension (e.g. `.jpg`) from `name`, ignoring dots in dates/labels."""
+    if not name:
+        return ""
+    ext = os.path.splitext(name)[1].lower()
+    if ext and len(ext) <= 9 and ext[1:].isalnum() and not ext[1:].isdigit():
+        return ext
+    return ""
+
+
+def _read_magic_head(data: bytes, path: str | None, n: int = 32) -> bytes:
+    if path is not None:
+        try:
+            with open(path, "rb") as fp:
+                return fp.read(n)
+        except OSError:
+            return b""
+    return data[:n]
+
+
+def _looks_like_raster_image_bytes(head: bytes) -> bool:
+    if len(head) < 4:
+        return False
+    if head.startswith(b"\xff\xd8\xff"):  # JPEG / MPO
+        return True
+    if head.startswith(b"\x89PNG\r\n\x1a\n"):  # PNG
+        return True
+    if len(head) >= 12 and head[:4] == b"RIFF" and head[8:12] == b"WEBP":  # WebP
+        return True
+    if head[:6] in (b"GIF87a", b"GIF89a"):  # GIF
+        return True
+    if head[:4] in (b"II*\x00", b"MM\x00*"):  # TIFF
+        return True
+    if head[:2] == b"BM" and len(head) >= 18:  # BMP
+        return head[6:10] == b"\x00\x00\x00\x00" and int.from_bytes(head[14:18], "little") in (
+            12, 40, 52, 56, 64, 108, 124,
+        )
+    if len(head) >= 12 and head[4:8] == b"ftyp":
+        if head[8:12] in _HEIF_AVIF_BRANDS:
+            return True
+        for off in range(16, len(head) - 3, 4):
+            if head[off:off + 4] in _HEIF_AVIF_BRANDS:
+                return True
+    return False
+
+
+def _with_image_ext(name: str, valid_exts: tuple[str, ...]) -> str:
+    base = name or "image"
+    cur_low = _filename_ext(base)
+    if cur_low in valid_exts:
+        return base
+    if cur_low and (cur_low in _IMAGE_EXT_MIME or cur_low in _GENERIC_EXTS):
+        stem = os.path.splitext(base)[0]
+        if stem:
+            return stem + valid_exts[0]
+    return base + valid_exts[0]
 
 
 def _image_from_file(data: bytes, mime: str, name: str, ext: str, *, path: str | None = None) -> Media | None:
     """Validate/prepare an image sent as a Telegram file so WeChat receives it as an original image."""
-    from PIL import Image, ImageOps
     norm_mime = mime.split(";")[0].strip().lower()
     if norm_mime == "image/jpg":
         norm_mime = "image/jpeg"
-    file_ext = ext.lower() or (("." + name.rsplit(".", 1)[1].lower()) if "." in name else "")
-    is_img = (norm_mime.startswith("image/") and norm_mime != "image/svg+xml") or (
-        norm_mime in ("application/octet-stream", "") and file_ext in _IMAGE_EXT_MIME
-    )
+    name_ext = _filename_ext(name)
+    ext_low = ext.lower()
+    # Prefer the filename's own extension over `ext`: Telethon's `File.ext` guesses `.bin` from
+    # `application/octet-stream` before inspecting `DocumentAttributeFilename` (e.g. pasted `IMG000.jpg`).
+    file_ext = name_ext or ext_low
+    if norm_mime == "image/svg+xml" or file_ext == ".svg":
+        return None
+    has_img_ext = name_ext in _IMAGE_EXT_MIME or ext_low in _IMAGE_EXT_MIME
+    is_generic_mime = norm_mime in _GENERIC_MIMES or "/" not in norm_mime
+    is_img = norm_mime.startswith("image/") or has_img_ext
+    if not is_img and is_generic_mime and file_ext in _GENERIC_EXTS:
+        is_img = _looks_like_raster_image_bytes(_read_magic_head(data, path))
     if not is_img:
         return None
+    from PIL import Image, ImageOps
     try:
         byte_len = os.path.getsize(path) if path is not None else len(data)
         src = path if path is not None else io.BytesIO(data)
@@ -1228,23 +1314,36 @@ def _image_from_file(data: bytes, mime: str, name: str, ext: str, *, path: str |
                 return None  # keep animated GIF as a file so WeChat doesn't flatten it to a static image
             if fmt == "JPEG":
                 if byte_len <= WX_IMAGE_MAX_BYTES and max(w, h) <= WX_JPEG_MAX_EDGE and w * h <= WX_JPEG_MAX_PIXELS:
-                    out_name = name if file_ext in (".jpg", ".jpeg") else (
-                        (name.rsplit(".", 1)[0] if "." in name else name) + ".jpg")
-                    return Media(data, "image/jpeg", out_name, path=path)
+                    return Media(data, "image/jpeg", _with_image_ext(name, (".jpg", ".jpeg")), path=path)
+                log.info(
+                    "Keeping Telegram JPEG document %s as file (%d bytes, %dx%d exceeds WeChat image limits)",
+                    name, byte_len, w, h,
+                )
                 return None
-            direct_mime = {"PNG": "image/png", "WEBP": "image/webp", "GIF": "image/gif"}.get(fmt)
-            if direct_mime and byte_len <= WX_IMAGE_MAX_BYTES and max(w, h) <= WX_OTHER_IMAGE_MAX_EDGE and w * h <= WX_OTHER_IMAGE_MAX_PIXELS:
-                return Media(data, direct_mime, name, path=path)
+            if direct := _DIRECT_IMAGE_FORMATS.get(fmt):
+                direct_mime, valid_exts = direct
+                if byte_len <= WX_IMAGE_MAX_BYTES and max(w, h) <= WX_OTHER_IMAGE_MAX_EDGE and w * h <= WX_OTHER_IMAGE_MAX_PIXELS:
+                    return Media(data, direct_mime, _with_image_ext(name, valid_exts), path=path)
             if max(w, h) <= WX_JPEG_MAX_EDGE and w * h <= WX_JPEG_MAX_PIXELS:
                 im.load()
-                im = ImageOps.exif_transpose(im)
+                try:
+                    im = ImageOps.exif_transpose(im)
+                except Exception:
+                    pass
                 out = io.BytesIO()
                 stickers.on_white(im).save(out, "JPEG", quality=95)
                 jpg = out.getvalue()
                 if len(jpg) <= WX_IMAGE_MAX_BYTES:
-                    stem = name.rsplit(".", 1)[0] if "." in name else name
-                    return Media(jpg, "image/jpeg", f"{stem}.jpg")
-    except Exception:
+                    return Media(jpg, "image/jpeg", _with_image_ext(name, (".jpg", ".jpeg")))
+            log.info(
+                "Keeping Telegram %s image document %s as file (%d bytes, %dx%d exceeds WeChat image limits)",
+                fmt or "unknown", name, byte_len, w, h,
+            )
+    except Exception as e:
+        log.info(
+            "Keeping Telegram image-like document %s as file (mime=%s, ext=%s): %s: %s",
+            name, norm_mime, file_ext, type(e).__name__, e,
+        )
         return None
     return None
 
