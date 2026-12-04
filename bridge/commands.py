@@ -113,7 +113,7 @@ class CommandsMixin:
             await self._send_group_notice(event.chat_id, msg.id, TOPIC_GROUP_HELP)
         elif cmd_name in ("/wx", "/unlink", "/members", "/at", "/recall", "/rename", "/title", "/avatar",
                           "/contact", "/info", "/card", "/sharecard",
-                          "/call", "/vcall", "/remark", *GROUP_COMMANDS):
+                          "/call", "/remark", *GROUP_COMMANDS):
             await self._send_group_notice(event.chat_id, msg.id,
                                           "这个话题还没有绑定微信会话，发送 <code>/link</code> 绑定。")
 

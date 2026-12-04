@@ -1296,19 +1296,19 @@ class CallWebTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.b._dial_requests, {})
 
     async def test_dial_cancel_deletes_command_and_card_across_modes_and_invite_picker(self):
-        # 1) Direct /vcall cancel removes both `/vcall` command and bot card.
+        # 1) Direct /call cancel removes both `/call` command and bot card.
         chat = self._link_alice()
         self.b._calls_caps = {
             **self.b._calls_caps,
             "directVideo": True, "conferenceCreate": True, "conferenceVideo": True, "conferenceInvite": True,
         }
-        await self.b.on_tg_message(tg_event(chat, 30, "/vcall"))
-        vcard = self.b.bot.sent[-1]
+        await self.b.on_tg_message(tg_event(chat, 30, "/call"))
+        card = self.b.bot.sent[-1]
         user_del_before = len(self.b.user.deleted)
         bot_del_before = len(self.b.bot.deleted)
-        await self._press(vcard, "取消")
+        await self._press(card, "取消")
         self.assertEqual(self.b.user.deleted[user_del_before:], [30])
-        self.assertEqual(self.b.bot.deleted[bot_del_before:], [vcard.id])
+        self.assertEqual(self.b.bot.deleted[bot_del_before:], [card.id])
 
         # 2) Group /call picker cancel removes both `/call` command and picker card.
         team_chat = self._team()
@@ -1425,20 +1425,21 @@ class CallWebTests(unittest.IsolatedAsyncioTestCase):
             ev = forum_event(chat_id, cmd_id, cmd_text, topic=topic) if topic is not None else tg_event(chat_id, cmd_id, cmd_text)
             await self.b.on_tg_message(ev)
             card = self.b.bot.sent[-1]
-            token = _button_urls(card)[0].rsplit("/", 1)[1]
+            urls = _button_urls(card)
+            token = urls[1 if call_type == "video" and len(urls) > 1 else 0].rsplit("/", 1)[1]
             ws = await self._page(token)
             await self._next(ws)
             await ws.send_json({"type": "dial"})
             await self._next(ws, pred=lambda m: m["phase"] == ("active" if connected else "calling"))
             return card, ws
 
-        # 1) Direct /vcall connects, hangs up, ends via `ending` -> `ended`:
-        # deletes `/vcall` and bot card, reposts once as user with duration, silent=outgoing_silent,
+        # 1) Direct video /call connects, hangs up, ends via `ending` -> `ended`:
+        # deletes `/call` and bot card, reposts once as user with duration, silent=outgoing_silent,
         # and suppresses both concurrent and late UpdateNewMessage self-echoes (even with `<Alice>`).
         self.daemon.threads["wxid_alice"]["displayName"] = "<Alice>"
         self.b.cfg.bridge.outgoing_silent = True
         self.daemon.sends.clear()
-        card1, ws1 = await _dial_call(chat, 40, "/vcall", "out-v1", call_type="video", connected=True)
+        card1, ws1 = await _dial_call(chat, 40, "/call", "out-v1", call_type="video", connected=True)
         self.b._active_calls["out-v1"]["connected_at"] -= 65
         await self.b.on_bot_callback(_CallbackEvent(999, f"callhup:{self.b._active_calls['out-v1']['token']}".encode()))
 
