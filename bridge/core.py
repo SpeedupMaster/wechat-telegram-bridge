@@ -2681,10 +2681,9 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
                     chat_id, await self._bot_reply_id(chat_id, msg.id), msg.id, thread_id, arg,
                 )
                 return
-            if cmd_name in ("/call", "/vcall"):
+            if cmd_name == "/call":
                 await self._start_dial(
                     chat_id, await self._bot_reply_id(chat_id, msg.id), thread_id, arg.strip(),
-                    video=cmd_name == "/vcall",
                     cmd_msg_id=msg.id,
                 )
                 return

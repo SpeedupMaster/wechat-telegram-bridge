@@ -1,4 +1,4 @@
-"""WeChat voice/video calls signaling loop, call cards, incoming reject, and outgoing /call & /vcall."""
+"""WeChat voice/video calls signaling loop, call cards, incoming reject, and outgoing /call."""
 from __future__ import annotations
 
 import asyncio
@@ -407,7 +407,7 @@ class CallsMixin:
         return text, tuple(getattr(b, "text", "") for row in (buttons or []) for b in row)
 
     async def _finalize_outgoing_call_msg(self, entry: dict, text: str, render_key: tuple) -> bool:
-        """Delete `/call`/`/vcall` and repost the ended outgoing call record from the user's own account.
+        """Delete `/call` and repost the ended outgoing call record from the user's own account.
 
         Returns True when the user-side call record now owns the entry (no bot edit needed).
         """
@@ -923,8 +923,8 @@ class CallsMixin:
         if entry.get("chat_id"):
             await self._report(entry["chat_id"], entry.get("msg_id"), text)
 
-    # ---------------------------------------------------------------- outgoing calls (/call, /vcall)
-    def _dial_unavailable(self, thread_id: str, *, video: bool = False) -> str:
+    # ---------------------------------------------------------------- outgoing calls (/call)
+    def _dial_unavailable(self, thread_id: str) -> str:
         conf = is_group_id(thread_id)
         if thread_id == "filehelper" or thread_id.startswith("gh_"):
             return "文件传输助手和公众号不能接听微信电话。"
@@ -935,11 +935,6 @@ class CallsMixin:
             return "🔐 微信尚未登录，登录后再打电话。"
         if self._calls_sock is None or self._calls_sock.closed:
             return "通话信令未连接（agent-wechat 通话功能不可用或正在重连），请稍后重试。"
-        if video:
-            if not self.call_web.can_dial(conf, video=True):
-                what = "群视频通话" if conf else "视频通话"
-                return f"当前 agent-wechat 不支持发起微信{what}，请升级到 3.0 或更新版本。"
-            return ""
         if not self.call_web.can_dial(conf):
             what = "群语音通话" if conf else "语音通话"
             return f"当前 agent-wechat 不支持发起微信{what}，请检查 daemon 版本或通话能力。"
@@ -948,16 +943,12 @@ class CallsMixin:
     def _render_dial(self, req: dict) -> tuple[str, list | None]:
         if req.get("kind") == "conference":
             return self._render_group_dial(req)
-        video = req.get("call_type") == "video"
-        title = "📹 <b>微信视频通话</b>" if video else "📞 <b>微信语音通话</b>"
-        text = _card(title,
+        text = _card("📞 <b>微信语音通话</b>",
                      [f"呼叫：<b>{_esc(req['name'])}</b>", f"状态：{req['status_text']}"])
         web = self.call_web
         if not req["live"] or web is None:
             return text, None
-        if video:
-            rows = [[Button.url("📹 开始视频呼叫", web.link(web.token_for_dial(req, video=True)))]]
-        elif web.can_dial(False, video=True):
+        if web.can_dial(False, video=True):
             rows = [
                 [Button.url("📞 语音呼叫", web.link(web.token_for_dial(req, video=False)))],
                 [Button.url("📹 视频呼叫", web.link(web.token_for_dial(req, video=True)))],
@@ -971,11 +962,9 @@ class CallsMixin:
         selected = req["selected"]
         names = req["names"]
         inviting = bool(req.get("invite_call"))
-        video = req.get("call_type") == "video"
         if inviting:
+            video = req.get("call_type") == "video"
             title = "➕ <b>邀请加入群视频通话</b>" if video else "➕ <b>邀请加入群语音通话</b>"
-        elif video:
-            title = "📹 <b>微信群视频通话</b>"
         else:
             title = "📞 <b>微信群语音通话</b>"
         lines = [f"群：<b>{_esc(req['name'])}</b>"]
@@ -1013,10 +1002,7 @@ class CallsMixin:
             # The call page already has the microphone: inviting is a plain command, no page needed.
             rows.append([Button.inline(f"➕ 发送邀请（{len(selected)} 人）", f"dialp:{did}:go".encode())])
         elif selected:
-            if video:
-                rows.append([Button.url(f"📹 开始视频呼叫（{len(selected)} 人）",
-                                        web.link(web.token_for_dial(req, video=True)))])
-            elif web.can_dial(True, video=True):
+            if web.can_dial(True, video=True):
                 rows.append([Button.url(f"📞 语音呼叫（{len(selected)} 人）",
                                         web.link(web.token_for_dial(req, video=False)))])
                 rows.append([Button.url(f"📹 视频呼叫（{len(selected)} 人）",
@@ -1040,8 +1026,8 @@ class CallsMixin:
         return out
 
     async def _start_dial(self, chat_id: int, reply_to: int | None, thread_id: str, query: str = "",
-                          *, video: bool = False, cmd_msg_id: int | None = None) -> None:
-        if why := self._dial_unavailable(thread_id, video=video):
+                          *, cmd_msg_id: int | None = None) -> None:
+        if why := self._dial_unavailable(thread_id):
             await self.bot.send_message(chat_id, why, parse_mode="html", reply_to=reply_to)
             return
         conf = is_group_id(thread_id)
@@ -1053,7 +1039,7 @@ class CallsMixin:
         req = {
             "dial_id": secrets.token_hex(6),
             "kind": "conference" if conf else "direct",
-            "call_type": "video" if video else "voice",
+            "call_type": "voice",
             "contact_id": thread_id,
             "thread_id": thread_id,
             "name": name,
@@ -1061,8 +1047,7 @@ class CallsMixin:
             "msg_id": None,
             "cmd_msg_id": cmd_msg_id if cmd_msg_id is not None else reply_to,
             "bot_cmd_msg_id": reply_to,
-            "status_text": ("点击「开始视频呼叫」，在通话页面授权摄像头与麦克风后拨出" if video
-                            else "点击下方按钮，在通话页面授权设备后拨出"),
+            "status_text": "点击下方按钮，在通话页面授权设备后拨出",
             "live": True,
             "dialing": False,
             "call_id": None,
@@ -1091,8 +1076,7 @@ class CallsMixin:
                 names={m["id"]: m["label"] for m in members},
                 selected=[m["id"] for m in picked],
                 page=0,
-                status_text=("勾选要邀请的成员，再点「开始视频呼叫」，在通话页面授权设备后发起" if video
-                             else "勾选要邀请的成员，再点下方呼叫按钮发起"),
+                status_text="勾选要邀请的成员，再点下方呼叫按钮发起",
             )
         for old in list(self._dial_requests.values()):
             if (old["live"] and old["thread_id"] == thread_id and not old.get("dialing")
@@ -1196,7 +1180,7 @@ class CallsMixin:
     async def _delete_call_cmd_msg(
         self, chat_id: int, cmd_msg_id: int | None, bot_cmd_msg_id: int | None = None,
     ) -> None:
-        """Delete the triggering `/call` or `/vcall` command message (user client first, bot fallback)."""
+        """Delete the triggering `/call` command message (user client first, bot fallback)."""
         if not isinstance(cmd_msg_id, int):
             return
         user_client = getattr(self, "user", None)
@@ -1227,7 +1211,7 @@ class CallsMixin:
             self._user_to_bot_msg.pop((chat_id, cmd_msg_id), None)
 
     async def _delete_dial_msgs(self, req: dict) -> bool:
-        """Delete the triggering `/call`/`/vcall` command message and bot dial card; returns True if card deleted."""
+        """Delete the triggering `/call` command message and bot dial card; returns True if card deleted."""
         chat_id = req["chat_id"]
         await self._delete_call_cmd_msg(chat_id, req.get("cmd_msg_id"), req.get("bot_cmd_msg_id"))
         req["cmd_msg_id"] = None

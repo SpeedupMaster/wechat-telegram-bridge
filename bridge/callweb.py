@@ -1710,7 +1710,7 @@ class CallWeb:
     async def dial(self, req: dict, ws: web.WebSocketResponse | None, *,
                    call_type: str | None = None, video_caps: dict | None = None,
                    camera_enabled: bool | None = None) -> None:
-        """Place the call a /call or /vcall request asked for (one contact, or a group call)."""
+        """Place the call a /call request asked for (one contact, or a group call)."""
         if req.get("dialing") or req.get("call_id"):
             raise CallPending("正在呼叫…")
         if not req.get("live"):

@@ -413,7 +413,7 @@ class CallWebVideoTests(unittest.IsolatedAsyncioTestCase):
         finally:
             await ws.close()
 
-    async def test_dial_direct_and_group_video_via_call_and_vcall(self):
+    async def test_dial_direct_video_via_call_and_vcall_removed(self):
         self.daemon.add_thread("wxid_alice", "Alice")
         chat = await self.b.ensure_chat(self.daemon.threads["wxid_alice"])
         assert chat is not None
@@ -453,17 +453,17 @@ class CallWebVideoTests(unittest.IsolatedAsyncioTestCase):
         finally:
             await ws.close()
 
-        # /vcall shortcut creates a direct video call card directly
+        # /vcall is no longer a bridge command (no dial card or request created)
+        bot_sent_before = len(self.b.bot.sent)
         await self.b.on_tg_message(tg_event(chat, 21, "/vcall"))
-        vcard = self.b.bot.sent[-1]
-        self.assertIn("📹 <b>微信视频通话</b>", vcard.text)
-        self.assertEqual(_button_texts(vcard), ["📹 开始视频呼叫", "✖️ 取消"])
+        self.assertEqual(len(self.b.bot.sent), bot_sent_before)
+        self.assertEqual(self.b._dial_requests, {})
 
-        # /vcall when directVideo capability is absent reports an informative upgrade hint
+        # /call when directVideo capability is absent shows only the single voice button
         self.b._calls_caps["directVideo"] = False
-        await self.b.on_tg_message(tg_event(chat, 22, "/vcall"))
-        self.assertIn("视频通话", self.b.bot.sent[-1].text)
-        self.assertIn("3.0", self.b.bot.sent[-1].text)
+        await self.b.on_tg_message(tg_event(chat, 22, "/call"))
+        acard = self.b.bot.sent[-1]
+        self.assertEqual(_button_texts(acard), ["📞 开始呼叫", "✖️ 取消"])
 
     async def _press(self, msg, label: str, user: int = 999):
         from tests.fakes import _CallbackEvent
@@ -477,7 +477,7 @@ class CallWebVideoTests(unittest.IsolatedAsyncioTestCase):
         await self.b.on_bot_callback(ev)
         return ev
 
-    async def test_group_vcall_and_call_invite_video_title_and_control_events(self):
+    async def test_group_call_video_and_call_invite_video_title_and_control_events(self):
         room = "vroom@chatroom"
         self.daemon.add_group(room, "VideoTeam")
         self.daemon.group_members[room] = [
@@ -487,15 +487,16 @@ class CallWebVideoTests(unittest.IsolatedAsyncioTestCase):
         chat = await self.b.ensure_chat(self.daemon.threads[room])
         assert chat is not None
 
-        # /vcall in a group opens the group video picker directly
-        await self.b.on_tg_message(tg_event(chat, 30, "/vcall"))
+        # /call in a group opens the group picker and offers both voice and video buttons once selected
+        await self.b.on_tg_message(tg_event(chat, 30, "/call"))
         picker = self.b.bot.sent[-1]
-        self.assertIn("📹 <b>微信群视频通话</b>", picker.text)
+        self.assertIn("📞 <b>微信群语音通话</b>", picker.text)
 
         # Select Alice by pressing the real Telegram inline button
         req = next(iter(self.b._dial_requests.values()))
         await self._press(picker, "Alice")
-        self.assertIn("📹 开始视频呼叫（1 人）", _button_texts(picker))
+        self.assertIn("📞 语音呼叫（1 人）", _button_texts(picker))
+        self.assertIn("📹 视频呼叫（1 人）", _button_texts(picker))
 
         async def on_cmd(cmd):
             if cmd["type"] == "call.dial":
