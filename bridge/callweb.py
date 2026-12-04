@@ -32,12 +32,21 @@ from aiohttp import WSMsgType, web
 from . import article as articles
 from . import bilibili, douyin, stickers, xhs
 from .emojis import replace_wx_emojis, unicode_to_wx_emojis
-from .formatting import ChatHistoryItem, _avatar_photo, _is_openim, parse_chat_history, quote_msg_summary
+from .formatting import (
+    ChatHistoryItem,
+    _avatar_photo,
+    _is_channels_placeholder,
+    _is_openim,
+    format_history_item_body,
+    parse_chat_history,
+    quote_msg_summary,
+)
 from .store import Store
 from .web import load_text
 from .wechat import (
     APP,
     APP_BIG_XML,
+    APP_CHANNELS,
     APP_FILE,
     APP_FORWARDED,
     CALL_WATCH_MIN_VERSION,
@@ -3091,15 +3100,26 @@ class CallWeb:
                 if src_mid and src_type in (IMAGE, STICKER):
                     allowed_media.add(src_mid)
                     media_url = f"{self.prefix}/history/{quote(hid)}/media/{quote(src_mid, safe='')}?ticket={q_ticket}"
+                    if src_type == STICKER:
+                        media_label = "动画表情"
                 elif it.is_media:
                     media_label = "图片 / 媒体附件"
+
+                raw_body = it.body.rstrip("\n") if it.body else ""
+                if _is_channels_placeholder(raw_body) or (
+                    not raw_body and src_type == APP and src.get("appMessageType") == APP_CHANNELS
+                ):
+                    src_preview = str(src.get("preview") or "").strip()
+                    norm_body = src_preview if (src_preview and not _is_channels_placeholder(src_preview)) else "[视频号]"
+                else:
+                    norm_body = format_history_item_body(raw_body)
 
                 entry: dict = {
                     "sender": sender_display,
                     "senderId": sender_id,
                     "avatarUrl": avatar_url,
                     "timeText": time_text,
-                    "body": replace_wx_emojis(it.body.rstrip("\n")) if it.body else "",
+                    "body": replace_wx_emojis(norm_body) if norm_body else "",
                     "isMedia": bool(it.is_media),
                     "mediaUrl": media_url,
                     "mediaLabel": media_label,

@@ -1767,6 +1767,270 @@ class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
         # Must NOT waste a refresh attempt with `room_d_other` because `group_members(room_d_other)` excluded uid_d_cross
         self.assertNotIn((uid_d_cross, {"roomId": room_d_other}), self.daemon.avatar_refresh_requests)
 
+    async def test_bot_animated_sticker_native_combine_user_side_index_doc_reassignment_and_geo(self):
+        """Bot-sent animated stickers in basic groups must combine cleanly even when user copy or forward
+        has a different document ID / 1s skew, while unrelated external user stickers never false-match."""
+        from datetime import datetime, timezone
+
+        from telethon import types as tl_types
+
+        self.daemon.add_thread("wxid_bowie", "Bowie")
+        self.daemon.add_thread("filehelper", "文件传输助手", kind="direct")
+        self.b.store.link("wxid_bowie", -4675660648, "Bowie")
+        self.b.store.link("filehelper", -4888841677, "文件传输助手")
+        self.b._self_wxid = "wxid_self"
+        self.daemon.add_contact("wxid_self", "淡淡定定有钱剩", nickname="淡淡定定有钱剩")
+        self.daemon.add_contact("wxid_bowie", "Bowie", nickname="Bowie")
+
+        # 4 messages from Bowie's basic group: text, bot animated sticker (doc ID reassigned on user/forward),
+        # location (MessageMediaGeo), and follow-up text.
+        self.daemon.add_message("bw1", "wxid_bowie", "宝子累", type_=1, sender="wxid_bowie", server="61001")
+        self.daemon.add_message("bw2", "wxid_bowie", "", type_=47, sender="wxid_bowie", server="61002")
+        self.daemon.add_message(
+            "bw3", "wxid_bowie", "公司", type_=48, sender="wxid_bowie", server="61003",
+            location={"name": "科技园", "address": "南山区", "latitude": 22.54321, "longitude": 113.94321},
+        )
+        self.daemon.add_message("bw4", "wxid_bowie", "吃了几天泡面了", type_=1, sender="wxid_bowie", server="61004")
+
+        def _doc_media(doc_id: int) -> tl_types.MessageMediaDocument:
+            return tl_types.MessageMediaDocument(
+                document=tl_types.Document(
+                    id=doc_id, access_hash=0, file_reference=b"",
+                    date=datetime.fromtimestamp(1764810600, tz=timezone.utc),
+                    mime_type="video/webm", size=159039, dc_id=1,
+                    attributes=[
+                        tl_types.DocumentAttributeSticker(alt="😊", stickerset=tl_types.InputStickerSetEmpty()),
+                        tl_types.DocumentAttributeVideo(duration=2.0, w=512, h=512, nosound=True),
+                    ],
+                )
+            )
+
+        t0 = 1764810600
+        # Bot side indexes messages; for bw2 simulate bot upload getting doc:1001 at t0+10, while user sees
+        # doc:2002 at t0+11 via on_user_sees_bot_message (and later forward arrives with reassigned doc:3003).
+        bot_m1 = SimpleNamespace(id=101, date=datetime.fromtimestamp(t0, tz=timezone.utc), message="宝子累", media=None)
+        bot_m2 = SimpleNamespace(id=102, date=datetime.fromtimestamp(t0 + 10, tz=timezone.utc), message="", media=_doc_media(1001))
+        bot_m3 = SimpleNamespace(
+            id=103, date=datetime.fromtimestamp(t0 + 20, tz=timezone.utc), message="",
+            media=tl_types.MessageMediaGeo(geo=tl_types.GeoPoint(long=113.94321, lat=22.54321, access_hash=0)),
+        )
+        bot_m4 = SimpleNamespace(id=104, date=datetime.fromtimestamp(t0 + 30, tz=timezone.utc), message="吃了几天泡面了", media=None)
+
+        for bm, wx_mid, wx_srv in ((bot_m1, "bw1", "61001"), (bot_m2, "bw2", "61002"), (bot_m3, "bw3", "61003"), (bot_m4, "bw4", "61004")):
+            self.b._index_tg_fwd_msg(-4675660648, "bot", bm, "wxid_bowie", wx_mid, wx_srv, sender_kind="bot")
+            self.b._pair(-4675660648, (bm.message or "", type(bm.media).__name__ if bm.media else ""), bot=("wxid_bowie", wx_mid, wx_srv))
+
+        # User client receives the bot's animated sticker in the basic group with a different msg id, date+1s, and doc:2002
+        user_sees_duck = SimpleNamespace(
+            chat_id=-4675660648,
+            message=SimpleNamespace(
+                id=502, date=datetime.fromtimestamp(t0 + 11, tz=timezone.utc), message="", media=_doc_media(2002),
+            ),
+        )
+        await self.b.on_user_sees_bot_message(user_sees_duck)
+
+        # Forward all 4 messages to filehelper; simulate Telegram forwarding the duck with doc:3003 at date=t0+11
+        self.daemon.add_message(
+            "local-comb-1", "filehelper",
+            "[Chat History] 淡淡定定有钱剩和Bowie的聊天记录\nBowie: 宝子累\nBowie: [Sticker]\nBowie: [Location]\nBowie: 吃了几天泡面了",
+            type_=49, appMessageType=19, direction="outgoing", sender="wxid_self", server="95001",
+        )
+        fwd_events = [
+            tg_event(
+                -4888841677, 801, "宝子累",
+                date=datetime.fromtimestamp(t0 + 100, tz=timezone.utc),
+                fwd_from=tl_types.MessageFwdHeader(
+                    date=datetime.fromtimestamp(t0, tz=timezone.utc),
+                    from_id=tl_types.PeerUser(777),
+                ),
+            ),
+            tg_event(
+                -4888841677, 802, "",
+                date=datetime.fromtimestamp(t0 + 100, tz=timezone.utc),
+                media=_doc_media(3003),
+                fwd_from=tl_types.MessageFwdHeader(
+                    date=datetime.fromtimestamp(t0 + 11, tz=timezone.utc),
+                    from_id=tl_types.PeerUser(777),
+                ),
+            ),
+            tg_event(
+                -4888841677, 803, "",
+                date=datetime.fromtimestamp(t0 + 100, tz=timezone.utc),
+                media=tl_types.MessageMediaGeo(geo=tl_types.GeoPoint(long=113.94321, lat=22.54321, access_hash=0)),
+                fwd_from=tl_types.MessageFwdHeader(
+                    date=datetime.fromtimestamp(t0 + 20, tz=timezone.utc),
+                    from_id=tl_types.PeerUser(777),
+                ),
+            ),
+            tg_event(
+                -4888841677, 804, "吃了几天泡面了",
+                date=datetime.fromtimestamp(t0 + 100, tz=timezone.utc),
+                fwd_from=tl_types.MessageFwdHeader(
+                    date=datetime.fromtimestamp(t0 + 30, tz=timezone.utc),
+                    from_id=tl_types.PeerUser(777),
+                ),
+            ),
+        ]
+        for ev in fwd_events:
+            await self.b.on_tg_message(ev)
+        await self._wait_native_fwd_idle(-4888841677, "filehelper")
+
+        # Must combine ALL 4 into ONE POST /forwards(mode="combine") — NOT split into 3 parts!
+        self.assertEqual(len(self.daemon.forwards), 1)
+        self.assertEqual(self.daemon.forwards[0][0]["mode"], "combine")
+        self.assertEqual(self.daemon.forwards[0][0]["messageIds"], ["bw1", "bw2", "bw3", "bw4"])
+        self.assertEqual(self.daemon.sends, [])
+        for mid in (801, 802, 803, 804):
+            self.assertIn(mid, self.b.user.deleted)
+
+        # Safety check: an external user-sent sticker with a DIFFERENT doc.id at the exact same second as a
+        # bridged user-sent sticker must NOT falsely match tg_fwd_index.
+        self.b.store.index_tg_forward(
+            -4675660648, "user", 601,
+            tg_date=t0 + 50, sender_kind="user", media_uid="doc:7777", text_hash="",
+            wx_thread="wxid_bowie", wx_msg="bw2", wx_server="61002",
+        )
+        ext_user_sticker = tg_event(
+            -4888841677, 805, "",
+            date=datetime.fromtimestamp(t0 + 200, tz=timezone.utc),
+            media=_doc_media(8888),
+            fwd_from=tl_types.MessageFwdHeader(
+                date=datetime.fromtimestamp(t0 + 50, tz=timezone.utc),
+                from_id=tl_types.PeerUser(999),
+            ),
+        )
+        self.assertEqual(self.b._lookup_native_fwd_candidates(ext_user_sticker.message), [])
+
+    async def test_unsupported_combine_retries_separate_and_unsupported_forward_falls_back(self):
+        """`unsupported_combine_message_type` should retry natively in `separate` mode (no TG re-upload),
+        while terminal `unsupported_forward_message_type` falls back cleanly to regular send."""
+        from datetime import datetime, timezone
+
+        from telethon import types as tl_types
+
+        self.daemon.add_thread("wxid_alice", "Alice")
+        self.daemon.add_thread("filehelper", "文件传输助手", kind="direct")
+        self.b.store.link("wxid_alice", -4675660649, "Alice")
+        self.b.store.link("filehelper", -4888841678, "文件传输助手")
+        self.daemon.add_message("u1", "wxid_alice", "第一条", type_=1, sender="wxid_alice", server="62001")
+        self.daemon.add_message("u2", "wxid_alice", "第二条", type_=1, sender="wxid_alice", server="62002")
+
+        t0 = 1764811000
+        for idx, (wid, srv, txt) in enumerate((("u1", "62001", "第一条"), ("u2", "62002", "第二条"))):
+            self.b._index_tg_fwd_msg(
+                -4675660649, "bot",
+                SimpleNamespace(id=200 + idx, date=datetime.fromtimestamp(t0 + idx, tz=timezone.utc), message=txt, media=None),
+                "wxid_alice", wid, srv, sender_kind="bot",
+            )
+
+        # Case 1: combine fails with terminal `unsupported_combine_message_type` -> retries `separate` natively
+        self.daemon.forward_op_override = [
+            {"state": "failed", "error": {"code": "unsupported_combine_message_type"}, "result": {"partial": False, "items": []}},
+            None,
+        ]
+        for idx, txt in enumerate(("第一条", "第二条")):
+            await self.b.on_tg_message(tg_event(
+                -4888841678, 901 + idx, txt,
+                date=datetime.fromtimestamp(t0 + 50, tz=timezone.utc),
+                fwd_from=tl_types.MessageFwdHeader(
+                    date=datetime.fromtimestamp(t0 + idx, tz=timezone.utc),
+                    from_id=tl_types.PeerUser(777),
+                ),
+            ))
+        await self._wait_native_fwd_idle(-4888841678, "filehelper")
+
+        self.assertEqual([f[0]["mode"] for f in self.daemon.forwards], ["combine", "separate"])
+        self.assertEqual(self.daemon.forwards[1][0]["messageIds"], ["u1", "u2"])
+        self.assertEqual(self.daemon.sends, [])
+        self.assertNotIn(901, self.b.user.deleted)
+        self.assertNotIn(902, self.b.user.deleted)
+
+        # Case 2: terminal `unsupported_forward_message_type` falls back cleanly to regular send without error report
+        self.daemon.forwards.clear()
+        self.daemon.forward_op_override = {
+            "state": "failed",
+            "error": {"code": "unsupported_forward_message_type"},
+            "result": {"partial": False, "items": []},
+        }
+        bot_msgs_before = len(self.b.bot.sent)
+        await self.b.on_tg_message(tg_event(
+            -4888841678, 903, "第一条",
+            date=datetime.fromtimestamp(t0 + 60, tz=timezone.utc),
+            fwd_from=tl_types.MessageFwdHeader(
+                date=datetime.fromtimestamp(t0, tz=timezone.utc),
+                from_id=tl_types.PeerUser(777),
+            ),
+        ))
+        await self._wait_native_fwd_idle(-4888841678, "filehelper")
+
+        self.assertEqual(len(self.daemon.forwards), 1)
+        self.assertEqual(len(self.daemon.sends), 1)
+        self.assertEqual(self.daemon.sends[0][0]["text"], "第一条")
+        self.assertEqual(len(self.b.bot.sent), bot_msgs_before)
+
+    async def test_history_normalizes_channels_placeholder_and_english_media_tags(self):
+        """Card previews and Mini App history data replace WeChat's Channels upgrade placeholder and English
+        upstream tags (`[Sticker]`, `[File]`, etc.) with clean Chinese labels/previews."""
+        raw = (
+            "[Chat History] 淡淡定定有钱剩和Bowie的聊天记录\n"
+            "Bowie: 宝子累\n"
+            "淡淡定定有钱剩: [Sticker]\n"
+            "Bowie: 当前微信版本不支持展示该内容，请升级至最新版本。\n"
+            "Bowie: [File] 方案.pdf"
+        )
+        parsed = parse_chat_history(raw, 19)
+        self.assertEqual(
+            parsed.preview_lines(max_items=4),
+            [
+                "Bowie: 宝子累",
+                "淡淡定定有钱剩: [动画表情]",
+                "Bowie: [视频号]",
+                "Bowie: [文件] 方案.pdf",
+            ],
+        )
+
+        # Also verify Mini App /history/{hid}/data uses source preview for Channels and sets sticker mediaLabel
+        self.daemon.add_thread("filehelper", "文件传输助手", kind="direct")
+        self.daemon.add_message(
+            "m_norm_1", "filehelper", raw,
+            type_=49, appMessageType=19, direction="outgoing", sender="wxid_self", server="96001",
+        )
+        hid = self.b.store.save_history_sources(
+            "filehelper",
+            wx_msg="m_norm_1",
+            wx_server="96001",
+            sources=[
+                {"id": "s1", "senderId": "wxid_bowie", "senderName": "Bowie", "type": 1, "preview": "宝子累"},
+                {"id": "s2", "senderId": "wxid_self", "senderName": "淡淡定定有钱剩", "type": 47, "preview": "[表情]"},
+                {
+                    "id": "s3", "senderId": "wxid_bowie", "senderName": "Bowie",
+                    "type": 49, "appMessageType": 51, "preview": "🎬 视频号 · 央视新闻",
+                },
+                {"id": "s4", "senderId": "wxid_bowie", "senderName": "Bowie", "type": 49, "appMessageType": 6, "preview": "[文件] 方案.pdf"},
+            ],
+        )
+        good_init = _make_init_data(self.bot_token, 999)
+        async with self.http.post(f"{self.base}/history/{hid}/data", json={"initData": good_init}) as resp:
+            self.assertEqual(resp.status, 200)
+            payload = await resp.json()
+
+        self.assertEqual(payload["items"][1]["body"], "[动画表情]")
+        self.assertEqual(payload["items"][1]["mediaLabel"], "动画表情")
+        self.assertEqual(payload["items"][2]["body"], "🎬 视频号 · 央视新闻")
+        self.assertEqual(payload["items"][3]["body"], "[文件] 方案.pdf")
+
+        # Without saved sources (incoming 49/19), the Channels placeholder still normalizes to `[视频号]`
+        self.daemon.add_message(
+            "m_norm_2", "filehelper",
+            "[Chat History] 聊天记录\nBowie: 当前微信版本不支持展示该内容，请升级至最新版本。",
+            type_=49, appMessageType=19, direction="incoming", sender="wxid_bowie", server="96002",
+        )
+        hid2 = self.b.store.history_id("m_norm_2", "filehelper", "96002")
+        async with self.http.post(f"{self.base}/history/{hid2}/data", json={"initData": good_init}) as resp:
+            self.assertEqual(resp.status, 200)
+            payload2 = await resp.json()
+        self.assertEqual(payload2["items"][0]["body"], "[视频号]")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -457,11 +457,18 @@ def _fmt_wx_text(s: str | None) -> str:
 
 
 _CHANNELS_PLACEHOLDER_TITLE = "当前版本不支持展示该内容"
+_CHANNELS_PLACEHOLDER_TITLES = (
+    "当前版本不支持展示该内容",
+    "当前微信版本不支持展示该内容",
+)
 _CHANNELS_PLACEHOLDER_URL = "support.weixin.qq.com/security/readtemplate"
 
 
 def _is_channels_placeholder(text: str) -> bool:
-    return text.startswith(_CHANNELS_PLACEHOLDER_TITLE) or text.startswith(f"[Link] {_CHANNELS_PLACEHOLDER_TITLE}")
+    s = (text or "").strip()
+    if s.startswith("[Link] "):
+        s = s[len("[Link] "):].strip()
+    return any(s.startswith(t) for t in _CHANNELS_PLACEHOLDER_TITLES)
 
 
 def _format_duration(seconds: int | float | None) -> str:
@@ -860,6 +867,40 @@ _CHAT_HISTORY_TRUNCATED = "[Chat History truncated]"
 _NESTED_HISTORY_OMITTED = "[Nested chat history omitted: depth limit]"
 _NESTED_HISTORY_UNAVAILABLE = "[Nested chat history unavailable]"
 _CHAT_HISTORY_UNAVAILABLE_ZH = "<i>（合并转发聊天记录暂不可用，加载成功后将自动更新，也可在手机微信查看）</i>"
+_HISTORY_TAG_ZH = {
+    "[Sticker]": "[动画表情]",
+    "[Image]": "[图片]",
+    "[Photo]": "[图片]",
+    "[Video]": "[视频]",
+    "[Voice]": "[语音]",
+    "[File]": "[文件]",
+    "[Location]": "[位置]",
+    "[Link]": "[链接]",
+    "[Music]": "[音乐]",
+    "[Mini Program]": "[小程序]",
+    "[Channels]": "[视频号]",
+    "[Channels Live]": "[视频号直播]",
+    "[Note]": "[收藏笔记]",
+    "[App Message]": "[应用消息]",
+    "[Chat History]": "[聊天记录]",
+}
+
+
+def format_history_item_body(body: str | None) -> str:
+    """Normalize upstream English bracket tags & WeChat Channels upgrade placeholders in 49/19 items."""
+    raw = (body or "").rstrip("\n")
+    if not raw:
+        return ""
+    stripped = raw.strip()
+    if _is_channels_placeholder(stripped):
+        return "[视频号]"
+    if "\n" not in stripped:
+        if mapped := _HISTORY_TAG_ZH.get(stripped):
+            return mapped
+        for eng, zh in _HISTORY_TAG_ZH.items():
+            if stripped.startswith(eng + " "):
+                return zh + stripped[len(eng):]
+    return raw
 
 
 @dataclass
@@ -892,14 +933,22 @@ class ParsedChatHistory:
             elif item.is_media:
                 val = "[图片/媒体]"
             else:
-                first_line = replace_wx_emojis(item.body).splitlines()[0].strip() if item.body else ""
+                norm_body = format_history_item_body(item.body)
+                first_line = replace_wx_emojis(norm_body).splitlines()[0].strip() if norm_body else ""
                 val = first_line or "[消息]"
             out.append(f"{sender}: {val}" if sender else val)
         if not out and self.description:
             for raw in replace_wx_emojis(self.description).splitlines():
                 s = raw.strip()
                 if s:
-                    out.append("[图片/媒体]" if s == "[media]" else s.replace(": [media]", ": [图片/媒体]"))
+                    if s == "[media]":
+                        out.append("[图片/媒体]")
+                    elif ": " in s:
+                        head, tail = s.split(": ", 1)
+                        tail_norm = "[图片/媒体]" if tail == "[media]" else format_history_item_body(tail)
+                        out.append(f"{head}: {tail_norm}")
+                    else:
+                        out.append(format_history_item_body(s))
                 if len(out) >= max_items:
                     break
         return out
@@ -1028,7 +1077,7 @@ def _render_history_items_html(items: list[ChatHistoryItem], depth: int = 0) -> 
         elif item.is_media:
             lines.append(f"{pad}{sender_html}<i>[图片/媒体]</i>")
         else:
-            body_html = _fmt_wx_text(item.body.rstrip("\n"))
+            body_html = _fmt_wx_text(format_history_item_body(item.body))
             if "\n" in body_html and pad:
                 body_html = body_html.replace("\n", "\n" + pad)
             lines.append(f"{pad}{sender_html}{body_html}")

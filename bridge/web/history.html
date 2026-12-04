@@ -440,8 +440,10 @@
     '图片': '🖼️',
     '图片/媒体': '🖼️',
     '表情': '😊',
+    '动画表情': '😊',
     '视频': '🎬',
     '视频号': '🎬',
+    '视频号直播': '📺',
     '语音': '🎤',
     '文件': '📎',
     '位置': '📍',
@@ -453,9 +455,27 @@
     '链接': '🔗',
     '音乐': '🎵',
     '小程序': '🧩',
+    '收藏笔记': '📝',
+    '应用消息': '📎',
+    '聊天记录': '📜',
     '红包': '🧧',
     '专属红包': '🧧',
-    '转账': '💸'
+    '转账': '💸',
+    'Sticker': '😊',
+    'Image': '🖼️',
+    'Photo': '🖼️',
+    'Video': '🎬',
+    'Voice': '🎤',
+    'File': '📎',
+    'Location': '📍',
+    'Link': '🔗',
+    'Music': '🎵',
+    'Mini Program': '🧩',
+    'Channels': '🎬',
+    'Channels Live': '📺',
+    'Note': '📝',
+    'App Message': '📎',
+    'Chat History': '📜'
   };
 
   var hp = {};
@@ -647,7 +667,7 @@
 
   function parseTagChip(body) {
     if (!body || body.indexOf('\n') >= 0) return null;
-    var m = /^\[([^\[\]]{1,12})\](?:\s*(.*))?$/.exec(body.trim());
+    var m = /^\[([^\[\]]{1,20})\](?:\s*(.*))?$/.exec(body.trim());
     if (!m) return null;
     var rawTag = m[1].trim();
     var baseTag = rawTag.split('·')[0].trim();

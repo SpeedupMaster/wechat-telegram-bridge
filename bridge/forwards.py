@@ -62,6 +62,14 @@ log = logging.getLogger("forwards")
 
 FWD_MAX_ITEMS = 100
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
+_FALLBACK_FORWARD_CODES = frozenset({
+    "message_not_found",
+    "not_found",
+    "unsupported_message_type",
+    "unsupported_forward_message_type",
+    "forward_unsupported_message_type",
+    "unsupported_combine_message_type",
+})
 
 
 def _strip_html_plain(text: str | None) -> str:
@@ -98,22 +106,26 @@ def _extract_tg_msg_date(obj: object) -> int:
 
 
 def _extract_tg_media_uid(msg: object) -> str:
-    """Stable cross-forward Telegram media identifier (`file_unique_id` for Bot API, `photo/doc` id for Telethon)."""
+    """Stable cross-forward Telegram media identifier (`file_unique_id` for Bot API, `photo/doc/geo` id for Telethon)."""
     if uid := getattr(msg, "_media_uid", ""):
         return str(uid)
     media = getattr(msg, "media", None)
-    if media is None:
+    if media is None or isinstance(media, (types.MessageMediaEmpty, types.MessageMediaWebPage, types.MessageMediaDice)):
         return ""
     if isinstance(media, types.MessageMediaPhoto):
         photo = getattr(media, "photo", None)
         pid = getattr(photo, "id", None)
-        if pid is not None:
-            return f"photo:{pid}"
+        return f"photo:{pid}" if pid is not None else "photo:unknown"
     if isinstance(media, types.MessageMediaDocument):
         doc = getattr(media, "document", None)
         did = getattr(doc, "id", None)
-        if did is not None:
-            return f"doc:{did}"
+        return f"doc:{did}" if did is not None else "doc:unknown"
+    if isinstance(media, (types.MessageMediaGeo, types.MessageMediaVenue)):
+        geo = getattr(media, "geo", None)
+        lat = getattr(geo, "lat", None)
+        lng = getattr(geo, "long", None)
+        if isinstance(lat, (int, float)) and isinstance(lng, (int, float)):
+            return f"geo:{lat:.5f},{lng:.5f}"
     if uid := getattr(media, "unique_id", None):
         return f"uid:{uid}"
     return ""
@@ -754,6 +766,24 @@ class ForwardsMixin:
             return False
         candidates = self._lookup_native_fwd_candidates(msg)
         if not candidates:
+            info = _extract_tg_fwd_info(msg)
+            bot_id = getattr(getattr(self, "bot_me", None), "id", None)
+            owner_id = getattr(self, "owner_id", None)
+            if info and (
+                info["origin_type"] == "hidden_user"
+                or (info["from_user_id"] is not None and info["from_user_id"] in (bot_id, owner_id))
+            ):
+                log.info(
+                    "Native Telegram forward msg %s in %s missed tg_fwd_index "
+                    "(origin=%s from_user=%s date=%s media=%s has_text=%s); falling back",
+                    getattr(msg, "id", None),
+                    chat_id,
+                    info["origin_type"],
+                    info["from_user_id"],
+                    info["date"],
+                    _extract_tg_media_uid(msg) or "-",
+                    bool(_normalize_fwd_text_hash(getattr(msg, "message", None))),
+                )
             return False
 
         key = (chat_id, thread_id)
@@ -917,18 +947,37 @@ class ForwardsMixin:
                 if len(filtered) == 1:
                     chosen = filtered[0]
             if chosen is None:
+                log.info(
+                    "Native Telegram forward msg %s in %s had ambiguous candidates (%d, dominant=%s); falling back",
+                    getattr(it.get("msg"), "id", None), chat_id, len(cands), dominant_thread or "-",
+                )
                 resolved_seq.append(("fallback", it))
                 continue
 
             src_chat, src_tg_msg, src_thread, r_wx_msg, r_server = chosen
             wx_mid = await self._resolve_wx_msg_id(src_chat, src_tg_msg, src_thread, r_wx_msg, r_server)
             wx_msg_obj = None
+            wx_fetch_err = ""
             if wx_mid:
                 try:
                     wx_msg_obj = await self.wx.message(wx_mid)
-                except WeChatError:
+                except WeChatError as e:
+                    wx_fetch_err = e.code
                     wx_msg_obj = None
             if not wx_msg_obj or not can_forward_message(wx_msg_obj):
+                reason = (
+                    "wx_mid_unresolved"
+                    if not wx_mid
+                    else (
+                        f"wx_fetch_failed:{wx_fetch_err or 'unknown'}"
+                        if not wx_msg_obj
+                        else f"unforwardable_type:{wx_msg_obj.get('type')}/{wx_msg_obj.get('appMessageType')}"
+                    )
+                )
+                log.info(
+                    "Native Telegram forward msg %s -> %s fell back (%s, wx_mid=%s)",
+                    getattr(it.get("msg"), "id", None), dest_thread_id, reason, wx_mid or "-",
+                )
                 resolved_seq.append(("fallback", it))
                 continue
 
@@ -1009,17 +1058,55 @@ class ForwardsMixin:
         err_report = ""
         settled_ok = False
         try:
-            try:
-                op = await self.wx.forward_messages(
-                    dest_id, msg_ids, mode, key, source_thread_id=src_thread, title=combine_title,
-                )
-            except WeChatError as e:
-                if e.status in (404, 405) or (400 <= e.status < 500 and e.status not in (408, 429)):
+            async def _invoke_forward(req_mode: str, req_key: str, req_title: str | None):
+                try:
+                    return await self.wx.forward_messages(
+                        dest_id, msg_ids, req_mode, req_key, source_thread_id=src_thread, title=req_title,
+                    ), None
+                except WeChatError as e:
+                    return None, e
+
+            op, req_err = await _invoke_forward(mode, key, combine_title)
+            if mode == "combine":
+                retry_sep = False
+                if req_err is not None and req_err.code == "unsupported_combine_message_type":
+                    retry_sep = True
+                elif isinstance(op, dict):
+                    st0 = str(op.get("state") or "unknown")
+                    res0 = op.get("result") if isinstance(op.get("result"), dict) else {}
+                    err0 = op.get("error") if isinstance(op.get("error"), dict) else {}
+                    items0 = [x for x in (res0.get("items") or []) if isinstance(x, dict)]
+                    c0 = str(
+                        res0.get("code")
+                        or op.get("reason")
+                        or err0.get("code")
+                        or next((it.get("errorCode") for it in items0 if it.get("errorCode")), "")
+                        or st0
+                    )
+                    if (
+                        st0 in ("failed", "cancelled", "rejected", "expired")
+                        and not res0.get("partial")
+                        and c0 == "unsupported_combine_message_type"
+                    ):
+                        retry_sep = True
+                if retry_sep:
+                    log.info(
+                        "Native combine forward %s -> %s unsupported for combine; retrying in separate mode",
+                        msg_ids, dest_id,
+                    )
+                    mode = "separate"
+                    should_replace_tg = False
+                    combine_title = None
+                    ordered_meta = []
+                    op, req_err = await _invoke_forward(mode, key + "-sep", None)
+
+            if req_err is not None:
+                if req_err.status in (404, 405) or (400 <= req_err.status < 500 and req_err.status not in (408, 429)):
                     log.info("Native Telegram forward %s -> %s fell back to regular send (%s)",
-                             msg_ids, dest_id, e.code)
+                             msg_ids, dest_id, req_err.code)
                     fallback_all = True
                 else:
-                    err_report = f"转发到微信失败：{_forward_err_text(e.code)}"
+                    err_report = f"转发到微信失败：{_forward_err_text(req_err.code)}"
                 op = None
 
             if isinstance(op, dict):
@@ -1089,7 +1176,7 @@ class ForwardsMixin:
                                     chat_id, it["msg"].id, dest_id, res_like, tg_msg_obj=it["msg"],
                                 )
                 elif state in ("failed", "cancelled", "rejected", "expired") and not partial:
-                    if code in ("message_not_found", "unsupported_message_type", "forward_unsupported_message_type", "not_found"):
+                    if code in _FALLBACK_FORWARD_CODES:
                         fallback_all = True
                     else:
                         err_report = f"转发到微信失败：{_forward_err_text(code)}"

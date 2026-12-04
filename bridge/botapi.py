@@ -437,6 +437,13 @@ def _bot_raw_media_uid(raw: dict[str, Any]) -> str:
         if isinstance(obj := raw.get(key), dict):
             uid = obj.get("file_unique_id")
             return f"uid:{uid}" if uid else ""
+    loc = raw.get("location")
+    if not isinstance(loc, dict) and isinstance(venue := raw.get("venue"), dict):
+        loc = venue.get("location")
+    if isinstance(loc, dict):
+        lat, lng = loc.get("latitude"), loc.get("longitude")
+        if isinstance(lat, (int, float)) and isinstance(lng, (int, float)):
+            return f"geo:{lat:.5f},{lng:.5f}"
     return ""
 
 

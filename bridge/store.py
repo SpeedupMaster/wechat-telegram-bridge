@@ -498,13 +498,66 @@ class Store:
                 f"ORDER BY rowid DESC",
                 (int(tg_date) - 1, int(tg_date) + 1, *kinds, media_uid),
             ).fetchall()
-            return _dedup(rows)
+            if rows:
+                return _dedup(rows)
+            if sender_kind == "bot":
+                rows = self.db.execute(
+                    f"SELECT tg_chat, tg_msg, wx_thread, wx_msg, wx_server FROM tg_fwd_index "
+                    f"WHERE tg_date BETWEEN ? AND ? AND sender_kind IN ({placeholders}) AND media_uid=? "
+                    f"ORDER BY rowid DESC",
+                    (int(tg_date) - 5, int(tg_date) + 5, *kinds, media_uid),
+                ).fetchall()
+                if rows:
+                    return _dedup(rows)
+            # Telegram can surface a different document/photo ID across bot upload vs user copy/forward
+            # (notably for freshly uploaded raw video/webm stickers). Match same timestamp + media class
+            # when caption text_hash matches or when sender_kind is our own bridge bot.
+            prefix = media_uid.split(":", 1)[0] if ":" in media_uid else ""
+            media_like = f"{prefix}:%" if prefix in ("doc", "photo", "geo") else "%"
+            if text_hash:
+                rows = self.db.execute(
+                    f"SELECT tg_chat, tg_msg, wx_thread, wx_msg, wx_server FROM tg_fwd_index "
+                    f"WHERE tg_date=? AND sender_kind IN ({placeholders}) "
+                    f"AND media_uid != '' AND media_uid LIKE ? AND text_hash=? "
+                    f"ORDER BY rowid DESC",
+                    (int(tg_date), *kinds, media_like, text_hash),
+                ).fetchall()
+                if rows:
+                    return _dedup(rows)
+            if sender_kind == "bot":
+                rows = self.db.execute(
+                    f"SELECT tg_chat, tg_msg, wx_thread, wx_msg, wx_server FROM tg_fwd_index "
+                    f"WHERE tg_date=? AND sender_kind IN ({placeholders}) "
+                    f"AND media_uid != '' AND media_uid LIKE ? AND text_hash=? "
+                    f"ORDER BY rowid DESC",
+                    (int(tg_date), *kinds, media_like, text_hash),
+                ).fetchall()
+                if rows:
+                    return _dedup(rows)
+                rows = self.db.execute(
+                    f"SELECT tg_chat, tg_msg, wx_thread, wx_msg, wx_server FROM tg_fwd_index "
+                    f"WHERE tg_date BETWEEN ? AND ? AND sender_kind IN ({placeholders}) "
+                    f"AND media_uid != '' AND media_uid LIKE ? AND text_hash=? "
+                    f"ORDER BY rowid DESC",
+                    (int(tg_date) - 1, int(tg_date) + 1, *kinds, media_like, text_hash),
+                ).fetchall()
+                if rows:
+                    return _dedup(rows)
+            return []
 
         rows = self.db.execute(
             f"SELECT tg_chat, tg_msg, wx_thread, wx_msg, wx_server FROM tg_fwd_index "
             f"WHERE tg_date=? AND sender_kind IN ({placeholders}) AND media_uid='' AND text_hash=? "
             f"ORDER BY rowid DESC",
             (int(tg_date), *kinds, text_hash),
+        ).fetchall()
+        if rows:
+            return _dedup(rows)
+        rows = self.db.execute(
+            f"SELECT tg_chat, tg_msg, wx_thread, wx_msg, wx_server FROM tg_fwd_index "
+            f"WHERE tg_date BETWEEN ? AND ? AND sender_kind IN ({placeholders}) AND media_uid='' AND text_hash=? "
+            f"ORDER BY rowid DESC",
+            (int(tg_date) - 1, int(tg_date) + 1, *kinds, text_hash),
         ).fetchall()
         return _dedup(rows)
 
