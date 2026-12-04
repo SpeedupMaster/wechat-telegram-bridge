@@ -1667,7 +1667,7 @@ class ContactsMixin:
                     else:
                         self._map_card_bot_msg(chat_id, getattr(m, "id", None), thread_id, res_eff)
                         self._index_tg_fwd_msg(
-                            chat_id, "bot", m, thread_id, resolved_local, server_id, sender_kind="user",
+                            chat_id, "bot", m, thread_id, resolved_local, server_id, sender_kind="bot",
                         )
                         if not self.bot_only:
                             self._pair(chat_id, _fingerprint(m), bot=(thread_id, resolved_local, server_id))

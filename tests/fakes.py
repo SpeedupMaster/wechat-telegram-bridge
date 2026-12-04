@@ -126,8 +126,8 @@ class FakeDaemon:
         self.forwards: list[tuple[dict, str]] = []
         self.forward_ops: dict[str, dict] = {}
         self.forward_ops_by_key: dict[str, dict] = {}
-        self.forward_error: tuple[int, str] | None = None
-        self.forward_op_override: dict | None = None
+        self.forward_error: tuple[int, str] | list[tuple[int, str] | None] | None = None
+        self.forward_op_override: dict | list[dict | None] | None = None
         self.daemon_version: str = "3.6.0"
 
     def add_thread(self, tid, name, kind="direct"):
@@ -431,8 +431,11 @@ class FakeDaemon:
             return httpx.Response(200, json={"id": rest[1], "state": "accepted", "serverMessageId": f"80{n}",
                                              "result": {"messageIds": [f"local-media-{n}"]}})
         if rest[0] == "forwards" and len(rest) == 1 and m == "POST":
-            if self.forward_error:
-                st, code = self.forward_error
+            err_spec = self.forward_error.pop(0) if isinstance(self.forward_error, list) and self.forward_error else (
+                None if isinstance(self.forward_error, list) else self.forward_error
+            )
+            if err_spec:
+                st, code = err_spec
                 return httpx.Response(st, json={"error": {"code": code}})
             body = json.loads(request.content)
             key = request.headers["idempotency-key"]
@@ -444,8 +447,13 @@ class FakeDaemon:
             mode = body.get("mode", "separate")
             mids = list(body.get("messageIds") or [])
             dest = body.get("destination", "")
-            if self.forward_op_override is not None:
-                settled = {"id": op_id, "kind": "message_forward", **self.forward_op_override}
+            ov = (
+                self.forward_op_override.pop(0)
+                if isinstance(self.forward_op_override, list) and self.forward_op_override
+                else (None if isinstance(self.forward_op_override, list) else self.forward_op_override)
+            )
+            if ov is not None:
+                settled = {"id": op_id, "kind": "message_forward", **ov}
             else:
                 items_out = []
                 if mode == "combine":

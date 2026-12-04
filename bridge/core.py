@@ -95,7 +95,13 @@ from .formatting import (
     wav_to_ogg,
     wav_voice_meta,
 )
-from .forwards import ForwardsMixin, _extract_tg_fwd_info
+from .forwards import (
+    ForwardsMixin,
+    _extract_tg_fwd_info,
+    _extract_tg_media_uid,
+    _extract_tg_msg_date,
+    _normalize_fwd_text_hash,
+)
 from .groups import GROUP_COMMANDS, GroupsMixin
 from .login import LoginMixin
 from .mem import maybe_trim_memory
@@ -1886,9 +1892,23 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
     # --- pairing the two views of a bridged message ----------------------
     async def on_user_sees_bot_message(self, event) -> None:
         """Your account received a message the bot posted; it has a different id there."""
-        self._pair(event.chat_id, _fingerprint(event.message), user=event.message.id)
+        m = event.message
+        snap = (
+            _extract_tg_msg_date(m),
+            _extract_tg_media_uid(m),
+            _normalize_fwd_text_hash(getattr(m, "message", None)),
+        )
+        self._pair(event.chat_id, _fingerprint(m), user=m.id, user_fwd=snap)
 
-    def _pair(self, chat: int, fp: tuple, bot: tuple | None = None, user: int | None = None) -> None:
+    def _pair(
+        self,
+        chat: int,
+        fp: tuple,
+        bot: tuple | None = None,
+        user: int | None = None,
+        *,
+        user_fwd: tuple[int, str, str] | None = None,
+    ) -> None:
         now = time.monotonic()
         mine, other = (self.unpaired_bot, self.unpaired_user) if bot else (self.unpaired_user, self.unpaired_bot)
         for d in (mine, other):
@@ -1903,10 +1923,29 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
                     del oq[i]
                     if not oq:
                         other.pop(chat, None)
-                    user_id, wx = (payload, bot) if bot else (user, payload)
+                    if bot:
+                        user_id, fwd_snap = payload if isinstance(payload, tuple) else (payload, None)
+                        wx = bot
+                    else:
+                        user_id, fwd_snap = user, user_fwd
+                        wx = payload
                     self.store.map_message(chat, "user", user_id, *wx)
+                    if fwd_snap is not None:
+                        u_date, u_media, u_text = fwd_snap
+                        if u_date > 0 and (u_media or u_text):
+                            self.store.index_tg_forward(
+                                chat, "user", int(user_id),
+                                tg_date=u_date,
+                                sender_kind="bot",
+                                media_uid=u_media,
+                                text_hash=u_text,
+                                wx_thread=wx[0],
+                                wx_msg=wx[1],
+                                wx_server=wx[2],
+                            )
                     return
-        mine[chat].append((fp, bot or user, now))
+        entry_payload = bot if bot else ((user, user_fwd) if user_fwd is not None else user)
+        mine[chat].append((fp, entry_payload, now))
 
     async def on_bot_sees_user_message(self, event) -> None:
         """The bot received a message you posted in a group; record its bot-side id for replies."""
