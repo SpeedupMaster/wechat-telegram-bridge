@@ -866,10 +866,17 @@ class ForwardsMixin:
             or wx_msg.get("createTime")
             or (fallback_ts if fallback_ts > 0 else None)
         )
+        raw_sender = str(wx_msg.get("senderId") or "").strip()
+        if not raw_sender:
+            if wx_msg.get("direction") == "outgoing":
+                raw_sender = self._self_wxid or ""
+            elif src_thread and not is_group_id(src_thread):
+                raw_sender = src_thread
         return {
             "id": str(wx_msg["id"]),
             "serverId": Store._norm_id(wx_msg.get("serverId")) or "",
-            "senderId": str(wx_msg.get("senderId") or (self._self_wxid if wx_msg.get("direction") == "outgoing" else "")),
+            "threadId": src_thread,
+            "senderId": raw_sender,
             "uiSender": ui_sender,
             "senderName": card_sender,
             "preview": one_line,

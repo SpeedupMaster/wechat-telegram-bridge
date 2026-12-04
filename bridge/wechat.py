@@ -771,14 +771,28 @@ class WeChatClient:
         return r.content
 
     async def fetch_avatar(self, username: str, wait: float = 60.0,
-                           retry_delays: tuple[float, ...] = (1, 2, 4)) -> tuple[bytes | None, str]:
-        """(avatar, "") — or (None, why not). The daemon only caches avatars it has seen, so ask WeChat first."""
+                           retry_delays: tuple[float, ...] = (1, 2, 4),
+                           *, room_id: str | None = None) -> tuple[bytes | None, str]:
+        """(avatar, "") — or (None, why not). The daemon only caches avatars it has seen, so ask WeChat first.
+
+        For Enterprise WeChat (`@openim`) group members, supplying `room_id` (`@chatroom` or `@im.chatroom`)
+        passes `{"roomId": room_id}` so WeChat's `getopenimcontact` CGI can resolve non-friend group members.
+        """
         if data := await self.avatar(username):
             return data, ""
+        payload: dict[str, Any] = {}
+        if room_id and is_group_id(room_id) and username.endswith("@openim"):
+            payload["roomId"] = room_id
         try:
-            op = await self._req("POST", self._a(f"avatars/{_id(username)}/refresh"), json={})
+            op = await self._req("POST", self._a(f"avatars/{_id(username)}/refresh"), json=payload)
         except WeChatError as e:
-            return None, f"refresh refused: {e.code}"
+            if payload and e.status == 400:
+                try:
+                    op = await self._req("POST", self._a(f"avatars/{_id(username)}/refresh"), json={})
+                except WeChatError as e2:
+                    return None, f"refresh refused: {e2.code}"
+            else:
+                return None, f"refresh refused: {e.code}"
         loop = asyncio.get_running_loop()
         deadline = loop.time() + wait
         while op.get("state") not in ("succeeded", "failed", "expired", "rejected", "cancelled", "needs_review") \

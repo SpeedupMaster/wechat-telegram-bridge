@@ -91,6 +91,11 @@ class FakeDaemon:
         self.sse_body = ""
         self.marked_read: list[str] = []
         self.avatar_refreshed: list[str] = []
+        self.avatar_refresh_requests: list[tuple[str, dict]] = []
+        self.avatar_require_room: dict[str, set[str]] = {}
+        self.avatar_reject_room_id: bool = False
+        self._avatar_ops: dict[str, dict] = {}
+        self.missing_contacts: set[str] = set()
         self.avatar_op = {"id": "avop", "state": "succeeded"}
         self.avatar_lag = 0  # reads after a successful refresh that still miss (profile reader lag)
         self.media: dict[str, list[dict]] = {}  # message id -> media assets (default: one available PNG)
@@ -239,10 +244,24 @@ class FakeDaemon:
             self.marked_read.append(rest[1])
             return httpx.Response(200, json={})
         if rest[0] == "avatars" and len(rest) == 3 and m == "POST":  # .../refresh
-            self.avatar_refreshed.append(rest[1])
-            return httpx.Response(202, json={"id": "avop", "state": "running"})
-        if rest[:2] == ["operations", "avop"]:
-            return httpx.Response(200, json=self.avatar_op)
+            body = json.loads(request.content) if request.content else {}
+            if self.avatar_reject_room_id and "roomId" in body:
+                return httpx.Response(400, json={"error": {"code": "invalid_avatar_request"}})
+            self.avatar_refresh_requests.append((rest[1], body))
+            req_rooms = self.avatar_require_room.get(rest[1])
+            op_id = f"avop-{len(self.avatar_refresh_requests)}"
+            if req_rooms is not None and body.get("roomId") not in req_rooms:
+                self._avatar_ops[op_id] = {
+                    "id": op_id,
+                    "state": "failed",
+                    "result": {"code": "openim_contact_failed", "serviceCode": -1},
+                }
+            else:
+                self.avatar_refreshed.append(rest[1])
+                self._avatar_ops[op_id] = dict(self.avatar_op, id=op_id)
+            return httpx.Response(202, json={"id": op_id, "state": "running"})
+        if rest[0] == "operations" and len(rest) == 2 and (rest[1] == "avop" or rest[1].startswith("avop-")):
+            return httpx.Response(200, json=self._avatar_ops.get(rest[1], self.avatar_op))
         if rest[0] == "avatars":
             if rest[1] in self.avatar_refreshed and self.avatar_op["state"] == "succeeded":
                 if self.avatar_lag:
@@ -280,6 +299,15 @@ class FakeDaemon:
                 return httpx.Response(200, json={"items": members[2:], "nextCursor": None})
             return httpx.Response(200, json={"items": members, "nextCursor": None})
         if rest[0] == "groups" and rest[2] == "members":
+            if rest[1] in self.group_members:
+                uid = rest[3]
+                mem = next(
+                    (x for x in self.group_members[rest[1]] if x.get("id") == uid or x.get("username") == uid),
+                    None,
+                )
+                if mem is not None:
+                    return httpx.Response(200, json={"state": "present", "member": mem})
+                return httpx.Response(200, json={"state": "unconfirmed", "member": None})
             return httpx.Response(200, json={"state": "present", "member": {"displayName": "Alice in group"}})
         if rest[0] == "contact-requests" and len(rest) == 1 and m == "GET":
             params = dict(request.url.params)
@@ -339,7 +367,10 @@ class FakeDaemon:
             params = dict(request.url.params)
             self.contact_searches.append(params)
             q = (params.get("search") or "").lower()
-            pool = {**{k: v for k, v in self.threads.items() if v.get("kind") != "group"}, **self.contacts}
+            pool = {
+                **{k: v for k, v in self.threads.items() if v.get("kind") != "group" and k not in self.missing_contacts},
+                **{k: v for k, v in self.contacts.items() if k not in self.missing_contacts},
+            }
             items = [
                 c for c in pool.values()
                 if not q or any(
@@ -351,6 +382,8 @@ class FakeDaemon:
                 items = [c for c in items if c.get("relation", "friend") == params.get("relation", "friend")]
             return httpx.Response(200, json={"items": items})
         if rest[0] == "contacts":
+            if rest[1] in self.missing_contacts:
+                return httpx.Response(404, json={"error": {"code": "not_found"}})
             if rest[1] in self.contacts:
                 return httpx.Response(200, json=self.contacts[rest[1]])
             return httpx.Response(200, json={"id": rest[1], "displayName": "Contact " + rest[1]})
