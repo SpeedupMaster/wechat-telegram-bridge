@@ -2909,6 +2909,228 @@ class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(r.status, 206)
             self.assertEqual(await r.read(), ch_mp4[:10])
 
+    async def test_native_combine_recovers_unindexed_group_mention_and_midbatch_history(self):
+        """Multi-select forwards mixing older/unindexed bridged messages (pre-tg_fwd_index or U+2005 drift)
+        with indexed siblings recover the original WeChat messages from the source thread instead of splitting
+        the combine forward, while external owner forwards and ambiguous ties fall back safely."""
+        from datetime import datetime, timezone
+        from telethon import types as tl_types
+
+        room = "demo_ops@chatroom"
+        self.daemon.add_thread(room, "示例合规对接群", kind="group")
+        self.daemon.add_thread("filehelper", "文件传输助手", kind="direct")
+        self.daemon.add_contact("wxid_self", "演示账号小七", nickname="演示账号小七")
+        self.daemon.add_contact("wxid_demo_ops", "示例顾问-Demo", nickname="示例顾问-Demo")
+        self.b.store.link(room, -980001, "示例合规对接群")
+        self.b.store.link("filehelper", -980002, "文件传输助手")
+        self.b.names[(room, "wxid_demo_ops")] = "示例顾问-Demo"
+
+        # Case 1: Leading message is an older pre-tg_fwd_index group @mention notice with U+2005 + [咖啡] emoji,
+        # followed by 3 indexed messages (user CSV file + 2 bot replies). Must combine ALL 4 into ONE card!
+        t_old = int(datetime.fromisoformat("2026-12-01T10:00:00+08:00").timestamp())
+        t_new = int(datetime.fromisoformat("2026-12-06T12:30:00+08:00").timestamp())
+
+        self.daemon.add_message(
+            "g_old_1", room,
+            "@演示账号小七\u2005\n【11月示例申报通知】\n请帮忙在9日前提供报表。谢谢！[咖啡]",
+            type_=1, sender="wxid_demo_ops", server="88001",
+            createdAt="2026-12-01T10:00:00+08:00",
+        )
+        self.daemon.add_message(
+            "g_file_2", room, "示例月度申报.csv",
+            type_=49, appMessageType=6, direction="outgoing", sender="wxid_self", server="88002",
+            createdAt="2026-12-06T12:30:00+08:00",
+            link={"title": "示例月度申报.csv"},
+        )
+        self.daemon.add_message(
+            "g_ack_3", room, "收到", type_=1, sender="wxid_demo_ops", server="88003",
+            createdAt="2026-12-06T12:31:00+08:00",
+        )
+        self.daemon.add_message(
+            "g_ack_4", room, "收到", type_=1, sender="wxid_demo_ops", server="88004",
+            createdAt="2026-12-06T12:31:15+08:00",
+        )
+
+        # Only M2, M3, M4 are indexed in tg_fwd_index; M1 deliberately has NO tg_fwd_index row!
+        csv_media = tl_types.MessageMediaDocument(
+            document=tl_types.Document(
+                id=44001, access_hash=0, file_reference=b"",
+                date=datetime.fromtimestamp(t_new, tz=timezone.utc),
+                mime_type="text/csv", size=128, dc_id=1,
+                attributes=[tl_types.DocumentAttributeFilename(file_name="示例月度申报.csv")],
+            )
+        )
+        self.b._index_tg_fwd_msg(
+            -980001, "user",
+            SimpleNamespace(id=502, date=datetime.fromtimestamp(t_new, tz=timezone.utc), message="", media=csv_media),
+            room, "g_file_2", "88002", sender_kind="user",
+        )
+        self.b._index_tg_fwd_msg(
+            -980001, "bot",
+            SimpleNamespace(id=503, date=datetime.fromtimestamp(t_new + 60, tz=timezone.utc), message="示例顾问-Demo：\n收到", media=None),
+            room, "g_ack_3", "88003", sender_kind="bot",
+        )
+        self.b._index_tg_fwd_msg(
+            -980001, "bot",
+            SimpleNamespace(id=504, date=datetime.fromtimestamp(t_new + 75, tz=timezone.utc), message="示例顾问-Demo：\n收到", media=None),
+            room, "g_ack_4", "88004", sender_kind="bot",
+        )
+
+        self.daemon.add_message(
+            "local-comb-1", "filehelper", "[Chat History] 群聊的聊天记录",
+            type_=49, appMessageType=19, direction="outgoing", sender="wxid_self", server="95001",
+            createdAt="2026-12-07T12:38:00+08:00",
+            chatHistory={
+                "title": "群聊的聊天记录",
+                "truncated": False,
+                "items": [
+                    {"id": "0", "kind": "text", "senderName": "示例顾问-Demo", "text": "【11月示例申报通知】"},
+                    {"id": "1", "kind": "file", "senderName": "演示账号小七", "title": "示例月度申报.csv"},
+                    {"id": "2", "kind": "text", "senderName": "示例顾问-Demo", "text": "收到"},
+                    {"id": "3", "kind": "text", "senderName": "示例顾问-Demo", "text": "收到"},
+                ],
+            },
+        )
+
+        # Forward all 4 into filehelper: M1 has `🔔@我：` header and space-normalized mention (no U+2005)
+        await self.b.on_tg_message(tg_event(
+            -980002, 1201,
+            "示例顾问-Demo 🔔@我：\n@演示账号小七\n【11月示例申报通知】\n请帮忙在9日前提供报表。谢谢！☕",
+            fwd_from=tl_types.MessageFwdHeader(
+                date=datetime.fromtimestamp(t_old + 2, tz=timezone.utc),
+                from_id=tl_types.PeerUser(777),
+            ),
+        ))
+        await self.b.on_tg_message(tg_event(
+            -980002, 1202, "",
+            media=csv_media,
+            fwd_from=tl_types.MessageFwdHeader(
+                date=datetime.fromtimestamp(t_new, tz=timezone.utc),
+                from_id=tl_types.PeerUser(999),
+            ),
+        ))
+        await self.b.on_tg_message(tg_event(
+            -980002, 1203, "示例顾问-Demo：\n收到",
+            fwd_from=tl_types.MessageFwdHeader(
+                date=datetime.fromtimestamp(t_new + 60, tz=timezone.utc),
+                from_id=tl_types.PeerUser(777),
+            ),
+        ))
+        await self.b.on_tg_message(tg_event(
+            -980002, 1204, "示例顾问-Demo：\n收到",
+            fwd_from=tl_types.MessageFwdHeader(
+                date=datetime.fromtimestamp(t_new + 75, tz=timezone.utc),
+                from_id=tl_types.PeerUser(777),
+            ),
+        ))
+        await self._wait_native_fwd_idle(-980002, "filehelper")
+
+        self.assertEqual(len(self.daemon.forwards), 1)
+        self.assertEqual(self.daemon.forwards[0][0]["mode"], "combine")
+        self.assertEqual(
+            self.daemon.forwards[0][0]["messageIds"],
+            ["g_old_1", "g_file_2", "g_ack_3", "g_ack_4"],
+        )
+        self.assertEqual(self.daemon.sends, [])
+        for mid in (1201, 1202, 1203, 1204):
+            self.assertIn(mid, self.b.user.deleted)
+
+        # Case 2: Unindexed user text + unindexed bot file in the MIDDLE of an indexed batch must NOT shred it
+        self.daemon.forwards.clear()
+        self.daemon.add_message(
+            "g_mid_u", room, "好的我核对一下表格",
+            type_=1, direction="outgoing", sender="wxid_self", server="88005",
+            createdAt="2026-12-06T12:30:20+08:00",
+        )
+        self.daemon.add_message(
+            "g_mid_pdf", room, "核对清单.pdf",
+            type_=49, appMessageType=6, direction="incoming", sender="wxid_demo_ops", server="88006",
+            createdAt="2026-12-06T12:30:40+08:00",
+            link={"title": "核对清单.pdf"},
+        )
+        pdf_media = tl_types.MessageMediaDocument(
+            document=tl_types.Document(
+                id=44002, access_hash=0, file_reference=b"",
+                date=datetime.fromtimestamp(t_new + 40, tz=timezone.utc),
+                mime_type="application/pdf", size=512, dc_id=1,
+                attributes=[tl_types.DocumentAttributeFilename(file_name="核对清单.pdf")],
+            )
+        )
+        await self.b.on_tg_message(tg_event(
+            -980002, 1211, "", media=csv_media,
+            fwd_from=tl_types.MessageFwdHeader(date=datetime.fromtimestamp(t_new, tz=timezone.utc), from_id=tl_types.PeerUser(999)),
+        ))
+        await self.b.on_tg_message(tg_event(
+            -980002, 1212, "好的我核对一下表格",
+            fwd_from=tl_types.MessageFwdHeader(date=datetime.fromtimestamp(t_new + 21, tz=timezone.utc), from_id=tl_types.PeerUser(999)),
+        ))
+        await self.b.on_tg_message(tg_event(
+            -980002, 1213, "示例顾问-Demo：", media=pdf_media,
+            fwd_from=tl_types.MessageFwdHeader(date=datetime.fromtimestamp(t_new + 41, tz=timezone.utc), from_id=tl_types.PeerUser(777)),
+        ))
+        await self.b.on_tg_message(tg_event(
+            -980002, 1214, "示例顾问-Demo：\n收到",
+            fwd_from=tl_types.MessageFwdHeader(date=datetime.fromtimestamp(t_new + 60, tz=timezone.utc), from_id=tl_types.PeerUser(777)),
+        ))
+        await self._wait_native_fwd_idle(-980002, "filehelper")
+
+        self.assertEqual(len(self.daemon.forwards), 1)
+        self.assertEqual(self.daemon.forwards[0][0]["mode"], "combine")
+        self.assertEqual(
+            self.daemon.forwards[0][0]["messageIds"],
+            ["g_file_2", "g_mid_u", "g_mid_pdf", "g_ack_3"],
+        )
+        self.assertEqual(self.daemon.sends, [])
+
+        # Case 3: All-unindexed batch of bot-relayed group messages narrows source thread via `self.names`
+        self.daemon.forwards.clear()
+        self.daemon.add_message(
+            "g_old_2", room, "补充：请一并确认税号信息",
+            type_=1, sender="wxid_demo_ops", server="88007",
+            createdAt="2026-12-01T10:01:00+08:00",
+        )
+        await self.b.on_tg_message(tg_event(
+            -980002, 1221,
+            "示例顾问-Demo 🔔@我：\n@演示账号小七\n【11月示例申报通知】\n请帮忙在9日前提供报表。谢谢！☕",
+            fwd_from=tl_types.MessageFwdHeader(date=datetime.fromtimestamp(t_old + 1, tz=timezone.utc), from_id=tl_types.PeerUser(777)),
+        ))
+        await self.b.on_tg_message(tg_event(
+            -980002, 1222, "示例顾问-Demo：\n补充：请一并确认税号信息",
+            fwd_from=tl_types.MessageFwdHeader(date=datetime.fromtimestamp(t_old + 61, tz=timezone.utc), from_id=tl_types.PeerUser(777)),
+        ))
+        await self._wait_native_fwd_idle(-980002, "filehelper")
+
+        self.assertEqual(len(self.daemon.forwards), 1)
+        self.assertEqual(self.daemon.forwards[0][0]["mode"], "combine")
+        self.assertEqual(self.daemon.forwards[0][0]["messageIds"], ["g_old_1", "g_old_2"])
+        self.assertEqual(self.daemon.sends, [])
+
+        # Case 4: External owner forward (e.g. Saved Messages) falls back in-order before a follow-up typed message,
+        # and tied duplicate WeChat messages in the exact same second are never guessed.
+        self.daemon.forwards.clear()
+        self.daemon.sends.clear()
+        await self.b.on_tg_message(tg_event(
+            -980002, 1231, "我的个人备忘录内容",
+            fwd_from=tl_types.MessageFwdHeader(date=datetime.fromtimestamp(t_new + 500, tz=timezone.utc), from_id=tl_types.PeerUser(999)),
+        ))
+        await self.b.on_tg_message(tg_event(-980002, 1232, "顺便记一下"))
+        await self._wait_native_fwd_idle(-980002, "filehelper")
+        self.assertEqual(self.daemon.forwards, [])
+        self.assertEqual([s[0]["text"] for s in self.daemon.sends], ["我的个人备忘录内容", "顺便记一下"])
+
+        self.daemon.forwards.clear()
+        self.daemon.sends.clear()
+        self.daemon.add_message("g_tie_1", room, "ok", type_=1, sender="wxid_demo_ops", server="88010", createdAt="2026-12-06T12:35:00+08:00")
+        self.daemon.add_message("g_tie_2", room, "ok", type_=1, sender="wxid_demo_ops", server="88011", createdAt="2026-12-06T12:35:00+08:00")
+        t_tie = int(datetime.fromisoformat("2026-12-06T12:35:00+08:00").timestamp())
+        await self.b.on_tg_message(tg_event(
+            -980002, 1241, "示例顾问-Demo：\nok",
+            fwd_from=tl_types.MessageFwdHeader(date=datetime.fromtimestamp(t_tie, tz=timezone.utc), from_id=tl_types.PeerUser(777)),
+        ))
+        await self._wait_native_fwd_idle(-980002, "filehelper")
+        self.assertEqual(self.daemon.forwards, [])
+        self.assertEqual(len(self.daemon.sends), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

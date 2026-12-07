@@ -16,6 +16,7 @@ import time
 import uuid
 from collections import OrderedDict
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from typing import Any, AsyncIterator
 from urllib.parse import quote, urlsplit
 
@@ -41,6 +42,29 @@ def parse_daemon_version(raw: Any) -> tuple[int, int, int] | None:
         return None
     m = _SEMVER_RE.match(raw.strip())
     return (int(m.group(1)), int(m.group(2)), int(m.group(3))) if m else None
+
+
+_CHINA_TZ = timezone(timedelta(hours=8))
+
+
+def _parse_msg_ts(val: Any) -> int:
+    """Parse a WeChat message timestamp (Unix s/ms or ISO-8601 string) to Unix seconds, or 0."""
+    if isinstance(val, (int, float)) and not isinstance(val, bool):
+        ts = int(val)
+        return ts // 1000 if ts > 10_000_000_000 else ts
+    if isinstance(val, str) and val.strip():
+        s = val.strip()
+        if s.isdigit():
+            ts = int(s)
+            return ts // 1000 if ts > 10_000_000_000 else ts
+        try:
+            dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+        except ValueError:
+            return 0
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=_CHINA_TZ)
+        return int(dt.timestamp())
+    return 0
 
 
 WXCM_MAGIC = b"WXCM"
@@ -562,6 +586,7 @@ class WeChatClient:
         *,
         limit: int = 200,
         max_pages: int = 3,
+        stop_before_ts: int | None = None,
     ) -> list[dict]:
         """Fetch recent messages from a thread (bounded pagination via `nextCursor` when supported)."""
         items: list[dict] = []
@@ -578,6 +603,7 @@ class WeChatClient:
                 break
             raw_items = data.get("items") or []
             added = 0
+            page_min_ts: int | None = None
             for m in raw_items:
                 if not isinstance(m, dict):
                     continue
@@ -588,6 +614,13 @@ class WeChatClient:
                     seen_ids.add(mid)
                 items.append(m)
                 added += 1
+                if stop_before_ts is not None:
+                    raw_ts = m.get("createdAt") or m.get("sentAt") or m.get("timestamp") or m.get("createTime")
+                    mts = _parse_msg_ts(raw_ts)
+                    if mts > 0 and (page_min_ts is None or mts < page_min_ts):
+                        page_min_ts = mts
+            if stop_before_ts is not None and page_min_ts is not None and page_min_ts < stop_before_ts:
+                break
             nxt = str(data.get("nextCursor") or "").strip()
             if not nxt or nxt in seen_cursors or added == 0:
                 break

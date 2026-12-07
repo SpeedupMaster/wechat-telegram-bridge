@@ -35,6 +35,7 @@ from .formatting import (
     _dead_chat,
     _esc,
     _fingerprint,
+    _normalize_wx_text,
     _tg_msg_fingerprint,
     _topic_gone,
     enrich_history_items_from_sources,
@@ -50,19 +51,29 @@ from .wechat import (
     APP,
     APP_BIG_XML,
     APP_CHANNELS,
+    APP_FILE_TYPES,
     APP_FORWARDED,
+    APP_QUOTE,
+    IMAGE,
+    LOCATION,
     OP_OK,
+    TEXT,
+    VIDEO,
     Media,
     WeChatError,
+    _parse_msg_ts,
     can_combine_message,
     can_forward_message,
     is_group_id,
+    is_sticker_message,
 )
 
 log = logging.getLogger("forwards")
 
 FWD_MAX_ITEMS = 100
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
+_UNICODE_SPACE_RE = re.compile(r"[\u00a0\u2000-\u200a\u202f\u205f\u3000\t]+")
+_INVISIBLE_RE = re.compile(r"[\u200b\u200c\u200d\ufeff\ufe0f]")
 _FALLBACK_FORWARD_CODES = frozenset({
     "message_not_found",
     "not_found",
@@ -75,6 +86,68 @@ _FALLBACK_FORWARD_CODES = frozenset({
 
 def _strip_html_plain(text: str | None) -> str:
     return html.unescape(_HTML_TAG_RE.sub("", text or "")).strip()
+
+
+def _norm_match_text(text: str | None) -> str:
+    """Normalize text for cross-platform Telegram <-> WeChat recovery matching (strips U+2005/invisible drift)."""
+    s = (text or "").replace("\r\n", "\n").replace("\r", "\n")
+    s = _INVISIBLE_RE.sub("", s)
+    s = _UNICODE_SPACE_RE.sub(" ", s)
+    lines = [re.sub(r" +", " ", ln).strip() for ln in s.split("\n")]
+    while lines and not lines[0]:
+        lines.pop(0)
+    while lines and not lines[-1]:
+        lines.pop()
+    return "\n".join(lines)
+
+
+def _strip_bot_fwd_header(text: str | None) -> tuple[str, str, bool]:
+    """Strip bridge bot's first-line sender header (`Sender [🔔@我]：` / `我（手机端）：`) from a forwarded message."""
+    raw = (text or "").replace("\r\n", "\n").replace("\r", "\n")
+    if not raw.strip():
+        return "", "", False
+    first, sep, rest = raw.partition("\n")
+    first_s = first.strip()
+    if first_s == "我（手机端）：":
+        return "我", rest if sep else "", True
+    if first_s.endswith("：") and len(first_s) <= 96:
+        head = first_s[:-1].strip()
+        for tag in (" 🔔@我", " 📢@所有人", "🔔@我", "📢@所有人"):
+            if head.endswith(tag):
+                head = head[:-len(tag)].strip()
+                break
+        if head:
+            return head, rest if sep else "", False
+    return "", raw, False
+
+
+def _classify_tg_fwd_media(msg: object) -> tuple[str, str]:
+    """Return `(media_kind, filename)` for a Telegram message during fallback source recovery."""
+    media_uid = _extract_tg_media_uid(msg)
+    if not media_uid:
+        return "", ""
+    if media_uid.startswith("photo:") or getattr(msg, "photo", None):
+        return "image", ""
+    if media_uid.startswith("geo:"):
+        return "location", ""
+    fname = str(getattr(getattr(msg, "file", None), "name", None) or "").strip()
+    is_sticker = bool(getattr(msg, "sticker", None))
+    is_video = bool(getattr(msg, "video", None) or getattr(msg, "video_note", None))
+    media = getattr(msg, "media", None)
+    doc = getattr(media, "document", None) if isinstance(media, types.MessageMediaDocument) else None
+    if doc is not None:
+        for attr in getattr(doc, "attributes", None) or ():
+            if isinstance(attr, types.DocumentAttributeSticker):
+                is_sticker = True
+            elif isinstance(attr, types.DocumentAttributeVideo):
+                is_video = True
+            elif isinstance(attr, types.DocumentAttributeFilename) and not fname:
+                fname = str(getattr(attr, "file_name", None) or "").strip()
+    if is_sticker:
+        return "sticker", ""
+    if is_video:
+        return "video", fname
+    return "file", fname
 
 
 def _extract_entity_urls(msg: object) -> set[str]:
@@ -761,27 +834,23 @@ class ForwardsMixin:
         """
         if not self.wx_ready:
             return False
+        info = _extract_tg_fwd_info(msg)
+        if not info:
+            return False
         candidates = self._lookup_native_fwd_candidates(msg)
+        recover_kind = ""
         if not candidates:
-            info = _extract_tg_fwd_info(msg)
             bot_id = getattr(getattr(self, "bot_me", None), "id", None)
             owner_id = getattr(self, "owner_id", None)
-            if info and (
-                info["origin_type"] == "hidden_user"
-                or (info["from_user_id"] is not None and info["from_user_id"] in (bot_id, owner_id))
-            ):
-                log.info(
-                    "Native Telegram forward msg %s in %s missed tg_fwd_index "
-                    "(origin=%s from_user=%s date=%s media=%s has_text=%s); falling back",
-                    getattr(msg, "id", None),
-                    chat_id,
-                    info["origin_type"],
-                    info["from_user_id"],
-                    info["date"],
-                    _extract_tg_media_uid(msg) or "-",
-                    bool(_normalize_fwd_text_hash(getattr(msg, "message", None))),
-                )
-            return False
+            if info["date"] > 0:
+                if info["origin_type"] == "user" and bot_id is not None and info["from_user_id"] == bot_id:
+                    recover_kind = "bot"
+                elif info["origin_type"] == "hidden_user" or (
+                    info["origin_type"] == "user" and owner_id is not None and info["from_user_id"] == owner_id
+                ):
+                    recover_kind = "user"
+            if not recover_kind:
+                return False
 
         key = (chat_id, thread_id)
         bot_mid = await self._bot_reply_id(chat_id, msg.id, wait=False)
@@ -790,6 +859,8 @@ class ForwardsMixin:
             "msg": msg,
             "bot_msg_id": bot_mid,
             "candidates": candidates,
+            "fwd_info": info,
+            "recover_kind": recover_kind,
             "is_topic": is_topic,
             "noun": noun,
             "tg_side": tg_side,
@@ -924,6 +995,199 @@ class ForwardsMixin:
                 tg_side=it["tg_side"],
             )
 
+    async def _recover_unmatched_native_fwd_items(
+        self,
+        items: list[dict],
+        *,
+        dominant_thread: str,
+        dest_thread_id: str,
+        used_wx_ids: set[str],
+    ) -> dict[int, tuple[str, dict]]:
+        """Recover unmatched bot/owner native forwards (e.g. pre-index history or U+2005 text drift) from WeChat.
+
+        When a multi-select forward mixes older/unindexed bridged messages with indexed siblings, sibling items
+        identify the exact source `dominant_thread`. For an all-unindexed batch of bot-relayed group messages,
+        the bot's `Sender：` header narrows candidate threads via `self.names`. Never scans arbitrary threads for
+        unmatched user-origin forwards so external Telegram Saved-Messages forwards are never hijacked.
+        """
+        unmatched_indices = [i for i, it in enumerate(items) if not it["candidates"] and it.get("recover_kind")]
+        if not unmatched_indices:
+            return {}
+
+        cand_threads: list[str] = []
+        if dominant_thread:
+            cand_threads.append(dominant_thread)
+        else:
+            multi_counts: Counter[str] = Counter()
+            for it in items:
+                for cand in it["candidates"]:
+                    multi_counts[cand[2]] += 1
+            for tid, _ in multi_counts.most_common(3):
+                if tid and tid not in cand_threads:
+                    cand_threads.append(tid)
+            if not cand_threads:
+                name_scores: Counter[str] = Counter()
+                for idx in unmatched_indices:
+                    it = items[idx]
+                    if it.get("recover_kind") != "bot":
+                        continue
+                    sender_hint, _, is_phone_out = _strip_bot_fwd_header(getattr(it["msg"], "message", None))
+                    if not sender_hint or is_phone_out:
+                        continue
+                    for (tid, _uid), lbl in list(self.names.items()):
+                        if is_group_id(tid) and lbl == sender_hint:
+                            name_scores[tid] += 1
+                for tid, _ in name_scores.most_common(3):
+                    if tid not in cand_threads:
+                        cand_threads.append(tid)
+        if not cand_threads:
+            return {}
+
+        min_fwd_date = min(
+            (int((items[i].get("fwd_info") or {}).get("date") or 0) for i in unmatched_indices),
+            default=0,
+        )
+        stop_before = (min_fwd_date - 600) if min_fwd_date > 600 else None
+        recovered: dict[int, tuple[str, dict]] = {}
+        remaining = list(unmatched_indices)
+
+        for tid in cand_threads[:3]:
+            if not remaining:
+                break
+            try:
+                thread_msgs = await self.wx.thread_messages_recent(
+                    tid, limit=200, max_pages=5, stop_before_ts=stop_before,
+                )
+            except Exception:
+                continue
+            if not thread_msgs:
+                continue
+
+            is_grp = is_group_id(tid)
+            prepared: list[tuple[dict, int, bool, str, str, str]] = []
+            for m in thread_msgs:
+                if not isinstance(m, dict) or not str(m.get("id") or "").strip():
+                    continue
+                if not can_forward_message(m):
+                    continue
+                mts = _parse_msg_ts(m.get("createdAt") or m.get("sentAt") or m.get("timestamp") or m.get("createTime"))
+                if mts <= 0:
+                    continue
+                msender = str(m.get("senderId") or "").strip()
+                mout = m.get("direction") == "outgoing" or (bool(self._self_wxid) and msender == self._self_wxid)
+                wx_norm = ""
+                wx_fname = ""
+                mt = m.get("type")
+                msub = m.get("appMessageType")
+                if mt == TEXT or (mt == APP and msub == APP_QUOTE):
+                    wx_norm = _norm_match_text(_normalize_wx_text(m.get("body")))
+                elif mt == APP and msub in APP_FILE_TYPES:
+                    link = m.get("link") if isinstance(m.get("link"), dict) else {}
+                    wx_fname = str(link.get("title") or m.get("body") or "").strip()
+                prepared.append((m, mts, mout, msender, wx_norm, wx_fname))
+            if not prepared:
+                continue
+
+            still_remaining: list[int] = []
+            for idx in remaining:
+                it = items[idx]
+                msg = it["msg"]
+                rkind = it.get("recover_kind") or ""
+                fwd_date = int((it.get("fwd_info") or {}).get("date") or 0)
+                if fwd_date <= 0:
+                    still_remaining.append(idx)
+                    continue
+                raw_text = getattr(msg, "message", None) or ""
+                media_kind, tg_fname = _classify_tg_fwd_media(msg)
+                sender_hint, stripped_body, is_phone_out = (
+                    _strip_bot_fwd_header(raw_text) if rkind == "bot" else ("", raw_text, False)
+                )
+                norm_raw = _norm_match_text(raw_text)
+                norm_stripped = _norm_match_text(stripped_body)
+                if rkind == "user":
+                    want_out = True
+                    text_cands = [norm_raw] if norm_raw else []
+                elif is_phone_out:
+                    want_out = True
+                    text_cands = [norm_stripped] if norm_stripped else []
+                else:
+                    want_out = False
+                    if is_grp:
+                        text_cands = [t for t in dict.fromkeys((norm_stripped, norm_raw)) if t]
+                    else:
+                        text_cands = [norm_raw] if norm_raw else []
+
+                matches: list[tuple[int, dict]] = []
+                for m, mts, mout, msender, wx_norm, wx_fname in prepared:
+                    wid = str(m["id"])
+                    if wid in used_wx_ids:
+                        continue
+                    if mout != want_out:
+                        continue
+                    delta = abs(mts - fwd_date)
+                    mt = m.get("type")
+                    msub = m.get("appMessageType")
+                    if not media_kind:
+                        if not (mt == TEXT or (mt == APP and msub == APP_QUOTE)):
+                            continue
+                        if not wx_norm or not text_cands:
+                            continue
+                        max_delta = 600 if len(wx_norm) >= 6 else 120
+                        if delta > max_delta:
+                            continue
+                        matched_text = wx_norm in text_cands
+                        if not matched_text and mt == APP and msub == APP_QUOTE and len(wx_norm) >= 2:
+                            matched_text = any(tc.endswith("\n" + wx_norm) for tc in text_cands)
+                        if matched_text:
+                            matches.append((delta, m))
+                    elif media_kind == "file":
+                        if not (mt == APP and msub in APP_FILE_TYPES):
+                            continue
+                        if delta > 300 or not tg_fname or not wx_fname:
+                            continue
+                        if tg_fname == wx_fname:
+                            matches.append((delta, m))
+                    else:
+                        if delta > 30:
+                            continue
+                        if media_kind == "image" and mt != IMAGE:
+                            continue
+                        if media_kind == "video" and mt != VIDEO:
+                            continue
+                        if media_kind == "sticker" and not is_sticker_message(m):
+                            continue
+                        if media_kind == "location" and mt != LOCATION:
+                            continue
+                        if is_grp and sender_hint and not want_out and msender:
+                            known_name = self.names.get((tid, msender)) or ""
+                            if known_name and known_name != sender_hint:
+                                continue
+                        matches.append((delta, m))
+
+                if not matches:
+                    still_remaining.append(idx)
+                    continue
+                if media_kind in ("image", "video", "sticker", "location"):
+                    # Media-only matches have no unique body/filename: require uniqueness across the whole 30s window.
+                    if len(matches) == 1:
+                        chosen_m = matches[0][1]
+                        used_wx_ids.add(str(chosen_m["id"]))
+                        recovered[idx] = (tid, chosen_m)
+                    else:
+                        still_remaining.append(idx)
+                else:
+                    min_delta = min(d for d, _ in matches)
+                    best = [m for d, m in matches if d == min_delta]
+                    if len(best) == 1:
+                        chosen_m = best[0]
+                        used_wx_ids.add(str(chosen_m["id"]))
+                        recovered[idx] = (tid, chosen_m)
+                    else:
+                        still_remaining.append(idx)
+            remaining = still_remaining
+
+        return recovered
+
     async def _flush_native_fwd_batch(self, chat_id: int, dest_thread_id: str, batch: dict) -> None:
         items: list[dict] = batch.get("items") or []
         if not items:
@@ -935,11 +1199,13 @@ class ForwardsMixin:
         )
         dominant_thread = unambig_threads.most_common(1)[0][0] if unambig_threads else ""
 
-        resolved_seq: list[tuple[str, object]] = []  # ("wx", {src_thread, wx_msg, tg_items}) | ("fallback", item)
-        seen_wx_entries: dict[str, dict] = {}
-
-        for it in items:
+        # Pass 1: resolve items matched in `tg_fwd_index` so sibling thread & claimed WeChat IDs are known.
+        pre_resolved: dict[int, tuple[str, dict]] = {}
+        used_wx_ids: set[str] = set()
+        for idx, it in enumerate(items):
             cands = it["candidates"]
+            if not cands:
+                continue
             chosen = None
             if len(cands) == 1:
                 chosen = cands[0]
@@ -952,7 +1218,6 @@ class ForwardsMixin:
                     "Native Telegram forward msg %s in %s had ambiguous candidates (%d, dominant=%s); falling back",
                     getattr(it.get("msg"), "id", None), chat_id, len(cands), dominant_thread or "-",
                 )
-                resolved_seq.append(("fallback", it))
                 continue
 
             src_chat, src_tg_msg, src_thread, r_wx_msg, r_server = chosen
@@ -979,9 +1244,41 @@ class ForwardsMixin:
                     "Native Telegram forward msg %s -> %s fell back (%s, wx_mid=%s)",
                     getattr(it.get("msg"), "id", None), dest_thread_id, reason, wx_mid or "-",
                 )
+                continue
+
+            pre_resolved[idx] = (src_thread, wx_msg_obj)
+            used_wx_ids.add(str(wx_msg_obj["id"]))
+
+        # Pass 2: recover any unindexed bot/owner messages (e.g. pre-index history or U+2005 drift) from source thread.
+        recovered = await self._recover_unmatched_native_fwd_items(
+            items,
+            dominant_thread=dominant_thread,
+            dest_thread_id=dest_thread_id,
+            used_wx_ids=used_wx_ids,
+        )
+
+        resolved_seq: list[tuple[str, object]] = []  # ("wx", {src_thread, wx_msg, tg_items}) | ("fallback", item)
+        seen_wx_entries: dict[str, dict] = {}
+        for idx, it in enumerate(items):
+            hit = pre_resolved.get(idx) or recovered.get(idx)
+            if hit is None:
+                if not it["candidates"]:
+                    info = it.get("fwd_info") or {}
+                    log.info(
+                        "Native Telegram forward msg %s in %s missed tg_fwd_index "
+                        "(origin=%s from_user=%s date=%s media=%s has_text=%s); falling back",
+                        getattr(it.get("msg"), "id", None),
+                        chat_id,
+                        info.get("origin_type") or "-",
+                        info.get("from_user_id"),
+                        info.get("date") or 0,
+                        _extract_tg_media_uid(it.get("msg")) or "-",
+                        bool(_normalize_fwd_text_hash(getattr(it.get("msg"), "message", None))),
+                    )
                 resolved_seq.append(("fallback", it))
                 continue
 
+            src_thread, wx_msg_obj = hit
             wid = str(wx_msg_obj["id"])
             if wid in seen_wx_entries:
                 # Duplicate chunk of the same split WeChat message: track TG bubble for cleanup, don't duplicate on WeChat.
