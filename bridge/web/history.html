@@ -288,6 +288,119 @@
     height: auto;
     object-fit: contain;
   }
+  .msg-sticker {
+    margin-top: 2px;
+    display: inline-block;
+    max-width: min(140px, 100%);
+    border-radius: 6px;
+    overflow: hidden;
+    cursor: zoom-in;
+  }
+  .msg-sticker img {
+    display: block;
+    max-width: 140px;
+    max-height: 140px;
+    width: auto;
+    height: auto;
+    object-fit: contain;
+  }
+  .msg-channels {
+    margin-top: 2px;
+    display: inline-flex;
+    flex-direction: column;
+    width: min(220px, 100%);
+    border-radius: 8px;
+    overflow: hidden;
+    border: 1px solid var(--card-border);
+    background: var(--card-bg);
+    cursor: pointer;
+  }
+  .msg-channels-stage {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    min-height: 148px;
+    background: #1c1d21;
+    color: #ffffff;
+    overflow: hidden;
+  }
+  .msg-channels-stage img {
+    display: block;
+    width: 100%;
+    max-height: 290px;
+    object-fit: cover;
+  }
+  .msg-channels-overlay {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    padding: 20px 9px 7px;
+    background: linear-gradient(transparent, rgba(0, 0, 0, 0.72));
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    color: #ffffff;
+    font-size: 12px;
+    line-height: 1.25;
+    pointer-events: none;
+  }
+  .msg-channels-author {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 500;
+  }
+  .msg-channels-dur {
+    flex: 0 0 auto;
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: rgba(0, 0, 0, 0.48);
+    color: #ffffff;
+    font-size: 10.5px;
+    font-variant-numeric: tabular-nums;
+  }
+  .msg-channels-caption {
+    padding: 8px 10px;
+    font-size: 13px;
+    line-height: 1.4;
+    color: var(--fg);
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    word-break: break-word;
+  }
+  .msg-channels-info {
+    margin-top: 2px;
+    padding: 10px 12px;
+    border-radius: 8px;
+    background: var(--card-bg);
+    border: 1px solid var(--card-border);
+    max-width: 340px;
+  }
+  .msg-channels-info-head {
+    font-size: 12.5px;
+    font-weight: 500;
+    color: var(--sender);
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .msg-channels-info-desc {
+    margin-top: 4px;
+    font-size: 14px;
+    line-height: 1.42;
+    color: var(--fg);
+    word-break: break-word;
+  }
   .msg-video {
     margin-top: 2px;
     position: relative;
@@ -475,6 +588,12 @@
     font-size: 13.5px;
     text-align: center;
   }
+  .wx-video-loading {
+    margin-top: 10px;
+    color: rgba(255, 255, 255, 0.72);
+    font-size: 13px;
+    text-align: center;
+  }
   .media-placeholder {
     margin-top: 2px;
     padding: 8px 11px;
@@ -622,6 +741,7 @@
 <div class="wx-video-modal" id="videoModal" hidden>
   <button type="button" class="wx-video-close" id="videoClose" aria-label="关闭">×</button>
   <video id="videoPlayer" controls playsinline></video>
+  <div class="wx-video-loading" id="videoLoading" hidden>正在加载视频…</div>
   <div class="wx-video-err" id="videoErr" hidden></div>
 </div>
 <script nonce="__NONCE__">
@@ -756,6 +876,7 @@
   var videoModal = document.getElementById('videoModal');
   var videoPlayer = document.getElementById('videoPlayer');
   var videoClose = document.getElementById('videoClose');
+  var videoLoading = document.getElementById('videoLoading');
   var videoErr = document.getElementById('videoErr');
 
   function closeVideoModal() {
@@ -766,12 +887,14 @@
       videoPlayer.removeAttribute('src');
       try { videoPlayer.load(); } catch (e) {}
     }
+    if (videoLoading) videoLoading.hidden = true;
     if (videoErr) { videoErr.hidden = true; videoErr.textContent = ''; }
   }
 
   function openVideoModal(url) {
     if (!videoModal || !videoPlayer || !url) return;
     if (videoErr) { videoErr.hidden = true; videoErr.textContent = ''; }
+    if (videoLoading) videoLoading.hidden = false;
     videoPlayer.src = url;
     videoModal.hidden = false;
     try { videoPlayer.play().catch(function () {}); } catch (e) {}
@@ -783,9 +906,17 @@
       if (ev.target === videoModal) closeVideoModal();
     });
   }
+  if (videoPlayer) {
+    ['loadeddata', 'canplay', 'playing'].forEach(function (evName) {
+      videoPlayer.addEventListener(evName, function () {
+        if (videoLoading) videoLoading.hidden = true;
+      });
+    });
+  }
   if (videoPlayer && videoErr) {
     videoPlayer.addEventListener('error', function () {
       if (!videoModal || videoModal.hidden) return;
+      if (videoLoading) videoLoading.hidden = true;
       videoErr.textContent = '视频已过期、过大或无法在当前环境播放，可在手机微信中查看';
       videoErr.hidden = false;
     });
@@ -1062,6 +1193,100 @@
       });
       picWrap.appendChild(pic);
       return picWrap;
+    }
+
+    if (item.kind === 'sticker' && item.mediaUrl) {
+      var stWrap = document.createElement('div');
+      stWrap.className = 'msg-sticker';
+      var stImg = document.createElement('img');
+      stImg.loading = 'lazy';
+      stImg.alt = '动画表情';
+      stImg.src = item.mediaUrl;
+      stWrap.addEventListener('click', function () {
+        if (lb && lbImg) {
+          lbImg.src = stImg.currentSrc || stImg.src;
+          lb.hidden = false;
+        }
+      });
+      stImg.addEventListener('error', function () {
+        if (stWrap.parentNode) {
+          stWrap.parentNode.replaceChild(makeTagChip({icon: '😊', tag: '动画表情', detail: ''}), stWrap);
+        }
+      });
+      stWrap.appendChild(stImg);
+      return stWrap;
+    }
+
+    if (item.kind === 'channels' && (item.thumbUrl || item.mediaUrl || item.channelsAuthor || item.channelsDesc)) {
+      var chAuthor = (item.channelsAuthor || '').trim();
+      var chDesc = (item.channelsDesc || '').trim();
+      var chDur = formatDur(item.durationSeconds);
+      if (item.thumbUrl || item.mediaUrl) {
+        var chCard = document.createElement('div');
+        chCard.className = 'msg-channels';
+        var chStage = document.createElement('div');
+        chStage.className = 'msg-channels-stage';
+        if (item.thumbUrl) {
+          var chCover = document.createElement('img');
+          chCover.loading = 'lazy';
+          chCover.alt = chAuthor ? ('视频号 · ' + chAuthor) : '视频号封面';
+          chCover.src = item.thumbUrl;
+          chCover.addEventListener('error', function () {
+            if (chCover.parentNode) chCover.parentNode.removeChild(chCover);
+          });
+          chStage.appendChild(chCover);
+        }
+        if (item.mediaUrl) {
+          var chPlay = document.createElement('div');
+          chPlay.className = 'msg-video-play';
+          chPlay.textContent = '▶';
+          chStage.appendChild(chPlay);
+        }
+        var chOverlay = document.createElement('div');
+        chOverlay.className = 'msg-channels-overlay';
+        var chAuthEl = document.createElement('span');
+        chAuthEl.className = 'msg-channels-author';
+        chAuthEl.textContent = chAuthor ? ('🎬 ' + chAuthor) : '🎬 视频号';
+        chOverlay.appendChild(chAuthEl);
+        if (chDur) {
+          var chDurEl = document.createElement('span');
+          chDurEl.className = 'msg-channels-dur';
+          chDurEl.textContent = chDur;
+          chOverlay.appendChild(chDurEl);
+        }
+        chStage.appendChild(chOverlay);
+        chCard.appendChild(chStage);
+        if (chDesc) {
+          var chCap = document.createElement('div');
+          chCap.className = 'msg-channels-caption';
+          chCap.textContent = chDesc;
+          chCard.appendChild(chCap);
+        }
+        chCard.addEventListener('click', function () {
+          if (item.mediaUrl) {
+            openVideoModal(item.mediaUrl);
+          } else if (item.thumbUrl && lb && lbImg) {
+            lbImg.src = item.thumbUrl;
+            lb.hidden = false;
+          }
+        });
+        return chCard;
+      }
+      var chInfo = document.createElement('div');
+      chInfo.className = 'msg-channels-info';
+      var chHead = document.createElement('div');
+      chHead.className = 'msg-channels-info-head';
+      var chHeadLabel = chAuthor ? ('🎬 视频号 · ' + chAuthor) : '🎬 视频号';
+      if (chDur) chHeadLabel += ' (' + chDur + ')';
+      chHead.textContent = chHeadLabel;
+      chInfo.appendChild(chHead);
+      if (chDesc) {
+        var chBody = document.createElement('div');
+        chBody.className = 'msg-channels-info-desc';
+        chBody.textContent = chDesc;
+        chInfo.appendChild(chBody);
+      }
+      return chInfo;
     }
 
     if (item.kind === 'video' && item.mediaUrl) {

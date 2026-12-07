@@ -85,6 +85,7 @@ from .formatting import (
     _topic_gone,
     _unsupported_label,  # noqa: F401
     contact_card_caption_tail,
+    enrich_history_items_from_sources,
     format_chat_history_chunks,
     format_chat_history_compact,
     format_wx_body,
@@ -453,7 +454,8 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
 
     def _parse_chat_history(self, msg: dict):
         parsed = parse_chat_history(msg)
-        if parsed.items or parsed.description:
+        needs_channels_enrich = bool(parsed.items) and any(it.kind == "channels" for it in parsed.items)
+        if (parsed.items and not needs_channels_enrich) or (not parsed.items and parsed.description):
             return parsed
         msg_id = str(msg.get("id") or "").strip()
         thread_id = str(msg.get("threadId") or "").strip()
@@ -463,8 +465,11 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
         row = self.store.get_history(hid) if hid else None
         sources = row.get("sources") if isinstance(row, dict) and isinstance(row.get("sources"), list) else []
         if sources:
-            parsed.unavailable = False
-            parsed.items = history_items_from_sources(sources)
+            if not parsed.items:
+                parsed.unavailable = False
+                parsed.items = history_items_from_sources(sources)
+            else:
+                enrich_history_items_from_sources(parsed.items, sources)
         return parsed
 
     def _history_buttons(self, msg: dict, parsed=None) -> list | None:

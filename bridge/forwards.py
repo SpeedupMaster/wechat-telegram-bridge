@@ -37,6 +37,8 @@ from .formatting import (
     _fingerprint,
     _tg_msg_fingerprint,
     _topic_gone,
+    enrich_history_items_from_sources,
+    extract_channels_meta,
     format_chat_history_chunks,
     format_chat_history_compact,
     history_items_from_sources,
@@ -47,6 +49,7 @@ from .store import Store
 from .wechat import (
     APP,
     APP_BIG_XML,
+    APP_CHANNELS,
     APP_FORWARDED,
     OP_OK,
     Media,
@@ -439,6 +442,8 @@ class ForwardsMixin:
         if mode == "combine" and not parsed_hist.items and ordered_meta:
             parsed_hist.unavailable = False
             parsed_hist.items = history_items_from_sources(ordered_meta)
+        elif mode == "combine" and parsed_hist.items and ordered_meta:
+            enrich_history_items_from_sources(parsed_hist.items, ordered_meta)
         if mode == "combine" and (
             not parsed_hist.title
             or parsed_hist.title == "聊天记录"
@@ -894,7 +899,7 @@ class ForwardsMixin:
                 raw_sender = self._self_wxid or ""
             elif src_thread and not is_group_id(src_thread):
                 raw_sender = src_thread
-        return {
+        meta: dict = {
             "id": str(wx_msg["id"]),
             "serverId": Store._norm_id(wx_msg.get("serverId")) or "",
             "threadId": src_thread,
@@ -907,6 +912,10 @@ class ForwardsMixin:
             "appMessageType": wx_msg.get("appMessageType"),
             "createdAt": created,
         }
+        if wx_msg.get("type") == APP and wx_msg.get("appMessageType") == APP_CHANNELS:
+            if ch_meta := extract_channels_meta(wx_msg):
+                meta["channels"] = ch_meta
+        return meta
 
     async def _fallback_send_native_items(self, chat_id: int, thread_id: str, items: list[dict]) -> None:
         for it in items:

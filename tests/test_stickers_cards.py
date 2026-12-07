@@ -882,6 +882,89 @@ class StickerTests(unittest.IsolatedAsyncioTestCase):
                                                           "image/x-wxgf")
         self.assertEqual((kind, meta["duration"]), ("video", 1.0))
 
+    async def test_wxgf_to_web_image_static_and_animated_transparency(self):
+        """`wxgf_to_web_image` decodes static wxgf to RGBA PNG and animated wxgf to transparent animated GIF."""
+        import io
+        from PIL import Image
+
+        static_wxgf = _wxgf_sample(self.ffmpeg, 160, 120, 1, 12)
+        if static_wxgf is None:
+            self.skipTest("needs ffmpeg with libx265 to build a wxgf sample")
+        raw_png, mime_png = self.stickers.wxgf_to_web_image(static_wxgf, self.ffmpeg)
+        self.assertEqual(mime_png, "image/png")
+        with Image.open(io.BytesIO(raw_png)) as im:
+            self.assertEqual(im.format, "PNG")
+            rgba = im.convert("RGBA")
+            self.assertEqual(rgba.getpixel((2, 2))[3], 0)
+            self.assertEqual(rgba.getpixel((rgba.width // 2, rgba.height // 2))[3], 255)
+
+        anim_wxgf = _wxgf_sample(self.ffmpeg, 160, 160, 8, 12)
+        self.assertIsNotNone(anim_wxgf)
+        raw_gif, mime_gif = self.stickers.wxgf_to_web_image(anim_wxgf, self.ffmpeg)
+        self.assertEqual(mime_gif, "image/gif")
+        with Image.open(io.BytesIO(raw_gif)) as im:
+            self.assertEqual(im.format, "GIF")
+            self.assertGreater(getattr(im, "n_frames", 1), 1)
+            rgba = im.convert("RGBA")
+            self.assertEqual(rgba.getpixel((2, 2))[3], 0)
+            self.assertEqual(rgba.getpixel((rgba.width // 2, rgba.height // 2))[3], 255)
+
+    async def test_wxgf_to_web_image_dispatch_and_fallback_without_libx265(self):
+        """Unit test `wxgf_to_web_image` static PNG, animated GIF, mask retry, and PIL fallback paths."""
+        import io
+        from unittest import mock
+        from PIL import Image
+
+        header = b"wxgf" + bytes([19, 0, 2]) + (120).to_bytes(2, "big") + (120).to_bytes(2, "big") + bytes(8)
+        png_bytes = _png(64, 64, (10, 200, 120))
+        gif_buf = io.BytesIO()
+        gframes = [Image.new("RGBA", (64, 64), (i * 60, 180, 220, 255)) for i in range(2)]
+        gframes[0].save(gif_buf, "GIF", save_all=True, append_images=gframes[1:], duration=80, loop=0)
+        gif_bytes = gif_buf.getvalue()
+
+        # 1) Static 1-frame wxgf -> image/png
+        def _fake_run_static(cmd, **_kw):
+            Path(cmd[-1]).write_bytes(png_bytes)
+            return SimpleNamespace(returncode=0, stderr=b"")
+
+        with mock.patch.object(self.stickers, "_wxgf_streams", return_value=([b"c1"], [b"m1"])), \
+             mock.patch.object(self.stickers, "_hevc_frame_rate", return_value=12.0), \
+             mock.patch("subprocess.run", side_effect=_fake_run_static) as m_run:
+            raw, mime = self.stickers.wxgf_to_web_image(header, "ffmpeg")
+        self.assertEqual((raw, mime), (png_bytes, "image/png"))
+        self.assertIn("alphamerge", m_run.call_args[0][0][m_run.call_args[0][0].index("-filter_complex") + 1])
+
+        # 2) Animated multi-frame wxgf -> mask attempt fails, retries without mask -> image/gif
+        calls = []
+
+        def _fake_run_anim(cmd, **_kw):
+            calls.append(cmd)
+            if len(calls) == 1:
+                return SimpleNamespace(returncode=1, stderr=b"mask mismatch")
+            Path(cmd[-1]).write_bytes(gif_bytes)
+            return SimpleNamespace(returncode=0, stderr=b"")
+
+        with mock.patch.object(self.stickers, "_wxgf_streams", return_value=([b"c1", b"c2"], [b"m1", b"m2"])), \
+             mock.patch.object(self.stickers, "_hevc_frame_rate", return_value=24.0), \
+             mock.patch("subprocess.run", side_effect=_fake_run_anim):
+            raw, mime = self.stickers.wxgf_to_web_image(header, "ffmpeg")
+        self.assertEqual((raw, mime), (gif_bytes, "image/gif"))
+        self.assertEqual(len(calls), 2)
+        self.assertIn("alphamerge", calls[0][calls[0].index("-filter_complex") + 1])
+        self.assertIn("palettegen", calls[1][calls[1].index("-filter_complex") + 1])
+        self.assertIn("fps=15", calls[1][calls[1].index("-filter_complex") + 1])
+
+        # 3) All ffmpeg decode attempts fail -> falls back to wxgf_to_image RGBA PNG
+        fb_img = Image.new("RGBA", (32, 32), (255, 0, 0, 128))
+        with mock.patch.object(self.stickers, "_wxgf_streams", return_value=([b"c1"], [])), \
+             mock.patch.object(self.stickers, "_hevc_frame_rate", return_value=12.0), \
+             mock.patch("subprocess.run", return_value=SimpleNamespace(returncode=1, stderr=b"err")), \
+             mock.patch.object(self.stickers, "wxgf_to_image", return_value=fb_img):
+            raw, mime = self.stickers.wxgf_to_web_image(header, "ffmpeg")
+        self.assertEqual(mime, "image/png")
+        with Image.open(io.BytesIO(raw)) as im:
+            self.assertEqual((im.format, im.size), ("PNG", (32, 32)))
+
     async def test_picture_sent_as_file_becomes_original_wechat_image(self):
         """A picture sent as a Telegram document goes to WeChat as an original image, not a file."""
         import io

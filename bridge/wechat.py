@@ -1136,6 +1136,11 @@ class WeChatClient:
                     await asyncio.sleep(delay)
         raise AssertionError("unreachable")
 
+    async def message_media(self, message_id: str) -> list[dict]:
+        """List downloadable attachment descriptors for a stored message (`GET /messages/{id}/media`)."""
+        data = await self._req("GET", self._a(f"messages/{_id(message_id)}/media"))
+        return data.get("items", []) if isinstance(data, dict) else []
+
     async def download_channels_video(self, message: dict, max_bytes: int) -> Media | str | None:
         """Fetch a Channels card's playable video if present, returning None when none is offered."""
         return await self._download_media(message, max_bytes, channels=True)

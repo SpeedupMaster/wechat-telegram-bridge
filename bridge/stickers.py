@@ -394,6 +394,82 @@ def wxgf_to_tg_sticker(data: bytes, ffmpeg: str) -> tuple[str, bytes, dict]:
     raise ValueError("wxgf decode failed")
 
 
+def wxgf_to_web_image(data: bytes, ffmpeg: str, *, max_edge: int = 384) -> tuple[bytes, str]:
+    """Decode a WeChat wxgf image/sticker into browser-ready bytes + MIME (`image/gif` or `image/png`).
+
+    Preserves alpha transparency for both static (PNG) and animated (GIF) wxgf stickers so the
+    Telegram Mini App chat-history viewer renders stickers cleanly in light and dark themes.
+    """
+    colour, mask = _wxgf_streams(data)
+    width, height = int.from_bytes(data[7:9], "big"), int.from_bytes(data[9:11], "big")
+    with tempfile.TemporaryDirectory() as tmp:
+        colour_path, mask_path = os.path.join(tmp, "colour.hevc"), os.path.join(tmp, "mask.hevc")
+        with open(colour_path, "wb") as f:
+            f.write(b"".join(colour))
+        if mask:
+            with open(mask_path, "wb") as f:
+                f.write(b"".join(mask))
+        fps = _hevc_frame_rate(colour_path, ffmpeg)
+        crop = f"crop='min(iw,{width})':'min(ih,{height})':0:0," if width and height else ""
+        scale = (
+            f"scale='min(iw,{max_edge})':'min(ih,{max_edge})':force_original_aspect_ratio=decrease:flags=lanczos,"
+            if max_edge > 0 else ""
+        )
+        animated = len(colour) > 1
+
+        def inputs(with_mask: bool) -> list[str]:
+            args = ["-framerate", f"{fps:g}", "-f", "hevc", "-i", colour_path]
+            if with_mask:
+                args += ["-framerate", f"{fps:g}", "-f", "hevc", "-i", mask_path]
+            return args
+
+        def merge(with_mask: bool) -> str:
+            return "[0:v][1:v]alphamerge," if with_mask else "[0:v]format=rgba,"
+
+        attempts = (True, False) if mask else (False,)
+        for with_mask in attempts:
+            if animated:
+                gif_path = os.path.join(tmp, "out.gif")
+                out_fps = min(fps, 15.0)
+                pal_vf = _gif_palette_vf(
+                    256, "diff", "bayer:bayer_scale=5", transparent=with_mask,
+                    width=min(width, max_edge) if width else max_edge,
+                    height=min(height, max_edge) if height else max_edge,
+                    n_frames=len(colour),
+                )
+                graph = f"{merge(with_mask)}{crop}fps={out_fps:g},{scale}format=rgba,{pal_vf}[v]"
+                res = subprocess.run(
+                    [ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
+                     *inputs(with_mask), "-t", "10", "-filter_complex", graph,
+                     "-map", "[v]", "-loop", "0", gif_path],
+                    capture_output=True, timeout=60,
+                )
+                if res.returncode == 0 and os.path.exists(gif_path) and os.path.getsize(gif_path) > 0:
+                    with open(gif_path, "rb") as f:
+                        return f.read(), "image/gif"
+                log.info("wxgf web gif decode failed (mask=%s): %s", with_mask, res.stderr.decode(errors="replace")[-300:])
+                continue
+
+            png_path = os.path.join(tmp, "frame.png")
+            res = subprocess.run(
+                [ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
+                 *inputs(with_mask), "-filter_complex", f"{merge(with_mask)}{crop}{scale}format=rgba[v]",
+                 "-map", "[v]", "-frames:v", "1", png_path],
+                capture_output=True, timeout=30,
+            )
+            if res.returncode == 0 and os.path.exists(png_path) and os.path.getsize(png_path) > 0:
+                with open(png_path, "rb") as f:
+                    return f.read(), "image/png"
+            log.info("wxgf web png decode failed (mask=%s): %s", with_mask, res.stderr.decode(errors="replace")[-300:])
+
+    # Fallback: decode first frame via the simplest single-partition HEVC path.
+    _ensure_pil()
+    im = wxgf_to_image(data, ffmpeg)
+    buf = io.BytesIO()
+    im.convert("RGBA").save(buf, "PNG")
+    return buf.getvalue(), "image/png"
+
+
 def wxgf_to_image(data: bytes, ffmpeg: str) -> Image.Image:
     """First frame of a WeChat wxgf image (used for avatars and stickers that come in this format)."""
     _ensure_pil()

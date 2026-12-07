@@ -496,6 +496,48 @@ def _format_duration(seconds: int | float | None) -> str:
     return f"{h}:{m:02d}:{s:02d}" if h else f"{m}:{s:02d}"
 
 
+def extract_channels_meta(msg: dict | None) -> dict:
+    """Extract normalized WeChat Channels (`49/51`) metadata without legacy upgrade placeholders."""
+    if not isinstance(msg, dict):
+        return {}
+    link = msg.get("link") if isinstance(msg.get("link"), dict) else {}
+    author = str(link.get("sourceName") or "").strip()
+    title = str(link.get("title") or "").strip()
+    desc = str(link.get("description") or "").strip()
+    if title and _is_channels_placeholder(title):
+        title = ""
+    if desc and _is_channels_placeholder(desc):
+        desc = ""
+    if title and title == desc:
+        title = ""
+    dur = _clean_opt_int(link.get("durationSeconds"))
+    if dur is not None and dur <= 0:
+        dur = None
+    if not (author or title or desc):
+        body = str(msg.get("body") or "")
+        for raw_ln in body.splitlines():
+            ln = raw_ln.strip()
+            if not ln or _is_channels_placeholder(ln) or _CHANNELS_PLACEHOLDER_URL in ln:
+                continue
+            for prefix in ("[Channels video] ", "[Channels] "):
+                if ln.startswith(prefix):
+                    ln = ln[len(prefix):].strip()
+                    break
+            if ln:
+                desc = ln
+                break
+    out: dict = {}
+    if author:
+        out["author"] = author
+    if title:
+        out["title"] = title
+    if desc:
+        out["description"] = desc
+    if dur is not None:
+        out["durationSeconds"] = dur
+    return out
+
+
 def _channels_body(link: dict | None, body: str = "") -> str:
     """Render WeChat Channels (type 49/51) without WeChat's legacy upgrade placeholder."""
     if link:
@@ -991,6 +1033,7 @@ class ChatHistoryItem:
     sent_at_text: str = ""
     title: str = ""
     text: str = ""
+    source_name: str = ""
     file_ext: str = ""
     advertised_size: int | None = None
     duration_seconds: int | None = None
@@ -1046,9 +1089,13 @@ class ChatHistoryItem:
             detail = " ".join(dict.fromkeys(parts))
             return f"[位置] {detail}" if detail else "[位置]"
         if k == "channels":
-            cand = self.title.strip() or self.text.strip()
-            if cand and _is_channels_placeholder(cand):
-                cand = ""
+            cand_t = self.title.strip()
+            if cand_t and _is_channels_placeholder(cand_t):
+                cand_t = ""
+            cand_x = self.text.strip()
+            if cand_x and _is_channels_placeholder(cand_x):
+                cand_x = ""
+            cand = cand_x or cand_t or self.source_name.strip()
             return f"[视频号] {cand}" if cand else "[视频号]"
         if k in _HISTORY_KIND_LABELS:
             label = _HISTORY_KIND_LABELS[k]
@@ -1129,12 +1176,51 @@ def _parse_chat_history_item(raw: dict) -> ChatHistoryItem:
     )
 
 
+def _apply_channels_source_meta(item: ChatHistoryItem, src: dict) -> None:
+    """Fill missing or placeholder Channels metadata on `item` from saved `sources` metadata."""
+    ch = src.get("channels") if isinstance(src.get("channels"), dict) else {}
+    author = str(ch.get("author") or "").strip()
+    title = str(ch.get("title") or "").strip()
+    desc = str(ch.get("description") or "").strip()
+    dur = _clean_opt_int(ch.get("durationSeconds"))
+    if title and _is_channels_placeholder(title):
+        title = ""
+    if desc and _is_channels_placeholder(desc):
+        desc = ""
+    if not (author or title or desc):
+        preview = str(src.get("preview") or "").strip()
+        cand = preview.removeprefix("🎬").strip()
+        if cand and cand != "[视频号]" and not _is_channels_placeholder(cand):
+            if cand.startswith("视频号 · "):
+                author = cand[len("视频号 · "):].strip()
+            else:
+                desc = cand
+    if author and not item.source_name:
+        item.source_name = author
+    if title and (not item.title or _is_channels_placeholder(item.title)):
+        item.title = title
+    if desc and (not item.text or _is_channels_placeholder(item.text)):
+        item.text = desc
+    if dur and dur > 0 and not item.duration_seconds:
+        item.duration_seconds = dur
+
+
+def enrich_history_items_from_sources(items: list[ChatHistoryItem], sources: list[dict]) -> None:
+    """Enrich structured `ChatHistoryItem`s (e.g. Channels metadata stripped by upstream 49/19) from `sources`."""
+    if not items or not sources or len(items) != len(sources):
+        return
+    for it, src in zip(items, sources):
+        if isinstance(src, dict) and it.kind == "channels":
+            _apply_channels_source_meta(it, src)
+
+
 def history_items_from_sources(sources: list[dict]) -> list[ChatHistoryItem]:
     """Build synthetic `ChatHistoryItem`s from Telegram-side combine-forward source metadata before daemon fetch."""
     items: list[ChatHistoryItem] = []
-    for s in sources or ():
+    for idx, s in enumerate(sources or ()):
         if not isinstance(s, dict):
             continue
+        item_id = str(idx)
         t = s.get("type")
         sub = s.get("appMessageType")
         sender = str(s.get("senderName") or "").strip()
@@ -1142,36 +1228,45 @@ def history_items_from_sources(sources: list[dict]) -> list[ChatHistoryItem]:
         sent_at = str(s.get("createdAt") or "").strip()
         preview = str(s.get("preview") or "").strip()
         if t == IMAGE:
-            items.append(ChatHistoryItem(kind="image", sender=sender, sender_id=sender_id, sent_at=sent_at))
+            items.append(ChatHistoryItem(
+                item_id=item_id, kind="image", sender=sender, sender_id=sender_id, sent_at=sent_at,
+            ))
         elif t == VIDEO:
-            items.append(ChatHistoryItem(kind="video", sender=sender, sender_id=sender_id, sent_at=sent_at))
+            items.append(ChatHistoryItem(
+                item_id=item_id, kind="video", sender=sender, sender_id=sender_id, sent_at=sent_at,
+            ))
         elif t == VOICE:
-            items.append(ChatHistoryItem(kind="voice", sender=sender, sender_id=sender_id, sent_at=sent_at))
+            items.append(ChatHistoryItem(
+                item_id=item_id, kind="voice", sender=sender, sender_id=sender_id, sent_at=sent_at,
+            ))
         elif is_sticker_message(s):
-            items.append(ChatHistoryItem(kind="sticker", sender=sender, sender_id=sender_id, sent_at=sent_at))
+            items.append(ChatHistoryItem(
+                item_id=item_id, kind="sticker", sender=sender, sender_id=sender_id, sent_at=sent_at,
+            ))
         elif t == LOCATION:
             loc_text = preview.removeprefix("📍").strip()
             items.append(ChatHistoryItem(
-                kind="location", sender=sender, sender_id=sender_id, sent_at=sent_at, text=loc_text,
+                item_id=item_id, kind="location", sender=sender, sender_id=sender_id, sent_at=sent_at, text=loc_text,
             ))
         elif t == APP and sub in APP_FILE_TYPES:
             fname = preview.removeprefix("[文件]").strip()
             items.append(ChatHistoryItem(
-                kind="file", sender=sender, sender_id=sender_id, sent_at=sent_at, title=fname,
+                item_id=item_id, kind="file", sender=sender, sender_id=sender_id, sent_at=sent_at, title=fname,
             ))
         elif t == APP and sub == APP_CHANNELS:
-            ch_title = preview.removeprefix("🎬").strip()
-            items.append(ChatHistoryItem(
-                kind="channels", sender=sender, sender_id=sender_id, sent_at=sent_at, title=ch_title,
-            ))
+            ch_item = ChatHistoryItem(
+                item_id=item_id, kind="channels", sender=sender, sender_id=sender_id, sent_at=sent_at,
+            )
+            _apply_channels_source_meta(ch_item, s)
+            items.append(ch_item)
         elif t == APP and sub in (APP_FORWARDED, APP_BIG_XML):
             ntitle = preview.removeprefix("📜").strip().removeprefix("聊天记录").lstrip(" ·").strip() or "聊天记录"
             items.append(ChatHistoryItem(
-                kind="chat_history", sender=sender, sender_id=sender_id, sent_at=sent_at, title=ntitle,
+                item_id=item_id, kind="chat_history", sender=sender, sender_id=sender_id, sent_at=sent_at, title=ntitle,
             ))
         else:
             items.append(ChatHistoryItem(
-                kind="text", sender=sender, sender_id=sender_id, sent_at=sent_at, text=preview,
+                item_id=item_id, kind="text", sender=sender, sender_id=sender_id, sent_at=sent_at, text=preview,
             ))
     return items
 

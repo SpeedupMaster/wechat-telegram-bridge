@@ -22,7 +22,10 @@ from bridge import cards
 from bridge.config import BridgeConfig, Config, TelegramConfig, WeChatConfig
 from bridge.core import Bridge
 from bridge.formatting import (
+    enrich_history_items_from_sources,
+    extract_channels_meta,
     format_chat_history_chunks,
+    history_items_from_sources,
     parse_chat_history,
     quote_inline_text,
     quote_msg_summary,
@@ -180,6 +183,56 @@ class ChatHistoryParsingAndCardTests(unittest.TestCase):
             }),
             "📜 聊天记录 · 星河和小七的聊天记录",
         )
+
+    def test_channels_metadata_extraction_and_source_enrichment(self):
+        ch_msg = {
+            "type": 49,
+            "appMessageType": 51,
+            "link": {
+                "title": "当前微信版本不支持展示该内容，请升级至最新版本。",
+                "sourceName": "示例财经号",
+                "description": "季度宏观前瞻解读",
+                "durationSeconds": 45,
+                "url": "https://support.weixin.qq.com/security/readtemplate?t=w_upgrade",
+            },
+        }
+        meta = extract_channels_meta(ch_msg)
+        self.assertEqual(meta, {
+            "author": "示例财经号",
+            "description": "季度宏观前瞻解读",
+            "durationSeconds": 45,
+        })
+
+        parsed = parse_chat_history({
+            "type": 49,
+            "appMessageType": 19,
+            "chatHistory": {
+                "title": "演示聊天记录",
+                "truncated": False,
+                "items": [
+                    {"id": "0", "kind": "text", "senderName": "DemoKai", "text": "看看这个"},
+                    {
+                        "id": "1", "kind": "channels", "senderName": "DemoKai",
+                        "title": "当前微信版本不支持展示该内容，请升级至最新版本。",
+                    },
+                ],
+            },
+        })
+        sources = [
+            {"id": "m0", "type": 1, "senderName": "DemoKai", "body": "看看这个"},
+            {"id": "m1", "type": 49, "appMessageType": 51, "senderName": "DemoKai", "channels": meta},
+        ]
+        enrich_history_items_from_sources(parsed.items, sources)
+        self.assertEqual(
+            parsed.preview_lines(max_items=4),
+            ["DemoKai: 看看这个", "DemoKai: [视频号] 季度宏观前瞻解读"],
+        )
+
+        synth = history_items_from_sources(sources)
+        self.assertEqual([it.item_id for it in synth], ["0", "1"])
+        self.assertEqual(synth[1].source_name, "示例财经号")
+        self.assertEqual(synth[1].duration_seconds, 45)
+        self.assertEqual(synth[1].display_body(), "[视频号] 季度宏观前瞻解读")
 
 
 class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
@@ -2336,6 +2389,525 @@ class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
         async with self.http.get(host + nested["nestedItems"][0]["mediaUrl"]) as r:
             self.assertEqual(r.status, 200)
             self.assertEqual(await r.read(), nested_img)
+
+    async def test_native_combine_stickers_and_channels_render_in_miniapp_and_card_preview(self):
+        """Native Telegram combine-forward containing stickers (47 GIF, 49/8 shared, 47 WXGF w/ decode + fallback)
+        and Video Channels (video post + image-only post) stores Channels metadata, shows enriched preview lines on
+        the card, serves real stickers (cached) & Channels cover/Range-206 video in the Mini App, and recovers after
+        cold allowlist eviction."""
+        import re
+        from datetime import datetime, timezone
+        from telethon import types as tl_types
+
+        self.daemon.add_thread("wxid_demo_kai", "DemoKai", kind="direct")
+        self.daemon.add_thread("filehelper", "文件传输助手", kind="direct")
+        self.daemon.add_contact("wxid_self", "演示账号小七", nickname="演示账号小七")
+        self.daemon.add_contact("wxid_demo_kai", "DemoKai", nickname="DemoKai")
+        self.b.store.link("wxid_demo_kai", -970001, "DemoKai")
+        self.b.store.link("filehelper", -970002, "文件传输助手")
+
+        # Build test media payloads: animated GIF sticker, PNG shared sticker, mock/bad WXGF, Channels cover & MP4
+        gif_buf = io.BytesIO()
+        gframes = [Image.new("RGBA", (64, 64), (i * 80, 140, 220, 255)) for i in range(3)]
+        gframes[0].save(gif_buf, "GIF", save_all=True, append_images=gframes[1:], duration=80, loop=0)
+        gif_sticker = gif_buf.getvalue()
+        shared_sticker_png = _png(96, 96, (255, 160, 40))
+        wxgf_decoded_png = _png(88, 88, (90, 220, 180))
+        wxgf_preview_png = _png(80, 80, (200, 90, 90))
+        wxgf_ok_raw = b"wxgf" + bytes([19, 0, 2]) + b"OK_WXGF_PAYLOAD"
+        wxgf_bad_raw = b"wxgf" + bytes([19, 0, 2]) + b"BAD_WXGF_PAYLOAD"
+        ch_cover_png = _png(180, 240, (30, 80, 150))
+        ch_video_mp4 = b"\x00\x00\x00\x18ftypmp42" + b"CHANNELS_VIDEO_PAYLOAD_0123456789"
+        ch_photo_cover = _png(180, 180, (180, 120, 60))
+
+        self.daemon.add_message(
+            "sc_txt", "wxid_demo_kai", "看看这几个表情和视频号", type_=1,
+            sender="wxid_demo_kai", server="71001", createdAt="2026-12-06T22:32:00+08:00",
+        )
+        self.daemon.add_message(
+            "sc_st_gif", "wxid_demo_kai", "", type_=47, direction="outgoing",
+            sender="wxid_self", server="71002", createdAt="2026-12-06T22:32:10+08:00",
+        )
+        self.daemon.media["sc_st_gif"] = [{
+            "id": "asset-sc-gif", "kind": "sticker", "state": "available",
+            "variant": "original", "actualVariant": "original",
+            "contentType": "image/gif", "byteLength": len(gif_sticker),
+        }]
+        self.daemon.media_bytes["asset-sc-gif"] = (gif_sticker, "image/gif")
+
+        self.daemon.add_message(
+            "sc_st_49_8", "wxid_demo_kai", "", type_=49, appMessageType=8,
+            sender="wxid_demo_kai", server="71003", createdAt="2026-12-06T22:34:00+08:00",
+        )
+        self.daemon.media["sc_st_49_8"] = [{
+            "id": "asset-sc-49-8", "kind": "sticker", "state": "available",
+            "variant": "original", "actualVariant": "original",
+            "contentType": "image/png", "byteLength": len(shared_sticker_png),
+        }]
+        self.daemon.media_bytes["asset-sc-49-8"] = (shared_sticker_png, "image/png")
+
+        self.daemon.add_message(
+            "sc_st_wxgf", "wxid_demo_kai", "", type_=47,
+            sender="wxid_demo_kai", server="71004", createdAt="2026-12-06T22:35:00+08:00",
+        )
+        self.daemon.media["sc_st_wxgf"] = [{
+            "id": "asset-sc-wxgf", "kind": "sticker", "state": "available",
+            "variant": "original", "actualVariant": "original",
+            "contentType": "image/x-wxgf", "byteLength": len(wxgf_ok_raw),
+            "preview": {"contentType": "image/png"},
+        }]
+        self.daemon.media_bytes["asset-sc-wxgf"] = (wxgf_ok_raw, "image/x-wxgf")
+        self.daemon.media_bytes["asset-sc-wxgf#preview"] = (wxgf_preview_png, "image/png")
+
+        self.daemon.add_message(
+            "sc_st_wxgf_bad", "wxid_demo_kai", "", type_=47,
+            sender="wxid_demo_kai", server="71005", createdAt="2026-12-06T22:36:00+08:00",
+        )
+        self.daemon.media["sc_st_wxgf_bad"] = [{
+            "id": "asset-sc-wxgf-bad", "kind": "sticker", "state": "available",
+            "variant": "original", "actualVariant": "original",
+            "contentType": "image/x-wxgf", "byteLength": len(wxgf_bad_raw),
+            "preview": {"contentType": "image/png"},
+        }]
+        self.daemon.media_bytes["asset-sc-wxgf-bad"] = (wxgf_bad_raw, "image/x-wxgf")
+        self.daemon.media_bytes["asset-sc-wxgf-bad#preview"] = (wxgf_preview_png, "image/png")
+
+        self.daemon.add_message(
+            "sc_ch_vid", "wxid_demo_kai", "", type_=49, appMessageType=51,
+            sender="wxid_demo_kai", server="71006", createdAt="2026-12-06T22:38:00+08:00",
+            link={
+                "title": "当前微信版本不支持展示该内容，请升级至最新版本。",
+                "sourceName": "示例财经号",
+                "description": "季度宏观前瞻解读",
+                "durationSeconds": 45,
+                "url": "https://support.weixin.qq.com/security/readtemplate?t=w_upgrade",
+            },
+        )
+        self.daemon.media["sc_ch_vid"] = [
+            {
+                "id": "asset-ch-cover", "kind": "image", "state": "available",
+                "variant": "thumbnail", "actualVariant": "thumbnail",
+                "contentType": "image/png", "byteLength": len(ch_cover_png),
+            },
+            {
+                "id": "asset-ch-video", "kind": "video", "state": "pending",
+                "variant": "normal", "actualVariant": None,
+                "contentType": "video/mp4", "advertisedByteLength": len(ch_video_mp4),
+                "byteLength": len(ch_video_mp4), "filename": "channels.mp4",
+            },
+        ]
+        self.daemon.media_bytes["asset-ch-cover"] = (ch_cover_png, "image/png")
+        self.daemon.media_bytes["asset-ch-video"] = (ch_video_mp4, "video/mp4")
+
+        self.daemon.add_message(
+            "sc_ch_img", "wxid_demo_kai", "", type_=49, appMessageType=51,
+            sender="wxid_demo_kai", server="71007", createdAt="2026-12-06T22:39:00+08:00",
+            link={
+                "title": "当前微信版本不支持展示该内容，请升级至最新版本。",
+                "sourceName": "示例摄影志",
+                "description": "秋日街拍合集",
+            },
+        )
+        self.daemon.media["sc_ch_img"] = [{
+            "id": "asset-ch-photo", "kind": "image", "state": "available",
+            "variant": "original", "actualVariant": "original",
+            "contentType": "image/png", "byteLength": len(ch_photo_cover),
+        }]
+        self.daemon.media_bytes["asset-ch-photo"] = (ch_photo_cover, "image/png")
+
+        # Index these 7 messages in tg_fwd_index and native-forward them into filehelper
+        t0 = 1796567520
+        specs = [
+            ("sc_txt", "71001", "看看这几个表情和视频号", "bot", 777),
+            ("sc_st_gif", "71002", "msg-st-gif", "user", 999),
+            ("sc_st_49_8", "71003", "msg-st-49-8", "bot", 777),
+            ("sc_st_wxgf", "71004", "msg-st-wxgf", "bot", 777),
+            ("sc_st_wxgf_bad", "71005", "msg-st-wxgf-bad", "bot", 777),
+            ("sc_ch_vid", "71006", "msg-ch-vid", "bot", 777),
+            ("sc_ch_img", "71007", "msg-ch-img", "bot", 777),
+        ]
+        for idx, (wx_mid, srv, txt, skind, _tg_uid) in enumerate(specs):
+            self.b._index_tg_fwd_msg(
+                -970001, skind,
+                SimpleNamespace(id=300 + idx, date=datetime.fromtimestamp(t0 + idx * 10, tz=timezone.utc), message=txt, media=None),
+                "wxid_demo_kai", wx_mid, srv, sender_kind=skind,
+            )
+
+        # Daemon commits 49/19 with typical agent-wechat v4.0.0 output (stickers without item media; Channels with placeholder)
+        self.daemon.add_message(
+            "local-comb-1", "filehelper",
+            "[Chat History] DemoKai和演示账号小七的聊天记录",
+            type_=49, appMessageType=19, direction="outgoing", sender="wxid_self", server="95001",
+            createdAt="2026-12-06T22:41:00+08:00",
+            chatHistory={
+                "title": "DemoKai和演示账号小七的聊天记录",
+                "truncated": False,
+                "items": [
+                    {"id": "0", "kind": "text", "senderName": "DemoKai", "senderId": "wxid_demo_kai",
+                     "sentAt": "2026-12-06T22:32:00+08:00", "text": "看看这几个表情和视频号"},
+                    {"id": "1", "kind": "sticker", "senderName": "演示账号小七", "senderId": "wxid_self",
+                     "sentAt": "2026-12-06T22:32:10+08:00"},
+                    {"id": "2", "kind": "sticker", "senderName": "DemoKai", "senderId": "wxid_demo_kai",
+                     "sentAt": "2026-12-06T22:34:00+08:00"},
+                    {"id": "3", "kind": "sticker", "senderName": "DemoKai", "senderId": "wxid_demo_kai",
+                     "sentAt": "2026-12-06T22:35:00+08:00"},
+                    {"id": "4", "kind": "sticker", "senderName": "DemoKai", "senderId": "wxid_demo_kai",
+                     "sentAt": "2026-12-06T22:36:00+08:00"},
+                    {"id": "5", "kind": "channels", "senderName": "DemoKai", "senderId": "wxid_demo_kai",
+                     "sentAt": "2026-12-06T22:38:00+08:00",
+                     "title": "当前微信版本不支持展示该内容，请升级至最新版本。"},
+                    {"id": "6", "kind": "channels", "senderName": "DemoKai", "senderId": "wxid_demo_kai",
+                     "sentAt": "2026-12-06T22:39:00+08:00",
+                     "title": "当前微信版本不支持展示该内容，请升级至最新版本。"},
+                ],
+            },
+        )
+
+        card_calls: list[dict] = []
+
+        def _capture_card(**kw):
+            card_calls.append(kw)
+            return _png(800, 220, (255, 255, 255))
+
+        with mock.patch("bridge.cards.render_chat_history_card", side_effect=_capture_card):
+            for idx, (_wx_mid, _srv, txt, _skind, tg_uid) in enumerate(specs):
+                await self.b.on_tg_message(tg_event(
+                    -970002, 1001 + idx, txt,
+                    date=datetime.fromtimestamp(t0 + 200, tz=timezone.utc),
+                    fwd_from=tl_types.MessageFwdHeader(
+                        date=datetime.fromtimestamp(t0 + idx * 10, tz=timezone.utc),
+                        from_id=tl_types.PeerUser(tg_uid),
+                    ),
+                ))
+            await self._wait_native_fwd_idle(-970002, "filehelper")
+
+        self.assertEqual(len(self.daemon.forwards), 1)
+        self.assertEqual(self.daemon.forwards[0][0]["mode"], "combine")
+        # Extract hid from user-owned card caption
+        card_sent = next(s for s in self.b.user.sent if s.chat == -970002 and s.file is not None)
+        m_hid = re.search(r"startapp=h_([A-Za-z0-9]+)", card_sent.kwargs.get("caption") or "")
+        self.assertIsNotNone(m_hid)
+        hid = m_hid.group(1)
+
+        # Verify source_json persisted Channels metadata
+        row = self.b.store.get_history(hid)
+        self.assertIsNotNone(row)
+        self.assertEqual(row["sources"][5]["channels"]["author"], "示例财经号")
+        self.assertEqual(row["sources"][5]["channels"]["description"], "季度宏观前瞻解读")
+        self.assertEqual(row["sources"][6]["channels"]["author"], "示例摄影志")
+
+        # Verify history.html includes new sticker & Channels UI components
+        async with self.http.get(f"{self.base}/?tgWebAppStartParam=h_{hid}") as resp:
+            self.assertEqual(resp.status, 200)
+            html_page = await resp.text()
+            for marker in ("msg-sticker", "msg-channels", "msg-channels-info", "videoLoading"):
+                self.assertIn(marker, html_page)
+
+        good_init = _make_init_data(self.bot_token, 999)
+        async with self.http.post(f"{self.base}/history/{hid}/data", json={"initData": good_init}) as resp:
+            self.assertEqual(resp.status, 200)
+            payload = await resp.json()
+
+        items = payload["items"]
+        self.assertEqual(len(items), 7)
+        # All 4 stickers have mediaUrl
+        for st_idx in (1, 2, 3, 4):
+            self.assertEqual(items[st_idx]["kind"], "sticker")
+            self.assertTrue(items[st_idx]["mediaUrl"], f"sticker {st_idx} missing mediaUrl")
+
+        # Channels video post has author, desc, duration, thumbUrl, and playable mediaUrl
+        ch_vid_item = items[5]
+        self.assertEqual(ch_vid_item["channelsAuthor"], "示例财经号")
+        self.assertEqual(ch_vid_item["channelsDesc"], "季度宏观前瞻解读")
+        self.assertEqual(ch_vid_item["durationSeconds"], 45)
+        self.assertTrue(ch_vid_item["thumbUrl"])
+        self.assertTrue(ch_vid_item["mediaUrl"])
+
+        # Channels image-only post has author, desc, thumbUrl, and NO video mediaUrl
+        ch_img_item = items[6]
+        self.assertEqual(ch_img_item["channelsAuthor"], "示例摄影志")
+        self.assertEqual(ch_img_item["channelsDesc"], "秋日街拍合集")
+        self.assertTrue(ch_img_item["thumbUrl"])
+        self.assertEqual(ch_img_item["mediaUrl"], "")
+
+        host = f"http://127.0.0.1:{self.b.call_web.bound_port}"
+        self.daemon.content_requests.clear()
+
+        # 1) GIF sticker served with image/gif and cached on 2nd fetch
+        async with self.http.get(host + items[1]["mediaUrl"]) as r:
+            self.assertEqual(r.status, 200)
+            self.assertEqual(r.content_type, "image/gif")
+            self.assertEqual(await r.read(), gif_sticker)
+        reqs_after_first = len(self.daemon.content_requests)
+        async with self.http.get(host + items[1]["mediaUrl"]) as r:
+            self.assertEqual(r.status, 200)
+            self.assertEqual(await r.read(), gif_sticker)
+        self.assertEqual(len(self.daemon.content_requests), reqs_after_first)
+
+        # 2) Shared 49/8 sticker served as image/png
+        async with self.http.get(host + items[2]["mediaUrl"]) as r:
+            self.assertEqual(r.status, 200)
+            self.assertEqual(r.content_type, "image/png")
+            self.assertEqual(await r.read(), shared_sticker_png)
+
+        # 3) WXGF sticker: decoded via wxgf_to_web_image when valid; falls back to #preview PNG when decode raises
+        def _fake_wxgf_decode(raw: bytes, _ff: str, **_kw):
+            if raw == wxgf_ok_raw:
+                return wxgf_decoded_png, "image/png"
+            raise ValueError("corrupt wxgf")
+
+        with mock.patch("bridge.stickers.find_ffmpeg", return_value="ffmpeg"), \
+             mock.patch("bridge.stickers.wxgf_to_web_image", side_effect=_fake_wxgf_decode):
+            async with self.http.get(host + items[3]["mediaUrl"]) as r:
+                self.assertEqual(r.status, 200)
+                self.assertEqual(r.content_type, "image/png")
+                self.assertEqual(await r.read(), wxgf_decoded_png)
+            async with self.http.get(host + items[4]["mediaUrl"]) as r:
+                self.assertEqual(r.status, 200)
+                self.assertEqual(r.content_type, "image/png")
+                self.assertEqual(await r.read(), wxgf_preview_png)
+
+        # 4) Channels cover + video Range 206 + image-only cover
+        async with self.http.get(host + ch_vid_item["thumbUrl"]) as r:
+            self.assertEqual(r.status, 200)
+            self.assertEqual(r.content_type, "image/png")
+            self.assertEqual(await r.read(), ch_cover_png)
+        async with self.http.get(host + ch_vid_item["mediaUrl"], headers={"Range": "bytes=0-11"}) as r:
+            self.assertEqual(r.status, 206)
+            self.assertEqual(r.content_type, "video/mp4")
+            self.assertEqual(r.headers.get("Content-Range"), f"bytes 0-11/{len(ch_video_mp4)}")
+            self.assertEqual(await r.read(), ch_video_mp4[:12])
+        async with self.http.get(host + ch_img_item["thumbUrl"]) as r:
+            self.assertEqual(r.status, 200)
+            self.assertEqual(await r.read(), ch_photo_cover)
+
+        # 5) Cold allowlist eviction still rehydrates and serves sticker & Channels media
+        self.b.call_web._history_allowed.clear()
+        self.b.call_web._history_sticker_cache.clear()
+        self.b.call_web._history_sticker_cache_bytes = 0
+        async with self.http.get(host + items[2]["mediaUrl"]) as r:
+            self.assertEqual(r.status, 200)
+            self.assertEqual(await r.read(), shared_sticker_png)
+        self.b.call_web._history_allowed.clear()
+        async with self.http.get(host + ch_vid_item["thumbUrl"]) as r:
+            self.assertEqual(r.status, 200)
+            self.assertEqual(await r.read(), ch_cover_png)
+
+        # 6) Check card preview lines when a Channels item appears in the first 4 rows
+        card_calls.clear()
+        self.daemon.add_message(
+            "m_card_ch", "filehelper", "[Chat History] 示例记录",
+            type_=49, appMessageType=19, direction="outgoing", sender="wxid_self", server="95099",
+            chatHistory={
+                "title": "示例记录",
+                "truncated": False,
+                "items": [
+                    {"id": "0", "kind": "channels", "senderName": "DemoKai",
+                     "title": "当前微信版本不支持展示该内容，请升级至最新版本。"},
+                ],
+            },
+        )
+        self.b.store.save_history_sources(
+            "filehelper", wx_msg="m_card_ch", wx_server="95099",
+            sources=[{
+                "id": "sc_ch_vid", "type": 49, "appMessageType": 51, "senderName": "DemoKai",
+                "channels": {"author": "示例财经号", "description": "季度宏观前瞻解读", "durationSeconds": 45},
+            }],
+        )
+        with mock.patch("bridge.cards.render_chat_history_card", side_effect=_capture_card):
+            await self.b.handle_event({
+                "cursor": "99", "kind": "message.committed",
+                "data": {"messageId": "m_card_ch", "threadId": "filehelper", "origin": "live", "direction": "outgoing"},
+            })
+        self.assertEqual(card_calls[-1]["preview_lines"], ["DemoKai: [视频号] 季度宏观前瞻解读"])
+
+    async def test_phone_forwarded_and_precommit_history_recovers_stickers_channels_and_guards_ambiguity(self):
+        """Phone-forwarded 49/19 (without saved sources) and nested histories recover local stickers & Video Channels
+        by (kind, sender, timestamp) while refusing ambiguous same-minute matches; pre-commit synthetic histories
+        (`wx_msg=""`) also serve sticker & Channels media cleanly."""
+        self.daemon.add_thread("wxid_demo_kai", "DemoKai", kind="direct")
+        self.daemon.add_thread("filehelper", "文件传输助手", kind="direct")
+        self.daemon.add_contact("wxid_self", "演示账号小七", nickname="演示账号小七")
+        self.daemon.add_contact("wxid_demo_kai", "DemoKai", nickname="DemoKai")
+
+        st_self_png = _png(72, 72, (40, 200, 120))
+        st_peer_png = _png(72, 72, (220, 100, 40))
+        ch_cover_png = _png(140, 200, (50, 90, 170))
+        ch_mp4 = b"\x00\x00\x00\x18ftypmp42" + b"PHONE_RECOVERED_CHANNELS_VIDEO"
+
+        # Original messages in the 1:1 thread with DemoKai
+        self.daemon.add_message(
+            "p_st_self", "wxid_demo_kai", "", type_=47, direction="outgoing",
+            sender="wxid_self", server="81001", createdAt="2026-12-06T22:32:10+08:00",
+        )
+        self.daemon.media["p_st_self"] = [{
+            "id": "asset-p-self", "kind": "sticker", "state": "available",
+            "variant": "original", "actualVariant": "original",
+            "contentType": "image/png", "byteLength": len(st_self_png),
+        }]
+        self.daemon.media_bytes["asset-p-self"] = (st_self_png, "image/png")
+
+        self.daemon.add_message(
+            "p_st_peer", "wxid_demo_kai", "", type_=47, direction="incoming",
+            sender="wxid_demo_kai", server="81002", createdAt="2026-12-06T22:36:18+08:00",
+        )
+        self.daemon.media["p_st_peer"] = [{
+            "id": "asset-p-peer", "kind": "sticker", "state": "available",
+            "variant": "original", "actualVariant": "original",
+            "contentType": "image/png", "byteLength": len(st_peer_png),
+        }]
+        self.daemon.media_bytes["asset-p-peer"] = (st_peer_png, "image/png")
+
+        self.daemon.add_message(
+            "p_ch_peer", "wxid_demo_kai", "", type_=49, appMessageType=51, direction="incoming",
+            sender="wxid_demo_kai", server="81003", createdAt="2026-12-06T22:38:05+08:00",
+            link={
+                "title": "当前微信版本不支持展示该内容，请升级至最新版本。",
+                "sourceName": "示例财经观察",
+                "description": "利率决议速览",
+                "durationSeconds": 32,
+            },
+        )
+        self.daemon.media["p_ch_peer"] = [
+            {
+                "id": "asset-p-ch-cov", "kind": "image", "state": "available",
+                "variant": "thumbnail", "actualVariant": "thumbnail",
+                "contentType": "image/png", "byteLength": len(ch_cover_png),
+            },
+            {
+                "id": "asset-p-ch-vid", "kind": "video", "state": "available",
+                "variant": "normal", "actualVariant": "normal",
+                "contentType": "video/mp4", "byteLength": len(ch_mp4),
+            },
+        ]
+        self.daemon.media_bytes["asset-p-ch-cov"] = (ch_cover_png, "image/png")
+        self.daemon.media_bytes["asset-p-ch-vid"] = (ch_mp4, "video/mp4")
+
+        # Two stickers from DemoKai in the SAME minute (22:40) -> ambiguous for minute-only timestamp
+        for mid, ts in (("p_amb_1", "2026-12-06T22:40:10+08:00"), ("p_amb_2", "2026-12-06T22:40:45+08:00")):
+            self.daemon.add_message(
+                mid, "wxid_demo_kai", "", type_=47, direction="incoming",
+                sender="wxid_demo_kai", server=f"81_{mid}", createdAt=ts,
+            )
+
+        # Phone-forwarded 49/19 in filehelper with NO saved `sources`
+        self.daemon.add_message(
+            "m_phone_49_19", "filehelper",
+            "[Chat History] DemoKai和演示账号小七的聊天记录",
+            type_=49, appMessageType=19, direction="outgoing", sender="wxid_self", server="82001",
+            createdAt="2026-12-06T22:45:00+08:00",
+            chatHistory={
+                "title": "DemoKai和演示账号小七的聊天记录",
+                "truncated": False,
+                "items": [
+                    {"id": "0", "kind": "sticker", "senderName": "演示账号小七", "sentAt": "2026-12-06T22:32:10+08:00"},
+                    {"id": "1", "kind": "sticker", "senderName": "DemoKai", "sentAtText": "2026-12-06 22:36"},
+                    {
+                        "id": "2", "kind": "channels", "senderName": "DemoKai",
+                        "sentAtText": "2026-12-06 22:38",
+                        "title": "当前微信版本不支持展示该内容，请升级至最新版本。",
+                    },
+                    {"id": "3", "kind": "sticker", "senderName": "DemoKai", "sentAtText": "2026-12-06 22:40"},
+                    {
+                        "id": "4", "kind": "channels", "senderName": "DemoKai",
+                        "sentAt": "2026-12-05T10:00:00+08:00", "title": "往期精选专题",
+                    },
+                    {
+                        "id": "5", "kind": "chat_history", "senderName": "DemoKai",
+                        "title": "嵌套聊天记录",
+                        "items": [
+                            {"id": "5_0", "kind": "sticker", "senderName": "DemoKai",
+                             "sentAt": "2026-12-06T22:36:18+08:00"},
+                        ],
+                    },
+                ],
+            },
+        )
+
+        hid = self.b.store.history_id("m_phone_49_19", "filehelper", "82001")
+        good_init = _make_init_data(self.bot_token, 999)
+        async with self.http.post(f"{self.base}/history/{hid}/data", json={"initData": good_init}) as resp:
+            self.assertEqual(resp.status, 200)
+            payload = await resp.json()
+
+        items = payload["items"]
+        host = f"http://127.0.0.1:{self.b.call_web.bound_port}"
+
+        # Item 0 (self sticker, exact second) & Item 1 (peer sticker, unique minute) recovered!
+        self.assertTrue(items[0]["mediaUrl"])
+        self.assertTrue(items[1]["mediaUrl"])
+        async with self.http.get(host + items[0]["mediaUrl"]) as r:
+            self.assertEqual(r.status, 200)
+            self.assertEqual(await r.read(), st_self_png)
+        async with self.http.get(host + items[1]["mediaUrl"]) as r:
+            self.assertEqual(r.status, 200)
+            self.assertEqual(await r.read(), st_peer_png)
+
+        # Item 2 (peer Channels, unique minute) recovered with real author/desc/duration + cover & video!
+        self.assertEqual(items[2]["channelsAuthor"], "示例财经观察")
+        self.assertEqual(items[2]["channelsDesc"], "利率决议速览")
+        self.assertEqual(items[2]["durationSeconds"], 32)
+        async with self.http.get(host + items[2]["thumbUrl"]) as r:
+            self.assertEqual(r.status, 200)
+            self.assertEqual(await r.read(), ch_cover_png)
+        async with self.http.get(host + items[2]["mediaUrl"], headers={"Range": "bytes=0-15"}) as r:
+            self.assertEqual(r.status, 206)
+            self.assertEqual(await r.read(), ch_mp4[:16])
+
+        # Item 3 (ambiguous same-minute sticker) must NOT be falsely matched
+        self.assertEqual(items[3]["mediaUrl"], "")
+
+        # Item 4 (metadata-only Channels without local message) preserves real title cleanly
+        self.assertEqual(items[4]["channelsDesc"], "往期精选专题")
+        self.assertEqual(items[4]["thumbUrl"], "")
+        self.assertEqual(items[4]["mediaUrl"], "")
+        self.assertFalse(items[4]["isMedia"])
+
+        # Item 5_0 (nested sticker) recovered & serves bytes
+        nested_st = items[5]["nestedItems"][0]
+        self.assertTrue(nested_st["mediaUrl"])
+        async with self.http.get(host + nested_st["mediaUrl"]) as r:
+            self.assertEqual(r.status, 200)
+            self.assertEqual(await r.read(), st_peer_png)
+
+        # Case B: Pre-commit synthetic combine forward (`wx_msg=""` with `wx_server` set) serves media from sources
+        hid_synth = self.b.store.save_history_sources(
+            "filehelper",
+            wx_msg="",
+            wx_server="95888",
+            sources=[
+                {
+                    "id": "p_st_peer", "type": 47, "threadId": "wxid_demo_kai",
+                    "senderId": "wxid_demo_kai", "senderName": "DemoKai",
+                    "createdAt": "2026-12-06T22:36:18+08:00",
+                },
+                {
+                    "id": "p_ch_peer", "type": 49, "appMessageType": 51, "threadId": "wxid_demo_kai",
+                    "senderId": "wxid_demo_kai", "senderName": "DemoKai",
+                    "createdAt": "2026-12-06T22:38:05+08:00",
+                    "channels": {"author": "示例财经观察", "description": "利率决议速览", "durationSeconds": 32},
+                },
+            ],
+        )
+        self.assertIsNotNone(hid_synth)
+        self.assertEqual(self.b.store.get_history(hid_synth)["wx_msg"], "")
+        async with self.http.post(f"{self.base}/history/{hid_synth}/data", json={"initData": good_init}) as resp:
+            self.assertEqual(resp.status, 200)
+            synth_payload = await resp.json()
+        self.assertEqual(len(synth_payload["items"]), 2)
+        self.assertTrue(synth_payload["items"][0]["mediaUrl"])
+        self.assertTrue(synth_payload["items"][1]["thumbUrl"])
+        self.assertTrue(synth_payload["items"][1]["mediaUrl"])
+
+        # Evict allowlist and verify pre-commit synthetic media still streams via rehydration
+        self.b.call_web._history_allowed.clear()
+        async with self.http.get(host + synth_payload["items"][0]["mediaUrl"]) as r:
+            self.assertEqual(r.status, 200)
+            self.assertEqual(await r.read(), st_peer_png)
+        self.b.call_web._history_allowed.clear()
+        async with self.http.get(host + synth_payload["items"][1]["mediaUrl"], headers={"Range": "bytes=0-9"}) as r:
+            self.assertEqual(r.status, 206)
+            self.assertEqual(await r.read(), ch_mp4[:10])
 
 
 if __name__ == "__main__":
