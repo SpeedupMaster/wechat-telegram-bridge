@@ -2,26 +2,80 @@
 from __future__ import annotations
 
 import logging
+import re
 import secrets
 import time
 
-from telethon import Button, errors, functions, utils
+from telethon import Button, errors, functions, types, utils
 
 from .formatting import (
     HELP,
+    MEDIA_REASONS,
     TG_TEXT_LIMIT,
     TOPIC_GROUP_HELP,
     TOPIC_HELP,
+    _chunks,
     _dead_chat,
     _esc,
+    _fingerprint,
     _is_official_account,
     _member_label,
+    _member_name,
     _msg_topic,
+    _reply_target,
+    _short,
+    _topic_gone,
 )
 from .groups import GROUP_COMMANDS
-from .wechat import WeChatError, is_group_id
+from .wechat import APP, APP_GROUP_NOTE, SEND_OK, WeChatError, is_group_id, is_group_note_message
 
 log = logging.getLogger("bridge")
+
+_CMD_RE = re.compile(r"^(/\S+)(?:[ \t\r\n]+([\s\S]*))?$")
+_PAT_SELF_TOKENS = frozenset({"me", "self", "我", "自己"})
+_PAT_SYSTEM_THREADS = frozenset({"filehelper", "weixin", "fmessage", "medianote", "newsapp", "floatbottle"})
+_PAT_PICK_LIMIT = 10
+_JIELONG_WAIT_TTL = 300.0
+
+
+def _split_command(text: str) -> tuple[str, str]:
+    """Split `/cmd[@bot] [arg]` on any whitespace (including newlines), returning `(cmd, arg)`."""
+    m = _CMD_RE.match((text or "").strip())
+    if not m:
+        return "", ""
+    return m.group(1), m.group(2) or ""
+
+
+def _callback_msg_id(event) -> int | None:
+    mid = (
+        getattr(event, "message_id", None)
+        or getattr(event, "msg_id", None)
+        or getattr(getattr(event, "original_update", None), "msg_id", None)
+    )
+    return mid if isinstance(mid, int) else None
+
+
+def _parse_jielong_start(raw: str) -> tuple[str, str, str | None, str | None] | None:
+    """Parse `/jielong` start arguments (multiline or `|` / `｜` separated).
+
+    Returns `(title, entry_text, fmt, extra)` or `None` when fewer than 2 non-empty fields are provided.
+    """
+    normalized = (raw or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+    if not normalized:
+        return None
+    lines = [ln.strip() for ln in normalized.split("\n") if ln.strip()]
+    if len(lines) >= 2:
+        title = lines[0]
+        entry = lines[1]
+        fmt = lines[2] if len(lines) >= 3 else None
+        extra = "\n".join(lines[3:]) if len(lines) >= 4 else None
+        return title, entry, fmt, extra
+    parts = [p.strip() for p in re.split(r"[|｜]", lines[0], maxsplit=3)]
+    if len(parts) >= 2 and parts[0] and parts[1]:
+        fmt = parts[2] if len(parts) >= 3 and parts[2] else None
+        extra = parts[3] if len(parts) >= 4 and parts[3] else None
+        return parts[0], parts[1], fmt, extra
+    return None
 
 
 class CommandsMixin:
@@ -34,7 +88,7 @@ class CommandsMixin:
         if msg.action or msg.via_bot_id:
             return
         text = (msg.message or "").strip()
-        cmd, _, arg = text.partition(" ")
+        cmd, arg = _split_command(text)
         cmd_name, _, at_bot = cmd.partition("@")
         cmd_name = cmd_name.lower() if cmd_name.startswith("/") else ""
         if at_bot and at_bot.lower() != self.bot_me.username.lower():
@@ -113,6 +167,7 @@ class CommandsMixin:
             await self._send_group_notice(event.chat_id, msg.id, TOPIC_GROUP_HELP)
         elif cmd_name in ("/wx", "/unlink", "/members", "/at", "/recall", "/rename", "/title", "/avatar",
                           "/contact", "/info", "/card", "/sharecard",
+                          "/pat", "/jielong",
                           "/call", "/remark", *GROUP_COMMANDS):
             await self._send_group_notice(event.chat_id, msg.id,
                                           "这个话题还没有绑定微信会话，发送 <code>/link</code> 绑定。")
@@ -584,6 +639,43 @@ class CommandsMixin:
             await self._edit_ui_msg(event, "已取消操作。")
             await event.answer("已取消")
             return
+        if action == "pat_pick":
+            if not self.wx_ready:
+                await event.answer("微信尚未登录，请先 /wxlogin", alert=True)
+                return
+            ok, err = await self._execute_pat(
+                payload["chat_id"],
+                None,
+                payload["thread_id"],
+                payload["user_id"],
+                target_name=payload.get("name") or "",
+                cmd_msg=payload.get("cmd_msg"),
+                bot_msg_id=_callback_msg_id(event),
+            )
+            if ok:
+                await event.answer("已拍一拍")
+            else:
+                await self._edit_ui_msg(event, f"⚠️ 拍一拍失败：{err}")
+                await event.answer("发送失败")
+            return
+        if action == "gn_cancel":
+            self._jielong_wait.pop((payload["chat_id"], payload.get("topic_id", 0)), None)
+            await self._edit_ui_msg(event, "已取消参与群接龙。")
+            await event.answer("已取消")
+            return
+        if action == "gn_join":
+            if not self.wx_ready:
+                await event.answer("微信尚未登录，请先 /wxlogin", alert=True)
+                return
+            await self._start_jielong_join_prompt(
+                payload["chat_id"],
+                payload["thread_id"],
+                payload["join_message_id"],
+                note_title=payload.get("title") or "",
+                reply_to=_callback_msg_id(event),
+            )
+            await event.answer("请直接发送接龙内容")
+            return
         if action == "bind_req_chat":
             wx_id = payload["wx_id"]
             wx_name = payload.get("wx_name") or wx_id
@@ -750,6 +842,18 @@ class CommandsMixin:
             elif cmd in ("/card", "/sharecard"):
                 await event.reply(
                     f"🪪 请在要发送名片的微信会话（对应 Telegram {noun}）内发送 <code>/card [关键词 | me]</code>。",
+                    parse_mode="html",
+                )
+            elif cmd == "/pat":
+                await event.reply(
+                    f"👋 请在要拍一拍的微信会话（对应 Telegram {noun}）内发送 <code>/pat</code>"
+                    "（群聊可回复对方消息或加成员关键词）。",
+                    parse_mode="html",
+                )
+            elif cmd == "/jielong":
+                await event.reply(
+                    f"📋 请在微信群对应的 Telegram {noun}内发送 <code>/jielong 标题 | 第一条</code> 发起群接龙，"
+                    "或回复接龙消息发 <code>/jielong 内容</code> / 点消息下方的「➕ 参与接龙」按钮参与。",
                     parse_mode="html",
                 )
             elif cmd == "/status":
@@ -1030,3 +1134,720 @@ class CommandsMixin:
                 )
         except WeChatError as e:
             await event.reply(f"出错：{e.code}")
+
+    # ======================================================================
+    # /pat (拍一拍)
+    # ======================================================================
+    async def _resolve_self_wxid(self, thread_id: str = "") -> str:
+        if self._self_wxid:
+            return self._self_wxid
+        if thread_id:
+            try:
+                for m in await self.wx.thread_messages(thread_id, limit=20):
+                    if self._is_user_outgoing(m) and m.get("senderId"):
+                        self._note_self_id(m.get("senderId"), thread_id)
+                        if self._self_wxid:
+                            return self._self_wxid
+            except (WeChatError, Exception):
+                pass
+        return self._self_wxid
+
+    @staticmethod
+    def _format_send_failure(res_or_err: dict | WeChatError) -> str:
+        if isinstance(res_or_err, WeChatError):
+            reason = MEDIA_REASONS.get(res_or_err.code) or res_or_err.code
+            display = f"{reason}（{res_or_err.code}）" if reason != res_or_err.code else res_or_err.code
+            return _esc(display)
+        state = str(res_or_err.get("state") or "failed")
+        err_obj = res_or_err.get("error") if isinstance(res_or_err.get("error"), dict) else {}
+        raw_reason = str(res_or_err.get("errorCode") or res_or_err.get("reason") or err_obj.get("code") or state)
+        reason = MEDIA_REASONS.get(raw_reason) or raw_reason
+        display = f"{reason}（{raw_reason}）" if reason != raw_reason else raw_reason
+        hint = "（结果未知，请在手机上确认，不要重复发送）" if state == "needs_review" else ""
+        return _esc(display + hint)
+
+    async def _execute_pat(
+        self,
+        chat_id: int,
+        reply_to: int | None,
+        thread_id: str,
+        user_id: str,
+        *,
+        target_name: str = "",
+        reference_message_id: str | None = None,
+        cmd_msg: int | None = None,
+        bot_msg_id: int | None = None,
+        key: str = "",
+    ) -> tuple[bool, str]:
+        uid = (user_id or "").strip()
+        if not uid or is_group_id(uid):
+            return False, "目标用户无效"
+        key = key or f"tg-pat-{chat_id}-{cmd_msg if cmd_msg is not None else secrets.token_hex(4)}"
+        self.pending_sends[thread_id] += 1
+        try:
+            try:
+                res = await self.wx.send_pat(
+                    thread_id, uid, key, reference_message_id=reference_message_id,
+                )
+            except WeChatError as e:
+                return False, self._format_send_failure(e)
+            if res.get("state") not in SEND_OK:
+                return False, self._format_send_failure(res)
+
+            local_id, server_id = self._extract_card_send_ids(res)
+            if server_id:
+                self.store.add_sent(thread_id, server_id)
+
+            wx_msg = await self._lookup_wx_message(thread_id, local_id, server_id) if (local_id or server_id) else None
+            if wx_msg is not None:
+                local_id = self.store._norm_id(wx_msg.get("id")) or local_id
+                server_id = self.store._norm_id(wx_msg.get("serverId")) or server_id
+                if server_id:
+                    self.store.add_sent(thread_id, server_id)
+                await self._warm_summary_names(wx_msg)
+                pat_html = self._body(wx_msg)
+            else:
+                is_self = bool(self._self_wxid and uid == self._self_wxid)
+                who = "自己" if is_self else (target_name or self._cached_display_name(thread_id, uid) or uid)
+                pat_html = f"<i>我 拍了拍 {_esc(who)}</i>"
+
+            await self._delete_card_temp_msgs(chat_id, cmd_msg, bot_msg_id)
+            top = self._topic_for(chat_id, thread_id)
+            sent = await self.bot.send_message(
+                chat_id, pat_html, parse_mode="html", reply_to=top, silent=True, link_preview=False,
+            )
+            if sent is not None and (local_id or server_id):
+                self.store.map_message(chat_id, "bot", sent.id, thread_id, local_id, server_id)
+                if chat_id < -1000000000000:
+                    self.store.map_message(chat_id, "user", sent.id, thread_id, local_id, server_id)
+                if not self.bot_only:
+                    self._pair(chat_id, _fingerprint(sent), bot=(thread_id, local_id, server_id))
+            if self.cfg.bridge.mark_read_on_reply:
+                try:
+                    await self.wx.mark_read(thread_id)
+                except Exception:
+                    pass
+            return True, ""
+        finally:
+            self.pending_sends[thread_id] -= 1
+
+    def _pat_picker_buttons(
+        self,
+        members: list[dict],
+        *,
+        chat_id: int,
+        thread_id: str,
+        cmd_msg: int | None,
+        include_self: bool = False,
+    ) -> list[list]:
+        rows: list[list] = []
+        row: list = []
+        for m in members[:_PAT_PICK_LIMIT]:
+            uid = str(m.get("id") or "").strip()
+            if not uid or is_group_id(uid):
+                continue
+            disp = self._known_remark(uid) or _member_name(m) or uid
+            tok = self._make_ui_token({
+                "action": "pat_pick",
+                "chat_id": chat_id,
+                "thread_id": thread_id,
+                "user_id": uid,
+                "name": disp,
+                "cmd_msg": cmd_msg,
+            })
+            row.append(Button.inline(f"👋 {_short(disp, 14)}", tok))
+            if len(row) == 2:
+                rows.append(row)
+                row = []
+        if row:
+            rows.append(row)
+        if include_self and self._self_wxid:
+            rows.append([Button.inline(
+                "🙋 拍自己",
+                self._make_ui_token({
+                    "action": "pat_pick",
+                    "chat_id": chat_id,
+                    "thread_id": thread_id,
+                    "user_id": self._self_wxid,
+                    "name": "自己",
+                    "cmd_msg": cmd_msg,
+                }),
+            )])
+        rows.append([Button.inline("❌ 取消", self._make_ui_token({"action": "cancel"}))])
+        return rows
+
+    async def cmd_pat(
+        self,
+        chat_id: int,
+        reply_to: int | None,
+        msg,
+        thread_id: str,
+        arg: str,
+        *,
+        tg_side: str,
+    ) -> None:
+        async def say(text: str, buttons=None):
+            return await self.bot.send_message(
+                chat_id, text, parse_mode="html", reply_to=reply_to, buttons=buttons, link_preview=False,
+            )
+
+        if not self.wx_ready:
+            await say("🔐 微信尚未登录，登录后再发送拍一拍。")
+            return
+        if _is_official_account(thread_id) or thread_id in _PAT_SYSTEM_THREADS:
+            await say("⚠️ 当前会话不支持拍一拍。")
+            return
+
+        q = arg.strip()
+        q_clean = q.lstrip("@").strip()
+        reply_id = _reply_target(msg)
+
+        if q.lower() in _PAT_SELF_TOKENS or q_clean.lower() in _PAT_SELF_TOKENS:
+            self_id = await self._resolve_self_wxid(thread_id)
+            if not self_id:
+                await say("⚠️ 暂未识别到你的微信账号 ID，请先在任意会话发一条消息后再拍自己。")
+                return
+            ok, err = await self._execute_pat(
+                chat_id, reply_to, thread_id, self_id, target_name="自己", cmd_msg=msg.id,
+            )
+            if not ok:
+                await say(f"⚠️ 拍一拍失败：{err}")
+            return
+
+        if not is_group_id(thread_id):
+            target_uid = thread_id
+            ref_mid: str | None = None
+            if reply_id and not q:
+                if entry := self.store.wx_entry_for_tg(chat_id, reply_id, side=tg_side):
+                    if entry[0] == thread_id:
+                        orig = await self._lookup_wx_message(thread_id, entry[1], entry[2])
+                        if orig:
+                            ref_mid = self.store._norm_id(orig.get("id"))
+                            sid = str(orig.get("senderId") or "").strip()
+                            if sid and not is_group_id(sid):
+                                target_uid = sid
+            peer_name = self._cached_display_name(thread_id, target_uid) or self._link_title(thread_id) or target_uid
+            ok, err = await self._execute_pat(
+                chat_id, reply_to, thread_id, target_uid,
+                target_name=peer_name, reference_message_id=ref_mid, cmd_msg=msg.id,
+            )
+            if not ok:
+                await say(f"⚠️ 拍一拍失败：{err}")
+            return
+
+        # Group chat (`@chatroom` or `@im.chatroom`)
+        if reply_id and not q_clean:
+            entry = self.store.wx_entry_for_tg(chat_id, reply_id, side=tg_side)
+            orig = None
+            if entry and entry[0] == thread_id:
+                orig = await self._lookup_wx_message(thread_id, entry[1], entry[2])
+            if orig:
+                sid = str(orig.get("senderId") or "").strip()
+                if not sid and self._is_user_outgoing(orig):
+                    sid = await self._resolve_self_wxid(thread_id)
+                if sid and not is_group_id(sid):
+                    ref_mid = self.store._norm_id(orig.get("id"))
+                    t_name = "自己" if (self._self_wxid and sid == self._self_wxid) else (await self._sender_name(orig))
+                    ok, err = await self._execute_pat(
+                        chat_id, reply_to, thread_id, sid,
+                        target_name=t_name, reference_message_id=ref_mid, cmd_msg=msg.id,
+                    )
+                    if not ok:
+                        await say(f"⚠️ 拍一拍失败：{err}")
+                    return
+            await say("⚠️ 找不到被回复消息对应的群成员，请回复群成员的消息或发送 <code>/pat 成员名</code>。")
+            return
+
+        try:
+            raw_members = await self.wx.group_members(thread_id, search=q_clean or None)
+        except WeChatError as e:
+            await say(f"⚠️ 获取群成员失败：{self._format_send_failure(e)}")
+            return
+
+        members = [
+            m for m in raw_members
+            if isinstance(m, dict) and str(m.get("id") or "").strip() and not is_group_id(str(m.get("id") or ""))
+        ]
+
+        if q_clean:
+            if not members:
+                await say(f"没有找到匹配「{_esc(q_clean)}」的群成员。")
+                return
+            exact = next((m for m in members if str(m.get("id") or "").strip() == q_clean), None)
+            if exact or len(members) == 1:
+                chosen = exact or members[0]
+                uid = str(chosen["id"]).strip()
+                disp = self._known_remark(uid) or _member_name(chosen) or uid
+                ok, err = await self._execute_pat(
+                    chat_id, reply_to, thread_id, uid, target_name=disp, cmd_msg=msg.id,
+                )
+                if not ok:
+                    await say(f"⚠️ 拍一拍失败：{err}")
+                return
+            buttons = self._pat_picker_buttons(
+                members, chat_id=chat_id, thread_id=thread_id, cmd_msg=msg.id,
+            )
+            await say(f"找到多个匹配「<b>{_esc(q_clean)}</b>」的群成员，请点选要拍一拍的对象：", buttons=buttons)
+            return
+
+        # No reply and no keyword: show member picker (exclude self from member grid and show dedicated self button)
+        await self._resolve_self_wxid(thread_id)
+        others = [m for m in members if str(m.get("id") or "").strip() != self._self_wxid]
+        if not others and not self._self_wxid:
+            await say("暂时没有获取到群成员，请直接回复对方消息发 <code>/pat</code> 或发 <code>/pat 成员名</code>。")
+            return
+        buttons = self._pat_picker_buttons(
+            others, chat_id=chat_id, thread_id=thread_id, cmd_msg=msg.id, include_self=bool(self._self_wxid),
+        )
+        more_hint = (
+            f"（仅展示前 {_PAT_PICK_LIMIT} 人，更多请发 <code>/pat 关键词</code>）"
+            if len(others) > _PAT_PICK_LIMIT else ""
+        )
+        await say(
+            f"👋 <b>拍一拍群成员</b>{more_hint}\n请点选要拍一拍的对象（也可直接回复对方消息发 <code>/pat</code>）：",
+            buttons=buttons,
+        )
+
+    # ======================================================================
+    # /jielong (群接龙)
+    # ======================================================================
+    def _group_note_buttons(self, msg: dict) -> list[list] | None:
+        if not is_group_note_message(msg):
+            return None
+        tid = str(msg.get("threadId") or "")
+        if not tid.endswith("@chatroom"):
+            return None
+        mid = self.store._norm_id(msg.get("id")) or ""
+        cb = f"gnjoin:{mid}".encode("utf-8")
+        if len(cb) > 64:
+            cb = b"gnjoin:"
+        return [[Button.inline("➕ 参与接龙", cb)]]
+
+    def _prune_jielong_waits(self) -> None:
+        now = time.monotonic()
+        expired = [k for k, v in self._jielong_wait.items() if now > float(v.get("expires", 0))]
+        for k in expired:
+            self._jielong_wait.pop(k, None)
+
+    async def _start_jielong_join_prompt(
+        self,
+        chat_id: int,
+        thread_id: str,
+        join_message_id: str,
+        *,
+        note_title: str = "",
+        reply_to: int | None = None,
+        cmd_msg: int | None = None,
+    ) -> None:
+        self._prune_jielong_waits()
+        top = self._topic_for(chat_id, thread_id)
+        topic_key = top or 0
+        title_part = f"：<b>{_esc(_short(note_title, 40))}</b>" if note_title else ""
+        text = (
+            f"📋 <b>参与群接龙</b>{title_part}\n"
+            "请直接发送你要接龙的<b>单行内容</b>（5 分钟内有效，发 <code>/cancel</code> 或点下方按钮取消）："
+        )
+        cancel_btn = [[Button.inline(
+            "❌ 取消",
+            self._make_ui_token({"action": "gn_cancel", "chat_id": chat_id, "topic_id": topic_key}),
+        )]]
+        prompt_msg = await self.bot.send_message(
+            chat_id, text, parse_mode="html",
+            reply_to=reply_to if reply_to is not None else top,
+            buttons=cancel_btn, link_preview=False,
+        )
+        self._jielong_wait[(chat_id, topic_key)] = {
+            "thread_id": thread_id,
+            "join_message_id": join_message_id,
+            "title": note_title,
+            "prompt_msg_id": getattr(prompt_msg, "id", None),
+            "cmd_msg": cmd_msg,
+            "expires": time.monotonic() + _JIELONG_WAIT_TTL,
+        }
+
+    async def _on_group_note_join_callback(self, event, raw_mid: str) -> None:
+        if event.sender_id != self.owner_id:
+            await event.answer("只有桥接账号本人可以操作", alert=True)
+            return
+        if not self.wx_ready:
+            await event.answer("微信尚未登录，请先 /wxlogin", alert=True)
+            return
+        chat_id = event.chat_id
+        msg_id = _callback_msg_id(event)
+        join_mid = (raw_mid or "").strip()
+        thread_id = ""
+        wx_msg: dict | None = None
+
+        if msg_id is not None:
+            entry = (
+                self.store.wx_entry_for_tg(chat_id, msg_id, side="bot")
+                or self.store.wx_entry_for_tg(chat_id, msg_id, side="user")
+            )
+            if entry:
+                thread_id = entry[0]
+                if not join_mid and entry[1]:
+                    join_mid = entry[1]
+                if not join_mid and entry[2]:
+                    wx_msg = await self._lookup_wx_message(thread_id, entry[1], entry[2])
+                    if wx_msg:
+                        join_mid = self.store._norm_id(wx_msg.get("id")) or ""
+
+        if join_mid and wx_msg is None:
+            try:
+                wx_msg = await self.wx.message(join_mid)
+            except (WeChatError, Exception):
+                wx_msg = None
+
+        if wx_msg and not thread_id:
+            thread_id = str(wx_msg.get("threadId") or "")
+        if not thread_id and not self._is_forum_chat(chat_id):
+            thread_id = self.store.thread_for_chat(chat_id) or self.store.thread_for_topic_group(chat_id) or ""
+
+        if not thread_id.endswith("@chatroom"):
+            await event.answer("仅普通微信群支持参与群接龙", alert=True)
+            return
+        if not join_mid:
+            await event.answer("找不到该群接龙记录，请回复接龙消息发 /jielong 内容", alert=True)
+            return
+
+        note_title = ""
+        if isinstance(wx_msg, dict):
+            summary = wx_msg.get("summary")
+            if isinstance(summary, dict) and summary.get("title"):
+                note_title = str(summary["title"]).strip()
+            elif wx_msg.get("body"):
+                note_title = str(wx_msg["body"]).splitlines()[0].strip()
+
+        await self._start_jielong_join_prompt(
+            chat_id, thread_id, join_mid, note_title=note_title, reply_to=msg_id,
+        )
+        await event.answer("请直接发送接龙内容")
+
+    async def _maybe_consume_jielong_reply(
+        self,
+        chat_id: int,
+        thread_id: str,
+        msg,
+        cmd_name: str,
+        *,
+        raw_is_cmd: bool,
+    ) -> bool:
+        self._prune_jielong_waits()
+        topic_key = self._topic_for(chat_id, thread_id) or 0
+        key = (chat_id, topic_key)
+        wait = self._jielong_wait.get(key)
+        if not wait:
+            return False
+        if wait.get("thread_id") != thread_id:
+            self._jielong_wait.pop(key, None)
+            return False
+        if cmd_name == "/cancel":
+            self._jielong_wait.pop(key, None)
+            pid = wait.get("prompt_msg_id")
+            if pid is not None:
+                try:
+                    await self.bot.edit_message(chat_id, pid, "已取消参与群接龙。", buttons=None)
+                except Exception:
+                    await self.bot.send_message(
+                        chat_id, "已取消参与群接龙。", reply_to=await self._bot_reply_id(chat_id, msg.id),
+                    )
+            else:
+                await self.bot.send_message(
+                    chat_id, "已取消参与群接龙。", reply_to=await self._bot_reply_id(chat_id, msg.id),
+                )
+            return True
+        if raw_is_cmd:
+            self._jielong_wait.pop(key, None)
+            return False
+        if msg.media and not isinstance(msg.media, (types.MessageMediaWebPage, types.MessageMediaEmpty)):
+            self._jielong_wait.pop(key, None)
+            return False
+        raw = (msg.message or "").strip()
+        if not raw:
+            return False
+        if "\n" in raw or "\r" in raw:
+            await self.bot.send_message(
+                chat_id,
+                "⚠️ 群接龙条目仅支持单行文本，请重新发送单行内容（或发 <code>/cancel</code> 取消）。",
+                parse_mode="html",
+                reply_to=await self._bot_reply_id(chat_id, msg.id),
+            )
+            return True
+        if "]]>" in raw:
+            await self.bot.send_message(
+                chat_id,
+                "⚠️ 群接龙内容不能包含 <code>]]&gt;</code>，请修改后重新发送（或发 <code>/cancel</code> 取消）。",
+                parse_mode="html",
+                reply_to=await self._bot_reply_id(chat_id, msg.id),
+            )
+            return True
+        self._jielong_wait.pop(key, None)
+        if not self.wx_ready:
+            await self.bot.send_message(
+                chat_id, "🔐 微信尚未登录，登录后再参与群接龙。",
+                reply_to=await self._bot_reply_id(chat_id, msg.id),
+            )
+            return True
+        ok, err = await self._execute_group_note(
+            chat_id,
+            thread_id,
+            raw,
+            join_message_id=wait["join_message_id"],
+            cmd_msg=msg.id,
+            bot_msg_id=wait.get("prompt_msg_id"),
+        )
+        if not ok:
+            await self.bot.send_message(
+                chat_id,
+                f"⚠️ 参与群接龙失败：{err}",
+                parse_mode="html",
+                reply_to=await self._bot_reply_id(chat_id, msg.id),
+            )
+        elif wait.get("cmd_msg") is not None:
+            await self._delete_card_temp_msgs(chat_id, wait["cmd_msg"], None)
+        return True
+
+    async def _recent_group_notes(self, thread_id: str, limit: int = 3) -> list[tuple[str, str]]:
+        try:
+            msgs = await self.wx.thread_messages(thread_id, limit=25)
+        except (WeChatError, Exception):
+            return []
+        latest_by_note: dict[str, tuple[tuple[str, int], str, str]] = {}
+        for idx, m in enumerate(msgs):
+            if not is_group_note_message(m) or m.get("recall"):
+                continue
+            mid = self.store._norm_id(m.get("id"))
+            if not mid:
+                continue
+            summary = m.get("summary") if isinstance(m.get("summary"), dict) else {}
+            note_key = str(summary.get("noteId") or mid).strip() or mid
+            title = str(summary.get("title") or "").strip()
+            if not title and m.get("body"):
+                title = str(m["body"]).splitlines()[0].strip()
+            rank = (str(m.get("createdAt") or ""), idx)
+            prev = latest_by_note.get(note_key)
+            if prev is None or rank >= prev[0]:
+                latest_by_note[note_key] = (rank, mid, title)
+        ordered = sorted(latest_by_note.values(), key=lambda x: x[0], reverse=True)
+        return [(mid, title) for _, mid, title in ordered[:limit]]
+
+    async def _execute_group_note(
+        self,
+        chat_id: int,
+        thread_id: str,
+        entry_text: str,
+        *,
+        join_message_id: str | None = None,
+        title: str | None = None,
+        fmt: str | None = None,
+        extra: str | None = None,
+        cmd_msg: int | None = None,
+        bot_msg_id: int | None = None,
+        key: str = "",
+    ) -> tuple[bool, str]:
+        if not thread_id.endswith("@chatroom"):
+            return False, "仅普通微信群支持群接龙"
+        key = key or f"tg-gn-{chat_id}-{cmd_msg if cmd_msg is not None else secrets.token_hex(4)}"
+        self.pending_sends[thread_id] += 1
+        try:
+            try:
+                res = await self.wx.send_group_note(
+                    thread_id,
+                    entry_text,
+                    key,
+                    join_message_id=join_message_id,
+                    title=title,
+                    fmt=fmt,
+                    extra=extra,
+                )
+            except WeChatError as e:
+                return False, self._format_send_failure(e)
+            if res.get("state") not in SEND_OK:
+                return False, self._format_send_failure(res)
+
+            local_id, server_id = self._extract_card_send_ids(res)
+            if server_id:
+                self.store.add_sent(thread_id, server_id)
+
+            wx_msg = await self._lookup_wx_message(thread_id, local_id, server_id) if (local_id or server_id) else None
+            if wx_msg is not None:
+                local_id = self.store._norm_id(wx_msg.get("id")) or local_id
+                server_id = self.store._norm_id(wx_msg.get("serverId")) or server_id
+                if server_id:
+                    self.store.add_sent(thread_id, server_id)
+
+            if wx_msg is not None and is_group_note_message(wx_msg):
+                html_text = self._body(wx_msg)
+                gn_buttons = self._group_note_buttons(wx_msg)
+            else:
+                fb_summary: dict = {"kind": "group_note", "entries": [{"text": entry_text}]}
+                if title:
+                    fb_summary["title"] = title
+                if fmt:
+                    fb_summary["format"] = fmt
+                if extra:
+                    fb_summary["extra"] = extra
+                fb_msg = {
+                    "id": local_id or "",
+                    "threadId": thread_id,
+                    "type": APP,
+                    "appMessageType": APP_GROUP_NOTE,
+                    "direction": "outgoing",
+                    "summary": fb_summary,
+                    "body": entry_text,
+                }
+                html_text = (
+                    f"📋 <b>已参与群接龙</b>\n• {_esc(entry_text)}"
+                    if join_message_id else self._body(fb_msg)
+                )
+                gn_buttons = self._group_note_buttons(fb_msg) if local_id else None
+
+            await self._delete_card_temp_msgs(chat_id, cmd_msg, bot_msg_id)
+            top = self._topic_for(chat_id, thread_id)
+            silent = bool(self.cfg.bridge.outgoing_silent)
+            parts = _chunks(html_text)
+            sent_msgs: list = []
+            try:
+                for i, part in enumerate(parts):
+                    sent_msgs.append(await self.bot.send_message(
+                        chat_id, part, parse_mode="html", reply_to=top, silent=silent,
+                        buttons=gn_buttons if (gn_buttons and i == len(parts) - 1) else None,
+                        link_preview=False,
+                    ))
+            except errors.RPCError as e:
+                if _dead_chat(e) or _topic_gone(e) or not gn_buttons:
+                    raise
+                sent_msgs.clear()
+                for part in parts:
+                    sent_msgs.append(await self.bot.send_message(
+                        chat_id, part, parse_mode="html", reply_to=top, silent=silent, link_preview=False,
+                    ))
+
+            for m in sent_msgs:
+                if local_id or server_id:
+                    self.store.map_message(chat_id, "bot", m.id, thread_id, local_id, server_id)
+                    if chat_id < -1000000000000:
+                        self.store.map_message(chat_id, "user", m.id, thread_id, local_id, server_id)
+                    self._index_tg_fwd_msg(
+                        chat_id, "bot", m, thread_id, local_id, server_id, sender_kind="bot",
+                    )
+                    if not self.bot_only:
+                        self._pair(chat_id, _fingerprint(m), bot=(thread_id, local_id, server_id))
+
+            if self.cfg.bridge.mark_read_on_reply:
+                try:
+                    await self.wx.mark_read(thread_id)
+                except Exception:
+                    pass
+            return True, ""
+        finally:
+            self.pending_sends[thread_id] -= 1
+
+    async def cmd_jielong(
+        self,
+        chat_id: int,
+        reply_to: int | None,
+        msg,
+        thread_id: str,
+        arg: str,
+        *,
+        tg_side: str,
+    ) -> None:
+        async def say(text: str, buttons=None):
+            return await self.bot.send_message(
+                chat_id, text, parse_mode="html", reply_to=reply_to, buttons=buttons, link_preview=False,
+            )
+
+        if not self.wx_ready:
+            await say("🔐 微信尚未登录，登录后再发起或参与群接龙。")
+            return
+        if not thread_id.endswith("@chatroom"):
+            await say("⚠️ 仅普通微信群支持群接龙（单聊和企业微信群暂不支持）。")
+            return
+
+        raw = arg.strip()
+        reply_id = _reply_target(msg)
+
+        if reply_id:
+            entry = self.store.wx_entry_for_tg(chat_id, reply_id, side=tg_side)
+            orig = None
+            if entry and entry[0] == thread_id:
+                orig = await self._lookup_wx_message(thread_id, entry[1], entry[2])
+            if not orig or not is_group_note_message(orig):
+                await say(
+                    "⚠️ 你回复的不是群接龙消息。\n"
+                    "• 参与接龙：请回复接龙消息发 <code>/jielong 你的内容</code>，或点消息下方的「➕ 参与接龙」；\n"
+                    "• 发起新接龙：请直接发 <code>/jielong 标题 | 第一条</code>。"
+                )
+                return
+            orig_mid = self.store._norm_id(orig.get("id"))
+            if not orig_mid:
+                await say("⚠️ 找不到原群接龙的消息 ID，请稍后重试。")
+                return
+            if not raw:
+                summary = orig.get("summary") if isinstance(orig.get("summary"), dict) else {}
+                title = str(summary.get("title") or "").strip()
+                if not title and orig.get("body"):
+                    title = str(orig["body"]).splitlines()[0].strip()
+                await self._start_jielong_join_prompt(
+                    chat_id, thread_id, orig_mid, note_title=title, reply_to=reply_to, cmd_msg=msg.id,
+                )
+                return
+            if "\n" in raw or "\r" in raw:
+                await say("⚠️ 群接龙条目仅支持单行文本，请不要包含换行。")
+                return
+            if "]]>" in raw:
+                await say("⚠️ 群接龙内容不能包含 <code>]]&gt;</code>，请修改后重试。")
+                return
+            ok, err = await self._execute_group_note(
+                chat_id, thread_id, raw, join_message_id=orig_mid, cmd_msg=msg.id,
+            )
+            if not ok:
+                await say(f"⚠️ 参与群接龙失败：{err}")
+            return
+
+        parsed = _parse_jielong_start(raw)
+        if parsed is not None:
+            title, entry_text, fmt, extra = parsed
+            if any(val and "]]>" in val for val in (title, entry_text, fmt, extra)):
+                await say("⚠️ 群接龙内容不能包含 <code>]]&gt;</code>，请修改后重试。")
+                return
+            ok, err = await self._execute_group_note(
+                chat_id,
+                thread_id,
+                entry_text,
+                title=title,
+                fmt=fmt,
+                extra=extra,
+                cmd_msg=msg.id,
+            )
+            if not ok:
+                await say(f"⚠️ 发起群接龙失败：{err}")
+            return
+
+        recent = await self._recent_group_notes(thread_id, limit=3)
+        buttons: list[list] = []
+        for mid, title in recent:
+            lbl = f"➕ 参与「{_short(title, 18)}」" if title else "➕ 参与最近接龙"
+            cb = f"gnjoin:{mid}".encode("utf-8")
+            if len(cb) <= 64:
+                buttons.append([Button.inline(lbl, cb)])
+            else:
+                buttons.append([Button.inline(lbl, self._make_ui_token({
+                    "action": "gn_join",
+                    "chat_id": chat_id,
+                    "thread_id": thread_id,
+                    "join_message_id": mid,
+                    "title": title,
+                }))])
+        extra_hint = "\n\n👇 或点下方按钮直接参与最近的群接龙：" if buttons else ""
+        await say(
+            "📋 <b>群接龙用法</b>\n"
+            "• <b>发起新接龙</b>（<code>|</code> 分隔或换行分隔）：\n"
+            "  <code>/jielong 标题 | 第一条 [| 示例行 [| 补充说明]]</code>\n"
+            "  或换行写：\n"
+            "  <code>/jielong 标题\n第一条\n示例行（可选）\n补充说明（可选）</code>\n"
+            "• <b>参与已有接龙</b>：回复接龙消息发 <code>/jielong 你的内容</code>，或点击接龙消息下方的「➕ 参与接龙」按钮。"
+            f"{extra_hint}",
+            buttons=buttons or None,
+        )

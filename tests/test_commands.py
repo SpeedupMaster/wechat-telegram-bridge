@@ -537,3 +537,352 @@ class CommandAndPickerTests(BridgeTestMixin, unittest.IsolatedAsyncioTestCase):
         urls = [btn_url(b) for b in pick_btns]
         self.assertIn("https://t.me/+alice510", urls)
         self.assertIn("https://t.me/+inv_501_1", urls)
+
+    @staticmethod
+    def _btn_data(btn):
+        return btn.type.data if hasattr(btn, "type") and hasattr(btn.type, "data") else btn.data
+
+    async def test_pat_direct_chat_self_and_reply(self):
+        self.b.tg_ready.set()
+        self.b.owner_id = 999
+        self.b.wx_ready = True
+        self.b._self_wxid = "wxid_demo_self"
+        self.daemon.self_wxid = "wxid_demo_self"
+        self.daemon.add_thread("wxid_demo_alice", "Alice")
+        self.daemon.add_contact("wxid_demo_alice", "Alice")
+        self.daemon.add_message("m_alice_1", "wxid_demo_alice", "在吗", sender="wxid_demo_alice", server="501")
+        await self.event("m_alice_1", "wxid_demo_alice")
+        chat = self.b.store.chat_for_thread("wxid_demo_alice")
+        alice_tg_id = self.b.bot.sent[-1].id
+        self.b.store.map_message(chat, "user", alice_tg_id, "wxid_demo_alice", "m_alice_1", "501")
+
+        # 1) Default /pat in direct chat pats peer, deletes cmd, posts silent italic, suppresses echo, supports /recall
+        await self.b.on_tg_message(tg_event(chat, 30, "/pat"))
+        body, _ = self.daemon.sends[-1]
+        self.assertEqual(body, {"kind": "pat", "threadId": "wxid_demo_alice", "userId": "wxid_demo_alice"})
+        self.assertIn(30, self.b.user.deleted)
+        pat_sent = self.b.bot.sent[-1]
+        self.assertIn("<i>我 拍了拍 Alice</i>", pat_sent.text)
+        self.assertTrue(pat_sent.kwargs.get("silent"))
+
+        # Echo from daemon for our own pat should be suppressed
+        before_count = len(self.b.bot.sent)
+        await self.event("local-pat-1", "wxid_demo_alice")
+        self.assertEqual(len(self.b.bot.sent), before_count)
+
+        # Subsequent /recall on the posted pat message recalls it via daemon
+        self.b.store.map_message(chat, "user", pat_sent.id, "wxid_demo_alice", "local-pat-1", "901")
+        await self.b.on_tg_message(tg_event(chat, 31, "/recall", reply_to=pat_sent.id))
+        self.assertEqual(len(self.daemon.recalls), 1)
+        self.assertEqual(self.daemon.recalls[-1][0], "local-pat-1")
+
+        # 2) Reply to peer's message + /pat passes referenceMessageId
+        await self.b.on_tg_message(tg_event(chat, 32, "/pat", reply_to=alice_tg_id))
+        body, _ = self.daemon.sends[-1]
+        self.assertEqual(body, {
+            "kind": "pat",
+            "threadId": "wxid_demo_alice",
+            "userId": "wxid_demo_alice",
+            "referenceMessageId": "m_alice_1",
+        })
+
+        # 3) /pat me pats self
+        await self.b.on_tg_message(tg_event(chat, 33, "/pat me"))
+        body, _ = self.daemon.sends[-1]
+        self.assertEqual(body, {"kind": "pat", "threadId": "wxid_demo_alice", "userId": "wxid_demo_self"})
+        self.assertIn("拍了拍 自己", self.b.bot.sent[-1].text)
+
+        # 4) Official accounts and filehelper reject /pat
+        for blocked_tid in ("gh_demo_news", "filehelper"):
+            self.b.store.link(blocked_tid, -7770 if blocked_tid == "gh_demo_news" else -7771, blocked_tid)
+            sends_before = len(self.daemon.sends)
+            await self.b.on_tg_message(tg_event(self.b.store.chat_for_thread(blocked_tid), 40, "/pat"))
+            self.assertEqual(len(self.daemon.sends), sends_before)
+            self.assertIn("不支持拍一拍", self.b.bot.sent[-1].text)
+
+    async def test_pat_group_reply_search_picker_and_errors(self):
+        self.b.tg_ready.set()
+        self.b.owner_id = 999
+        self.b.wx_ready = True
+        self.b._self_wxid = "wxid_demo_self"
+        self.daemon.self_wxid = "wxid_demo_self"
+        room = "demo_room@chatroom"
+        self.daemon.add_thread(room, "Demo Group", kind="group")
+        self.daemon.group_members[room] = [
+            {"id": "wxid_demo_bob", "displayName": "Bob", "nickname": "Bob"},
+            {"id": "wxid_demo_alex", "displayName": "Alex", "nickname": "Alex"},
+            {"id": "wxid_demo_alice", "displayName": "Alice", "nickname": "Alice"},
+            {"id": "wxid_demo_self", "displayName": "Me", "nickname": "Me"},
+        ]
+        self.daemon.add_message("gm1", room, "hello", sender="wxid_demo_bob", server="601")
+        await self.event("gm1", room)
+        chat = self.b.store.chat_for_thread(room)
+        bob_tg_id = self.b.bot.sent[-1].id
+        self.b.store.map_message(chat, "user", bob_tg_id, room, "gm1", "601")
+
+        # 1) Reply to member message + /pat pats that sender with referenceMessageId
+        await self.b.on_tg_message(tg_event(chat, 50, "/pat", reply_to=bob_tg_id))
+        body, _ = self.daemon.sends[-1]
+        self.assertEqual(body, {
+            "kind": "pat",
+            "threadId": room,
+            "userId": "wxid_demo_bob",
+            "referenceMessageId": "gm1",
+        })
+
+        # 2) Unique keyword search executes immediately (strips leading @)
+        await self.b.on_tg_message(tg_event(chat, 51, "/pat @Bob"))
+        body, _ = self.daemon.sends[-1]
+        self.assertEqual(body, {"kind": "pat", "threadId": room, "userId": "wxid_demo_bob"})
+
+        # 3) Multi-match search opens picker; clicking a member sends pat & deletes temp msgs
+        await self.b.on_tg_message(tg_event(chat, 52, "/pat Al"))
+        picker_msg = self.b.bot.sent[-1]
+        self.assertIn("找到多个匹配", picker_msg.text)
+        flat_btns = [b for row in picker_msg.kwargs["buttons"] for b in row]
+        alex_btn = next(b for b in flat_btns if "Alex" in b.text)
+        cb = _CallbackEvent(999, self._btn_data(alex_btn), chat_id=chat, msg_id=picker_msg.id)
+        await self.b.on_bot_callback(cb)
+        body, _ = self.daemon.sends[-1]
+        self.assertEqual(body, {"kind": "pat", "threadId": room, "userId": "wxid_demo_alex"})
+        self.assertEqual(cb.answers[-1], ("已拍一拍", False))
+        self.assertIn(52, self.b.user.deleted)
+        self.assertIn(picker_msg.id, self.b.bot.deleted)
+        self.assertIn("<i>我 拍了拍 Alex</i>", self.b.bot.sent[-1].text)
+
+        # 4) Empty /pat in group shows picker with dedicated self-pat button
+        await self.b.on_tg_message(tg_event(chat, 53, "/pat"))
+        picker2 = self.b.bot.sent[-1]
+        self.assertIn("拍一拍群成员", picker2.text)
+        flat2 = [b for row in picker2.kwargs["buttons"] for b in row]
+        self_btn = next(b for b in flat2 if "拍自己" in b.text)
+        cb2 = _CallbackEvent(999, self._btn_data(self_btn), chat_id=chat, msg_id=picker2.id)
+        await self.b.on_bot_callback(cb2)
+        self.assertEqual(self.daemon.sends[-1][0], {"kind": "pat", "threadId": room, "userId": "wxid_demo_self"})
+
+        # 5) Error handling: pat_reference_unavailable & needs_review
+        self.daemon.send_error = (409, "pat_reference_unavailable")
+        await self.b.on_tg_message(tg_event(chat, 54, "/pat Bob"))
+        self.assertIn("对方在该会话暂无历史消息，无法拍一拍", self.b.bot.sent[-1].text)
+        self.daemon.send_error = None
+
+        self.daemon.send_state_override = {"state": "needs_review", "errorCode": "timeout"}
+        await self.b.on_tg_message(tg_event(chat, 55, "/pat Bob"))
+        self.assertIn("结果未知，请在手机上确认", self.b.bot.sent[-1].text)
+        self.daemon.send_state_override = None
+
+        # 6) WeCom group (@im.chatroom) supports patting a member (never patting the room ID)
+        wecom = "demo_wecom@im.chatroom"
+        self.daemon.add_thread(wecom, "WeCom Room", kind="group")
+        self.daemon.group_members[wecom] = [{"id": "wxid_demo_bob", "displayName": "Bob", "nickname": "Bob"}]
+        self.b.store.link(wecom, -8888, "WeCom Room")
+        await self.b.on_tg_message(tg_event(-8888, 56, "/pat Bob"))
+        self.assertEqual(self.daemon.sends[-1][0], {"kind": "pat", "threadId": wecom, "userId": "wxid_demo_bob"})
+
+    async def test_jielong_start_pipe_multiline_and_validation(self):
+        self.b.tg_ready.set()
+        self.b.owner_id = 999
+        self.b.wx_ready = True
+        room = "demo_room@chatroom"
+        self.daemon.add_thread(room, "Demo Group", kind="group")
+        self.b.store.link(room, -6100, "Demo Group")
+
+        # 1) Start with pipe syntax (title | entry | format | extra)
+        await self.b.on_tg_message(tg_event(-6100, 10, "/jielong 周五聚餐 | 小明 1人 | 例：姓名+人数 | 周四截止"))
+        body, _ = self.daemon.sends[-1]
+        self.assertEqual(body, {
+            "kind": "group_note",
+            "threadId": room,
+            "title": "周五聚餐",
+            "text": "小明 1人",
+            "format": "例：姓名+人数",
+            "extra": "周四截止",
+        })
+        self.assertIn(10, self.b.user.deleted)
+        posted = self.b.bot.sent[-1]
+        self.assertIn("群接龙", posted.text)
+        self.assertIn("周五聚餐", posted.text)
+        self.assertIn("1. 小明 1人", posted.text)
+        self.assertIn("例：姓名+人数", posted.text)
+        self.assertIn("周四截止", posted.text)
+        btns = posted.kwargs.get("buttons") or []
+        self.assertEqual(len(btns), 1)
+        self.assertEqual(btns[0][0].text, "➕ 参与接龙")
+        self.assertTrue(self._btn_data(btns[0][0]).startswith(b"gnjoin:local-gn-"))
+
+        # Echo suppression for our own group note send
+        before_count = len(self.b.bot.sent)
+        await self.event("local-gn-1", room)
+        self.assertEqual(len(self.b.bot.sent), before_count)
+
+        # 2) Start with multiline syntax (/jielong\n标题\n第一条\n示例)
+        await self.b.on_tg_message(tg_event(-6100, 11, "/jielong\n周末徒步\n小红报名\n例：昵称"))
+        body, _ = self.daemon.sends[-1]
+        self.assertEqual(body, {
+            "kind": "group_note",
+            "threadId": room,
+            "title": "周末徒步",
+            "text": "小红报名",
+            "format": "例：昵称",
+        })
+
+        # 3) Fullwidth pipe with empty format and non-empty extra
+        await self.b.on_tg_message(tg_event(-6100, 12, "/jielong 团购｜阿强 2箱｜｜周日发货"))
+        body, _ = self.daemon.sends[-1]
+        self.assertEqual(body, {
+            "kind": "group_note",
+            "threadId": room,
+            "title": "团购",
+            "text": "阿强 2箱",
+            "extra": "周日发货",
+        })
+
+        # 4) Empty /jielong shows usage guide + quick join buttons for recent group notes
+        await self.b.on_tg_message(tg_event(-6100, 13, "/jielong"))
+        help_msg = self.b.bot.sent[-1]
+        self.assertIn("群接龙用法", help_msg.text)
+        qbtns = [b.text for row in (help_msg.kwargs.get("buttons") or []) for b in row]
+        self.assertTrue(any("参与「团购」" in t for t in qbtns))
+
+        # 5) Validation: ]]> rejected; direct chat & @im.chatroom rejected locally
+        sends_before = len(self.daemon.sends)
+        await self.b.on_tg_message(tg_event(-6100, 14, "/jielong 标题 | bad]]>entry"))
+        self.assertEqual(len(self.daemon.sends), sends_before)
+        self.assertIn("不能包含", self.b.bot.sent[-1].text)
+
+        self.b.store.link("wxid_demo_alice", -6101, "Alice")
+        await self.b.on_tg_message(tg_event(-6101, 15, "/jielong 标题 | 第一条"))
+        self.assertEqual(len(self.daemon.sends), sends_before)
+        self.assertIn("仅普通微信群支持群接龙", self.b.bot.sent[-1].text)
+
+        self.b.store.link("demo_wecom@im.chatroom", -6102, "WeCom Room")
+        await self.b.on_tg_message(tg_event(-6102, 16, "/jielong 标题 | 第一条"))
+        self.assertEqual(len(self.daemon.sends), sends_before)
+        self.assertIn("仅普通微信群支持群接龙", self.b.bot.sent[-1].text)
+
+    async def test_jielong_join_via_reply_and_button_flow(self):
+        self.b.tg_ready.set()
+        self.b.owner_id = 999
+        self.b.wx_ready = True
+        room = "demo_room@chatroom"
+        self.daemon.add_thread(room, "Demo Group", kind="group")
+        self.daemon.add_message(
+            "gn_in_1",
+            room,
+            "团建报名\n1. 小明",
+            type_=49,
+            sender="wxid_demo_bob",
+            server="701",
+            appMessageType=53,
+            summary={
+                "kind": "group_note",
+                "noteId": "note-701",
+                "title": "团建报名",
+                "format": "例：姓名 + 人数",
+                "entries": [{"text": "小明 1人"}],
+            },
+        )
+        await self.event("gn_in_1", room)
+        chat = self.b.store.chat_for_thread(room)
+        incoming_msg = self.b.bot.sent[-1]
+        self.assertIn("团建报名", incoming_msg.text)
+        join_btn = incoming_msg.kwargs["buttons"][0][0]
+        self.assertEqual(join_btn.text, "➕ 参与接龙")
+        self.assertEqual(self._btn_data(join_btn), b"gnjoin:gn_in_1")
+        self.b.store.map_message(chat, "user", incoming_msg.id, room, "gn_in_1", "701")
+
+        # 1) Join via replying `/jielong <entry>` directly to the Group Note message
+        await self.b.on_tg_message(tg_event(chat, 20, "/jielong 小红 2人", reply_to=incoming_msg.id))
+        body, _ = self.daemon.sends[-1]
+        self.assertEqual(body, {
+            "kind": "group_note",
+            "threadId": room,
+            "joinMessageId": "gn_in_1",
+            "text": "小红 2人",
+        })
+        self.assertNotIn("title", body)
+        self.assertNotIn("format", body)
+        self.assertNotIn("extra", body)
+        updated_msg = self.b.bot.sent[-1]
+        self.assertIn("共 2 条", updated_msg.text)
+        self.assertIn("2. 小红 2人", updated_msg.text)
+        self.assertEqual(updated_msg.kwargs["buttons"][0][0].text, "➕ 参与接龙")
+
+        # 2) Durable button callback survives cleared UI tokens; rejects non-owner
+        self.b._ui_tokens.clear()
+        stranger_cb = _CallbackEvent(12345, self._btn_data(join_btn), chat_id=chat, msg_id=incoming_msg.id)
+        await self.b.on_bot_callback(stranger_cb)
+        self.assertTrue(stranger_cb.answers[-1][1])
+
+        cb = _CallbackEvent(999, self._btn_data(join_btn), chat_id=chat, msg_id=incoming_msg.id)
+        await self.b.on_bot_callback(cb)
+        self.assertEqual(cb.answers[-1], ("请直接发送接龙内容", False))
+        prompt_msg = self.b.bot.sent[-1]
+        self.assertIn("参与群接龙", prompt_msg.text)
+        self.assertIn("团建报名", prompt_msg.text)
+
+        # Multiline text and ]]> keep wait active without forwarding to WeChat
+        sends_before = len(self.daemon.sends)
+        await self.b.on_tg_message(tg_event(chat, 21, "第一行\n第二行"))
+        self.assertEqual(len(self.daemon.sends), sends_before)
+        self.assertIn("仅支持单行文本", self.b.bot.sent[-1].text)
+
+        await self.b.on_tg_message(tg_event(chat, 22, "含]]>非法"))
+        self.assertEqual(len(self.daemon.sends), sends_before)
+        self.assertIn("不能包含", self.b.bot.sent[-1].text)
+
+        # Valid single-line text is consumed as Group Note join (NOT sent as kind="text")
+        await self.b.on_tg_message(tg_event(chat, 23, "小刚 1人"))
+        body, _ = self.daemon.sends[-1]
+        self.assertEqual(body, {
+            "kind": "group_note",
+            "threadId": room,
+            "joinMessageId": "gn_in_1",
+            "text": "小刚 1人",
+        })
+        self.assertIn(23, self.b.user.deleted)
+        self.assertIn(prompt_msg.id, self.b.bot.deleted)
+
+        # 3) Empty `gnjoin:` fallback resolves join_message_id via store.wx_entry_for_tg; /cancel clears wait
+        cb_empty = _CallbackEvent(999, b"gnjoin:", chat_id=chat, msg_id=incoming_msg.id)
+        await self.b.on_bot_callback(cb_empty)
+        self.assertIn((chat, 0), self.b._jielong_wait)
+        await self.b.on_tg_message(tg_event(chat, 24, "/cancel"))
+        self.assertNotIn((chat, 0), self.b._jielong_wait)
+
+        # Normal message after /cancel forwards as plain text
+        await self.b.on_tg_message(tg_event(chat, 25, "普通消息"))
+        self.assertEqual(self.daemon.sends[-1][0], {"threadId": room, "text": "普通消息"})
+
+        # 4) Cancel button on prompt also clears wait
+        cb3 = _CallbackEvent(999, self._btn_data(join_btn), chat_id=chat, msg_id=incoming_msg.id)
+        await self.b.on_bot_callback(cb3)
+        cancel_btn = self.b.bot.sent[-1].kwargs["buttons"][0][0]
+        cancel_cb = _CallbackEvent(999, self._btn_data(cancel_btn), chat_id=chat, msg_id=self.b.bot.sent[-1].id)
+        await self.b.on_bot_callback(cancel_cb)
+        self.assertNotIn((chat, 0), self.b._jielong_wait)
+        self.assertEqual(cancel_cb.answers[-1], ("已取消", False))
+
+        # 5) Error translation for group_note_send_pending
+        self.daemon.send_error = (409, "group_note_send_pending")
+        await self.b.on_tg_message(tg_event(chat, 26, "/jielong 小李 1人", reply_to=incoming_msg.id))
+        self.assertIn("上一条群接龙还在发送中，请稍候再试", self.b.bot.sent[-1].text)
+        self.daemon.send_error = None
+
+    async def test_pat_and_jielong_menus_and_private_hints(self):
+        from bridge.formatting import GROUP_BOT_COMMANDS, TOPIC_GROUP_BOT_COMMANDS
+
+        self.assertIn("pat", [c for c, _ in GROUP_BOT_COMMANDS])
+        self.assertIn("jielong", [c for c, _ in GROUP_BOT_COMMANDS])
+        self.assertIn("pat", [c for c, _ in TOPIC_GROUP_BOT_COMMANDS])
+        self.assertIn("jielong", [c for c, _ in TOPIC_GROUP_BOT_COMMANDS])
+
+        replies: list[str] = []
+
+        async def _reply(text, **_kw):
+            replies.append(text)
+
+        await self.b.on_bot_command(SimpleNamespace(raw_text="/pat", reply=_reply))
+        self.assertIn("/pat", replies[-1])
+        await self.b.on_bot_command(SimpleNamespace(raw_text="/jielong", reply=_reply))
+        self.assertIn("/jielong", replies[-1])

@@ -216,6 +216,8 @@ HELP = (
     "• <code>/wx</code> — 查看当前群对应的微信会话\n"
     "• <code>/contact</code> — 查看好友资料、设置朋友圈权限（别名 <code>/info</code>）\n"
     "• <code>/card</code> [关键词 | me] — 向当前会话发送微信名片（好友、公众号或本人，别名 <code>/sharecard</code>）\n"
+    "• <code>/pat</code> [成员 | me] — 拍一拍好友或群成员（回复消息可直接拍发送者，也可点选成员）\n"
+    "• <code>/jielong</code> 标题 | 第一条 — 发起微信群接龙（回复接龙发 <code>/jielong 内容</code> 或点「➕ 参与接龙」参与）\n"
     "• <code>/remark</code> 新备注 — 修改微信好友备注（<code>/remark -</code> 清除）\n"
     "• <code>/call</code> [成员] — 给好友打微信语音/视频电话；在微信群里勾选成员发起群语音/视频通话（需配置通话页面）\n"
     "• <code>/members</code> [关键词] — 列出微信群成员，点按复制 <code>@名字</code>（别名 <code>/at</code>）\n"
@@ -243,6 +245,8 @@ GROUP_HELP = (
     "• <code>/wx</code> — 查看当前群对应的微信会话\n"
     "• <code>/contact</code> — 查看好友资料、设置朋友圈权限（别名 <code>/info</code>）\n"
     "• <code>/card</code> [关键词 | me] — 向当前会话发送微信名片（好友、公众号或本人，别名 <code>/sharecard</code>）\n"
+    "• <code>/pat</code> [成员 | me] — 拍一拍好友或群成员（回复消息可直接拍发送者，也可点选成员）\n"
+    "• <code>/jielong</code> 标题 | 第一条 — 发起微信群接龙（回复接龙发 <code>/jielong 内容</code> 或点「➕ 参与接龙」参与）\n"
     "• <code>/remark</code> 新备注 — 修改微信好友备注（<code>/remark -</code> 清除）\n"
     "• <code>/call</code> [成员] — 给好友打微信语音/视频电话；在微信群里勾选成员发起群语音/视频通话\n"
     "• <code>/members</code> [关键词] — 查看群成员并点按复制 <code>@名字</code>（别名 <code>/at</code>）\n"
@@ -282,6 +286,8 @@ TOPIC_HELP = (
     "• <code>/wx</code> — 查看当前话题/群对应的微信会话\n"
     "• <code>/contact</code> — 查看好友资料、设置朋友圈权限（别名 <code>/info</code>）\n"
     "• <code>/card</code> [关键词 | me] — 向当前会话发送微信名片（好友、公众号或本人，别名 <code>/sharecard</code>）\n"
+    "• <code>/pat</code> [成员 | me] — 拍一拍好友或群成员（回复消息可直接拍发送者，也可点选成员）\n"
+    "• <code>/jielong</code> 标题 | 第一条 — 发起微信群接龙（回复接龙发 <code>/jielong 内容</code> 或点「➕ 参与接龙」参与）\n"
     "• <code>/remark</code> 新备注 — 修改微信好友备注（<code>/remark -</code> 清除）\n"
     "• <code>/call</code> [成员] — 给好友打微信语音/视频电话；在微信群里勾选成员发起群语音/视频通话（需配置通话页面）\n"
     "• <code>/members</code> [关键词] — 列出微信群成员，点按复制 <code>@名字</code>（别名 <code>/at</code>）\n"
@@ -308,6 +314,8 @@ TOPIC_GROUP_HELP = (
     "• <code>/wx</code> — 查看当前话题对应的微信会话\n"
     "• <code>/contact</code> — 查看好友资料、设置朋友圈权限（别名 <code>/info</code>）\n"
     "• <code>/card</code> [关键词 | me] — 向当前会话发送微信名片（好友、公众号或本人，别名 <code>/sharecard</code>）\n"
+    "• <code>/pat</code> [成员 | me] — 拍一拍好友或群成员（回复消息可直接拍发送者，也可点选成员）\n"
+    "• <code>/jielong</code> 标题 | 第一条 — 发起微信群接龙（回复接龙发 <code>/jielong 内容</code> 或点「➕ 参与接龙」参与）\n"
     "• <code>/remark</code> 新备注 — 修改微信好友备注（<code>/remark -</code> 清除）\n"
     "• <code>/call</code> [成员] — 给好友打微信语音/视频电话；在微信群里勾选成员发起群语音/视频通话\n"
     "• <code>/members</code> [关键词] — 查看群成员并点按复制 <code>@名字</code>（别名 <code>/at</code>）\n"
@@ -354,6 +362,8 @@ GROUP_BOT_COMMANDS = [
     ("wx", "查看对应的微信会话"),
     ("contact", "查看好友资料与朋友圈权限"),
     ("card", "发送微信名片（好友、公众号或本人）"),
+    ("pat", "拍一拍好友或群成员"),
+    ("jielong", "发起或参与微信群接龙"),
     ("remark", "修改微信好友备注"),
     ("call", "给好友打微信语音/视频电话或发起群通话"),
     ("members", "查看群成员（点按复制 @名字）"),
@@ -393,6 +403,8 @@ TOPIC_GROUP_BOT_COMMANDS = [
     ("wx", "查看对应的微信会话"),
     ("contact", "查看好友资料与朋友圈权限"),
     ("card", "发送微信名片（好友、公众号或本人）"),
+    ("pat", "拍一拍好友或群成员"),
+    ("jielong", "发起或参与微信群接龙"),
     ("remark", "修改微信好友备注"),
     ("call", "给好友打微信语音/视频电话或发起群通话"),
     ("members", "查看群成员（点按复制 @名字）"),
@@ -824,6 +836,9 @@ MEDIA_REASONS = {
     "profile_format_key_required": "agent-wechat 缺少本地数据格式密钥配置",
     "invalid_pat_request": "拍一拍请求参数无效",
     "pat_reference_unavailable": "对方在该会话暂无历史消息，无法拍一拍",
+    "invalid_group_note_request": "群接龙参数无效（仅支持普通微信群，条目需为单行且不能包含 ]]>）",
+    "group_note_unavailable": "找不到该群接龙记录，或原接龙格式不完整无法继续参与",
+    "group_note_send_pending": "上一条群接龙还在发送中，请稍候再试",
 }
 
 WX_TYPE_NAMES = {

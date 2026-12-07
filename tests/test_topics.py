@@ -8,7 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import httpx
-from telethon import errors, types
+from telethon import types
 
 from bridge.config import BridgeConfig, Config, TelegramConfig, WeChatConfig
 from bridge.core import Bridge
@@ -16,13 +16,11 @@ from tests.fakes import (
     FORUM,
     OA_FORUM,
     OWNER,
-    FakeBot,
     FakeDaemon,
     FakeForumBot,
     FakeUser,
     _CallbackEvent,
     forum_event,
-    tg_event,
 )
 
 
@@ -429,6 +427,58 @@ class TopicModeTests(unittest.IsolatedAsyncioTestCase):
         finally:
             await gb.close()
             gb.store.db.close()
+
+    async def test_pat_and_jielong_topic_scoping_and_unbound_notice(self):
+        self.b.tg_ready.set()
+        # 1) Unbound topic tells user to /link first for both /pat and /jielong (including multiline /jielong)
+        await self.b.on_forum_message(forum_event(FORUM, 8001, "/pat", topic=9999))
+        self.assertIn("还没有绑定微信会话", self.b.bot.sent[-1].text)
+        await self.b.on_forum_message(forum_event(FORUM, 8002, "/jielong\n标题\n第一条", topic=9999))
+        self.assertIn("还没有绑定微信会话", self.b.bot.sent[-1].text)
+
+        # 2) Two separate topics in the same forum: Group Note wait in room1 does NOT intercept text in room2
+        room1, room2 = "room1@chatroom", "room2@chatroom"
+        self.daemon.add_thread(room1, "Room One", kind="group")
+        self.daemon.add_thread(room2, "Room Two", kind="group")
+        self.daemon.add_message(
+            "gn_t1",
+            room1,
+            "午餐接龙\n1. 甲",
+            type_=49,
+            sender="wxid_demo_a",
+            server="810",
+            appMessageType=53,
+            summary={"kind": "group_note", "noteId": "note-t1", "title": "午餐接龙", "entries": [{"text": "甲"}]},
+        )
+        self.daemon.add_message("m_r2", room2, "hello", sender="wxid_demo_b", server="811")
+        await self.event("gn_t1", room1)
+        gn_msg = self.b.bot.sent[-1]
+        await self.event("m_r2", room2)
+        t1 = self.b.store.topic_for_thread(room1)[1]
+        t2 = self.b.store.topic_for_thread(room2)[1]
+        self.assertNotEqual(t1, t2)
+
+        btn = gn_msg.kwargs["buttons"][0][0]
+        btn_data = btn.type.data if hasattr(btn, "type") and hasattr(btn.type, "data") else btn.data
+        cb = _CallbackEvent(OWNER, btn_data, chat_id=FORUM, msg_id=gn_msg.id)
+        await self.b.on_bot_callback(cb)
+        self.assertIn((FORUM, t1), self.b._jielong_wait)
+
+        # Sending text in room2's topic forwards normally to room2 and leaves room1's wait intact
+        await self.b.on_forum_message(forum_event(FORUM, 8010, "我在二群说话", topic=t2))
+        self.assertEqual(self.daemon.sends[-1][0], {"threadId": room2, "text": "我在二群说话"})
+        self.assertIn((FORUM, t1), self.b._jielong_wait)
+
+        # Sending text in room1's topic joins the Group Note in room1 and posts back into topic t1
+        await self.b.on_forum_message(forum_event(FORUM, 8011, "乙 加饭", topic=t1))
+        self.assertEqual(self.daemon.sends[-1][0], {
+            "kind": "group_note",
+            "threadId": room1,
+            "joinMessageId": "gn_t1",
+            "text": "乙 加饭",
+        })
+        self.assertEqual(self.b.bot.sent[-1].kwargs.get("reply_to"), t1)
+        self.assertNotIn((FORUM, t1), self.b._jielong_wait)
 
 
 class OfficialAccountTopicsTests(unittest.IsolatedAsyncioTestCase):

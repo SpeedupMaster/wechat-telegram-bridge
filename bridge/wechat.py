@@ -146,6 +146,16 @@ def is_pat_message(msg: dict | None) -> bool:
     return isinstance(summary, dict) and summary.get("kind") == "pat"
 
 
+def is_group_note_message(msg: dict | None) -> bool:
+    """True for WeChat Group Note (群接龙) messages (49/53 or summary.kind == 'group_note')."""
+    if not isinstance(msg, dict):
+        return False
+    if msg.get("type") == APP and msg.get("appMessageType") == APP_GROUP_NOTE:
+        return True
+    summary = msg.get("summary")
+    return isinstance(summary, dict) and summary.get("kind") == "group_note"
+
+
 def can_forward_message(msg: dict | None) -> bool:
     """True when `agent-wechat >= 3.9.0` supports forwarding a stored message (`POST /forwards`)."""
     if not isinstance(msg, dict) or msg.get("recall"):
@@ -905,6 +915,50 @@ class WeChatClient:
                                  timeout=_SEND_TIMEOUT)
         res = await self._wait(intent, lambda i: f"sends/{_id(i['id'])}", SEND_DONE, 120)
         _log_send_failure("contact_card", contact_id, key, res)
+        return res
+
+    async def send_pat(
+        self,
+        thread_id: str,
+        user_id: str,
+        key: str,
+        *,
+        reference_message_id: str | None = None,
+    ) -> dict:
+        body: dict[str, Any] = {"kind": "pat", "threadId": thread_id, "userId": user_id}
+        if reference_message_id:
+            body["referenceMessageId"] = reference_message_id
+        intent = await self._req("POST", self._a("sends"), json=body, headers={"Idempotency-Key": key},
+                                 timeout=_SEND_TIMEOUT)
+        res = await self._wait(intent, lambda i: f"sends/{_id(i['id'])}", SEND_DONE, 120)
+        _log_send_failure("pat", thread_id, key, res)
+        return res
+
+    async def send_group_note(
+        self,
+        thread_id: str,
+        text: str,
+        key: str,
+        *,
+        join_message_id: str | None = None,
+        title: str | None = None,
+        fmt: str | None = None,
+        extra: str | None = None,
+    ) -> dict:
+        body: dict[str, Any] = {"kind": "group_note", "threadId": thread_id, "text": text}
+        if join_message_id:
+            body["joinMessageId"] = join_message_id
+        else:
+            if title is not None:
+                body["title"] = title
+            if fmt:
+                body["format"] = fmt
+            if extra:
+                body["extra"] = extra
+        intent = await self._req("POST", self._a("sends"), json=body, headers={"Idempotency-Key": key},
+                                 timeout=_SEND_TIMEOUT)
+        res = await self._wait(intent, lambda i: f"sends/{_id(i['id'])}", SEND_DONE, 120)
+        _log_send_failure("group_note", thread_id, key, res)
         return res
 
     async def forward_messages(

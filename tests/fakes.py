@@ -127,6 +127,9 @@ class FakeDaemon:
         self.card_avatars: dict[str, tuple[bytes, str] | tuple[int, str]] = {}
         self.card_avatar_requests: list[str] = []
         self.send_error: tuple[int, str] | None = None
+        self.send_results: dict[str, dict] = {}
+        self.send_state_override: dict | None = None
+        self.self_wxid: str = "wxid_demo_self"
         self.forwards: list[tuple[dict, str]] = []
         self.forward_ops: dict[str, dict] = {}
         self.forward_ops_by_key: dict[str, dict] = {}
@@ -447,8 +450,101 @@ class FakeDaemon:
                 return httpx.Response(202, json={"id": f"stjob{n}", "state": "queued", "kind": "sticker_send"})
             if "sourceId" in body:
                 return httpx.Response(202, json={"id": f"job{n}", "state": "queued", "kind": "send"})
-            return httpx.Response(202, json={"id": f"send{n}", "state": "queued"})
+            send_id = f"send{n}"
+            if body.get("kind") == "pat":
+                local_id = f"local-pat-{n}"
+                server_id = f"90{n}"
+                tid = body["threadId"]
+                uid = body["userId"]
+                is_self = uid == self.self_wxid
+                target_name = "自己" if is_self else uid
+                if not is_self:
+                    if uid in self.contacts:
+                        target_name = self.contacts[uid].get("displayName") or target_name
+                    else:
+                        for gm in self.group_members.get(tid, []):
+                            if gm.get("id") == uid:
+                                target_name = gm.get("displayName") or gm.get("nickname") or target_name
+                                break
+                        else:
+                            if uid in self.threads:
+                                target_name = self.threads[uid].get("displayName") or target_name
+                self.messages[local_id] = {
+                    "id": local_id,
+                    "accountId": ACC,
+                    "threadId": tid,
+                    "serverId": server_id,
+                    "type": 49,
+                    "appMessageType": 62,
+                    "senderId": self.self_wxid,
+                    "direction": "outgoing",
+                    "body": f"我 拍了拍 {target_name}",
+                    "summary": {
+                        "kind": "pat",
+                        "fromId": self.self_wxid,
+                        "pattedId": uid,
+                        "targetsSelf": is_self,
+                    },
+                }
+                self.send_results[send_id] = {
+                    "id": send_id,
+                    "state": "accepted",
+                    "serverId": server_id,
+                    "serverMessageId": server_id,
+                    "localMessageId": local_id,
+                }
+            elif body.get("kind") == "group_note":
+                local_id = f"local-gn-{n}"
+                server_id = f"90{n}"
+                tid = body["threadId"]
+                entry_text = body.get("text", "")
+                if jid := body.get("joinMessageId"):
+                    orig = self.messages.get(jid) or {}
+                    orig_sum = orig.get("summary") if isinstance(orig.get("summary"), dict) else {}
+                    entries = list(orig_sum.get("entries") or [])
+                    entries.append({"text": entry_text})
+                    summary = {
+                        "kind": "group_note",
+                        "noteId": orig_sum.get("noteId") or f"note-{n}",
+                        "title": orig_sum.get("title") or "",
+                        "format": orig_sum.get("format") or "",
+                        "extra": orig_sum.get("extra") or "",
+                        "entries": entries,
+                    }
+                else:
+                    summary = {
+                        "kind": "group_note",
+                        "noteId": f"note-{n}",
+                        "title": body.get("title") or "",
+                        "format": body.get("format") or "",
+                        "extra": body.get("extra") or "",
+                        "entries": [{"text": entry_text}],
+                    }
+                self.messages[local_id] = {
+                    "id": local_id,
+                    "accountId": ACC,
+                    "threadId": tid,
+                    "serverId": server_id,
+                    "type": 49,
+                    "appMessageType": 53,
+                    "senderId": self.self_wxid,
+                    "direction": "outgoing",
+                    "body": entry_text,
+                    "summary": summary,
+                }
+                self.send_results[send_id] = {
+                    "id": send_id,
+                    "state": "accepted",
+                    "serverId": server_id,
+                    "serverMessageId": server_id,
+                    "localMessageId": local_id,
+                }
+            return httpx.Response(202, json={"id": send_id, "state": "queued"})
         if rest[0] == "sends" and m == "GET":
+            if self.send_state_override is not None:
+                return httpx.Response(200, json={"id": rest[1], **self.send_state_override})
+            if rest[1] in self.send_results:
+                return httpx.Response(200, json=self.send_results[rest[1]])
             n = rest[1].removeprefix("send")
             return httpx.Response(200, json={"id": rest[1], "state": "accepted", "serverId": f"90{n}"})
         if rest[0] in ("jobs", "media-jobs"):

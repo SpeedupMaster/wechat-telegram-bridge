@@ -20,7 +20,7 @@ from telethon import Button, TelegramClient, errors, events, functions, types, u
 from . import cards, stickers, tgtransfer, wechat
 from .botapi import BotApiClient, BotApiFileTooBigError, RequestChatButton
 from .calls import CallsMixin, _callweb
-from .commands import CommandsMixin
+from .commands import CommandsMixin, _split_command
 from .config import Config
 from .contacts import ContactsMixin, friendly as contact_error
 from .emojis import WX_EMOJIS, replace_wx_emojis  # noqa: F401
@@ -129,6 +129,7 @@ from .wechat import (
     WeChatClient,
     WeChatError,
     is_group_id,
+    is_group_note_message,
     is_pat_message,
     is_sticker_message,
 )
@@ -273,6 +274,7 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
         self._native_fwd_max_wait: float = 3.5
         self._card_add_tokens: OrderedDict[str, tuple[str, str, str]] = OrderedDict()
         self._link_wait: dict | None = None
+        self._jielong_wait: dict[tuple[int, int], dict] = {}
         self._pending_group_msgs: OrderedDict[str, list[dict]] = OrderedDict()
         self._pending_group_cards: dict[str, int] = {}
         self._chat_share_reqs: OrderedDict[int, dict] = OrderedDict()
@@ -529,6 +531,9 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
             return
         if data.startswith(b"ccadd:"):
             await self._on_card_add_callback(event, data[6:].decode("utf-8", errors="ignore"))
+            return
+        if data.startswith(b"gnjoin:"):
+            await self._on_group_note_join_callback(event, data[7:].decode("utf-8", errors="ignore"))
             return
         if data.startswith(b"ui:"):
             await self._on_ui_callback(event, data[3:].decode("utf-8", errors="ignore"))
@@ -2085,6 +2090,8 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
                 summary = msg.get("summary") if isinstance(msg.get("summary"), dict) else {}
                 is_contact_card = summary.get("kind") == "contact_card"
                 card_buttons = await self._contact_card_buttons(msg) if is_contact_card else None
+                is_group_note = is_group_note_message(msg)
+                gn_buttons = self._group_note_buttons(msg) if is_group_note else None
                 is_channels = t == APP and msg.get("appMessageType") == APP_CHANNELS
                 is_chat_history = t == APP and msg.get("appMessageType") in (APP_FORWARDED, APP_BIG_XML)
                 parsed_hist = self._parse_chat_history(msg) if is_chat_history else None
@@ -2414,7 +2421,7 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
                     else:
                         parts = format_chat_history_chunks(parsed_hist, header=header, prefix=prefix)
                 else:
-                    buttons = card_buttons
+                    buttons = card_buttons or gn_buttons
                     text = header + prefix + self._body(msg) + channels_err_note
                     parts = _chunks(text)
                 try:
@@ -2426,7 +2433,7 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
                             link_preview=False,
                         ))
                 except errors.RPCError as e:
-                    if _dead_chat(e) or _topic_gone(e) or not ((is_link or is_contact_card or is_chat_history) and buttons):
+                    if _dead_chat(e) or _topic_gone(e) or not ((is_link or is_contact_card or is_chat_history or is_group_note) and buttons):
                         raise
                     out.clear()
                     if is_link:
@@ -2582,7 +2589,7 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
             edit_buttons = hist_buttons
         else:
             parts = _chunks(header + prefix + self._body(msg))
-            edit_buttons = None
+            edit_buttons = self._group_note_buttons(msg) if is_group_note_message(msg) else None
         for idx, (msg_id, part) in enumerate(zip(msg_ids, parts)):
             is_last_existing = idx == min(len(msg_ids), len(parts)) - 1 and len(parts) <= len(msg_ids)
             kw_edit = {"parse_mode": "html", "link_preview": False}
@@ -2758,10 +2765,16 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
             await self._flush_pending_native_fwd(chat_id, thread_id)
             await self._send_tg_to_wx(chat_id, thread_id, msg, tg_side=tg_side)
             return
-        cmd, _, arg = text.strip().partition(" ")
+        cmd, arg = _split_command(text)
         cmd_name, _, at_bot = cmd.partition("@")
-        if not at_bot or at_bot.lower() == self.bot_me.username.lower():
-            cmd_name = cmd_name.lower()
+        cmd_for_us = not at_bot or at_bot.lower() == self.bot_me.username.lower()
+        cmd_name_eff = cmd_name.lower() if cmd_for_us else ""
+        if await self._maybe_consume_jielong_reply(
+            chat_id, thread_id, msg, cmd_name_eff, raw_is_cmd=bool(cmd),
+        ):
+            return
+        if cmd_for_us:
+            cmd_name = cmd_name_eff
             if cmd_name == "/wx":
                 title = self._link_title(thread_id)
                 if self.wx_ready:
@@ -2789,6 +2802,16 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
             if cmd_name in ("/card", "/sharecard"):
                 await self.cmd_card(
                     chat_id, await self._bot_reply_id(chat_id, msg.id), msg.id, thread_id, arg,
+                )
+                return
+            if cmd_name == "/pat":
+                await self.cmd_pat(
+                    chat_id, await self._bot_reply_id(chat_id, msg.id), msg, thread_id, arg, tg_side=tg_side,
+                )
+                return
+            if cmd_name == "/jielong":
+                await self.cmd_jielong(
+                    chat_id, await self._bot_reply_id(chat_id, msg.id), msg, thread_id, arg, tg_side=tg_side,
                 )
                 return
             if cmd_name == "/call":
