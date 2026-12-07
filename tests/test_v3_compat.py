@@ -2022,6 +2022,42 @@ class PaymentExpiryV370Tests(unittest.IsolatedAsyncioTestCase):
         for sub, label in ((8, "表情"), (50, "视频号名片"), (53, "群接龙"), (62, "拍一拍"), (2002, "亲属卡"), (2011, "转账")):
             self.assertEqual(APP_TYPE_NAMES[sub], label)
 
+        # v4.0.0 fine-grained HTTP & feature error translations across media/contacts/groups
+        from bridge.contacts import CONTACT_ERRORS, friendly
+        from bridge.formatting import MEDIA_REASONS
+        from bridge.groups import GROUP_ERRORS, group_error
+
+        for code in (
+            "file_upload_pending",
+            "chat_history_item_required",
+            "chat_history_item_not_found",
+            "unsupported_application_media",
+            "service_stopping",
+            "session_superseded",
+            "push_session_superseded",
+            "authorization_generation_changed",
+            "completed_upload_retry_not_admitted",
+            "media_disconnected",
+            "media_server_id_missing",
+            "media_voice_length_missing",
+            "read_notification_boundary_unavailable",
+            "profile_format_key_required",
+            "invalid_pat_request",
+            "pat_reference_unavailable",
+        ):
+            self.assertIn(code, MEDIA_REASONS)
+            self.assertNotEqual(MEDIA_REASONS[code], code)
+        for code in (
+            "service_stopping",
+            "session_superseded",
+            "push_session_superseded",
+            "authorization_generation_changed",
+        ):
+            self.assertIn(code, CONTACT_ERRORS)
+            self.assertIn(code, GROUP_ERRORS)
+            self.assertNotEqual(friendly(code), code)
+            self.assertNotEqual(group_error(code), code)
+
 
 
 

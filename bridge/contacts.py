@@ -63,6 +63,11 @@ CONTACT_ERRORS = {
     "invalid_contact_card_request": "名片发送参数无效",
     "unsupported_contact_card_target": "暂不支持发送该类型联系人的名片（仅支持微信好友、公众号或本人）",
     "contact_not_found": "找不到该微信联系人",
+    # agent-wechat v4.0.0: fine-grained 503/409 session & shutdown codes
+    "service_stopping": "agent-wechat 服务正在停止或重启，请稍后再试",
+    "session_superseded": "微信登录会话已更新，请稍后再试",
+    "push_session_superseded": "微信连接状态已更新，请稍后再试",
+    "authorization_generation_changed": "微信登录状态已变更，请重试",
 }
 
 _CARD_SYSTEM_IDS = {

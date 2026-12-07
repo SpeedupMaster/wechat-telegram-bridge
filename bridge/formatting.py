@@ -807,10 +807,23 @@ MEDIA_REASONS = {
     "forward_media_unavailable": "所选消息的媒体附件无法获取或已过期，无法转发",
     "forward_operation_interrupted": "转发操作因守护进程重启或连接中断而中止，请先在手机微信确认后再决定是否重试",
     "forward_step_projected_externally": "转发结果已同步",
-    # agent-wechat v4.0.0: file upload reconciliation, chat-history item media, and 49/8 shared stickers
+    # agent-wechat v4.0.0: file upload reconciliation, chat-history item media, 49/8 stickers, pats & HTTP error codes
     "file_upload_pending": "对方仍在上传该文件，请稍候",
     "chat_history_item_required": "聊天记录中的附件需按条目分别获取",
+    "chat_history_item_not_found": "聊天记录中找不到该条目",
     "unsupported_application_media": "该消息暂不支持下载附件",
+    "service_stopping": "agent-wechat 服务正在停止或重启，请稍后重试",
+    "session_superseded": "微信登录会话已更新，请稍后重试",
+    "push_session_superseded": "微信连接状态已更新，请稍后重试",
+    "authorization_generation_changed": "微信登录状态已变更，请重试",
+    "completed_upload_retry_not_admitted": "该上传任务当前不可复用重试",
+    "media_disconnected": "微信连接已断开，请确认登录后重试",
+    "media_server_id_missing": "缺少语音服务端标识，无法下载",
+    "media_voice_length_missing": "语音缺少时长元数据，无法下载",
+    "read_notification_boundary_unavailable": "当前会话暂无可标记已读的消息",
+    "profile_format_key_required": "agent-wechat 缺少本地数据格式密钥配置",
+    "invalid_pat_request": "拍一拍请求参数无效",
+    "pat_reference_unavailable": "对方在该会话暂无历史消息，无法拍一拍",
 }
 
 WX_TYPE_NAMES = {

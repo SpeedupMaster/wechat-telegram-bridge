@@ -40,6 +40,11 @@ GROUP_ERRORS = {
     "failed": "微信没有完成这个操作",
     "cancelled": "操作已取消",
     "expired": "操作已过期，请重新操作",
+    # agent-wechat v4.0.0: fine-grained 503 session & shutdown codes
+    "service_stopping": "agent-wechat 服务正在停止或重启，请稍后再试",
+    "session_superseded": "微信登录会话已更新，请稍后再试",
+    "push_session_superseded": "微信连接状态已更新，请稍后再试",
+    "authorization_generation_changed": "微信登录状态已变更，请重试",
 }
 
 PICK_PAGE = 10        # members shown per picker page (two per row)
