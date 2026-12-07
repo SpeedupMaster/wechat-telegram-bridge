@@ -745,7 +745,7 @@ class ContactsMixin:
         summary = msg.get("summary")
         if not isinstance(summary, dict) or summary.get("kind") != "contact_card":
             return None
-        if summary.get("isSelf") is True:
+        if summary.get("isSelf") is True or summary.get("cardKind") == "channels":
             return None
         name = (
             str(summary.get("nickname") or "").strip()

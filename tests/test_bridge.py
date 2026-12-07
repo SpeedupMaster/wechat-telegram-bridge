@@ -1623,6 +1623,201 @@ class BridgeTests(BridgeTestMixin, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.b.bot.sent[-2].text, "📍 备选地点 备选地址")
         self.assertIsInstance(self.b.bot.sent[-1].file, types.InputMediaGeoPoint)
 
+    async def test_v400_pat_rendering_silence_404_and_removed_recall(self):
+        self.b.cfg.bridge.forward_outgoing = True
+        self.b.cfg.bridge.outgoing_silent = False
+        self.b._self_wxid = "wxid_self"
+        self.daemon.add_thread("wxid_alice", "Alice")
+        self.daemon.add_thread("room@chatroom", "DemoGroup", kind="group")
+        self.daemon.add_contact("wxid_alice", "Alice")
+        self.daemon.add_contact("wxid_bob", "Bob")
+        self.b.store.link("wxid_alice", -1011, "Alice")
+        self.b.store.link("room@chatroom", -1012, "DemoGroup")
+
+        # 1) Incoming direct pat targeting self -> italic, no header, rings (silent=False)
+        self.daemon.add_message(
+            "pat_in_self", "wxid_alice", "Alice 拍了拍我[微笑]", type_=49, appMessageType=62,
+            sender="wxid_alice", server="7101",
+            summary={"kind": "pat", "fromId": "wxid_alice", "pattedId": "wxid_self", "targetsSelf": True},
+        )
+        await self.event("pat_in_self", "wxid_alice")
+        m_self = self.b.bot.sent[-1]
+        self.assertEqual(m_self.text, "<i>Alice 拍了拍我🙂</i>")
+        self.assertIs(m_self.kwargs["silent"], False)
+
+        # 2) Group pat between two other members (senderId=None, targetsSelf=False) -> italic, no header, silent=True
+        self.daemon.add_message(
+            "pat_grp_other", "room@chatroom", "Alice 拍了拍 Bob", type_=49, appMessageType=62,
+            sender=None, server="7102",
+            summary={"kind": "pat", "fromId": "wxid_alice", "pattedId": "wxid_bob", "targetsSelf": False},
+        )
+        await self.event("pat_grp_other", "room@chatroom")
+        m_other = self.b.bot.sent[-1]
+        self.assertEqual(m_other.text, "<i>Alice 拍了拍 Bob</i>")
+        self.assertIs(m_other.kwargs["silent"], True)
+
+        # 3) Outgoing pat from phone -> no "我（手机端）：" header, always silent even with outgoing_silent=False
+        self.daemon.add_message(
+            "pat_out", "wxid_alice", "我拍了拍 Alice", type_=49, appMessageType=62,
+            direction="outgoing", sender="wxid_self", server="7103",
+            summary={"kind": "pat", "fromId": "wxid_self", "pattedId": "wxid_alice", "targetsSelf": False},
+        )
+        await self.event("pat_out", "wxid_alice", direction="outgoing")
+        m_out = self.b.bot.sent[-1]
+        self.assertEqual(m_out.text, "<i>我拍了拍 Alice</i>")
+        self.assertNotIn("手机端", m_out.text)
+        self.assertIs(m_out.kwargs["silent"], True)
+
+        # 4) Empty-body pat falls back cleanly to summary with warmed names
+        self.daemon.add_message(
+            "pat_summary_only", "room@chatroom", "", type_=49, appMessageType=62,
+            sender=None, server="7104",
+            summary={
+                "kind": "pat", "fromId": "wxid_alice", "pattedId": "wxid_self",
+                "targetsSelf": True, "suffix": "的肩膀",
+            },
+        )
+        await self.event("pat_summary_only", "room@chatroom")
+        m_sum = self.b.bot.sent[-1]
+        self.assertEqual(m_sum.text, "<i>Alice in group 拍了拍 我的肩膀</i>")
+        self.assertIs(m_sum.kwargs["silent"], False)
+
+        # 5) Committed pat recalled immediately before GET /messages/{id} (404) -> skipped cleanly without error
+        sent_before = len(self.b.bot.sent)
+        await self.b.on_wx_message("pat_vanished_404", "live")
+        self.assertEqual(len(self.b.bot.sent), sent_before)
+
+        # 6) message.recalled with removed=True deletes the Telegram pat message and unmaps it (no recall reply)
+        self.assertEqual(self.b.store.tg_for_wx("wxid_alice", "pat_in_self", "7101"), (-1011, m_self.id))
+        sent_before = len(self.b.bot.sent)
+        await self.b.handle_event({
+            "cursor": "90",
+            "kind": "message.recalled",
+            "data": {"threadId": "wxid_alice", "messageId": "pat_in_self", "serverId": "7101", "removed": True},
+        })
+        self.assertIn(m_self.id, self.b.bot.deleted)
+        self.assertIsNone(self.b.store.tg_for_wx("wxid_alice", "pat_in_self", "7101"))
+        self.assertEqual(len(self.b.bot.sent), sent_before)
+
+    async def test_v400_shared_sticker_49_8_downloads_as_sticker_and_handles_unsupported(self):
+        from tests.fakes import _png
+
+        self.daemon.add_thread("wxid_alice", "Alice")
+        self.b.store.link("wxid_alice", -1015, "Alice")
+
+        # 1) 49/8 shared sticker downloads & converts like type 47 without bogus "[表情]" caption or link hijack
+        self.daemon.add_message(
+            "st_49_8", "wxid_alice", "", type_=49, appMessageType=8, server="7201",
+            link={"title": "ignored", "url": "https://example.com/ignored"},
+        )
+        self.daemon.media_bytes["asset-st_49_8"] = (_png(128, 128, (240, 120, 60)), "image/png")
+        before = len(self.b.bot.sent)
+        await self.event("st_49_8", "wxid_alice")
+        self.assertEqual(len(self.b.bot.sent) - before, 1)
+        sent_st = self.b.bot.sent[-1]
+        self.assertEqual(sent_st.file.name, "sticker.webp")
+        self.assertEqual(sent_st.kwargs.get("mime_type"), "image/webp")
+
+        # 2) Unplannable 49/8 (409 unsupported_application_media) renders friendly "[表情，无法获取：...]"
+        self.daemon.add_message("st_49_8_bad", "wxid_alice", "", type_=49, appMessageType=8, server="7202")
+        self.daemon.media_errors["st_49_8_bad"] = "unsupported_application_media"
+        await self.event("st_49_8_bad", "wxid_alice")
+        self.assertEqual(self.b.bot.sent[-1].text, "[表情，无法获取：该消息暂不支持下载附件]")
+
+        # 3) New subtype labels in APP_TYPE_NAMES (2002 亲属卡, 2011 转账)
+        self.daemon.add_message("u_2002", "wxid_alice", "", type_=49, appMessageType=2002, server="7203")
+        self.daemon.add_message("u_2011", "wxid_alice", "", type_=49, appMessageType=2011, server="7204")
+        await self.event("u_2002", "wxid_alice")
+        await self.event("u_2011", "wxid_alice")
+        self.assertEqual(self.b.bot.sent[-2].text, "[暂不支持的微信消息：亲属卡 (49/2002)]")
+        self.assertEqual(self.b.bot.sent[-1].text, "[暂不支持的微信消息：转账 (49/2011)]")
+
+    async def test_v400_channels_card_49_50_and_group_note_49_53_end_to_end(self):
+        from unittest import mock
+        from tests.fakes import AVATAR, _png
+
+        self.daemon.add_thread("wxid_alice", "Alice")
+        self.daemon.add_thread("room@chatroom", "DemoGroup", kind="group")
+        self.b.store.link("wxid_alice", -1016, "Alice")
+        self.b.store.link("room@chatroom", -1017, "DemoGroup")
+
+        # 1) 49/50 Channels contact card: fetches card-avatar, hides @finder username, never attaches add/chat buttons
+        channels_summary = {
+            "kind": "contact_card",
+            "cardKind": "channels",
+            "nickname": "Studio Acoustic",
+            "username": "v2_demo_studio@finder",
+            "certInfo": "音乐创作者",
+            "verified": True,
+            "avatarAvailable": True,
+            "contactId": "wxid_alice",
+            "recipientRef": "should-not-offer-add",
+        }
+        self.daemon.card_avatars["ch_card_1"] = (AVATAR, "image/png")
+        self.daemon.add_message(
+            "ch_card_1", "wxid_alice", "[Channels contact card]\nStudio Acoustic",
+            type_=49, appMessageType=50, server="7301", summary=channels_summary,
+        )
+        with mock.patch("bridge.cards.render_contact_card", return_value=_png(800, 220, (255, 255, 255))) as rmock:
+            await self.event("ch_card_1", "wxid_alice")
+        self.assertIn("ch_card_1", self.daemon.card_avatar_requests)
+        self.assertEqual(rmock.call_args.kwargs["card_kind"], "channels")
+        self.assertEqual(rmock.call_args.kwargs["avatar_bytes"], AVATAR)
+        sent_card = self.b.bot.sent[-1]
+        self.assertEqual(sent_card.file.name, "contact-card.png")
+        self.assertIsNone(sent_card.kwargs.get("caption"))  # @finder omitted
+        self.assertIsNone(sent_card.kwargs.get("buttons"))  # no add/open button
+
+        # Text-only fallback for Channels contact card
+        self.b.cfg.bridge.link_card_images = False
+        self.daemon.add_message(
+            "ch_card_2", "wxid_alice", "[Channels contact card]\nStudio Acoustic",
+            type_=49, appMessageType=50, server="7302", summary=channels_summary,
+        )
+        await self.event("ch_card_2", "wxid_alice")
+        txt_card = self.b.bot.sent[-1]
+        self.assertIsNone(txt_card.file)
+        self.assertIn("🎬 <b>视频号名片</b> · 已认证", txt_card.text)
+        self.assertIn("<b>Studio Acoustic</b>", txt_card.text)
+        self.assertIn("认证：音乐创作者", txt_card.text)
+        self.assertNotIn("@finder", txt_card.text)
+        self.assertIsNone(txt_card.kwargs.get("buttons"))
+
+        # 2) 49/53 Group Note with structured summary (chunk-safe, no outer blockquote)
+        self.daemon.add_message(
+            "gn_1", "room@chatroom", "周末聚餐报名\n例：姓名 - 菜品\n\n1. Alice - 拉面\n2. Bob - 饺子\n\n周五前截止",
+            type_=49, appMessageType=53, sender="wxid_alice", server="7303",
+            summary={
+                "kind": "group_note",
+                "noteId": "1796400000000_4321",
+                "title": "周末聚餐报名",
+                "format": "例：姓名 - 菜品",
+                "extra": "周五前截止",
+                "authorId": "wxid_alice",
+                "entries": [
+                    {"senderId": "wxid_alice", "text": "Alice - 拉面", "createdAt": "2026-12-06T10:00:00Z"},
+                    {"senderId": "wxid_bob", "text": "Bob - 饺子", "createdAt": "2026-12-06T10:05:00Z"},
+                ],
+            },
+        )
+        await self.event("gn_1", "room@chatroom")
+        gn_sent = self.b.bot.sent[-1]
+        self.assertIn("📋 <b>群接龙</b>（共 2 条）", gn_sent.text)
+        self.assertIn("<b>周末聚餐报名</b>", gn_sent.text)
+        self.assertIn("<i>例：姓名 - 菜品</i>", gn_sent.text)
+        self.assertIn("1. Alice - 拉面\n2. Bob - 饺子", gn_sent.text)
+        self.assertIn("周五前截止", gn_sent.text)
+        self.assertNotIn("<blockquote>", gn_sent.text)
+
+        # 3) Degraded 49/53 without summary preserves body cleanly under 群接龙 header
+        self.daemon.add_message(
+            "gn_2", "room@chatroom", "#接龙\n周六徒步\n1. Alice",
+            type_=49, appMessageType=53, sender="wxid_alice", server="7304",
+        )
+        await self.event("gn_2", "room@chatroom")
+        gn_fallback = self.b.bot.sent[-1]
+        self.assertIn("📋 <b>群接龙</b>\n#接龙\n周六徒步\n1. Alice", gn_fallback.text)
+
 
 class StreamTests(unittest.IsolatedAsyncioTestCase):
     async def test_sse_parsing_and_cursor_expiry(self):

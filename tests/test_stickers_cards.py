@@ -2050,12 +2050,24 @@ class LinkCardTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNotNone(ascii_card)
             with Image.open(io.BytesIO(ascii_card)) as im_ascii:
                 self.assertEqual((im_ascii.format, im_ascii.width), ("PNG", cards.CARD_WIDTH))
+            ascii_channels = cards.render_contact_card(
+                card_kind="channels",
+                nickname="Studio Acoustic",
+                username="v2_demo@finder",
+                cert_info="Music creator",
+                verified=True,
+            )
+            self.assertIsNotNone(ascii_channels)
+            with Image.open(io.BytesIO(ascii_channels)) as im_ch:
+                self.assertEqual((im_ch.format, im_ch.width), ("PNG", cards.CARD_WIDTH))
 
         if cards._font_paths()[3]:
             for kind, kw in (
                 ("personal", {"nickname": "星河·示例号", "remark": "陈示例", "alias": "demo_chen_01", "region": "上海", "avatar_bytes": AVATAR}),
                 ("official_account", {"nickname": "微信安全中心", "cert_info": "腾讯科技（深圳）有限公司", "username": "gh_123456", "verified": True}),
                 ("wecom", {"nickname": "张三", "organization": "腾讯科技", "region": "深圳"}),
+                ("channels", {"nickname": "示例视频号", "cert_info": "音乐创作者", "username": "v2_demo@finder", "verified": True}),
+                ("channels", {"nickname": "示例视频号", "cert_info": "音乐创作者", "username": "v2_demo@finder", "verified": True, "avatar_bytes": AVATAR}),
             ):
                 png = cards.render_contact_card(card_kind=kind, **kw)
                 self.assertIsNotNone(png)

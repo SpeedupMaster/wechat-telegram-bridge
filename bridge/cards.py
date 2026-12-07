@@ -1047,6 +1047,7 @@ _CONTACT_KIND_LABELS_ZH = {
     "wecom": "企业微信名片",
     "customer_support": "企业微信客服名片",
     "photo_account": "图片号名片",
+    "channels": "视频号名片",
 }
 
 _CONTACT_KIND_LABELS_EN = {
@@ -1055,6 +1056,7 @@ _CONTACT_KIND_LABELS_EN = {
     "wecom": "WeCom Contact",
     "customer_support": "Customer Support",
     "photo_account": "Photo Account",
+    "channels": "Channels Card",
 }
 
 _CONTACT_AVATAR_BG: dict[str, tuple[int, int, int]] = {
@@ -1063,6 +1065,7 @@ _CONTACT_AVATAR_BG: dict[str, tuple[int, int, int]] = {
     "wecom": (59, 130, 246),
     "customer_support": (16, 185, 129),
     "photo_account": (245, 158, 11),
+    "channels": (250, 157, 59),
 }
 
 
@@ -1094,6 +1097,16 @@ def _draw_default_contact_avatar(
                 radius=round(s * 0.025),
                 fill=fg,
             )
+    elif card_kind == "channels":
+        # Stylized Channels play-triangle icon inside circular orange avatar
+        adraw.polygon(
+            [
+                (round(s * 0.39), round(s * 0.30)),
+                (round(s * 0.39), round(s * 0.70)),
+                (round(s * 0.72), round(s * 0.50)),
+            ],
+            fill=fg,
+        )
     else:
         # Classic WeChat person silhouette (head + curved shoulders clipped cleanly to avatar shape)
         hr = round(s * 0.175)
@@ -1136,6 +1149,15 @@ def _draw_contact_card_badge(canvas: Image.Image, x: int, y: int, size: int, car
                 radius=round(s * 0.04),
                 fill=fg,
             )
+    elif card_kind == "channels":
+        d.polygon(
+            [
+                (round(s * 0.37), round(s * 0.27)),
+                (round(s * 0.37), round(s * 0.73)),
+                (round(s * 0.75), round(s * 0.50)),
+            ],
+            fill=fg,
+        )
     else:
         # Mini person + ID lines icon
         hr = round(s * 0.13)
@@ -1170,7 +1192,7 @@ def render_contact_card(
     is_self: bool = False,
     avatar_bytes: bytes | None = None,
 ) -> bytes | None:
-    """Render a crisp WeChat-style horizontal contact card PNG (`42`/`66`/`67`), or None without required CJK font."""
+    """Render a crisp WeChat-style horizontal contact card PNG (`42`/`66`/`67`/`49/50`), or None without required CJK font."""
     reg_path, bold_path, _, has_cjk = _font_paths()
     kind = (card_kind or "personal").strip() or "personal"
     base_label = (_CONTACT_KIND_LABELS_ZH if has_cjk else _CONTACT_KIND_LABELS_EN).get(
@@ -1181,7 +1203,7 @@ def render_contact_card(
         footer_parts.append("本人" if has_cjk else "Me")
     if verified:
         footer_parts.append("已认证" if has_cjk else "Verified")
-    footer_label = " · ".join(footer_parts)
+    footer_label = (" · " if has_cjk else " - ").join(footer_parts)
 
     clean_nick = " ".join((nickname or "").split())
     clean_remark = " ".join((remark or "").split())
@@ -1231,14 +1253,14 @@ def render_contact_card(
     if clean_region:
         meta_segs.append(f"地区：{clean_region}" if has_cjk else f"Region: {clean_region}")
     if meta_segs:
-        raw_details.append(("  ·  ".join(meta_segs), muted_col))
+        raw_details.append((("  ·  " if has_cjk else "  -  ").join(meta_segs), muted_col))
     if clean_alias and clean_alias != name_text:
         raw_details.append((f"微信号：{clean_alias}" if has_cjk else f"WeChat ID: {clean_alias}", id_col))
     elif (
         clean_user
         and clean_user != name_text
         and not clean_user.startswith("wxid_")
-        and not clean_user.endswith("@stranger")
+        and not clean_user.endswith(("@stranger", "@finder"))
     ):
         raw_details.append((f"账号：{clean_user}" if has_cjk else f"ID: {clean_user}", id_col))
 
@@ -1274,7 +1296,7 @@ def render_contact_card(
 
     avatar_y = pad_top + (body_h - avatar_size) // 2
     av_box = (pad_x, avatar_y, pad_x + avatar_size, avatar_y + avatar_size)
-    av_radius = avatar_size // 2 if kind == "official_account" else 16
+    av_radius = avatar_size // 2 if kind in ("official_account", "channels") else 16
     thumb = _decode_thumb(avatar_bytes) if avatar_bytes else None
     if thumb is not None:
         _draw_rounded_thumb(canvas, thumb, av_box, av_radius)

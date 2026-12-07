@@ -21,11 +21,15 @@ from .wechat import (
     APP,
     APP_BIG_XML,
     APP_CHANNELS,
+    APP_CHANNELS_CARD,
     APP_FILE,
     APP_FILE_TYPES,
     APP_FILE_VARIANT,
     APP_FORWARDED,
+    APP_GROUP_NOTE,
+    APP_PAT,
     APP_QUOTE,
+    APP_SHARED_STICKER,
     IMAGE,
     LOCATION,
     STICKER,
@@ -34,6 +38,8 @@ from .wechat import (
     VIDEO,
     VOICE,
     Media,
+    is_pat_message,
+    is_sticker_message,
     is_wecom_group_id,
 )
 
@@ -522,7 +528,11 @@ def _msg_link(msg: dict) -> tuple[dict | None, int | None, bool]:
     """Return (link_payload, app_type, is_native_app_link) for WeChat link cards and app share texts."""
     t = msg.get("type")
     sub = msg.get("appMessageType")
-    if t == APP and sub not in (APP_CHANNELS, *APP_FILE_TYPES) and (link := msg.get("link")):
+    if (
+        t == APP
+        and sub not in (APP_CHANNELS, APP_CHANNELS_CARD, APP_GROUP_NOTE, APP_PAT, APP_SHARED_STICKER, *APP_FILE_TYPES)
+        and (link := msg.get("link"))
+    ):
         return link, sub, True
     if t == TEXT or (t == APP and sub == APP_QUOTE and not msg.get("link")):
         if link := cards.extract_text_link(msg.get("body")):
@@ -797,9 +807,10 @@ MEDIA_REASONS = {
     "forward_media_unavailable": "所选消息的媒体附件无法获取或已过期，无法转发",
     "forward_operation_interrupted": "转发操作因守护进程重启或连接中断而中止，请先在手机微信确认后再决定是否重试",
     "forward_step_projected_externally": "转发结果已同步",
-    # agent-wechat v4.0.0: file upload reconciliation & chat-history item media
+    # agent-wechat v4.0.0: file upload reconciliation, chat-history item media, and 49/8 shared stickers
     "file_upload_pending": "对方仍在上传该文件，请稍候",
     "chat_history_item_required": "聊天记录中的附件需按条目分别获取",
+    "unsupported_application_media": "该消息暂不支持下载附件",
 }
 
 WX_TYPE_NAMES = {
@@ -817,14 +828,18 @@ APP_TYPE_NAMES = {
     4: "视频链接",
     5: "链接",
     6: "文件",
+    8: "表情",
     17: "实时位置共享",
     19: "聊天记录",
     24: "收藏笔记",
     33: "小程序",
     36: "小程序",
     40: "聊天记录",
+    50: "视频号名片",
     51: "视频号",
+    53: "群接龙",
     57: "引用消息",
+    62: "拍一拍",
     63: "视频号直播",
     74: "文件上传中",
     87: "群公告",
@@ -832,6 +847,8 @@ APP_TYPE_NAMES = {
     131: "文件上传中",
     2000: "转账",
     2001: "红包",
+    2002: "亲属卡",
+    2011: "转账",
 }
 
 
@@ -849,7 +866,7 @@ def _is_openim(wx_id: str | None) -> bool:
 def _media_failure_text(msg: dict, reason: str) -> str:
     """The `[图片，无法获取：…]` notice for an attachment that could not be fetched (escaped HTML)."""
     t = msg.get("type")
-    label = {IMAGE: "图片", VIDEO: "视频", VOICE: "语音", STICKER: "表情"}.get(t, "文件")
+    label = "表情" if is_sticker_message(msg) else {IMAGE: "图片", VIDEO: "视频", VOICE: "语音"}.get(t, "文件")
     if t == APP and msg.get("appMessageType") in APP_FILE_TYPES:
         name = ((msg.get("link") or {}).get("title") or msg.get("body") or "").strip()
         if name:
@@ -1102,7 +1119,7 @@ def history_items_from_sources(sources: list[dict]) -> list[ChatHistoryItem]:
             items.append(ChatHistoryItem(kind="video", sender=sender, sender_id=sender_id, sent_at=sent_at))
         elif t == VOICE:
             items.append(ChatHistoryItem(kind="voice", sender=sender, sender_id=sender_id, sent_at=sent_at))
-        elif t == STICKER:
+        elif is_sticker_message(s):
             items.append(ChatHistoryItem(kind="sticker", sender=sender, sender_id=sender_id, sent_at=sent_at))
         elif t == LOCATION:
             loc_text = preview.removeprefix("📍").strip()
@@ -1792,7 +1809,12 @@ _CONTACT_CARD_KINDS = {
     "wecom": ("🏢", "企业微信名片"),
     "customer_support": ("🎧", "企业微信客服名片"),
     "photo_account": ("🖼️", "图片号名片"),
+    "channels": ("🎬", "视频号名片"),
 }
+
+
+def _is_displayable_card_username(username: str) -> bool:
+    return bool(username) and not username.startswith("wxid_") and not username.endswith(("@stranger", "@finder"))
 
 _SUMMARY_CALL_OUTCOMES = {
     "not_connected": "未接通",
@@ -1900,7 +1922,7 @@ def format_wx_summary(summary: object, *, direction: str | None = None, resolve_
             details.append(f"地区：{_fmt_wx_text(region)}")
         if alias:
             details.append(f"微信号：<code>{_esc(alias)}</code>")
-        elif username and not username.startswith("wxid_") and not username.endswith("@stranger"):
+        elif _is_displayable_card_username(username):
             details.append(f"账号：<code>{_esc(username)}</code>")
         if details:
             return f"{head}\n<blockquote>" + "\n".join(details) + "</blockquote>"
@@ -2016,6 +2038,45 @@ def format_wx_summary(summary: object, *, direction: str | None = None, resolve_
         text = _clean_summary_str(summary.get("text"))
         return f"📢 <b>群公告</b>\n{_fmt_wx_text(text)}" if text else "📢 <b>群公告</b>"
 
+    if kind == "group_note":
+        title = _clean_summary_str(summary.get("title"))
+        fmt = _clean_summary_str(summary.get("format"))
+        extra = _clean_summary_str(summary.get("extra"))
+        raw_entries = summary.get("entries") if isinstance(summary.get("entries"), list) else []
+        entry_lines: list[str] = []
+        for idx, item in enumerate(raw_entries, 1):
+            if isinstance(item, dict) and (etext := _clean_summary_str(item.get("text"))):
+                entry_lines.append(f"{idx}. {_fmt_wx_text(etext)}")
+        if not (title or fmt or entry_lines or extra):
+            return ""
+        head = f"📋 <b>群接龙</b>（共 {len(entry_lines)} 条）" if entry_lines else "📋 <b>群接龙</b>"
+        lines = [head]
+        if title:
+            lines.append(f"<b>{_fmt_wx_text(title)}</b>")
+        if fmt:
+            lines.append(f"<i>{_fmt_wx_text(fmt)}</i>")
+        lines.extend(entry_lines)
+        if extra:
+            lines.append(_fmt_wx_text(extra))
+        return "\n".join(lines)
+
+    if kind == "pat":
+        from_id = _clean_summary_str(summary.get("fromId"))
+        patted_id = _clean_summary_str(summary.get("pattedId"))
+        suffix = _clean_summary_str(summary.get("suffix"))
+        patter = _clean_summary_str(resolve_name(from_id)) if (from_id and callable(resolve_name)) else ""
+        if not patter:
+            patter = "我" if direction == "outgoing" else (from_id or "有人")
+        if summary.get("targetsSelf") is True:
+            patted = "我"
+        else:
+            patted = _clean_summary_str(resolve_name(patted_id)) if (patted_id and callable(resolve_name)) else ""
+            patted = patted or patted_id or "对方"
+        sentence = f"{patter} 拍了拍 {patted}"
+        if suffix:
+            sentence = f"{sentence}{suffix}" if suffix.startswith("的") else f"{sentence} {suffix}"
+        return f"<i>{_esc(replace_wx_emojis(sentence))}</i>"
+
     return ""
 
 
@@ -2027,7 +2088,7 @@ def contact_card_caption_tail(summary: object) -> str:
     if alias:
         return f"微信号：<code>{_esc(alias)}</code>"
     username = _clean_summary_str(summary.get("username"))
-    if username and not username.startswith("wxid_") and not username.endswith("@stranger"):
+    if _is_displayable_card_username(username):
         return f"账号：<code>{_esc(username)}</code>"
     return ""
 
@@ -2109,6 +2170,15 @@ def format_summary_quote(summary: object, *, direction: str | None = None) -> st
     if kind == "group_announcement":
         return _bracket("群公告", _clean_summary_str(summary.get("text")))
 
+    if kind == "group_note":
+        title = _clean_summary_str(summary.get("title"))
+        raw_entries = summary.get("entries") if isinstance(summary.get("entries"), list) else []
+        detail = title or (f"共 {len(raw_entries)} 条" if raw_entries else "")
+        return _bracket("群接龙", detail)
+
+    if kind == "pat":
+        return _bracket("拍一拍", _clean_summary_str(summary.get("suffix")))
+
     return ""
 
 
@@ -2121,30 +2191,50 @@ def format_wx_body(msg: dict, *, resolve_name=None) -> str:
         return _fmt_wx_text(body)
     if t == SYSTEM:
         return f"<i>{_esc(replace_wx_emojis(body))}</i>"
+    if is_pat_message(msg):
+        if pat_text := body.strip():
+            return f"<i>{_esc(replace_wx_emojis(pat_text))}</i>"
+        if summary_html := format_wx_summary(
+            msg.get("summary"), direction=msg.get("direction"), resolve_name=resolve_name,
+        ):
+            return summary_html
+        return "<i>[拍一拍]</i>"
     if t == LOCATION:
         loc = msg.get("location") or {}
         return "📍 " + _esc(" ".join(x for x in (loc.get("name"), loc.get("address")) if x) or body)
-    if t == APP and msg.get("appMessageType") == APP_CHANNELS:
+    if is_sticker_message(msg):
+        return "[表情]"
+    sub = msg.get("appMessageType")
+    if t == APP and sub == APP_CHANNELS:
         return _channels_body(msg.get("link"), body)
-    if t == APP and (link := msg.get("link")):
-        return _link_body(link, msg.get("appMessageType"), inline_url=True)
-    if t == APP and msg.get("appMessageType") == APP_QUOTE and (link := cards.extract_text_link(body)):
+    if (
+        t == APP
+        and sub not in (APP_CHANNELS_CARD, APP_GROUP_NOTE, APP_PAT, APP_SHARED_STICKER)
+        and (link := msg.get("link"))
+    ):
+        return _link_body(link, sub, inline_url=True)
+    if t == APP and sub == APP_QUOTE and (link := cards.extract_text_link(body)):
         note = f"{_fmt_wx_text(link['note'])}\n" if link.get("note") else ""
         return note + _link_body(link, inline_url=True)
-    if t == APP and msg.get("appMessageType") in (APP_FORWARDED, APP_BIG_XML):
+    if t == APP and sub in (APP_FORWARDED, APP_BIG_XML):
         parsed = parse_chat_history(msg)
         return "\n".join(format_chat_history_chunks(parsed))
-    if t == STICKER:
-        return "[表情]"
+    summary = msg.get("summary")
     if summary_html := format_wx_summary(
-        msg.get("summary"), direction=msg.get("direction"), resolve_name=resolve_name,
+        summary, direction=msg.get("direction"), resolve_name=resolve_name,
     ):
         return summary_html
-    return _fmt_wx_text(body) or _unsupported_label(t, msg.get("appMessageType"))
+    if (isinstance(summary, dict) and summary.get("kind") == "group_note") or (t == APP and sub == APP_GROUP_NOTE):
+        return f"📋 <b>群接龙</b>\n{_fmt_wx_text(body.strip())}" if body.strip() else "📋 <b>群接龙</b>"
+    return _fmt_wx_text(body) or _unsupported_label(t, sub)
 
 
 def quote_inline_text(q: dict) -> str:
-    if summary_quote := format_summary_quote(q.get("embeddedSummary"), direction=q.get("direction")):
+    emb_summary = q.get("embeddedSummary")
+    if isinstance(emb_summary, dict) and emb_summary.get("kind") == "pat":
+        if emb_pat := (q.get("embeddedText") or "").strip():
+            return f"[拍一拍] {' '.join(emb_pat.split())}"
+    if summary_quote := format_summary_quote(emb_summary, direction=q.get("direction")):
         return summary_quote
     el = q.get("embeddedLink") or {}
     el_title = el.get("title") or ""
@@ -2188,24 +2278,32 @@ def quote_inline_text(q: dict) -> str:
         return {
             APP_FILE: "[文件]",
             APP_FILE_VARIANT: "[文件]",
+            APP_SHARED_STICKER: "[表情]",
             APP_FORWARDED: "[聊天记录]",
             APP_BIG_XML: "[聊天记录]",
+            APP_CHANNELS_CARD: "[视频号名片]",
             APP_CHANNELS: "[视频号]",
+            APP_GROUP_NOTE: "[群接龙]",
             APP_QUOTE: "[引用消息]",
+            APP_PAT: "[拍一拍]",
         }.get(qsub, "")
     return {IMAGE: "[图片]", VOICE: "[语音]", VIDEO: "[视频]", STICKER: "[表情]", LOCATION: "[位置]"}.get(qt, "")
 
 
 def quote_msg_summary(orig: dict) -> str:
+    t, sub, body = orig.get("type"), orig.get("appMessageType"), (orig.get("body") or "").strip()
+    if is_pat_message(orig) and body:
+        return f"[拍一拍] {' '.join(body.split())}"
     if summary_quote := format_summary_quote(orig.get("summary"), direction=orig.get("direction")):
         return summary_quote
-    t, sub, body = orig.get("type"), orig.get("appMessageType"), (orig.get("body") or "").strip()
     if t == TEXT:
         if link := cards.extract_text_link(body):
             return (link.get("title") or link.get("description") or link.get("url") or body).strip()
         return body
-    if t in (IMAGE, VOICE, VIDEO, STICKER):
-        return {IMAGE: "[图片]", VOICE: "[语音]", VIDEO: "[视频]", STICKER: "[表情]"}[t]
+    if is_sticker_message(orig):
+        return "[表情]"
+    if t in (IMAGE, VOICE, VIDEO):
+        return {IMAGE: "[图片]", VOICE: "[语音]", VIDEO: "[视频]"}[t]
     if t == LOCATION:
         loc = orig.get("location") or {}
         label = " ".join(x for x in (loc.get("name"), loc.get("address")) if x) or body
@@ -2215,6 +2313,11 @@ def quote_msg_summary(orig: dict) -> str:
         if sub in APP_FILE_TYPES:
             name = (link.get("title") or "").strip()
             return f"[文件] {name}" if name else "[文件]"
+        if sub == APP_CHANNELS_CARD:
+            return "[视频号名片]"
+        if sub == APP_GROUP_NOTE:
+            first = body.splitlines()[0].strip() if body else ""
+            return f"[群接龙] {first}" if first else "[群接龙]"
         if sub == APP_CHANNELS:
             title = (link.get("description") or link.get("title") or "").strip()
             if title and not _is_channels_placeholder(title):

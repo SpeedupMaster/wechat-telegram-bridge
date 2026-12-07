@@ -117,7 +117,8 @@ def decode_wxcm_frame(data: bytes) -> dict | None:
 TEXT, IMAGE, VOICE, VIDEO, STICKER, LOCATION, APP, SYSTEM = 1, 3, 34, 43, 47, 48, 49, 10000
 CONTACT_CARD, WECOM_CARD, KEFU_CARD = 42, 66, 67
 CONTACT_CARD_TYPES = (CONTACT_CARD, WECOM_CARD, KEFU_CARD)
-APP_FILE, APP_FORWARDED, APP_BIG_XML, APP_CHANNELS, APP_QUOTE = 6, 19, 40, 51, 57
+APP_FILE, APP_SHARED_STICKER, APP_FORWARDED, APP_BIG_XML = 6, 8, 19, 40
+APP_CHANNELS_CARD, APP_CHANNELS, APP_GROUP_NOTE, APP_QUOTE, APP_PAT = 50, 51, 53, 57, 62
 APP_UPLOAD_NOTICE, APP_FILE_VARIANT, APP_UPLOAD_NOTICE_VARIANT = 74, 130, 131
 APP_FILE_TYPES = (APP_FILE, APP_FILE_VARIANT)
 APP_UPLOAD_NOTICE_TYPES = (APP_UPLOAD_NOTICE, APP_UPLOAD_NOTICE_VARIANT)
@@ -125,6 +126,24 @@ FORWARDABLE_APP_SUBTYPES = frozenset({
     1, 3, 4, 5, 6, 8, 19, 24, 33, 36, 50, 51, 53, 57, 63, 68, 82, 87, 92, 93,
     101, 105, 111, 130, 132, 135, 139,
 })
+
+
+def is_sticker_message(msg: dict | None) -> bool:
+    """True for ordinary WeChat stickers (type 47) and shared app stickers (49/8)."""
+    if not isinstance(msg, dict):
+        return False
+    t = msg.get("type")
+    return t == STICKER or (t == APP and msg.get("appMessageType") == APP_SHARED_STICKER)
+
+
+def is_pat_message(msg: dict | None) -> bool:
+    """True for WeChat pat (拍一拍) messages (49/62 or summary.kind == 'pat')."""
+    if not isinstance(msg, dict):
+        return False
+    if msg.get("type") == APP and msg.get("appMessageType") == APP_PAT:
+        return True
+    summary = msg.get("summary")
+    return isinstance(summary, dict) and summary.get("kind") == "pat"
 
 
 def can_forward_message(msg: dict | None) -> bool:
@@ -1083,7 +1102,7 @@ class WeChatClient:
     async def _download_media(self, message: dict, max_bytes: int, *, channels: bool,
                               raw_wxgf: bool = False, preview_only: bool = False) -> Media | str | None:
         mid = message["id"]
-        mtype = VIDEO if channels else message["type"]
+        mtype = VIDEO if channels else (STICKER if is_sticker_message(message) else message["type"])
         quality = "normal" if mtype in (VOICE, VIDEO) else "best"
 
         def eligible(a: dict) -> bool:

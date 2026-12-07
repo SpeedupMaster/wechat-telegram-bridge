@@ -111,15 +111,16 @@ from .wechat import (
     APP,
     APP_BIG_XML,
     APP_CHANNELS,
+    APP_CHANNELS_CARD,
     APP_FILE_TYPES,
     APP_FORWARDED,
     APP_QUOTE,
+    APP_SHARED_STICKER,
     APP_UPLOAD_NOTICE_TYPES,
     CONTACT_CARD_TYPES,
     IMAGE,
     LOCATION,
     SEND_OK,
-    STICKER,
     SYSTEM,
     VIDEO,
     VOICE,
@@ -128,6 +129,8 @@ from .wechat import (
     WeChatClient,
     WeChatError,
     is_group_id,
+    is_pat_message,
+    is_sticker_message,
 )
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -781,7 +784,13 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
     ) -> None:
         if self.store.seen_wx_msg(message_id) or message_id in self._delivering_wx_msgs:
             return
-        msg = await self.wx.message(message_id)
+        try:
+            msg = await self.wx.message(message_id)
+        except WeChatError as e:
+            if e.status == 404:
+                log.debug("WeChat message %s vanished before fetch (likely recalled): %s", message_id, e)
+                return
+            raise
         thread_id = msg["threadId"]
         outgoing = self._is_user_outgoing(msg)
         if outgoing:
@@ -1011,14 +1020,25 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
             self._pending_group_cards.pop(thread_id, None)
         return True
 
-    async def _remove_pending_group_msg(self, thread_id: str, message_id: str) -> bool:
-        """Drop a deleted message (e.g. `file_upload_removed`) from the unbound-group queue."""
+    async def _remove_pending_group_msg(
+        self, thread_id: str, message_id: str | None, *, server_id: str | None = None,
+    ) -> bool:
+        """Drop a deleted message (e.g. `file_upload_removed` or recalled pat) from the unbound-group queue."""
         q = self._pending_group_msgs.get(thread_id)
         if not q:
             return False
         mid = Store._norm_id(message_id)
+        sid = Store._norm_id(server_id)
+        if not (mid or sid):
+            return False
         before = len(q)
-        q[:] = [qm for qm in q if Store._norm_id(qm.get("id")) != mid]
+        q[:] = [
+            qm for qm in q
+            if not (
+                (mid and Store._norm_id(qm.get("id")) == mid)
+                or (sid and Store._norm_id(qm.get("serverId")) == sid)
+            )
+        ]
         if len(q) == before:
             return False
         if not q:
@@ -1642,6 +1662,11 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
             and cid.strip() != self._self_wxid
         ):
             await self._contact_names(cid.strip())
+        if summary.get("kind") == "pat" and not (msg.get("body") or "").strip() and tid:
+            for field in ("fromId", "pattedId"):
+                uid = summary.get(field)
+                if isinstance(uid, str) and uid.strip() and uid.strip() != self._self_wxid:
+                    await self._sender_name({"threadId": tid, "senderId": uid.strip()})
 
     def _body(self, msg: dict) -> str:
         tid = msg.get("threadId") or ""
@@ -1682,7 +1707,7 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
         return f"<blockquote>{_esc(who + '：' if who else '')}{_esc(_clip_text(_normalize_wx_text(text), 200))}</blockquote>"
 
     async def _msg_header(self, thread: dict, msg: dict) -> str:
-        if msg.get("type") == SYSTEM:
+        if msg.get("type") == SYSTEM or is_pat_message(msg):
             return ""
         if msg.get("direction") == "outgoing":
             return "<b>我</b>（手机端）：\n"
@@ -1745,21 +1770,22 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
         channels_video_err = ""
         wx_dl_s = 0.0
         t = msg.get("type")
+        is_sticker = is_sticker_message(msg)
         summary = msg.get("summary") if isinstance(msg.get("summary"), dict) else {}
         is_contact_card = summary.get("kind") == "contact_card"
         is_channels = t == APP and msg.get("appMessageType") == APP_CHANNELS
         dl_cap = self._wx_to_tg_max_media
-        if t in (IMAGE, VIDEO, VOICE, STICKER) or (t == APP and msg.get("appMessageType") in APP_FILE_TYPES):
+        if t in (IMAGE, VIDEO, VOICE) or is_sticker or (t == APP and msg.get("appMessageType") in APP_FILE_TYPES):
             t_dl0 = time.monotonic()
             try:
                 # Animated wxgf stickers keep their frames only in the original bytes (decoding needs ffmpeg).
                 has_ffmpeg = stickers.find_ffmpeg() is not None
-                raw_wxgf = t == STICKER and has_ffmpeg
-                eff_cap = self.max_media if t == STICKER else dl_cap
+                raw_wxgf = is_sticker and has_ffmpeg
+                eff_cap = self.max_media if is_sticker else dl_cap
                 async with self._media_dl_sem:
                     media = await self.wx.download_media(
                         msg, eff_cap, raw_wxgf=raw_wxgf,
-                        preview_only=(t in (STICKER, IMAGE) and not has_ffmpeg),
+                        preview_only=((is_sticker or t == IMAGE) and not has_ffmpeg),
                     )
             except WeChatError as e:
                 media = e.code
@@ -1862,11 +1888,15 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
                 if card_png:
                     media = Media(card_png, "image/png", "chat-history-card.png")
 
-        silent = outgoing and self.cfg.bridge.outgoing_silent
+        if is_pat_message(msg):
+            # Pats never count as unread in WeChat; stay silent unless another user explicitly patted us.
+            silent = outgoing or summary.get("targetsSelf") is not True
+        else:
+            silent = outgoing and self.cfg.bridge.outgoing_silent
         media_size = media.size if isinstance(media, Media) else 0
         media_name = media.filename if isinstance(media, Media) else ""
         should_trim = isinstance(media, Media) and (
-            media.path is not None or media_size >= TRIM_MEDIA_BYTES or t == STICKER
+            media.path is not None or media_size >= TRIM_MEDIA_BYTES or is_sticker
         )
         t_tg0 = time.monotonic()
         try:
@@ -2051,6 +2081,7 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
                 top = self._topic_for(chat_id, thread["id"])
                 reply = reply_to if reply_to is not None else top
                 t = msg.get("type")
+                is_sticker = is_sticker_message(msg)
                 summary = msg.get("summary") if isinstance(msg.get("summary"), dict) else {}
                 is_contact_card = summary.get("kind") == "contact_card"
                 card_buttons = await self._contact_card_buttons(msg) if is_contact_card else None
@@ -2135,7 +2166,7 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
 
                 sticker = None
                 wxgf_still_err: str | None = None
-                if t == STICKER and isinstance(send_media, Media):
+                if is_sticker and isinstance(send_media, Media):
                     sticker = await stickers.run_in_media_executor(
                         stickers.from_wechat_sticker, send_media.read(), send_media.mime
                     )
@@ -2155,7 +2186,7 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
                             else:
                                 wxgf_still_err = still
                             send_media = wxgf_still_err
-                elif t != STICKER and isinstance(send_media, Media) and send_media.mime == "image/x-wxgf":
+                elif not is_sticker and isinstance(send_media, Media) and send_media.mime == "image/x-wxgf":
                     ffmpeg = stickers.find_ffmpeg()
                     if not ffmpeg:
                         send_media = "wxgf_decoder_unavailable"
@@ -2187,10 +2218,10 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
                     caption = (
                         header + prefix
                         + (self._body(msg)
-                           if (t == APP and msg.get("appMessageType") not in APP_FILE_TYPES) or is_contact_card else "")
+                           if (t == APP and msg.get("appMessageType") not in (*APP_FILE_TYPES, APP_SHARED_STICKER)) or is_contact_card else "")
                         + channels_err_note
                     )
-                    if t == STICKER:
+                    if is_sticker:
                         if sticker is not None:
                             sk_kind, sk_bytes, sk_meta = sticker
                             sf = io.BytesIO(sk_bytes)
@@ -2486,7 +2517,9 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
         if t == VOICE:
             await self._on_wx_voice_updated(msg, data)
             return
-        if t in (IMAGE, VIDEO, STICKER, *CONTACT_CARD_TYPES) or (t == APP and msg.get("appMessageType") in APP_FILE_TYPES):
+        if t in (IMAGE, VIDEO, *CONTACT_CARD_TYPES) or is_sticker_message(msg) or (
+            t == APP and msg.get("appMessageType") in (*APP_FILE_TYPES, APP_CHANNELS_CARD)
+        ):
             return
         if not thread_id:
             return
@@ -2656,16 +2689,33 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
     async def on_wx_recall(self, data: dict) -> None:
         tid = data.get("threadId") or ""
         sid = data.get("serverId")
+        mid = data.get("messageId")
         if sid and (tid, str(sid)) in self.tg_recalls:
             self.tg_recalls.discard((tid, str(sid)))
             return
+        removed = data.get("removed") is True
         if queued := self._pending_group_msgs.get(tid):
-            mid = data.get("messageId")
-            for qm in queued:
-                if (mid and qm.get("id") == mid) or (sid and str(qm.get("serverId")) == str(sid)):
-                    qm["recall"] = True
+            if removed:
+                await self._remove_pending_group_msg(tid, mid, server_id=sid)
+            else:
+                for qm in queued:
+                    if (mid and qm.get("id") == mid) or (sid and str(qm.get("serverId")) == str(sid)):
+                        qm["recall"] = True
         dest = self._dest_for_thread(tid)
-        hit = self.store.tg_for_wx(tid, data.get("messageId"), sid, tg_chat=dest[0] if dest else None)
+        if removed:
+            # v4.0.0 #1000: recalling a pat deletes the row without leaving a recall notice.
+            hit_msgs = self.store.tg_msgs_for_wx(tid, mid, sid, tg_chat=dest[0] if dest else None)
+            if not hit_msgs:
+                return
+            chat_id, msg_ids = hit_msgs
+            try:
+                await self.bot.delete_messages(chat_id, msg_ids)
+            except Exception as e:
+                log.info("Could not delete removed recalled message %s/%s: %s", chat_id, msg_ids, e)
+            else:
+                self.store.unmap_messages(chat_id, msg_ids)
+            return
+        hit = self.store.tg_for_wx(tid, mid, sid, tg_chat=dest[0] if dest else None)
         if not hit:
             return
         text = "↩️ 这条消息已在微信中撤回"

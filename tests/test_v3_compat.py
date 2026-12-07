@@ -1942,9 +1942,85 @@ class PaymentExpiryV370Tests(unittest.IsolatedAsyncioTestCase):
             "unsupported_contact_card_target",
             "contact_not_found",
             "contact_card_avatar_unavailable",
+            "unsupported_application_media",
         ):
             self.assertIn(code, MEDIA_REASONS)
             self.assertNotEqual(MEDIA_REASONS[code], code)
+
+    def test_v400_pat_channels_card_group_note_and_shared_sticker_formatting(self):
+        from bridge.formatting import (
+            APP_TYPE_NAMES,
+            contact_card_caption_tail,
+            format_wx_body,
+            quote_inline_text,
+            quote_msg_summary,
+        )
+
+        # Channels contact card (49/50)
+        ch_summary = {
+            "kind": "contact_card",
+            "cardKind": "channels",
+            "nickname": "示例视频号",
+            "username": "v2_demo@finder",
+            "certInfo": "科技博主",
+            "verified": True,
+        }
+        ch_html = format_wx_body({"type": 49, "appMessageType": 50, "summary": ch_summary})
+        self.assertIn("🎬 <b>视频号名片</b> · 已认证", ch_html)
+        self.assertIn("<b>示例视频号</b>", ch_html)
+        self.assertIn("认证：科技博主", ch_html)
+        self.assertNotIn("@finder", ch_html)
+        self.assertEqual(contact_card_caption_tail(ch_summary), "")
+        self.assertEqual(quote_inline_text({"embeddedSummary": ch_summary}), "[视频号名片] 示例视频号")
+        self.assertEqual(quote_msg_summary({"type": 49, "appMessageType": 50, "summary": ch_summary}), "[视频号名片] 示例视频号")
+
+        # Group Note (49/53)
+        gn_summary = {
+            "kind": "group_note",
+            "noteId": "note-1",
+            "title": "团建接龙",
+            "format": "例：姓名",
+            "extra": "截止明晚",
+            "entries": [{"text": "Alice"}, {"text": "Bob"}],
+        }
+        gn_html = format_wx_body({"type": 49, "appMessageType": 53, "summary": gn_summary})
+        self.assertIn("📋 <b>群接龙</b>（共 2 条）", gn_html)
+        self.assertIn("<b>团建接龙</b>", gn_html)
+        self.assertIn("<i>例：姓名</i>", gn_html)
+        self.assertIn("1. Alice\n2. Bob", gn_html)
+        self.assertIn("截止明晚", gn_html)
+        self.assertEqual(quote_inline_text({"embeddedSummary": gn_summary}), "[群接龙] 团建接龙")
+        self.assertEqual(quote_msg_summary({"type": 49, "appMessageType": 53, "summary": gn_summary}), "[群接龙] 团建接龙")
+        self.assertEqual(quote_inline_text({"type": 49, "appMessageType": 53}), "[群接龙]")
+
+        # Pat (49/62)
+        pat_summary = {"kind": "pat", "fromId": "wxid_alice", "pattedId": "wxid_bob", "targetsSelf": False, "suffix": "的头"}
+        self.assertEqual(
+            format_wx_body({"type": 49, "appMessageType": 62, "body": "Alice 拍了拍 Bob 的头", "summary": pat_summary}),
+            "<i>Alice 拍了拍 Bob 的头</i>",
+        )
+        self.assertEqual(
+            format_wx_body(
+                {"type": 49, "appMessageType": 62, "body": "", "summary": pat_summary},
+                resolve_name=lambda uid: {"wxid_alice": "爱丽丝", "wxid_bob": "鲍勃"}.get(uid, ""),
+            ),
+            "<i>爱丽丝 拍了拍 鲍勃的头</i>",
+        )
+        self.assertEqual(
+            quote_inline_text({"embeddedText": "Alice 拍了拍 Bob", "embeddedSummary": pat_summary}),
+            "[拍一拍] Alice 拍了拍 Bob",
+        )
+        self.assertEqual(
+            quote_msg_summary({"type": 49, "appMessageType": 62, "body": "Alice 拍了拍 Bob", "summary": pat_summary}),
+            "[拍一拍] Alice 拍了拍 Bob",
+        )
+
+        # Shared sticker (49/8) and new APP_TYPE_NAMES
+        self.assertEqual(format_wx_body({"type": 49, "appMessageType": 8}), "[表情]")
+        self.assertEqual(quote_msg_summary({"type": 49, "appMessageType": 8}), "[表情]")
+        self.assertEqual(quote_inline_text({"type": 49, "appMessageType": 8}), "[表情]")
+        for sub, label in ((8, "表情"), (50, "视频号名片"), (53, "群接龙"), (62, "拍一拍"), (2002, "亲属卡"), (2011, "转账")):
+            self.assertEqual(APP_TYPE_NAMES[sub], label)
 
 
 
