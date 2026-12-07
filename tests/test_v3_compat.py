@@ -580,18 +580,18 @@ class WeComExternalGroupAndMediaTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(is_group_id(room))
         self.assertTrue(is_group_id("999@chatroom"))
         self.assertFalse(is_group_id("wxid_alice"))
-        self.assertFalse(is_group_id("25984@openim"))
+        self.assertFalse(is_group_id("10001@openim"))
         self.assertFalse(is_group_id(""))
 
         self.daemon.add_thread(room, "外部客户群", kind="group")
         self.daemon.group_members[room] = [
             {"id": "wxid_alice", "roomDisplayName": "Alice群名", "mentionName": "Alice群名",
              "displayName": "Alice群名", "nickname": "Alice"},
-            {"id": "25984@openim", "displayName": "企微同事", "mentionName": "企微同事"},
+            {"id": "10001@openim", "displayName": "企微同事", "mentionName": "企微同事"},
         ]
         self.daemon.groups[room] = {
             "id": room, "name": "外部客户群", "displayName": "外部客户群",
-            "ownerId": "25984@openim", "administratorIds": [], "muted": False, "isInGroup": True,
+            "ownerId": "10001@openim", "administratorIds": [], "muted": False, "isInGroup": True,
         }
         self.daemon.add_message("im1", room, "hello", sender="wxid_alice")
         await self._event("im1", room)
@@ -649,7 +649,7 @@ class WeComExternalGroupAndMediaTests(unittest.IsolatedAsyncioTestCase):
             "unsupported_media_variant",
         ):
             self.assertIn(code, MEDIA_REASONS)
-            rendered = _media_failure_text({"type": 3, "threadId": "12345@im.chatroom", "senderId": "25984@openim"}, code)
+            rendered = _media_failure_text({"type": 3, "threadId": "12345@im.chatroom", "senderId": "10001@openim"}, code)
             self.assertNotIn(code, rendered)
 
         note_im_room = _media_failure_text(
@@ -754,11 +754,19 @@ class BigXmlAndMessageUpdatedTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("<b>Alice</b>：", placeholder.text)
         self.assertIn("暂不可用", placeholder.text)
 
-        # Daemon background retry succeeds and rewrites the message to 49:19, then emits message.updated
+        # Daemon background retry succeeds and rewrites the message to 49:19 with structured chatHistory, then emits message.updated
         self.daemon.add_message(
             "big1", room,
             "[Chat History] Team\nAlice: Full message one\nBob: Full message two",
             type_=49, appMessageType=19, sender="wxid_alice", server="9001",
+            chatHistory={
+                "title": "Team",
+                "truncated": False,
+                "items": [
+                    {"id": "0", "kind": "text", "senderName": "Alice", "text": "Full message one"},
+                    {"id": "1", "kind": "text", "senderName": "Bob", "text": "Full message two"},
+                ],
+            },
         )
         await self.b.handle_event({
             "cursor": "2", "kind": "message.updated",
@@ -786,10 +794,19 @@ class BigXmlAndMessageUpdatedTests(unittest.IsolatedAsyncioTestCase):
         first = self.b.bot.sent[-1]
         sent_before = len(self.b.bot.sent)
 
-        long_body = ("A" * 2500) + "\n" + ("B" * 2500)
+        long_a = "A" * 2500
+        long_b = "B" * 2500
         self.daemon.add_message(
-            "big_long", "wxid_bob", long_body,
+            "big_long", "wxid_bob", f"{long_a}\n{long_b}",
             type_=49, appMessageType=19, server="9002",
+            chatHistory={
+                "title": "聊天记录",
+                "truncated": False,
+                "items": [
+                    {"id": "0", "kind": "text", "senderName": "Bob", "text": long_a},
+                    {"id": "1", "kind": "text", "senderName": "Bob", "text": long_b},
+                ],
+            },
         )
         await self.b.handle_event({
             "cursor": "2", "kind": "message.updated",
@@ -1278,13 +1295,13 @@ class MessageSummaryV34Tests(unittest.IsolatedAsyncioTestCase):
                 "kind": "contact_card",
                 "cardKind": "wecom",
                 "nickname": "张三",
-                "username": "25984@openim",
+                "username": "10001@openim",
                 "organization": "腾讯科技",
             },
         })
         self.assertIn("🏢 <b>企业微信名片</b>", wecom)
         self.assertIn("企业：腾讯科技", wecom)
-        self.assertIn("账号：<code>25984@openim</code>", wecom)
+        self.assertIn("账号：<code>10001@openim</code>", wecom)
 
         kefu = format_wx_body({
             "type": 67,

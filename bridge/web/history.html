@@ -288,6 +288,193 @@
     height: auto;
     object-fit: contain;
   }
+  .msg-video {
+    margin-top: 2px;
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 168px;
+    min-height: 112px;
+    max-width: min(260px, 100%);
+    border-radius: 8px;
+    overflow: hidden;
+    border: 1px solid var(--card-border);
+    background: #1c1d21;
+    cursor: pointer;
+    color: #ffffff;
+  }
+  .msg-video img {
+    display: block;
+    max-width: 100%;
+    max-height: 240px;
+    width: auto;
+    height: auto;
+    object-fit: cover;
+  }
+  .msg-video-play {
+    position: absolute;
+    width: 44px;
+    height: 44px;
+    border-radius: 50%;
+    background: rgba(0, 0, 0, 0.56);
+    border: 1.5px solid rgba(255, 255, 255, 0.85);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 16px;
+    padding-left: 3px;
+    color: #ffffff;
+    pointer-events: none;
+  }
+  .msg-video-dur {
+    position: absolute;
+    right: 7px;
+    bottom: 6px;
+    padding: 1px 6px;
+    border-radius: 4px;
+    background: rgba(0, 0, 0, 0.58);
+    color: #ffffff;
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+    pointer-events: none;
+  }
+  .msg-file {
+    margin-top: 2px;
+    padding: 10px 12px;
+    border-radius: 8px;
+    background: var(--card-bg);
+    border: 1px solid var(--card-border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    max-width: 340px;
+    cursor: pointer;
+    text-decoration: none;
+    color: inherit;
+    transition: background 0.14s ease;
+  }
+  .msg-file:active { background: var(--card-active); }
+  .msg-file-info { min-width: 0; flex: 1; }
+  .msg-file-name {
+    font-size: 14px;
+    font-weight: 500;
+    color: var(--fg);
+    line-height: 1.35;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    word-break: break-all;
+  }
+  .msg-file-meta {
+    margin-top: 4px;
+    font-size: 11.5px;
+    color: var(--sender);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .msg-file-action {
+    color: var(--link);
+    font-weight: 500;
+  }
+  .msg-file-badge {
+    flex: 0 0 40px;
+    width: 40px;
+    height: 44px;
+    border-radius: 6px;
+    background: #4c8bf5;
+    color: #ffffff;
+    font-size: 10.5px;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    user-select: none;
+  }
+  .msg-link {
+    margin-top: 2px;
+    padding: 10px 12px;
+    border-radius: 8px;
+    background: var(--card-bg);
+    border: 1px solid var(--card-border);
+    display: block;
+    max-width: 356px;
+    text-decoration: none;
+    color: inherit;
+    cursor: pointer;
+    transition: background 0.14s ease;
+  }
+  .msg-link:active { background: var(--card-active); }
+  .msg-link-title {
+    font-size: 14.5px;
+    font-weight: 500;
+    color: var(--fg);
+    line-height: 1.38;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+  .msg-link-desc {
+    margin-top: 4px;
+    font-size: 12.5px;
+    color: var(--sender);
+    line-height: 1.42;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+  .msg-link-host {
+    margin-top: 6px;
+    font-size: 11.5px;
+    color: var(--link);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .wx-video-modal {
+    position: fixed;
+    inset: 0;
+    z-index: 9999;
+    background: rgba(0, 0, 0, 0.94);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+  }
+  .wx-video-modal[hidden] { display: none; }
+  .wx-video-close {
+    position: absolute;
+    top: max(12px, env(safe-area-inset-top));
+    right: 14px;
+    width: 38px;
+    height: 38px;
+    border: 0;
+    border-radius: 50%;
+    background: rgba(255, 255, 255, 0.16);
+    color: #ffffff;
+    font-size: 22px;
+    line-height: 1;
+    cursor: pointer;
+  }
+  .wx-video-modal video {
+    max-width: 100%;
+    max-height: 82vh;
+    border-radius: 6px;
+    background: #000000;
+  }
+  .wx-video-err {
+    margin-top: 12px;
+    color: #f3b3ad;
+    font-size: 13.5px;
+    text-align: center;
+  }
   .media-placeholder {
     margin-top: 2px;
     padding: 8px 11px;
@@ -432,6 +619,11 @@
   <div class="state-box" id="statusBox">正在加载聊天记录…</div>
 </main>
 <div class="wx-lightbox" id="lightbox" hidden><img alt=""></div>
+<div class="wx-video-modal" id="videoModal" hidden>
+  <button type="button" class="wx-video-close" id="videoClose" aria-label="关闭">×</button>
+  <video id="videoPlayer" controls playsinline></video>
+  <div class="wx-video-err" id="videoErr" hidden></div>
+</div>
 <script nonce="__NONCE__">
 (function () {
   var CFG = __CFG__;
@@ -561,13 +753,52 @@
   var mainEl = document.getElementById('main');
   var lb = document.getElementById('lightbox');
   var lbImg = lb ? lb.querySelector('img') : null;
+  var videoModal = document.getElementById('videoModal');
+  var videoPlayer = document.getElementById('videoPlayer');
+  var videoClose = document.getElementById('videoClose');
+  var videoErr = document.getElementById('videoErr');
+
+  function closeVideoModal() {
+    if (!videoModal) return;
+    videoModal.hidden = true;
+    if (videoPlayer) {
+      try { videoPlayer.pause(); } catch (e) {}
+      videoPlayer.removeAttribute('src');
+      try { videoPlayer.load(); } catch (e) {}
+    }
+    if (videoErr) { videoErr.hidden = true; videoErr.textContent = ''; }
+  }
+
+  function openVideoModal(url) {
+    if (!videoModal || !videoPlayer || !url) return;
+    if (videoErr) { videoErr.hidden = true; videoErr.textContent = ''; }
+    videoPlayer.src = url;
+    videoModal.hidden = false;
+    try { videoPlayer.play().catch(function () {}); } catch (e) {}
+  }
+
+  if (videoClose) videoClose.addEventListener('click', closeVideoModal);
+  if (videoModal) {
+    videoModal.addEventListener('click', function (ev) {
+      if (ev.target === videoModal) closeVideoModal();
+    });
+  }
+  if (videoPlayer && videoErr) {
+    videoPlayer.addEventListener('error', function () {
+      if (!videoModal || videoModal.hidden) return;
+      videoErr.textContent = '视频已过期、过大或无法在当前环境播放，可在手机微信中查看';
+      videoErr.hidden = false;
+    });
+  }
 
   if (lb && lbImg) {
     lb.addEventListener('click', function () { lb.hidden = true; lbImg.removeAttribute('src'); });
-    document.addEventListener('keydown', function (e) {
-      if (e.key === 'Escape' && !lb.hidden) { lb.hidden = true; lbImg.removeAttribute('src'); }
-    });
   }
+  document.addEventListener('keydown', function (e) {
+    if (e.key !== 'Escape') return;
+    if (lb && !lb.hidden) { lb.hidden = true; if (lbImg) lbImg.removeAttribute('src'); }
+    if (videoModal && !videoModal.hidden) closeVideoModal();
+  });
 
   var navStack = [];
 
@@ -700,12 +931,54 @@
     return chip;
   }
 
+  function formatBytes(n) {
+    if (typeof n !== 'number' || !isFinite(n) || n < 0) return '';
+    if (n < 1024) return n + ' B';
+    if (n < 1048576) {
+      var kb = n / 1024;
+      return (kb >= 100 ? kb.toFixed(0) : kb.toFixed(1)) + ' KB';
+    }
+    if (n < 1073741824) {
+      var mb = n / 1048576;
+      return (mb >= 100 ? mb.toFixed(0) : mb.toFixed(1)) + ' MB';
+    }
+    return (n / 1073741824).toFixed(2) + ' GB';
+  }
+
+  function formatDur(sec) {
+    if (typeof sec !== 'number' || !isFinite(sec) || sec <= 0) return '';
+    var s = Math.floor(sec);
+    var m = Math.floor(s / 60);
+    var r = s % 60;
+    return m + ':' + (r < 10 ? '0' : '') + r;
+  }
+
+  function fileBadgeInfo(name, ext) {
+    var raw = (ext || '').replace(/^\./, '').trim();
+    if (!raw && name && name.indexOf('.') > 0) {
+      raw = name.slice(name.lastIndexOf('.') + 1).trim();
+    }
+    var tag = (raw || 'FILE').toUpperCase().slice(0, 4);
+    var colors = {
+      PDF: '#d94848', DOC: '#2b7de9', DOCX: '#2b7de9',
+      XLS: '#1d9a5b', XLSX: '#1d9a5b', CSV: '#1d9a5b',
+      PPT: '#e06b2c', PPTX: '#e06b2c',
+      ZIP: '#8b68c8', RAR: '#8b68c8', '7Z': '#8b68c8', TAR: '#8b68c8', GZ: '#8b68c8',
+      MP4: '#3b82f6', MOV: '#3b82f6', MP3: '#e6556f', WAV: '#e6556f'
+    };
+    return {tag: tag, color: colors[tag] || '#576b95'};
+  }
+
+  function openExternalUrl(u) {
+    if (!u) return;
+    if (!(inTg && post('web_app_open_link', {url: u}))) window.open(u, '_blank', 'noopener');
+  }
+
   function previewNestedItem(it) {
     var pfx = it.sender ? (it.sender + ': ') : '';
     if (it.nestedTitle) return pfx + '[聊天记录] ' + it.nestedTitle;
-    if (it.isMedia) return pfx + '[图片/媒体]';
     var first = (it.body || '').split('\n')[0].trim();
-    return pfx + (first || '[消息]');
+    return pfx + (first || (it.isMedia ? '[图片/媒体]' : '[消息]'));
   }
 
   function buildItemContent(item, view) {
@@ -756,33 +1029,175 @@
       return card;
     }
 
-    if (item.mediaUrl) {
+    if (item.kind === 'image' && (item.thumbUrl || item.mediaUrl)) {
       var picWrap = document.createElement('div');
       picWrap.className = 'msg-pic';
       var pic = document.createElement('img');
       pic.loading = 'lazy';
       pic.alt = '图片';
-      pic.src = item.mediaUrl;
+      var primarySrc = item.thumbUrl || item.mediaUrl;
+      var triedFullFallback = !item.thumbUrl || item.thumbUrl === item.mediaUrl;
+      pic.src = primarySrc;
       picWrap.addEventListener('click', function () {
-        if (lb && lbImg) {
-          lbImg.src = pic.currentSrc || pic.src;
-          lb.hidden = false;
-        }
+        if (!lb || !lbImg) return;
+        var fullUrl = item.mediaUrl || pic.currentSrc || pic.src;
+        lbImg.onerror = function () {
+          if (fullUrl !== primarySrc) {
+            lbImg.onerror = null;
+            lbImg.src = primarySrc;
+          }
+        };
+        lbImg.src = fullUrl;
+        lb.hidden = false;
       });
       pic.addEventListener('error', function () {
-        if (picWrap.parentNode) picWrap.parentNode.replaceChild(makeMediaPlaceholder(item.mediaLabel), picWrap);
+        if (!triedFullFallback && item.mediaUrl) {
+          triedFullFallback = true;
+          pic.src = item.mediaUrl;
+          return;
+        }
+        if (picWrap.parentNode) {
+          picWrap.parentNode.replaceChild(makeMediaPlaceholder('图片', '图片已过期或无法加载', '🖼️'), picWrap);
+        }
       });
       picWrap.appendChild(pic);
       return picWrap;
     }
 
-    if (item.isMedia) {
-      return makeMediaPlaceholder(item.mediaLabel);
+    if (item.kind === 'video' && item.mediaUrl) {
+      var vidWrap = document.createElement('div');
+      vidWrap.className = 'msg-video';
+      if (item.thumbUrl) {
+        var poster = document.createElement('img');
+        poster.loading = 'lazy';
+        poster.alt = '视频缩略图';
+        poster.src = item.thumbUrl;
+        poster.addEventListener('error', function () {
+          if (poster.parentNode) poster.parentNode.removeChild(poster);
+        });
+        vidWrap.appendChild(poster);
+      }
+      var playBtn = document.createElement('div');
+      playBtn.className = 'msg-video-play';
+      playBtn.textContent = '▶';
+      vidWrap.appendChild(playBtn);
+      var durTxt = formatDur(item.durationSeconds);
+      if (durTxt) {
+        var durBadge = document.createElement('div');
+        durBadge.className = 'msg-video-dur';
+        durBadge.textContent = durTxt;
+        vidWrap.appendChild(durBadge);
+      }
+      vidWrap.addEventListener('click', function () {
+        openVideoModal(item.mediaUrl);
+      });
+      return vidWrap;
+    }
+
+    if (item.kind === 'file' && item.fileUrl) {
+      var fname = item.title || item.mediaLabel || '文件';
+      var fcard = document.createElement('a');
+      fcard.className = 'msg-file';
+      fcard.href = item.fileUrl;
+      fcard.setAttribute('download', fname);
+      fcard.rel = 'noopener noreferrer';
+
+      var finfo = document.createElement('div');
+      finfo.className = 'msg-file-info';
+      var fnEl = document.createElement('div');
+      fnEl.className = 'msg-file-name';
+      fnEl.textContent = fname;
+      finfo.appendChild(fnEl);
+
+      var fmeta = document.createElement('div');
+      fmeta.className = 'msg-file-meta';
+      var szTxt = formatBytes(item.fileSize);
+      if (szTxt) {
+        var szSpan = document.createElement('span');
+        szSpan.textContent = szTxt;
+        fmeta.appendChild(szSpan);
+      }
+      var actSpan = document.createElement('span');
+      actSpan.className = 'msg-file-action';
+      actSpan.textContent = '下载';
+      fmeta.appendChild(actSpan);
+      finfo.appendChild(fmeta);
+      fcard.appendChild(finfo);
+
+      var bi = fileBadgeInfo(fname, item.fileExt);
+      var fbadge = document.createElement('div');
+      fbadge.className = 'msg-file-badge';
+      fbadge.style.background = bi.color;
+      fbadge.textContent = bi.tag;
+      fcard.appendChild(fbadge);
+
+      fcard.addEventListener('click', function (ev) {
+        if (inTg) {
+          ev.preventDefault();
+          try {
+            var absUrl = new URL(item.fileUrl, location.href).href;
+            openExternalUrl(absUrl);
+          } catch (e) {
+            openExternalUrl(item.fileUrl);
+          }
+        }
+      });
+      return fcard;
+    }
+
+    if (item.kind === 'link' && item.url) {
+      var lcard = document.createElement('a');
+      lcard.className = 'msg-link';
+      lcard.href = item.url;
+      lcard.rel = 'noopener noreferrer';
+      var lt = document.createElement('div');
+      lt.className = 'msg-link-title';
+      lt.textContent = item.title || item.url;
+      lcard.appendChild(lt);
+      if (item.text && item.text !== item.title) {
+        var ld = document.createElement('div');
+        ld.className = 'msg-link-desc';
+        ld.textContent = item.text;
+        lcard.appendChild(ld);
+      }
+      var lh = document.createElement('div');
+      lh.className = 'msg-link-host';
+      try { lh.textContent = '🔗 ' + new URL(item.url).hostname; } catch (e) { lh.textContent = '🔗 ' + item.url; }
+      lcard.appendChild(lh);
+      lcard.addEventListener('click', function (ev) {
+        ev.preventDefault();
+        openExternalUrl(item.url);
+      });
+      return lcard;
+    }
+
+    if (item.mediaUrl) {
+      var picWrapLegacy = document.createElement('div');
+      picWrapLegacy.className = 'msg-pic';
+      var picLegacy = document.createElement('img');
+      picLegacy.loading = 'lazy';
+      picLegacy.alt = '图片';
+      picLegacy.src = item.mediaUrl;
+      picWrapLegacy.addEventListener('click', function () {
+        if (lb && lbImg) {
+          lbImg.src = picLegacy.currentSrc || picLegacy.src;
+          lb.hidden = false;
+        }
+      });
+      picLegacy.addEventListener('error', function () {
+        if (picWrapLegacy.parentNode) picWrapLegacy.parentNode.replaceChild(makeMediaPlaceholder(item.mediaLabel), picWrapLegacy);
+      });
+      picWrapLegacy.appendChild(picLegacy);
+      return picWrapLegacy;
     }
 
     var chipData = parseTagChip(item.body || '');
     if (chipData) {
       return makeTagChip(chipData);
+    }
+
+    if (item.isMedia) {
+      return makeMediaPlaceholder(item.mediaLabel);
     }
 
     var txt = document.createElement('div');
@@ -902,12 +1317,12 @@
     }
   }
 
-  function makeMediaPlaceholder(label) {
+  function makeMediaPlaceholder(label, subText, iconText) {
     var box = document.createElement('div');
     box.className = 'media-placeholder';
     var ic = document.createElement('div');
     ic.className = 'media-icon';
-    ic.textContent = '🖼️';
+    ic.textContent = iconText || '🖼️';
     var tx = document.createElement('div');
     tx.className = 'media-texts';
     var t1 = document.createElement('div');
@@ -915,7 +1330,7 @@
     t1.textContent = label || '图片 / 媒体附件';
     var t2 = document.createElement('div');
     t2.className = 'media-sub';
-    t2.textContent = '请在手机微信中查看原附件';
+    t2.textContent = subText || '请在手机微信中查看原附件';
     tx.appendChild(t1);
     tx.appendChild(t2);
     box.appendChild(ic);

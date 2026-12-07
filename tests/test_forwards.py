@@ -45,37 +45,69 @@ def _make_init_data(bot_token: str, user_id: int, *, auth_date: int | None = Non
 
 class ChatHistoryParsingAndCardTests(unittest.TestCase):
     def test_parse_nested_media_multiline_and_emoji_history(self):
-        raw = (
-            "[Chat History] 群聊的聊天记录\n"
-            "东莞华毅LED车灯跟单（小蒋）: 这个8-9月份的也是没有含税的[微笑]\n"
-            "第二行补充说明 https://example.com:8080/a\n"
-            "东莞华毅LED车灯跟单（小蒋）: [media]\n"
-            "淡淡定定有钱剩: [Chat History] 星河和淡淡定定的聊天记录\n"
-            "  星河: 我看推上很多人发自己tele账号\n"
-            "  淡淡定定有钱剩: 直接搜就行\n"
-            "  [Nested chat history omitted: depth limit]\n"
-            "淡淡定定有钱剩: 要开的\n"
-            "[Chat History truncated]"
-        )
-        parsed = parse_chat_history(raw, 19)
+        msg = {
+            "type": 49,
+            "appMessageType": 19,
+            "chatHistory": {
+                "title": "群聊的聊天记录",
+                "truncated": True,
+                "items": [
+                    {
+                        "id": "0",
+                        "kind": "text",
+                        "senderName": "示例科技项目对接（小吴）",
+                        "senderId": "wxid_demo_wu",
+                        "sentAt": "2026-12-03T11:45:00+08:00",
+                        "text": "这份第三季度的明细还没含运费[微笑]\n第二行补充说明 https://example.com:8080/a",
+                    },
+                    {
+                        "id": "1",
+                        "kind": "image",
+                        "senderName": "示例科技项目对接（小吴）",
+                        "senderId": "wxid_demo_wu",
+                    },
+                    {
+                        "id": "2",
+                        "kind": "chat_history",
+                        "senderName": "演示账号小七",
+                        "title": "星河和小七的聊天记录",
+                        "unavailable": "depth_limit",
+                        "items": [
+                            {"id": "2_0", "kind": "text", "senderName": "星河", "text": "我在文档里看到一个示例配置项"},
+                            {"id": "2_1", "kind": "text", "senderName": "演示账号小七", "text": "直接搜名字就行"},
+                        ],
+                    },
+                    {
+                        "id": "3",
+                        "kind": "text",
+                        "senderName": "演示账号小七",
+                        "text": "需要补充",
+                    },
+                ],
+            },
+        }
+        parsed = parse_chat_history(msg)
         self.assertEqual(parsed.title, "群聊的聊天记录")
         self.assertFalse(parsed.unavailable)
         self.assertTrue(parsed.truncated)
         self.assertEqual(len(parsed.items), 4)
 
-        self.assertEqual(parsed.items[0].sender, "东莞华毅LED车灯跟单（小蒋）")
-        self.assertIn("第二行补充说明 https://example.com:8080/a", parsed.items[0].body)
-        self.assertTrue(parsed.items[1].is_media)
-        self.assertEqual(parsed.items[2].nested_title, "星河和淡淡定定的聊天记录")
+        self.assertEqual(parsed.items[0].sender, "示例科技项目对接（小吴）")
+        self.assertEqual(parsed.items[0].sender_id, "wxid_demo_wu")
+        self.assertIn("第二行补充说明 https://example.com:8080/a", parsed.items[0].text)
+        self.assertTrue(parsed.items[1].has_media)
+        self.assertEqual(parsed.items[1].kind, "image")
+        self.assertEqual(parsed.items[2].nested_title, "星河和小七的聊天记录")
         self.assertEqual(len(parsed.items[2].nested_items), 2)
+        self.assertEqual(parsed.items[2].nested_items[0].item_id, "2_0")
         self.assertIn("层级上限", parsed.items[2].nested_note)
-        self.assertEqual(parsed.items[3].body, "要开的")
+        self.assertEqual(parsed.items[3].text, "需要补充")
 
         previews = parsed.preview_lines(max_items=4)
         self.assertEqual(len(previews), 4)
         self.assertIn("🙂", previews[0])
-        self.assertEqual(previews[1], "东莞华毅LED车灯跟单（小蒋）: [图片/媒体]")
-        self.assertEqual(previews[2], "淡淡定定有钱剩: [聊天记录] 星河和淡淡定定的聊天记录")
+        self.assertEqual(previews[1], "示例科技项目对接（小吴）: [图片]")
+        self.assertEqual(previews[2], "演示账号小七: [聊天记录] 星河和小七的聊天记录")
 
     def test_render_chat_history_card_png(self):
         with mock.patch("bridge.cards._font_paths", return_value=(None, None, None, False)):
@@ -97,12 +129,12 @@ class ChatHistoryParsingAndCardTests(unittest.TestCase):
 
         if cards._font_paths()[3]:
             png = cards.render_chat_history_card(
-                title="星河·示例号和淡淡定定有钱剩的聊天记录",
+                title="星河·示例号和演示账号小七的聊天记录",
                 preview_lines=[
-                    "星河·示例号: 我看推上很多人发自己tele账号的但是不知道咋加",
-                    "淡淡定定有钱剩: 直接搜就行",
-                    "星河·示例号: 嗯我研究下",
-                    "淡淡定定有钱剩: [图片/媒体]",
+                    "星河·示例号: 我在文档里看到一个示例配置项但是不知道怎么启用",
+                    "演示账号小七: 直接搜名字就行",
+                    "星河·示例号: 好的我看看",
+                    "演示账号小七: [图片/媒体]",
                     "星河·示例号: 多余第五条",
                 ],
                 item_count=5,
@@ -114,8 +146,18 @@ class ChatHistoryParsingAndCardTests(unittest.TestCase):
             self.assertGreater(im.height, 180)
 
     def test_expandable_blockquote_chunks_balance_html_tags(self):
-        lines = ["[Chat History] 超长群聊记录"] + [f"成员{i}: {'内容' * 40}" for i in range(60)]
-        parsed = parse_chat_history("\n".join(lines), 19)
+        parsed = parse_chat_history({
+            "type": 49,
+            "appMessageType": 19,
+            "chatHistory": {
+                "title": "超长群聊记录",
+                "truncated": False,
+                "items": [
+                    {"id": str(i), "kind": "text", "senderName": f"成员{i}", "text": "内容" * 40}
+                    for i in range(60)
+                ],
+            },
+        })
         chunks = format_chat_history_chunks(parsed, header="<b>张三</b>：\n", limit=1200)
         self.assertGreater(len(chunks), 2)
         for chunk in chunks:
@@ -134,9 +176,9 @@ class ChatHistoryParsingAndCardTests(unittest.TestCase):
             quote_msg_summary({
                 "type": 49,
                 "appMessageType": 19,
-                "body": "[Chat History] 星河和淡淡定定的聊天记录\n星河: 你好",
+                "body": "[Chat History] 星河和小七的聊天记录\n星河: 你好",
             }),
-            "📜 聊天记录 · 星河和淡淡定定的聊天记录",
+            "📜 聊天记录 · 星河和小七的聊天记录",
         )
 
 
@@ -225,30 +267,39 @@ class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(can_forward_message({"type": 66}))
 
     async def test_incoming_49_19_renders_card_and_miniapp_viewer_serves_auth_data_and_avatars(self):
-        room = "led@chatroom"
-        self.daemon.add_thread(room, "华毅对账群", kind="group")
-        self.daemon.add_contact("wxid_self", "淡淡定定有钱剩", nickname="淡淡定定有钱剩")
+        room = "demo_proj@chatroom"
+        self.daemon.add_thread(room, "示例对账群", kind="group")
+        self.daemon.add_contact("wxid_self", "演示账号小七", nickname="演示账号小七")
         self.daemon.group_members[room] = [
-            {"id": "wxid_jiang", "displayName": "东莞华毅LED车灯跟单（小蒋）"},
-            {"id": "wxid_self", "displayName": "淡淡定定有钱剩"},
+            {"id": "wxid_demo_wu", "displayName": "示例科技项目对接（小吴）"},
+            {"id": "wxid_self", "displayName": "演示账号小七"},
         ]
-        self.daemon.avatar_refreshed.extend(["wxid_jiang", "wxid_self"])
-        self.b.store.link(room, -801, "华毅对账群")
+        self.daemon.avatar_refreshed.extend(["wxid_demo_wu", "wxid_self"])
+        self.b.store.link(room, -801, "示例对账群")
 
         self.daemon.add_message(
             "m_hist_1",
             room,
             (
                 "[Chat History] 群聊的聊天记录\n"
-                "东莞华毅LED车灯跟单（小蒋）: 这个8-9月份的也是没有含税的\n"
-                "东莞华毅LED车灯跟单（小蒋）: [media]\n"
-                "淡淡定定有钱剩: 要开的"
+                "示例科技项目对接（小吴）: 这份第三季度的明细还没含运费\n"
+                "示例科技项目对接（小吴）: [Image]\n"
+                "演示账号小七: 需要补充"
             ),
             type_=49,
             appMessageType=19,
-            sender="wxid_jiang",
+            sender="wxid_demo_wu",
             server="5001",
             createdAt="2026-12-03T11:47:00+08:00",
+            chatHistory={
+                "title": "群聊的聊天记录",
+                "truncated": False,
+                "items": [
+                    {"id": "0", "kind": "text", "senderName": "示例科技项目对接（小吴）", "text": "这份第三季度的明细还没含运费"},
+                    {"id": "1", "kind": "image", "senderName": "示例科技项目对接（小吴）"},
+                    {"id": "2", "kind": "text", "senderName": "演示账号小七", "text": "需要补充"},
+                ],
+            },
         )
         fake_card = _png(800, 220, (255, 255, 255))
         with mock.patch("bridge.cards.render_chat_history_card", return_value=fake_card) as card_mock:
@@ -293,7 +344,7 @@ class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
         # External 49/19 without recoverable original timestamps must NOT show the forward date as history date
         self.assertEqual(payload["dateText"], "")
         self.assertEqual(len(payload["items"]), 3)
-        self.assertEqual(payload["items"][0]["senderId"], "wxid_jiang")
+        self.assertEqual(payload["items"][0]["senderId"], "wxid_demo_wu")
         self.assertTrue(payload["items"][1]["isMedia"])
         av_url = payload["items"][0]["avatarUrl"]
         self.assertTrue(av_url.startswith("/wxcall/history/"))
@@ -311,9 +362,9 @@ class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
         """Regression test: in Topics / filehelper chats where avatars were never pre-synced and a friend has
         `remark != nickname`, `/history/{hid}/data` resolves `nickname` -> `wxid` and `/avatar/{uid}` refreshes on miss."""
         self.daemon.add_thread("filehelper", "文件传输助手", kind="direct")
-        self.daemon.add_contact("wxid_self", "淡淡定定有钱剩", nickname="淡淡定定有钱剩")
+        self.daemon.add_contact("wxid_self", "演示账号小七", nickname="演示账号小七")
         self.daemon.add_contact(
-            "wxid_joseph", "陈示例", remark="陈示例", nickname="星河·示例号", relation="friend",
+            "wxid_demo_chen", "陈示例", remark="陈示例", nickname="星河·示例号", relation="friend",
         )
         # Note: avatar_refreshed is intentionally EMPTY so GET /avatars/{uid} initially returns 404!
         self.assertEqual(self.daemon.avatar_refreshed, [])
@@ -330,10 +381,10 @@ class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
             "m_hist_fh",
             "filehelper",
             (
-                "[Chat History] 淡淡定定有钱剩和星河·示例号的聊天记录\n"
-                "星河·示例号: 最近一期脚本改完了，正在完善大纲\n"
-                "淡淡定定有钱剩: ?\n"
-                "淡淡定定有钱剩: 搞基大纲？"
+                "[Chat History] 演示账号小七和星河·示例号的聊天记录\n"
+                "星河·示例号: 这一版文档草稿改完了，正在完善大纲\n"
+                "演示账号小七: ?\n"
+                "演示账号小七: 演示大纲？"
             ),
             type_=49,
             appMessageType=19,
@@ -341,6 +392,15 @@ class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
             sender="wxid_self",
             server="5099",
             createdAt="2026-12-03T15:01:00+08:00",
+            chatHistory={
+                "title": "演示账号小七和星河·示例号的聊天记录",
+                "truncated": False,
+                "items": [
+                    {"id": "0", "kind": "text", "senderName": "星河·示例号", "text": "这一版文档草稿改完了，正在完善大纲"},
+                    {"id": "1", "kind": "text", "senderName": "演示账号小七", "text": "?"},
+                    {"id": "2", "kind": "text", "senderName": "演示账号小七", "text": "演示大纲？"},
+                ],
+            },
         )
         with mock.patch.object(self.b.wx, "search_contacts", side_effect=summary_only_search):
             await self.b.handle_event({
@@ -360,22 +420,22 @@ class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(resp.status, 200)
                 payload = await resp.json()
 
-        self.assertEqual(payload["items"][0]["senderId"], "wxid_joseph")
+        self.assertEqual(payload["items"][0]["senderId"], "wxid_demo_chen")
         self.assertEqual(payload["items"][1]["senderId"], "wxid_self")
-        av_joseph = payload["items"][0]["avatarUrl"]
+        av_peer = payload["items"][0]["avatarUrl"]
         av_self = payload["items"][1]["avatarUrl"]
-        self.assertTrue(av_joseph and av_self)
+        self.assertTrue(av_peer and av_self)
 
         # First fetch triggers POST /avatars/{uid}/refresh automatically and serves 200 PNG
-        for av_path in (av_joseph, av_self):
+        for av_path in (av_peer, av_self):
             async with self.http.get(f"http://127.0.0.1:{self.b.call_web.bound_port}{av_path}") as resp:
                 self.assertEqual(resp.status, 200)
                 self.assertEqual(await resp.read(), AVATAR)
-        self.assertEqual(set(self.daemon.avatar_refreshed), {"wxid_joseph", "wxid_self"})
+        self.assertEqual(set(self.daemon.avatar_refreshed), {"wxid_demo_chen", "wxid_self"})
 
         # Second fetch is served from CallWeb's in-memory avatar cache without hitting daemon again
         refreshes_before = len(self.daemon.avatar_refreshed)
-        async with self.http.get(f"http://127.0.0.1:{self.b.call_web.bound_port}{av_joseph}") as resp:
+        async with self.http.get(f"http://127.0.0.1:{self.b.call_web.bound_port}{av_peer}") as resp:
             self.assertEqual(resp.status, 200)
         self.assertEqual(len(self.daemon.avatar_refreshed), refreshes_before)
 
@@ -406,6 +466,14 @@ class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
             type_=49,
             appMessageType=19,
             server="6001",
+            chatHistory={
+                "title": "Alice和我的聊天记录",
+                "truncated": False,
+                "items": [
+                    {"id": "0", "kind": "text", "senderName": "Alice", "text": "第一条"},
+                    {"id": "1", "kind": "text", "senderName": "我", "text": "第二条"},
+                ],
+            },
         )
         fake_card = _png(800, 200, (255, 255, 255))
         with mock.patch("bridge.cards.render_chat_history_card", return_value=fake_card):
@@ -427,10 +495,18 @@ class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
         self.daemon.add_message(
             "m_plain",
             "wxid_bob",
-            "[Chat History] 聊天记录\nBob: 第一句\nBob: [media]",
+            "[Chat History] 聊天记录\nBob: 第一句\nBob: [Image]",
             type_=49,
             appMessageType=19,
             server="7001",
+            chatHistory={
+                "title": "聊天记录",
+                "truncated": False,
+                "items": [
+                    {"id": "0", "kind": "text", "senderName": "Bob", "text": "第一句"},
+                    {"id": "1", "kind": "image", "senderName": "Bob"},
+                ],
+            },
         )
         await self.b.handle_event({
             "cursor": "1",
@@ -440,7 +516,7 @@ class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
         sent = self.b.bot.sent[-1]
         self.assertIsNone(sent.file)
         self.assertIn("<blockquote expandable>", sent.text)
-        self.assertIn("[图片/媒体]", sent.text)
+        self.assertIn("[图片]", sent.text)
         self.assertNotIn("[Chat History]", sent.text)
 
     async def _wait_native_fwd_idle(self, chat_id: int, thread_id: str) -> None:
@@ -677,14 +753,38 @@ class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
         )
         await self.b.on_tg_message(tg_event(-850, 700, "收到，我转给文件助手", date=user_msg_ts))
 
-        # Prepare the combined 49/19 message that agent-wechat commits in `filehelper`
+        # Prepare the combined 49/19 message that agent-wechat v4.0.0 commits in `filehelper`
         self.daemon.add_message(
             "local-comb-1",
             "filehelper",
-            "[Chat History] 群聊的聊天记录\nAlice: 方案见下图\nAlice: [media]\n我: 收到，我转给文件助手",
+            "[Chat History] 群聊的聊天记录\nAlice: 方案见下图\nAlice: [Image]\n我: 收到，我转给文件助手",
             type_=49, appMessageType=19, direction="outgoing", sender="wxid_self", server="95001",
             createdAt="2026-12-03T16:15:00+08:00",
+            chatHistory={
+                "title": "群聊的聊天记录",
+                "truncated": False,
+                "items": [
+                    {
+                        "id": "0", "kind": "text", "senderName": "Alice", "senderId": "wxid_alice",
+                        "sentAt": "2026-12-03T16:10:00+08:00", "text": "方案见下图",
+                    },
+                    {
+                        "id": "1", "kind": "image", "senderName": "Alice", "senderId": "wxid_alice",
+                        "sentAt": "2026-12-03T16:11:00+08:00",
+                    },
+                    {
+                        "id": "2", "kind": "text", "senderName": "我", "senderId": "wxid_self",
+                        "sentAt": "2026-12-03T16:12:00+08:00", "text": "收到，我转给文件助手",
+                    },
+                ],
+            },
         )
+        self.daemon.item_media[("local-comb-1", "1")] = [{
+            "id": "asset-item-1", "itemId": "1", "kind": "image", "state": "pending",
+            "variant": "original", "actualVariant": None, "contentType": "image/png",
+            "advertisedByteLength": len(pic_png), "byteLength": len(pic_png),
+        }]
+        self.daemon.media_bytes["asset-item-1"] = (pic_png, "image/png")
 
         # Simulate Telethon firing `UpdateNewMessage` on `self.user` BEFORE `user.send_file` returns!
         async def _simulate_telethon_self_echo(sent_obj):
@@ -995,10 +1095,19 @@ class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
         self.b.store.link("filehelper", -872, "文件传输助手")
 
         # 1) Single 49/19 chat-history card natively forwarded to filehelper becomes a user-owned card + caption link
+        hist_ch = {
+            "title": "讨论记录",
+            "truncated": False,
+            "items": [
+                {"id": "0", "kind": "text", "senderName": "Alice", "text": "第一点"},
+                {"id": "1", "kind": "text", "senderName": "Bob", "text": "第二点"},
+            ],
+        }
         self.daemon.add_message(
             "m_hist_orig", "wxid_alice",
             "[Chat History] 讨论记录\nAlice: 第一点\nBob: 第二点",
             type_=49, appMessageType=19, sender="wxid_alice", server="8101",
+            chatHistory=hist_ch,
         )
         await self.b.handle_event({
             "cursor": "1", "kind": "message.committed",
@@ -1009,6 +1118,7 @@ class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
             "local-fwd-1-0", "filehelper",
             "[Chat History] 讨论记录\nAlice: 第一点\nBob: 第二点",
             type_=49, appMessageType=19, direction="outgoing", sender="wxid_self", server="960010",
+            chatHistory=hist_ch,
         )
         await self.b.on_tg_message(tg_event(
             -872, 950, tg_hist_card.message,
@@ -1034,6 +1144,7 @@ class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
             "local-fwd-2-0", "wxid_charlie",
             "[Chat History] 讨论记录\nAlice: 第一点\nBob: 第二点",
             type_=49, appMessageType=19, direction="outgoing", sender="wxid_self", server="960020",
+            chatHistory=hist_ch,
         )
         await self.b.on_tg_message(tg_event(
             -871, 955, fh_card.message,
@@ -1195,49 +1306,36 @@ class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
         - Multi-day (cross year): header `YYYY年M月D日 至 YYYY年M月D日`, per-item `YYYY年M月D日 HH:MM`.
         - Remark display: `nickname (remark)` when contact has distinct remark.
         """
-        self.daemon.add_thread("wxid_joseph", "陈示例", kind="direct")
+        self.daemon.add_thread("wxid_demo_chen", "陈示例", kind="direct")
         self.daemon.add_thread("filehelper", "文件传输助手", kind="direct")
-        self.daemon.add_contact("wxid_self", "淡淡定定有钱剩", nickname="淡淡定定有钱剩")
+        self.daemon.add_contact("wxid_self", "演示账号小七", nickname="演示账号小七")
         self.daemon.add_contact(
-            "wxid_joseph", "陈示例", remark="陈示例", nickname="星河·示例号", relation="friend",
+            "wxid_demo_chen", "陈示例", remark="陈示例", nickname="星河·示例号", relation="friend",
         )
         self.b.store.link("filehelper", -890, "文件传输助手")
         good_init = _make_init_data(self.bot_token, 999)
 
-        # 1) Phone-forwarded 49/19 on Dec 3 containing 4 messages from Nov 30 18:23 (empty `sources` in DB!)
-        # Add an older decoy message with identical text to verify tight-span alignment picks the real Nov 30 cluster.
-        self.daemon.add_message(
-            "j_decoy", "wxid_joseph", "你他妈", type_=1, direction="outgoing",
-            sender="wxid_self", server="1001", createdAt="2026-10-01T09:00:00+08:00",
-        )
-        self.daemon.add_message(
-            "j1", "wxid_joseph", "你他妈", type_=1, direction="outgoing",
-            sender="wxid_self", server="1010", createdAt="2026-11-30T18:23:00+08:00",
-        )
-        self.daemon.add_message(
-            "j2", "wxid_joseph", "系统推给我", type_=1, direction="incoming",
-            sender="wxid_joseph", server="1011", createdAt="2026-11-30T18:23:10+08:00",
-        )
-        self.daemon.add_message(
-            "j3", "wxid_joseph", "我也不懂", type_=1, direction="incoming",
-            sender="wxid_joseph", server="1012", createdAt="2026-11-30T18:23:20+08:00",
-        )
-        self.daemon.add_message(
-            "j4", "wxid_joseph", "就发出来了", type_=1, direction="incoming",
-            sender="wxid_joseph", server="1013", createdAt="2026-11-30T18:23:30+08:00",
-        )
+        # 1) Phone-forwarded 49/19 on Dec 3 containing 4 messages from Nov 30 18:23 via v4.0.0 chatHistory
         self.daemon.add_message(
             "m_phone_same_day",
             "filehelper",
-            (
-                "[Chat History] 淡淡定定有钱剩和星河·示例号的聊天记录\n"
-                "淡淡定定有钱剩: 你他妈\n"
-                "星河·示例号: 系统推给我\n"
-                "星河·示例号: 我也不懂\n"
-                "星河·示例号: 就发出来了"
-            ),
+            "[Chat History] 演示账号小七和星河·示例号的聊天记录",
             type_=49, appMessageType=19, direction="outgoing", sender="wxid_self", server="9101",
             createdAt="2026-12-03T18:59:00+08:00",
+            chatHistory={
+                "title": "演示账号小七和星河·示例号的聊天记录",
+                "truncated": False,
+                "items": [
+                    {"id": "0", "kind": "text", "senderName": "演示账号小七", "senderId": "wxid_self",
+                     "sentAt": "2026-11-30T18:23:00+08:00", "text": "刚看到这条"},
+                    {"id": "1", "kind": "text", "senderName": "星河·示例号", "senderId": "wxid_demo_chen",
+                     "sentAt": "2026-11-30T18:23:10+08:00", "text": "系统自动推的"},
+                    {"id": "2", "kind": "text", "senderName": "星河·示例号", "senderId": "wxid_demo_chen",
+                     "sentAtText": "2026-11-30 18:23", "text": "我也不太清楚"},
+                    {"id": "3", "kind": "text", "senderName": "星河·示例号", "senderId": "wxid_demo_chen",
+                     "sentAt": "2026-11-30T18:23:30+08:00", "text": "顺手转过来了"},
+                ],
+            },
         )
         hid_same = self.b.store.history_id("m_phone_same_day", "filehelper", "9101")
         async with self.http.post(f"{self.base}/history/{hid_same}/data", json={"initData": good_init}) as resp:
@@ -1245,7 +1343,7 @@ class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
             p_same = await resp.json()
         self.assertEqual(p_same["dateText"], "2026年11月30日")
         self.assertEqual([it["timeText"] for it in p_same["items"]], ["18:23", "18:23", "18:23", "18:23"])
-        self.assertEqual(p_same["items"][0]["sender"], "淡淡定定有钱剩")
+        self.assertEqual(p_same["items"][0]["sender"], "演示账号小七")
         self.assertEqual(p_same["items"][1]["sender"], "星河·示例号 (陈示例)")
         self.assertTrue(all("dateHeader" not in it for it in p_same["items"]))
 
@@ -1253,27 +1351,25 @@ class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
         self.daemon.add_message(
             "m_multiday",
             "filehelper",
-            (
-                "[Chat History] 淡淡定定有钱剩和星河·示例号的聊天记录\n"
-                "淡淡定定有钱剩: 求求你去搞基吧\n"
-                "星河·示例号: 说明我不搞基\n"
-                "淡淡定定有钱剩: 你和你男朋友也是这样的?\n"
-                "星河·示例号: 最近一期脚本改完了，正在完善大纲"
-            ),
+            "[Chat History] 演示账号小七和星河·示例号的聊天记录",
             type_=49, appMessageType=19, direction="outgoing", sender="wxid_self", server="9102",
             createdAt="2026-12-03T19:00:00+08:00",
+            chatHistory={
+                "title": "演示账号小七和星河·示例号的聊天记录",
+                "truncated": False,
+                "items": [
+                    {"id": "0", "kind": "text", "senderName": "演示账号小七", "senderId": "wxid_self",
+                     "sentAt": "2026-11-30T18:23:00+08:00", "text": "周末一起去爬山吗"},
+                    {"id": "1", "kind": "text", "senderName": "星河·示例号", "senderId": "wxid_demo_chen",
+                     "sentAt": "2026-11-30T18:25:00+08:00", "text": "这周安排满了"},
+                    {"id": "2", "kind": "text", "senderName": "演示账号小七", "senderId": "wxid_self",
+                     "sentAt": "2026-12-03T13:19:00+08:00", "text": "你们平时也这么早起吗?"},
+                    {"id": "3", "kind": "text", "senderName": "星河·示例号", "senderId": "wxid_demo_chen",
+                     "sentAt": "2026-12-03T13:20:00+08:00", "text": "这一版文档草稿改完了，正在完善大纲"},
+                ],
+            },
         )
-        hid_multi = self.b.store.save_history_sources(
-            "filehelper",
-            wx_msg="m_multiday",
-            wx_server="9102",
-            sources=[
-                {"id": "d1", "senderId": "wxid_self", "senderName": "淡淡定定有钱剩", "createdAt": "2026-11-30T18:23:00+08:00"},
-                {"id": "d2", "senderId": "wxid_joseph", "senderName": "星河·示例号", "createdAt": "2026-11-30T18:25:00+08:00"},
-                {"id": "d3", "senderId": "wxid_self", "senderName": "淡淡定定有钱剩", "createdAt": "2026-12-03T13:19:00+08:00"},
-                {"id": "d4", "senderId": "wxid_joseph", "senderName": "星河·示例号", "createdAt": "2026-12-03T13:20:00+08:00"},
-            ],
-        )
+        hid_multi = self.b.store.history_id("m_multiday", "filehelper", "9102")
         async with self.http.post(f"{self.base}/history/{hid_multi}/data", json={"initData": good_init}) as resp:
             self.assertEqual(resp.status, 200)
             p_multi = await resp.json()
@@ -1288,19 +1384,21 @@ class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
         self.daemon.add_message(
             "m_crossyear",
             "filehelper",
-            "[Chat History] 跨年记录\n淡淡定定有钱剩: 新年快乐\n星河·示例号: 同乐",
+            "[Chat History] 跨年记录",
             type_=49, appMessageType=19, direction="outgoing", sender="wxid_self", server="9103",
             createdAt="2026-01-02T10:00:00+08:00",
+            chatHistory={
+                "title": "跨年记录",
+                "truncated": False,
+                "items": [
+                    {"id": "0", "kind": "text", "senderName": "演示账号小七", "senderId": "wxid_self",
+                     "sentAt": "2025-12-31T23:55:00+08:00", "text": "新年快乐"},
+                    {"id": "1", "kind": "text", "senderName": "星河·示例号", "senderId": "wxid_demo_chen",
+                     "sentAt": "2026-01-01T00:05:00+08:00", "text": "同乐"},
+                ],
+            },
         )
-        hid_year = self.b.store.save_history_sources(
-            "filehelper",
-            wx_msg="m_crossyear",
-            wx_server="9103",
-            sources=[
-                {"id": "y1", "senderId": "wxid_self", "senderName": "淡淡定定有钱剩", "createdAt": "2025-12-31T23:55:00+08:00"},
-                {"id": "y2", "senderId": "wxid_joseph", "senderName": "星河·示例号", "createdAt": "2026-01-01T00:05:00+08:00"},
-            ],
-        )
+        hid_year = self.b.store.history_id("m_crossyear", "filehelper", "9103")
         async with self.http.post(f"{self.base}/history/{hid_year}/data", json={"initData": good_init}) as resp:
             self.assertEqual(resp.status, 200)
             p_year = await resp.json()
@@ -1387,6 +1485,14 @@ class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
         self.daemon.add_message(
             "local-comb-1", "filehelper", "[Chat History] Alice的聊天记录\nAlice: 第一条\nAlice: 第二条",
             type_=49, appMessageType=19, direction="outgoing", sender="wxid_self", server="96001",
+            chatHistory={
+                "title": "Alice的聊天记录",
+                "truncated": False,
+                "items": [
+                    {"id": "0", "kind": "text", "senderName": "Alice", "text": "第一条"},
+                    {"id": "1", "kind": "text", "senderName": "Alice", "text": "第二条"},
+                ],
+            },
         )
         await self.b.on_tg_message(tg_event(
             -892, 973, inline_card.message,
@@ -1468,7 +1574,7 @@ class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
             call_web_app="app",
             forward_outgoing=False,
         )
-        self.daemon.add_contact("wxid_self", "淡淡定定有钱剩", nickname="淡淡定定有钱剩")
+        self.daemon.add_contact("wxid_self", "演示账号小七", nickname="演示账号小七")
         self.daemon.add_contact(
             "wxid_demo_chen", "陈示例", nickname="星河·示例号", remark="陈示例", relation="friend",
         )
@@ -1480,7 +1586,7 @@ class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
         self.b.store.link("filehelper", -897, "文件传输助手")
 
         self.daemon.add_message("d1", "wxid_demo_chen", "?", type_=1, direction="outgoing", sender="wxid_self", server="8501")
-        self.daemon.add_message("d2", "wxid_demo_chen", "你这么会享受?", type_=1, direction="incoming", sender="wxid_demo_chen", server="8502")
+        self.daemon.add_message("d2", "wxid_demo_chen", "你这安排挺惬意啊?", type_=1, direction="incoming", sender="wxid_demo_chen", server="8502")
         self.daemon.add_message("g1", "12345@chatroom", "群消息1", type_=1, sender="wxid_demo_chen", server="8503")
         self.daemon.add_message("g2", "12345@chatroom", "群消息2", type_=1, sender="wxid_demo_chen", server="8504")
         # Record d1 as user-sent and forward d2/g1/g2 as bot-sent so native forward resolves all of them
@@ -1500,7 +1606,7 @@ class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
         # our request passes the Chinese title AND the rendered card uses the Chinese title.
         self.daemon.add_message(
             "local-comb-1", "filehelper",
-            "[Chat History] Chat History for 淡淡定定有钱剩 and 星河·示例号\n淡淡定定有钱剩: ?\n星河·示例号: 你这么会享受?",
+            "[Chat History] Chat History for 演示账号小七 and 星河·示例号\n演示账号小七: ?\n星河·示例号: 你这安排挺惬意啊?",
             type_=49, appMessageType=19, direction="outgoing", sender="wxid_self", server="96001",
         )
         with mock.patch("bridge.cards.render_chat_history_card", return_value=_png(800, 260, (255, 255, 255))) as card_mock:
@@ -1520,8 +1626,8 @@ class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
                 ),
             ))
             await self._wait_native_fwd_idle(-897, "filehelper")
-            self.assertEqual(self.daemon.forwards[-1][0].get("title"), "淡淡定定有钱剩和星河·示例号的聊天记录")
-            self.assertEqual(card_mock.call_args.kwargs["title"], "淡淡定定有钱剩和星河·示例号的聊天记录")
+            self.assertEqual(self.daemon.forwards[-1][0].get("title"), "演示账号小七和星河·示例号的聊天记录")
+            self.assertEqual(card_mock.call_args.kwargs["title"], "演示账号小七和星河·示例号的聊天记录")
 
             # 2) Group chat combine -> "群聊的聊天记录"
             for msg_id, src in ((983, tg_g1), (984, tg_g2)):
@@ -1538,11 +1644,11 @@ class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_fetch_avatar_passes_room_id_only_for_openim_and_falls_back_on_legacy_400(self):
         # OpenIM member with group context sends {"roomId": ...}
-        self.daemon.avatar_require_room["25984@openim"] = {"12345@im.chatroom"}
-        data, why = await self.b.wx.fetch_avatar("25984@openim", room_id="12345@im.chatroom", retry_delays=(0,))
+        self.daemon.avatar_require_room["10001@openim"] = {"12345@im.chatroom"}
+        data, why = await self.b.wx.fetch_avatar("10001@openim", room_id="12345@im.chatroom", retry_delays=(0,))
         self.assertEqual(data, AVATAR)
         self.assertEqual(why, "")
-        self.assertEqual(self.daemon.avatar_refresh_requests[-1], ("25984@openim", {"roomId": "12345@im.chatroom"}))
+        self.assertEqual(self.daemon.avatar_refresh_requests[-1], ("10001@openim", {"roomId": "12345@im.chatroom"}))
 
         # Ordinary WeChat ID and @kefu.openim never attach roomId
         data_wx, _ = await self.b.wx.fetch_avatar("wxid_alice", room_id="12345@chatroom", retry_delays=(0,))
@@ -1571,28 +1677,36 @@ class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
         from telethon import types as tl_types
 
         good_init = _make_init_data(self.bot_token, 999)
-        self.daemon.add_contact("wxid_self", "淡淡定定有钱剩", nickname="淡淡定定有钱剩")
+        self.daemon.add_contact("wxid_self", "演示账号小七", nickname="演示账号小七")
         self.daemon.add_thread("filehelper", "文件传输助手", kind="direct")
         self.b.store.link("filehelper", -910, "文件传输助手")
 
         # --- Case A: Incoming 49/19 inside a WeCom external group (@im.chatroom) ---
         room_a = "10001@im.chatroom"
-        uid_a = "25984@openim"
+        uid_a = "10001@openim"
         self.daemon.add_thread(room_a, "外部项目群", kind="group")
         self.b.store.link(room_a, -911, "👥 外部项目群")
         self.daemon.group_members[room_a] = [
             {"id": uid_a, "displayName": "企微同事小张", "nickname": "企微同事小张"},
-            {"id": "wxid_self", "displayName": "淡淡定定有钱剩"},
+            {"id": "wxid_self", "displayName": "演示账号小七"},
         ]
         self.daemon.avatar_require_room[uid_a] = {room_a}
         self.daemon.add_message(
             "m_oi_a",
             room_a,
-            "[Chat History] 群聊的聊天记录\n企微同事小张: 附件已发邮件\n淡淡定定有钱剩: 收到",
+            "[Chat History] 群聊的聊天记录",
             type_=49,
             appMessageType=19,
             sender=uid_a,
             server="91001",
+            chatHistory={
+                "title": "群聊的聊天记录",
+                "truncated": False,
+                "items": [
+                    {"id": "0", "kind": "text", "senderName": "企微同事小张", "text": "附件已发邮件"},
+                    {"id": "1", "kind": "text", "senderName": "演示账号小七", "text": "收到"},
+                ],
+            },
         )
         hid_a = self.b.store.history_id("m_oi_a", room_a, "91001")
         async with self.http.post(f"{self.base}/history/{hid_a}/data", json={"initData": good_init}) as resp:
@@ -1608,12 +1722,12 @@ class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
 
         # --- Case B: Native Telegram multi-select combine forward from @im.chatroom to filehelper ---
         room_b = "10002@im.chatroom"
-        uid_b = "35984@openim"
+        uid_b = "10002@openim"
         self.daemon.add_thread(room_b, "供应商群", kind="group")
         self.b.store.link(room_b, -912, "👥 供应商群")
         self.daemon.group_members[room_b] = [
             {"id": uid_b, "displayName": "王经理", "nickname": "王经理"},
-            {"id": "wxid_self", "displayName": "淡淡定定有钱剩"},
+            {"id": "wxid_self", "displayName": "演示账号小七"},
         ]
         self.daemon.avatar_require_room[uid_b] = {room_b}
         self.daemon.add_message(
@@ -1632,8 +1746,16 @@ class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
         tg_b1, tg_b2 = self.b.bot.sent[-2], self.b.bot.sent[-1]
         self.daemon.add_message(
             "local-comb-1", "filehelper",
-            "[Chat History] 群聊的聊天记录\n王经理: 报价单已更新\n王经理: 请确认价格",
+            "[Chat History] 群聊的聊天记录",
             type_=49, appMessageType=19, direction="outgoing", sender="wxid_self", server="95001",
+            chatHistory={
+                "title": "群聊的聊天记录",
+                "truncated": False,
+                "items": [
+                    {"id": "0", "kind": "text", "senderName": "王经理", "senderId": uid_b, "text": "报价单已更新"},
+                    {"id": "1", "kind": "text", "senderName": "王经理", "senderId": uid_b, "text": "请确认价格"},
+                ],
+            },
         )
         for mid_tg, src_tg in ((1101, tg_b1), (1102, tg_b2)):
             await self.b.on_tg_message(tg_event(
@@ -1664,10 +1786,10 @@ class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
         # --- Case C: Phone-forwarded 49/19 to filehelper with @Company suffix, roomDisplayName, & non-contact.db OpenIM ---
         room_c1 = "10003@chatroom"
         room_c2 = "10004@im.chatroom"
-        uid_c1 = "45984@openim"  # only in room_c1 roster with roomDisplayName, missing from contact.db
-        uid_c2 = "55984@openim"  # shares nickname "小王" with ordinary wxid_wang; 49/19 has "小王@腾讯科技"
-        uid_c3 = "65984@openim"  # direct OpenIM thread missing from contact.db
-        self.daemon.add_thread(room_c1, "华毅跟单群", kind="group")
+        uid_c1 = "10003@openim"  # only in room_c1 roster with roomDisplayName, missing from contact.db
+        uid_c2 = "10004@openim"  # shares nickname "小王" with ordinary wxid_wang; 49/19 has "小王@腾讯科技"
+        uid_c3 = "10005@openim"  # direct OpenIM thread missing from contact.db
+        self.daemon.add_thread(room_c1, "示例跟单群", kind="group")
         self.daemon.add_thread(room_c2, "销售对接群", kind="group")
         self.daemon.add_thread(uid_c3, "企微客服小陈", kind="direct")
         self.daemon.missing_contacts.update({uid_c1, uid_c3})
@@ -1677,7 +1799,7 @@ class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
             classification={"category": "openim", "openIm": {"wordings": [{"languageId": 1, "text": "腾讯科技"}]}},
         )
         self.daemon.group_members[room_c1] = [
-            {"id": uid_c1, "displayName": "华毅跟单-小蒋", "roomDisplayName": "华毅跟单-小蒋", "nickname": "小蒋"},
+            {"id": uid_c1, "displayName": "示例对接-小吴", "roomDisplayName": "示例对接-小吴", "nickname": "小吴"},
         ]
         self.daemon.group_members[room_c2] = [
             {"id": uid_c2, "displayName": "小王", "nickname": "小王"},
@@ -1688,13 +1810,17 @@ class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
         self.daemon.add_message(
             "m_oi_c",
             "filehelper",
-            (
-                "[Chat History] 群聊的聊天记录\n"
-                "华毅跟单-小蒋: 这批货周五发\n"
-                "小王@腾讯科技: 合同已签\n"
-                "企微客服小陈: 已为您登记"
-            ),
+            "[Chat History] 群聊的聊天记录",
             type_=49, appMessageType=19, direction="outgoing", sender="wxid_self", server="93001",
+            chatHistory={
+                "title": "群聊的聊天记录",
+                "truncated": False,
+                "items": [
+                    {"id": "0", "kind": "text", "senderName": "示例对接-小吴", "text": "这份材料周五发"},
+                    {"id": "1", "kind": "text", "senderName": "小王@腾讯科技", "text": "合同已签"},
+                    {"id": "2", "kind": "text", "senderName": "企微客服小陈", "text": "已为您登记"},
+                ],
+            },
         )
         hid_c = self.b.store.history_id("m_oi_c", "filehelper", "93001")
         async with self.http.post(f"{self.base}/history/{hid_c}/data", json={"initData": good_init}) as resp:
@@ -1714,14 +1840,21 @@ class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
 
         # --- Case D: Legacy sources without threadId + cross-group forward where wx_thread doesn't contain OpenIM user ---
         room_d_legacy = "10005@im.chatroom"
-        uid_d_legacy = "75984@openim"
+        uid_d_legacy = "10006@openim"
         self.daemon.add_thread(room_d_legacy, "历史旧群", kind="group")
         self.daemon.add_message("orig_m7", room_d_legacy, "旧记录消息", type_=1, sender=uid_d_legacy, server="94001")
         self.daemon.avatar_require_room[uid_d_legacy] = {room_d_legacy}
         self.daemon.add_message(
             "m_oi_d_legacy", "filehelper",
-            "[Chat History] 群聊的聊天记录\n旧群企微: 旧记录消息",
+            "[Chat History] 群聊的聊天记录",
             type_=49, appMessageType=19, direction="outgoing", sender="wxid_self", server="94002",
+            chatHistory={
+                "title": "群聊的聊天记录",
+                "truncated": False,
+                "items": [
+                    {"id": "0", "kind": "text", "senderName": "旧群企微", "senderId": uid_d_legacy, "text": "旧记录消息"},
+                ],
+            },
         )
         hid_d_legacy = self.b.store.save_history_sources(
             "filehelper",
@@ -1741,17 +1874,24 @@ class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
 
         room_d_other = "10006@chatroom"
         room_d_real = "10007@im.chatroom"
-        uid_d_cross = "85984@openim"
+        uid_d_cross = "10007@openim"
         self.daemon.add_thread(room_d_other, "无关群", kind="group")
         self.daemon.add_thread(room_d_real, "真正所在企微群", kind="group")
-        self.daemon.group_members[room_d_other] = [{"id": "wxid_self", "displayName": "淡淡定定有钱剩"}]
+        self.daemon.group_members[room_d_other] = [{"id": "wxid_self", "displayName": "演示账号小七"}]
         self.daemon.group_members[room_d_real] = [{"id": uid_d_cross, "displayName": "跨群企微", "nickname": "跨群企微"}]
         self.daemon.add_contact(uid_d_cross, "跨群企微", nickname="跨群企微", relation="non_contact")
         self.daemon.avatar_require_room[uid_d_cross] = {room_d_real}
         self.daemon.add_message(
             "m_oi_d_cross", room_d_other,
-            "[Chat History] 群聊的聊天记录\n跨群企微: 转到另一个群看下",
+            "[Chat History] 群聊的聊天记录",
             type_=49, appMessageType=19, sender="wxid_self", server="94003",
+            chatHistory={
+                "title": "群聊的聊天记录",
+                "truncated": False,
+                "items": [
+                    {"id": "0", "kind": "text", "senderName": "跨群企微", "text": "转到另一个群看下"},
+                ],
+            },
         )
         hid_d_cross = self.b.store.history_id("m_oi_d_cross", room_d_other, "94003")
         async with self.http.post(f"{self.base}/history/{hid_d_cross}/data", json={"initData": good_init}) as resp:
@@ -1774,23 +1914,23 @@ class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
 
         from telethon import types as tl_types
 
-        self.daemon.add_thread("wxid_bowie", "Bowie")
+        self.daemon.add_thread("wxid_demo_kai", "DemoKai")
         self.daemon.add_thread("filehelper", "文件传输助手", kind="direct")
-        self.b.store.link("wxid_bowie", -4675660648, "Bowie")
-        self.b.store.link("filehelper", -4888841677, "文件传输助手")
+        self.b.store.link("wxid_demo_kai", -900001, "DemoKai")
+        self.b.store.link("filehelper", -900002, "文件传输助手")
         self.b._self_wxid = "wxid_self"
-        self.daemon.add_contact("wxid_self", "淡淡定定有钱剩", nickname="淡淡定定有钱剩")
-        self.daemon.add_contact("wxid_bowie", "Bowie", nickname="Bowie")
+        self.daemon.add_contact("wxid_self", "演示账号小七", nickname="演示账号小七")
+        self.daemon.add_contact("wxid_demo_kai", "DemoKai", nickname="DemoKai")
 
-        # 4 messages from Bowie's basic group: text, bot animated sticker (doc ID reassigned on user/forward),
+        # 4 messages from DemoKai's basic group: text, bot animated sticker (doc ID reassigned on user/forward),
         # location (MessageMediaGeo), and follow-up text.
-        self.daemon.add_message("bw1", "wxid_bowie", "宝子累", type_=1, sender="wxid_bowie", server="61001")
-        self.daemon.add_message("bw2", "wxid_bowie", "", type_=47, sender="wxid_bowie", server="61002")
+        self.daemon.add_message("dk1", "wxid_demo_kai", "今天有点忙", type_=1, sender="wxid_demo_kai", server="61001")
+        self.daemon.add_message("dk2", "wxid_demo_kai", "", type_=47, sender="wxid_demo_kai", server="61002")
         self.daemon.add_message(
-            "bw3", "wxid_bowie", "公司", type_=48, sender="wxid_bowie", server="61003",
-            location={"name": "科技园", "address": "南山区", "latitude": 22.54321, "longitude": 113.94321},
+            "dk3", "wxid_demo_kai", "办公点", type_=48, sender="wxid_demo_kai", server="61003",
+            location={"name": "示例园区", "address": "示例区", "latitude": 31.23456, "longitude": 121.45678},
         )
-        self.daemon.add_message("bw4", "wxid_bowie", "吃了几天泡面了", type_=1, sender="wxid_bowie", server="61004")
+        self.daemon.add_message("dk4", "wxid_demo_kai", "刚忙完手头的活", type_=1, sender="wxid_demo_kai", server="61004")
 
         def _doc_media(doc_id: int) -> tl_types.MessageMediaDocument:
             return tl_types.MessageMediaDocument(
@@ -1806,38 +1946,38 @@ class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
             )
 
         t0 = 1764810600
-        # Bot side indexes messages; for bw2 simulate bot upload getting doc:1001 at t0+10, while user sees
+        # Bot side indexes messages; for dk2 simulate bot upload getting doc:1001 at t0+10, while user sees
         # doc:2002 at t0+11 via on_user_sees_bot_message (and later forward arrives with reassigned doc:3003).
-        bot_m1 = SimpleNamespace(id=101, date=datetime.fromtimestamp(t0, tz=timezone.utc), message="宝子累", media=None)
+        bot_m1 = SimpleNamespace(id=101, date=datetime.fromtimestamp(t0, tz=timezone.utc), message="今天有点忙", media=None)
         bot_m2 = SimpleNamespace(id=102, date=datetime.fromtimestamp(t0 + 10, tz=timezone.utc), message="", media=_doc_media(1001))
         bot_m3 = SimpleNamespace(
             id=103, date=datetime.fromtimestamp(t0 + 20, tz=timezone.utc), message="",
-            media=tl_types.MessageMediaGeo(geo=tl_types.GeoPoint(long=113.94321, lat=22.54321, access_hash=0)),
+            media=tl_types.MessageMediaGeo(geo=tl_types.GeoPoint(long=121.45678, lat=31.23456, access_hash=0)),
         )
-        bot_m4 = SimpleNamespace(id=104, date=datetime.fromtimestamp(t0 + 30, tz=timezone.utc), message="吃了几天泡面了", media=None)
+        bot_m4 = SimpleNamespace(id=104, date=datetime.fromtimestamp(t0 + 30, tz=timezone.utc), message="刚忙完手头的活", media=None)
 
-        for bm, wx_mid, wx_srv in ((bot_m1, "bw1", "61001"), (bot_m2, "bw2", "61002"), (bot_m3, "bw3", "61003"), (bot_m4, "bw4", "61004")):
-            self.b._index_tg_fwd_msg(-4675660648, "bot", bm, "wxid_bowie", wx_mid, wx_srv, sender_kind="bot")
-            self.b._pair(-4675660648, (bm.message or "", type(bm.media).__name__ if bm.media else ""), bot=("wxid_bowie", wx_mid, wx_srv))
+        for bm, wx_mid, wx_srv in ((bot_m1, "dk1", "61001"), (bot_m2, "dk2", "61002"), (bot_m3, "dk3", "61003"), (bot_m4, "dk4", "61004")):
+            self.b._index_tg_fwd_msg(-900001, "bot", bm, "wxid_demo_kai", wx_mid, wx_srv, sender_kind="bot")
+            self.b._pair(-900001, (bm.message or "", type(bm.media).__name__ if bm.media else ""), bot=("wxid_demo_kai", wx_mid, wx_srv))
 
         # User client receives the bot's animated sticker in the basic group with a different msg id, date+1s, and doc:2002
-        user_sees_duck = SimpleNamespace(
-            chat_id=-4675660648,
+        user_sees_sticker = SimpleNamespace(
+            chat_id=-900001,
             message=SimpleNamespace(
                 id=502, date=datetime.fromtimestamp(t0 + 11, tz=timezone.utc), message="", media=_doc_media(2002),
             ),
         )
-        await self.b.on_user_sees_bot_message(user_sees_duck)
+        await self.b.on_user_sees_bot_message(user_sees_sticker)
 
-        # Forward all 4 messages to filehelper; simulate Telegram forwarding the duck with doc:3003 at date=t0+11
+        # Forward all 4 messages to filehelper; simulate Telegram forwarding the sticker with doc:3003 at date=t0+11
         self.daemon.add_message(
             "local-comb-1", "filehelper",
-            "[Chat History] 淡淡定定有钱剩和Bowie的聊天记录\nBowie: 宝子累\nBowie: [Sticker]\nBowie: [Location]\nBowie: 吃了几天泡面了",
+            "[Chat History] 演示账号小七和DemoKai的聊天记录\nDemoKai: 今天有点忙\nDemoKai: [Sticker]\nDemoKai: [Location]\nDemoKai: 刚忙完手头的活",
             type_=49, appMessageType=19, direction="outgoing", sender="wxid_self", server="95001",
         )
         fwd_events = [
             tg_event(
-                -4888841677, 801, "宝子累",
+                -900002, 801, "今天有点忙",
                 date=datetime.fromtimestamp(t0 + 100, tz=timezone.utc),
                 fwd_from=tl_types.MessageFwdHeader(
                     date=datetime.fromtimestamp(t0, tz=timezone.utc),
@@ -1845,7 +1985,7 @@ class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
                 ),
             ),
             tg_event(
-                -4888841677, 802, "",
+                -900002, 802, "",
                 date=datetime.fromtimestamp(t0 + 100, tz=timezone.utc),
                 media=_doc_media(3003),
                 fwd_from=tl_types.MessageFwdHeader(
@@ -1854,16 +1994,16 @@ class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
                 ),
             ),
             tg_event(
-                -4888841677, 803, "",
+                -900002, 803, "",
                 date=datetime.fromtimestamp(t0 + 100, tz=timezone.utc),
-                media=tl_types.MessageMediaGeo(geo=tl_types.GeoPoint(long=113.94321, lat=22.54321, access_hash=0)),
+                media=tl_types.MessageMediaGeo(geo=tl_types.GeoPoint(long=121.45678, lat=31.23456, access_hash=0)),
                 fwd_from=tl_types.MessageFwdHeader(
                     date=datetime.fromtimestamp(t0 + 20, tz=timezone.utc),
                     from_id=tl_types.PeerUser(777),
                 ),
             ),
             tg_event(
-                -4888841677, 804, "吃了几天泡面了",
+                -900002, 804, "刚忙完手头的活",
                 date=datetime.fromtimestamp(t0 + 100, tz=timezone.utc),
                 fwd_from=tl_types.MessageFwdHeader(
                     date=datetime.fromtimestamp(t0 + 30, tz=timezone.utc),
@@ -1873,12 +2013,12 @@ class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
         ]
         for ev in fwd_events:
             await self.b.on_tg_message(ev)
-        await self._wait_native_fwd_idle(-4888841677, "filehelper")
+        await self._wait_native_fwd_idle(-900002, "filehelper")
 
         # Must combine ALL 4 into ONE POST /forwards(mode="combine") — NOT split into 3 parts!
         self.assertEqual(len(self.daemon.forwards), 1)
         self.assertEqual(self.daemon.forwards[0][0]["mode"], "combine")
-        self.assertEqual(self.daemon.forwards[0][0]["messageIds"], ["bw1", "bw2", "bw3", "bw4"])
+        self.assertEqual(self.daemon.forwards[0][0]["messageIds"], ["dk1", "dk2", "dk3", "dk4"])
         self.assertEqual(self.daemon.sends, [])
         for mid in (801, 802, 803, 804):
             self.assertIn(mid, self.b.user.deleted)
@@ -1886,12 +2026,12 @@ class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
         # Safety check: an external user-sent sticker with a DIFFERENT doc.id at the exact same second as a
         # bridged user-sent sticker must NOT falsely match tg_fwd_index.
         self.b.store.index_tg_forward(
-            -4675660648, "user", 601,
+            -900001, "user", 601,
             tg_date=t0 + 50, sender_kind="user", media_uid="doc:7777", text_hash="",
-            wx_thread="wxid_bowie", wx_msg="bw2", wx_server="61002",
+            wx_thread="wxid_demo_kai", wx_msg="dk2", wx_server="61002",
         )
         ext_user_sticker = tg_event(
-            -4888841677, 805, "",
+            -900002, 805, "",
             date=datetime.fromtimestamp(t0 + 200, tz=timezone.utc),
             media=_doc_media(8888),
             fwd_from=tl_types.MessageFwdHeader(
@@ -1910,15 +2050,15 @@ class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
 
         self.daemon.add_thread("wxid_alice", "Alice")
         self.daemon.add_thread("filehelper", "文件传输助手", kind="direct")
-        self.b.store.link("wxid_alice", -4675660649, "Alice")
-        self.b.store.link("filehelper", -4888841678, "文件传输助手")
+        self.b.store.link("wxid_alice", -900003, "Alice")
+        self.b.store.link("filehelper", -900004, "文件传输助手")
         self.daemon.add_message("u1", "wxid_alice", "第一条", type_=1, sender="wxid_alice", server="62001")
         self.daemon.add_message("u2", "wxid_alice", "第二条", type_=1, sender="wxid_alice", server="62002")
 
         t0 = 1764811000
         for idx, (wid, srv, txt) in enumerate((("u1", "62001", "第一条"), ("u2", "62002", "第二条"))):
             self.b._index_tg_fwd_msg(
-                -4675660649, "bot",
+                -900003, "bot",
                 SimpleNamespace(id=200 + idx, date=datetime.fromtimestamp(t0 + idx, tz=timezone.utc), message=txt, media=None),
                 "wxid_alice", wid, srv, sender_kind="bot",
             )
@@ -1930,14 +2070,14 @@ class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
         ]
         for idx, txt in enumerate(("第一条", "第二条")):
             await self.b.on_tg_message(tg_event(
-                -4888841678, 901 + idx, txt,
+                -900004, 901 + idx, txt,
                 date=datetime.fromtimestamp(t0 + 50, tz=timezone.utc),
                 fwd_from=tl_types.MessageFwdHeader(
                     date=datetime.fromtimestamp(t0 + idx, tz=timezone.utc),
                     from_id=tl_types.PeerUser(777),
                 ),
             ))
-        await self._wait_native_fwd_idle(-4888841678, "filehelper")
+        await self._wait_native_fwd_idle(-900004, "filehelper")
 
         self.assertEqual([f[0]["mode"] for f in self.daemon.forwards], ["combine", "separate"])
         self.assertEqual(self.daemon.forwards[1][0]["messageIds"], ["u1", "u2"])
@@ -1954,14 +2094,14 @@ class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
         }
         bot_msgs_before = len(self.b.bot.sent)
         await self.b.on_tg_message(tg_event(
-            -4888841678, 903, "第一条",
+            -900004, 903, "第一条",
             date=datetime.fromtimestamp(t0 + 60, tz=timezone.utc),
             fwd_from=tl_types.MessageFwdHeader(
                 date=datetime.fromtimestamp(t0, tz=timezone.utc),
                 from_id=tl_types.PeerUser(777),
             ),
         ))
-        await self._wait_native_fwd_idle(-4888841678, "filehelper")
+        await self._wait_native_fwd_idle(-900004, "filehelper")
 
         self.assertEqual(len(self.daemon.forwards), 1)
         self.assertEqual(len(self.daemon.sends), 1)
@@ -1969,46 +2109,46 @@ class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.b.bot.sent), bot_msgs_before)
 
     async def test_history_normalizes_channels_placeholder_and_english_media_tags(self):
-        """Card previews and Mini App history data replace WeChat's Channels upgrade placeholder and English
-        upstream tags (`[Sticker]`, `[File]`, etc.) with clean Chinese labels/previews."""
-        raw = (
-            "[Chat History] 淡淡定定有钱剩和Bowie的聊天记录\n"
-            "Bowie: 宝子累\n"
-            "淡淡定定有钱剩: [Sticker]\n"
-            "Bowie: 当前微信版本不支持展示该内容，请升级至最新版本。\n"
-            "Bowie: [File] 方案.pdf"
-        )
-        parsed = parse_chat_history(raw, 19)
+        """Card previews and Mini App history data render structured v4.0.0 chatHistory items with clean Chinese
+        labels and normalize WeChat's Channels upgrade placeholder."""
+        msg_v4 = {
+            "type": 49,
+            "appMessageType": 19,
+            "chatHistory": {
+                "title": "演示账号小七和DemoKai的聊天记录",
+                "truncated": False,
+                "items": [
+                    {"id": "0", "kind": "text", "senderName": "DemoKai", "senderId": "wxid_demo_kai", "text": "今天有点忙"},
+                    {"id": "1", "kind": "sticker", "senderName": "演示账号小七", "senderId": "wxid_self"},
+                    {
+                        "id": "2", "kind": "channels", "senderName": "DemoKai", "senderId": "wxid_demo_kai",
+                        "title": "当前微信版本不支持展示该内容，请升级至最新版本。",
+                    },
+                    {
+                        "id": "3", "kind": "file", "senderName": "DemoKai", "senderId": "wxid_demo_kai",
+                        "title": "方案.pdf", "fileExtension": "pdf", "advertisedByteLength": 2048,
+                    },
+                ],
+            },
+        }
+        parsed = parse_chat_history(msg_v4)
         self.assertEqual(
             parsed.preview_lines(max_items=4),
             [
-                "Bowie: 宝子累",
-                "淡淡定定有钱剩: [动画表情]",
-                "Bowie: [视频号]",
-                "Bowie: [文件] 方案.pdf",
+                "DemoKai: 今天有点忙",
+                "演示账号小七: [动画表情]",
+                "DemoKai: [视频号]",
+                "DemoKai: [文件] 方案.pdf",
             ],
         )
 
-        # Also verify Mini App /history/{hid}/data uses source preview for Channels and sets sticker mediaLabel
         self.daemon.add_thread("filehelper", "文件传输助手", kind="direct")
         self.daemon.add_message(
-            "m_norm_1", "filehelper", raw,
+            "m_norm_1", "filehelper", "[Chat History] 演示账号小七和DemoKai的聊天记录",
             type_=49, appMessageType=19, direction="outgoing", sender="wxid_self", server="96001",
+            chatHistory=msg_v4["chatHistory"],
         )
-        hid = self.b.store.save_history_sources(
-            "filehelper",
-            wx_msg="m_norm_1",
-            wx_server="96001",
-            sources=[
-                {"id": "s1", "senderId": "wxid_bowie", "senderName": "Bowie", "type": 1, "preview": "宝子累"},
-                {"id": "s2", "senderId": "wxid_self", "senderName": "淡淡定定有钱剩", "type": 47, "preview": "[表情]"},
-                {
-                    "id": "s3", "senderId": "wxid_bowie", "senderName": "Bowie",
-                    "type": 49, "appMessageType": 51, "preview": "🎬 视频号 · 央视新闻",
-                },
-                {"id": "s4", "senderId": "wxid_bowie", "senderName": "Bowie", "type": 49, "appMessageType": 6, "preview": "[文件] 方案.pdf"},
-            ],
-        )
+        hid = self.b.store.history_id("m_norm_1", "filehelper", "96001")
         good_init = _make_init_data(self.bot_token, 999)
         async with self.http.post(f"{self.base}/history/{hid}/data", json={"initData": good_init}) as resp:
             self.assertEqual(resp.status, 200)
@@ -2016,20 +2156,186 @@ class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(payload["items"][1]["body"], "[动画表情]")
         self.assertEqual(payload["items"][1]["mediaLabel"], "动画表情")
-        self.assertEqual(payload["items"][2]["body"], "🎬 视频号 · 央视新闻")
+        self.assertEqual(payload["items"][2]["body"], "[视频号]")
         self.assertEqual(payload["items"][3]["body"], "[文件] 方案.pdf")
+        self.assertEqual(payload["items"][3]["fileExt"], "pdf")
+        self.assertEqual(payload["items"][3]["fileSize"], 2048)
 
-        # Without saved sources (incoming 49/19), the Channels placeholder still normalizes to `[视频号]`
+    async def test_v400_chat_history_item_media_images_videos_files_nested_and_range(self):
+        """v4.0.0 #943: download images (thumb + CDN -5103017 standard fallback), video (poster + HTTP Range 206),
+        files (UTF-8 attachment), and nested chat-history item media (`3_0`), with error/auth/CSP checks."""
+        self.daemon.add_thread("wxid_alice", "Alice", kind="direct")
+        self.b.store.link("wxid_alice", -960, "Alice")
+
+        img_thumb = _png(64, 64, (200, 210, 220))
+        img_std = _png(320, 200, (120, 180, 240))
+        vid_thumb = _png(120, 80, (40, 40, 40))
+        vid_bytes = b"\x00\x00\x00\x18ftypmp42" + b"VIDEO_BODY_DATA_0123456789"
+        pdf_bytes = b"%PDF-1.7\nhello world\n"
+        nested_img = _png(96, 96, (90, 200, 110))
+
         self.daemon.add_message(
-            "m_norm_2", "filehelper",
-            "[Chat History] 聊天记录\nBowie: 当前微信版本不支持展示该内容，请升级至最新版本。",
-            type_=49, appMessageType=19, direction="incoming", sender="wxid_bowie", server="96002",
+            "m_v4_media",
+            "wxid_alice",
+            "[Chat History] 项目资料汇总",
+            type_=49,
+            appMessageType=19,
+            sender="wxid_alice",
+            server="99001",
+            chatHistory={
+                "title": "项目资料汇总",
+                "truncated": False,
+                "items": [
+                    {
+                        "id": "0", "kind": "image", "senderName": "Alice", "senderId": "wxid_alice",
+                        "sentAt": "2026-12-06T09:00:00+08:00",
+                    },
+                    {
+                        "id": "1", "kind": "video", "senderName": "Alice", "senderId": "wxid_alice",
+                        "sentAt": "2026-12-06T09:01:00+08:00", "durationSeconds": 15,
+                    },
+                    {
+                        "id": "2", "kind": "file", "senderName": "Alice", "senderId": "wxid_alice",
+                        "sentAt": "2026-12-06T09:02:00+08:00",
+                        "title": "产品规格书.pdf", "fileExtension": "pdf", "advertisedByteLength": len(pdf_bytes),
+                    },
+                    {
+                        "id": "3", "kind": "chat_history", "senderName": "Alice", "senderId": "wxid_alice",
+                        "title": "早期讨论",
+                        "items": [
+                            {
+                                "id": "3_0", "kind": "image", "senderName": "Alice", "senderId": "wxid_alice",
+                                "sentAtText": "2026-12-01 14:20",
+                            },
+                            {
+                                "id": "3_1", "kind": "link", "senderName": "Alice", "senderId": "wxid_alice",
+                                "sentAtText": "2026-12-01 14:25",
+                                "title": "设计规范", "text": "组件尺寸与颜色说明", "url": "https://example.com/spec",
+                            },
+                        ],
+                    },
+                    {
+                        "id": "4", "kind": "image", "senderName": "Alice", "senderId": "wxid_alice",
+                        "sentAt": "2026-12-06T09:05:00+08:00",
+                    },
+                ],
+            },
         )
-        hid2 = self.b.store.history_id("m_norm_2", "filehelper", "96002")
-        async with self.http.post(f"{self.base}/history/{hid2}/data", json={"initData": good_init}) as resp:
+        # Item 0: image with thumbnail + original that downgrades to actualVariant="standard" on CDN -5103017
+        self.daemon.item_media[("m_v4_media", "0")] = [
+            {"id": "a0-orig", "itemId": "0", "kind": "image", "state": "pending", "variant": "original",
+             "actualVariant": None, "contentType": "image/png", "advertisedByteLength": len(img_std), "byteLength": len(img_std)},
+            {"id": "a0-thumb", "itemId": "0", "kind": "image", "state": "pending", "variant": "thumbnail",
+             "actualVariant": None, "contentType": "image/png", "advertisedByteLength": len(img_thumb), "byteLength": len(img_thumb)},
+        ]
+        self.daemon.item_transfer_actual_variant["a0-orig"] = "standard"
+        self.daemon.media_bytes["a0-orig"] = (img_std, "image/png")
+        self.daemon.media_bytes["a0-thumb"] = (img_thumb, "image/png")
+
+        # Item 1: video with video-kind thumbnail + normal mp4 (matches media_discovery.rs!)
+        self.daemon.item_media[("m_v4_media", "1")] = [
+            {"id": "a1-vid", "itemId": "1", "kind": "video", "state": "pending", "variant": "normal",
+             "actualVariant": None, "contentType": "video/mp4", "advertisedByteLength": len(vid_bytes),
+             "byteLength": len(vid_bytes), "filename": "video.mp4"},
+            {"id": "a1-thumb", "itemId": "1", "kind": "video", "state": "pending", "variant": "thumbnail",
+             "actualVariant": None, "contentType": "image/png", "advertisedByteLength": len(vid_thumb),
+             "byteLength": len(vid_thumb), "filename": "video-thumbnail.jpg"},
+        ]
+        self.daemon.media_bytes["a1-vid"] = (vid_bytes, "video/mp4")
+        self.daemon.media_bytes["a1-thumb"] = (vid_thumb, "image/png")
+
+        # Item 2: file
+        self.daemon.item_media[("m_v4_media", "2")] = [
+            {"id": "a2-pdf", "itemId": "2", "kind": "file", "state": "pending", "variant": "original",
+             "actualVariant": None, "contentType": "application/pdf", "advertisedByteLength": len(pdf_bytes),
+             "byteLength": len(pdf_bytes), "filename": "产品规格书.pdf"},
+        ]
+        self.daemon.media_bytes["a2-pdf"] = (pdf_bytes, "application/pdf")
+
+        # Item 3_0: nested image
+        self.daemon.item_media[("m_v4_media", "3_0")] = [
+            {"id": "a30-orig", "itemId": "3_0", "kind": "image", "state": "pending", "variant": "original",
+             "actualVariant": None, "contentType": "image/png", "advertisedByteLength": len(nested_img), "byteLength": len(nested_img)},
+        ]
+        self.daemon.media_bytes["a30-orig"] = (nested_img, "image/png")
+
+        # Item 4: expired image
+        self.daemon.item_media[("m_v4_media", "4")] = [
+            {"id": "a4-exp", "itemId": "4", "kind": "image", "state": "expired", "variant": "original",
+             "actualVariant": None, "reason": "media_expired"},
+        ]
+
+        hid = self.b.store.history_id("m_v4_media", "wxid_alice", "99001")
+        good_init = _make_init_data(self.bot_token, 999)
+
+        # Shell page CSP must allow `media-src 'self' blob:` for `<video>`
+        async with self.http.get(f"{self.base}/?tgWebAppStartParam=h_{hid}") as resp:
             self.assertEqual(resp.status, 200)
-            payload2 = await resp.json()
-        self.assertEqual(payload2["items"][0]["body"], "[视频号]")
+            self.assertIn("media-src 'self' blob:", resp.headers.get("Content-Security-Policy", ""))
+
+        async with self.http.post(f"{self.base}/history/{hid}/data", json={"initData": good_init}) as resp:
+            self.assertEqual(resp.status, 200)
+            payload = await resp.json()
+
+        items = payload["items"]
+        self.assertEqual(payload["dateText"], "2026年12月6日")
+        self.assertEqual(len(items), 5)
+        host = f"http://127.0.0.1:{self.b.call_web.bound_port}"
+
+        # 1) Image thumbnail and full image (standard fallback on -5103017)
+        async with self.http.get(host + items[0]["thumbUrl"]) as r:
+            self.assertEqual(r.status, 200)
+            self.assertEqual(await r.read(), img_thumb)
+        async with self.http.get(host + items[0]["mediaUrl"]) as r:
+            self.assertEqual(r.status, 200)
+            self.assertEqual(await r.read(), img_std)
+
+        # 2) Video poster + video Range request (206 Partial Content + 416 invalid range)
+        async with self.http.get(host + items[1]["thumbUrl"]) as r:
+            self.assertEqual(r.status, 200)
+            self.assertEqual(await r.read(), vid_thumb)
+        async with self.http.get(host + items[1]["mediaUrl"], headers={"Range": "bytes=0-11"}) as r:
+            self.assertEqual(r.status, 206)
+            self.assertEqual(r.headers.get("Content-Range"), f"bytes 0-11/{len(vid_bytes)}")
+            self.assertEqual(r.headers.get("Accept-Ranges"), "bytes")
+            self.assertEqual(await r.read(), vid_bytes[:12])
+        async with self.http.get(host + items[1]["mediaUrl"], headers={"Range": "bytes=99999-"}) as r:
+            self.assertEqual(r.status, 416)
+
+        # 3) File download with UTF-8 Content-Disposition attachment
+        async with self.http.get(host + items[2]["fileUrl"]) as r:
+            self.assertEqual(r.status, 200)
+            self.assertIn("attachment;", r.headers.get("Content-Disposition", ""))
+            self.assertIn("UTF-8''", r.headers.get("Content-Disposition", ""))
+            self.assertEqual(await r.read(), pdf_bytes)
+
+        # 4) Nested chat history dateText, link metadata, and nested item `3_0` media download
+        nested = items[3]
+        self.assertEqual(nested["nestedTitle"], "早期讨论")
+        self.assertEqual(nested["nestedDateText"], "2026年12月1日")
+        self.assertEqual(nested["nestedItems"][0]["timeText"], "14:20")
+        self.assertEqual(nested["nestedItems"][1]["url"], "https://example.com/spec")
+        async with self.http.get(host + nested["nestedItems"][0]["mediaUrl"]) as r:
+            self.assertEqual(r.status, 200)
+            self.assertEqual(await r.read(), nested_img)
+
+        # 5) Expired item returns 410 JSON with Chinese message
+        async with self.http.get(host + items[4]["mediaUrl"]) as r:
+            self.assertEqual(r.status, 410)
+            err = await r.json()
+            self.assertEqual(err["code"], "media_expired")
+            self.assertEqual(err["error"], "已过期")
+
+        # 6) Security guards & cold allowlist re-verification after LRU eviction
+        ticket = payload["ticket"]
+        async with self.http.get(f"{self.base}/history/{hid}/item/999/media?ticket={ticket}") as r:
+            self.assertEqual(r.status, 403)
+        async with self.http.get(f"{self.base}/history/{hid}/item/bad_id/media?ticket={ticket}") as r:
+            self.assertEqual(r.status, 404)
+        self.b.call_web._history_allowed.clear()
+        async with self.http.get(host + nested["nestedItems"][0]["mediaUrl"]) as r:
+            self.assertEqual(r.status, 200)
+            self.assertEqual(await r.read(), nested_img)
 
 
 if __name__ == "__main__":

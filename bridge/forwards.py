@@ -31,7 +31,6 @@ from .formatting import (
     MEDIA_REASONS,
     TG_CAPTION_LIMIT,
     TG_TEXT_LIMIT,
-    ChatHistoryItem,
     _chunks,
     _dead_chat,
     _esc,
@@ -40,6 +39,7 @@ from .formatting import (
     _topic_gone,
     format_chat_history_chunks,
     format_chat_history_compact,
+    history_items_from_sources,
     quote_msg_summary,
 )
 from .groups import GROUP_ERRORS
@@ -48,9 +48,7 @@ from .wechat import (
     APP,
     APP_BIG_XML,
     APP_FORWARDED,
-    IMAGE,
     OP_OK,
-    STICKER,
     Media,
     WeChatError,
     can_combine_message,
@@ -424,6 +422,7 @@ class ForwardsMixin:
                     "appMessageType": src_msg.get("appMessageType") or APP_FORWARDED,
                     "direction": "outgoing",
                     "body": src_msg.get("body") or "",
+                    "chatHistory": src_msg.get("chatHistory"),
                 }
             else:
                 wx_msg = {
@@ -439,14 +438,7 @@ class ForwardsMixin:
         parsed_hist = self._parse_chat_history(wx_msg)
         if mode == "combine" and not parsed_hist.items and ordered_meta:
             parsed_hist.unavailable = False
-            parsed_hist.items = [
-                ChatHistoryItem(
-                    sender=str(s.get("senderName") or ""),
-                    body=str(s.get("preview") or ""),
-                    is_media=s.get("type") in (IMAGE, STICKER),
-                )
-                for s in ordered_meta
-            ]
+            parsed_hist.items = history_items_from_sources(ordered_meta)
         if mode == "combine" and (
             not parsed_hist.title
             or parsed_hist.title == "聊天记录"

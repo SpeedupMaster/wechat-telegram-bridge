@@ -117,7 +117,10 @@ def decode_wxcm_frame(data: bytes) -> dict | None:
 TEXT, IMAGE, VOICE, VIDEO, STICKER, LOCATION, APP, SYSTEM = 1, 3, 34, 43, 47, 48, 49, 10000
 CONTACT_CARD, WECOM_CARD, KEFU_CARD = 42, 66, 67
 CONTACT_CARD_TYPES = (CONTACT_CARD, WECOM_CARD, KEFU_CARD)
-APP_FILE, APP_FORWARDED, APP_BIG_XML, APP_CHANNELS, APP_QUOTE, APP_UPLOAD_NOTICE = 6, 19, 40, 51, 57, 74
+APP_FILE, APP_FORWARDED, APP_BIG_XML, APP_CHANNELS, APP_QUOTE = 6, 19, 40, 51, 57
+APP_UPLOAD_NOTICE, APP_FILE_VARIANT, APP_UPLOAD_NOTICE_VARIANT = 74, 130, 131
+APP_FILE_TYPES = (APP_FILE, APP_FILE_VARIANT)
+APP_UPLOAD_NOTICE_TYPES = (APP_UPLOAD_NOTICE, APP_UPLOAD_NOTICE_VARIANT)
 FORWARDABLE_APP_SUBTYPES = frozenset({
     1, 3, 4, 5, 6, 8, 19, 24, 33, 36, 50, 51, 53, 57, 63, 68, 82, 87, 92, 93,
     101, 105, 111, 130, 132, 135, 139,
@@ -1226,6 +1229,206 @@ class WeChatClient:
             elif mtype == VIDEO and ((fname := (asset.get("filename") or "").lower()).endswith(".mp4") or "." not in fname):
                 mime = "video/mp4"
         name = asset.get("filename") or f"{mid[-12:]}{_ext(mime)}"
+        if params:
+            name = name.rsplit(".", 1)[0] + _ext(mime)
+        return sink.finish(mime, name)
+
+    async def chat_history_item_media(self, message_id: str, item_id: str) -> list[dict]:
+        """List downloadable attachment copies for one item inside a forwarded chat history (v4.0.0+)."""
+        data = await self._req("GET", self._a(f"messages/{_id(message_id)}/items/{_id(item_id)}/media"))
+        return data.get("items", []) if isinstance(data, dict) else []
+
+    async def _start_chat_history_item_media_transfer(self, mid: str, item_id: str, payload: dict) -> dict:
+        """Start a chat-history item media transfer job, retrying transient 503 media_queue_full responses."""
+        delays = self._read_retry_delays
+        path = self._a(f"messages/{_id(mid)}/items/{_id(item_id)}/media-transfers")
+        for attempt in range(len(delays) + 1):
+            try:
+                return await self._req("POST", path, json=payload)
+            except WeChatError as e:
+                if attempt >= len(delays) or not (e.status == 503 and e.code == "media_queue_full"):
+                    raise
+                delay = delays[attempt]
+                log.warning(
+                    "WeChat chat-history item media transfer for %s/%s hit 503 media_queue_full; retrying in %.1fs (%d/%d)",
+                    mid, item_id, delay, attempt + 1, len(delays),
+                )
+                if delay > 0:
+                    await asyncio.sleep(delay)
+        raise AssertionError("unreachable")
+
+    async def download_chat_history_item_media(
+        self,
+        message_id: str,
+        item_id: str,
+        item_kind: str,
+        max_bytes: int,
+        *,
+        thumbnail: bool = False,
+        raw_wxgf: bool = False,
+        preview_only: bool = False,
+        fallback_filename: str = "",
+    ) -> Media | str:
+        """Fetch an image, video, file, or thumbnail inside a forwarded chat history (`chatHistory` item)."""
+        kind = (item_kind or "").strip().lower()
+
+        def eligible(a: dict) -> bool:
+            variant = a.get("actualVariant") or a.get("variant")
+            ct = (a.get("contentType") or "").split(";")[0].strip().lower()
+            if thumbnail:
+                if kind == "video":
+                    return variant == "thumbnail"
+                if kind == "image":
+                    return variant in ("thumbnail", "standard", "original", None)
+                return False
+            if kind == "video":
+                return variant != "thumbnail" and not ct.startswith("image/")
+            return True
+
+        async def assets() -> list[dict]:
+            return await self.chat_history_item_media(message_id, item_id)
+
+        async def transfer_and_refresh(payload: dict, match_fn) -> tuple[dict, list[dict]]:
+            job = await self._start_chat_history_item_media_transfer(message_id, item_id, payload)
+            job = await self._wait(job, lambda j: f"media-jobs/{_id(j['id'])}", JOB_DONE, 300)
+            refreshed = await assets()
+            if any(a.get("state") == "available" and match_fn(a) for a in refreshed):
+                return job, refreshed
+            reason = job.get("reason")
+            transient = job.get("state") == "failed" and (
+                reason in _TRANSIENT_MEDIA_JOB_REASONS or job.get("retryable") is True
+            )
+            renewable = job.get("retryable") is True or any(
+                match_fn(a) and a.get("state") == "failed" and a.get("retryable") is True
+                for a in refreshed
+            )
+            if transient and renewable and self._read_retry_delays:
+                delay = self._read_retry_delays[0]
+                log.warning(
+                    "WeChat chat-history item media job %s for %s/%s failed transiently (%s); retrying once in %.1fs",
+                    job.get("id"), message_id, item_id, reason or "failed", delay,
+                )
+                if delay > 0:
+                    await asyncio.sleep(delay)
+                job = await self._start_chat_history_item_media_transfer(message_id, item_id, payload)
+                job = await self._wait(job, lambda j: f"media-jobs/{_id(j['id'])}", JOB_DONE, 300)
+                refreshed = await assets()
+            return job, refreshed
+
+        items = await assets()
+        eligible_items = [a for a in items if eligible(a)]
+        if not eligible_items:
+            return "unsupported_media"
+
+        variant_order = (
+            ("thumbnail", "standard", "original") if (thumbnail and kind == "image")
+            else ("thumbnail",) if thumbnail
+            else ("original", "standard", "thumbnail") if kind == "image"
+            else ("normal", "original") if kind == "video"
+            else ("original",) if kind == "file"
+            else ()
+        )
+        asset = None
+        last_job: dict = {}
+        if variant_order:
+            for variant in variant_order:
+                cands = [
+                    a for a in items
+                    if eligible(a) and (a.get("actualVariant") or a.get("variant")) == variant
+                ]
+                if not cands:
+                    continue
+                avail = [a for a in cands if a.get("state") == "available" and (a.get("byteLength") or 0) <= max_bytes]
+                if avail:
+                    asset = avail[0]
+                    break
+                fetchable = [
+                    a for a in cands
+                    if _asset_can_fetch(a) and (a.get("advertisedByteLength") or 0) <= max_bytes
+                ]
+                if not fetchable:
+                    continue
+                cand = fetchable[0]
+                cand_id = cand.get("id")
+                last_job, items = await transfer_and_refresh(
+                    {"messageId": message_id, "assetId": cand_id, "quality": variant},
+                    lambda a, cid=cand_id, v=variant: eligible(a) and (
+                        a.get("id") == cid or (a.get("actualVariant") or a.get("variant")) == v
+                    ),
+                )
+                avail = [
+                    a for a in items
+                    if eligible(a)
+                    and (a.get("id") == cand_id or (a.get("actualVariant") or a.get("variant")) == variant)
+                    and a.get("state") == "available" and (a.get("byteLength") or 0) <= max_bytes
+                ]
+                if avail:
+                    asset = avail[0]
+                    break
+                _log_media_download_failure(f"{message_id}/{item_id}", last_job)
+
+        if not asset:
+            pool = [a for a in items if eligible(a) and a.get("state") == "available" and (a.get("byteLength") or 0) <= max_bytes]
+            if pool:
+                asset = pool[0]
+        if not asset:
+            eligible_items = [a for a in items if eligible(a)]
+            states = {a.get("state") for a in eligible_items}
+            if eligible_items and not any(_asset_can_fetch(a) for a in eligible_items):
+                reasons = [a["reason"] for a in eligible_items if a.get("reason")]
+                if reasons:
+                    return reasons[0]
+                if "cancelled" in states:
+                    return "media_cancelled"
+                if "expired" in states:
+                    return "media_expired"
+                return "下载失败" if "failed" in states else "unsupported_media"
+            big = [
+                a for a in eligible_items
+                if (a.get("advertisedByteLength") or 0) > max_bytes or (a.get("byteLength") or 0) > max_bytes
+            ]
+            if eligible_items and len(big) == len(eligible_items):
+                return "文件太大"
+            if last_job:
+                reason = last_job.get("reason") or last_job.get("state")
+                return reason if reason and reason != "available" else "下载失败"
+            quality = "thumbnail" if thumbnail else ("normal" if kind == "video" else "best")
+            job, items = await transfer_and_refresh(
+                {"messageId": message_id, "assetId": None, "quality": quality},
+                eligible,
+            )
+            pool = [a for a in items if eligible(a) and a.get("state") == "available" and (a.get("byteLength") or 0) <= max_bytes]
+            if not pool:
+                _log_media_download_failure(f"{message_id}/{item_id}", job)
+                reason = job.get("reason") or job.get("state")
+                return reason if reason and reason != "available" else "下载失败"
+            asset = pool[0]
+
+        if (asset.get("byteLength") or 0) > max_bytes:
+            return "文件太大"
+        mime = (asset.get("contentType") or "application/octet-stream").split(";")[0].strip().lower()
+        params: dict[str, str] = {}
+        if mime == "image/x-wxgf" and not raw_wxgf:
+            preview = asset.get("preview")
+            preview_ct = (preview.get("contentType") or "").split(";")[0].strip().lower() if isinstance(preview, dict) else ""
+            if preview_ct and preview_ct != "image/x-wxgf":
+                params = {"representation": "preview"}
+                mime = preview_ct
+            elif preview_only:
+                return "wxgf_decoder_unavailable"
+        try:
+            sink, headers = await self._stream_content(
+                self._a(f"media/{_id(asset['id'])}/content"), params, max_bytes, MEDIA_SPILL_BYTES,
+            )
+        except _MediaTooLarge:
+            return "文件太大"
+        if not params and mime == "application/octet-stream":
+            hdr_ct = headers.get("content-type", "").split(";")[0].strip().lower()
+            if hdr_ct and hdr_ct != "application/octet-stream":
+                mime = hdr_ct
+            elif kind == "video" and not thumbnail:
+                mime = "video/mp4"
+        name = asset.get("filename") or fallback_filename or f"{message_id[-12:]}-{item_id}{_ext(mime)}"
         if params:
             name = name.rsplit(".", 1)[0] + _ext(mime)
         return sink.finish(mime, name)

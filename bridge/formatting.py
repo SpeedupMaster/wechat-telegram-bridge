@@ -22,6 +22,8 @@ from .wechat import (
     APP_BIG_XML,
     APP_CHANNELS,
     APP_FILE,
+    APP_FILE_TYPES,
+    APP_FILE_VARIANT,
     APP_FORWARDED,
     APP_QUOTE,
     IMAGE,
@@ -520,7 +522,7 @@ def _msg_link(msg: dict) -> tuple[dict | None, int | None, bool]:
     """Return (link_payload, app_type, is_native_app_link) for WeChat link cards and app share texts."""
     t = msg.get("type")
     sub = msg.get("appMessageType")
-    if t == APP and sub not in (APP_CHANNELS, APP_FILE) and (link := msg.get("link")):
+    if t == APP and sub not in (APP_CHANNELS, *APP_FILE_TYPES) and (link := msg.get("link")):
         return link, sub, True
     if t == TEXT or (t == APP and sub == APP_QUOTE and not msg.get("link")):
         if link := cards.extract_text_link(msg.get("body")):
@@ -795,6 +797,9 @@ MEDIA_REASONS = {
     "forward_media_unavailable": "所选消息的媒体附件无法获取或已过期，无法转发",
     "forward_operation_interrupted": "转发操作因守护进程重启或连接中断而中止，请先在手机微信确认后再决定是否重试",
     "forward_step_projected_externally": "转发结果已同步",
+    # agent-wechat v4.0.0: file upload reconciliation & chat-history item media
+    "file_upload_pending": "对方仍在上传该文件，请稍候",
+    "chat_history_item_required": "聊天记录中的附件需按条目分别获取",
 }
 
 WX_TYPE_NAMES = {
@@ -821,7 +826,10 @@ APP_TYPE_NAMES = {
     51: "视频号",
     57: "引用消息",
     63: "视频号直播",
+    74: "文件上传中",
     87: "群公告",
+    130: "文件",
+    131: "文件上传中",
     2000: "转账",
     2001: "红包",
 }
@@ -842,7 +850,7 @@ def _media_failure_text(msg: dict, reason: str) -> str:
     """The `[图片，无法获取：…]` notice for an attachment that could not be fetched (escaped HTML)."""
     t = msg.get("type")
     label = {IMAGE: "图片", VIDEO: "视频", VOICE: "语音", STICKER: "表情"}.get(t, "文件")
-    if t == APP and msg.get("appMessageType") == APP_FILE:
+    if t == APP and msg.get("appMessageType") in APP_FILE_TYPES:
         name = ((msg.get("link") or {}).get("title") or msg.get("body") or "").strip()
         if name:
             label += f"「{name}」"
@@ -857,9 +865,6 @@ def _media_failure_text(msg: dict, reason: str) -> str:
 
 _CHAT_HISTORY_PREFIX = "[Chat History]"
 _CHAT_HISTORY_UNAVAILABLE = "[Chat History unavailable]"
-_CHAT_HISTORY_TRUNCATED = "[Chat History truncated]"
-_NESTED_HISTORY_OMITTED = "[Nested chat history omitted: depth limit]"
-_NESTED_HISTORY_UNAVAILABLE = "[Nested chat history unavailable]"
 _CHAT_HISTORY_UNAVAILABLE_ZH = "<i>（合并转发聊天记录暂不可用，加载成功后将自动更新，也可在手机微信查看）</i>"
 _HISTORY_TAG_ZH = {
     "[Sticker]": "[动画表情]",
@@ -878,6 +883,37 @@ _HISTORY_TAG_ZH = {
     "[App Message]": "[应用消息]",
     "[Chat History]": "[聊天记录]",
 }
+_HISTORY_KIND_LABELS = {
+    "image": "图片",
+    "voice": "语音",
+    "video": "视频",
+    "link": "链接",
+    "location": "位置",
+    "music": "音乐",
+    "file": "文件",
+    "contact_card": "名片",
+    "chat_history": "聊天记录",
+    "mini_program": "小程序",
+    "note": "收藏笔记",
+    "channels": "视频号",
+    "channels_live": "视频号直播",
+    "sticker": "动画表情",
+}
+
+
+def format_byte_size(num_bytes: int | None) -> str:
+    """Format a non-negative byte length into a concise human-readable string."""
+    if not isinstance(num_bytes, int) or isinstance(num_bytes, bool) or num_bytes < 0:
+        return ""
+    if num_bytes < 1024:
+        return f"{num_bytes} B"
+    if num_bytes < 1024 * 1024:
+        kb = num_bytes / 1024
+        return f"{kb:.0f} KB" if kb >= 100 else f"{kb:.1f} KB"
+    if num_bytes < 1024 * 1024 * 1024:
+        mb = num_bytes / (1024 * 1024)
+        return f"{mb:.0f} MB" if mb >= 100 else f"{mb:.1f} MB"
+    return f"{num_bytes / (1024 * 1024 * 1024):.2f} GB"
 
 
 def format_history_item_body(body: str | None) -> str:
@@ -899,12 +935,84 @@ def format_history_item_body(body: str | None) -> str:
 
 @dataclass
 class ChatHistoryItem:
-    sender: str
-    body: str
-    is_media: bool = False
-    nested_title: str = ""
+    """One structured item from `agent-wechat` v4.0.0's `NativeMessage.chatHistory.items`."""
+
+    item_id: str = ""
+    kind: str = "text"
+    data_type: int | None = None
+    sender: str = ""
+    sender_id: str = ""
+    sent_at: str = ""
+    sent_at_text: str = ""
+    title: str = ""
+    text: str = ""
+    file_ext: str = ""
+    advertised_size: int | None = None
+    duration_seconds: int | None = None
+    url: str = ""
     nested_items: list[ChatHistoryItem] = field(default_factory=list)
-    nested_note: str = ""
+    unavailable: str = ""
+
+    @property
+    def is_nested(self) -> bool:
+        return self.kind == "chat_history" or bool(self.nested_items) or bool(self.unavailable)
+
+    @property
+    def nested_title(self) -> str:
+        return (self.title or "聊天记录") if self.is_nested else ""
+
+    @property
+    def nested_note(self) -> str:
+        if self.unavailable == "depth_limit":
+            return "嵌套聊天记录超出层级上限"
+        if self.unavailable == "unreadable":
+            return "嵌套聊天记录暂不可用"
+        return ""
+
+    @property
+    def has_media(self) -> bool:
+        return self.kind in ("image", "video", "file") and bool(self.item_id)
+
+    def display_body(self) -> str:
+        """Render this item into concise Chinese text (used for card previews, quotes, and text fallbacks)."""
+        k = self.kind
+        if k == "chat_history" or self.is_nested:
+            t = self.title.strip()
+            return f"[聊天记录] {t}" if t else "[聊天记录]"
+        if k == "text":
+            return format_history_item_body(self.text or self.title)
+        if k == "image":
+            return "[图片]"
+        if k == "sticker":
+            return "[动画表情]"
+        if k == "voice":
+            return "[语音]"
+        if k == "video":
+            dur = _format_duration(self.duration_seconds)
+            return f"[视频] {dur}" if dur else "[视频]"
+        if k == "file":
+            name = self.title.strip() or self.text.strip()
+            return f"[文件] {name}" if name else "[文件]"
+        if k == "link":
+            detail = self.title.strip() or self.text.strip() or self.url.strip()
+            return f"[链接] {detail}" if detail else "[链接]"
+        if k == "location":
+            parts = [p for p in (self.title.strip(), self.text.strip()) if p]
+            detail = " ".join(dict.fromkeys(parts))
+            return f"[位置] {detail}" if detail else "[位置]"
+        if k == "channels":
+            cand = self.title.strip() or self.text.strip()
+            if cand and _is_channels_placeholder(cand):
+                cand = ""
+            return f"[视频号] {cand}" if cand else "[视频号]"
+        if k in _HISTORY_KIND_LABELS:
+            label = _HISTORY_KIND_LABELS[k]
+            detail = self.title.strip() or self.text.strip()
+            if detail and _is_channels_placeholder(detail):
+                detail = ""
+            return f"[{label}] {detail}" if detail else f"[{label}]"
+        raw = self.text.strip() or self.title.strip()
+        return format_history_item_body(raw) if raw else "[消息]"
 
 
 @dataclass
@@ -922,12 +1030,10 @@ class ParsedChatHistory:
             if len(out) >= max_items:
                 break
             sender = replace_wx_emojis(item.sender).strip()
-            if item.nested_title:
+            if item.is_nested:
                 val = f"[聊天记录] {replace_wx_emojis(item.nested_title).strip()}"
-            elif item.is_media:
-                val = "[图片/媒体]"
             else:
-                norm_body = format_history_item_body(item.body)
+                norm_body = item.display_body()
                 first_line = replace_wx_emojis(norm_body).splitlines()[0].strip() if norm_body else ""
                 val = first_line or "[消息]"
             out.append(f"{sender}: {val}" if sender else val)
@@ -935,17 +1041,94 @@ class ParsedChatHistory:
             for raw in replace_wx_emojis(self.description).splitlines():
                 s = raw.strip()
                 if s:
-                    if s == "[media]":
-                        out.append("[图片/媒体]")
-                    elif ": " in s:
+                    if ": " in s:
                         head, tail = s.split(": ", 1)
-                        tail_norm = "[图片/媒体]" if tail == "[media]" else format_history_item_body(tail)
-                        out.append(f"{head}: {tail_norm}")
+                        out.append(f"{head}: {format_history_item_body(tail)}")
                     else:
                         out.append(format_history_item_body(s))
                 if len(out) >= max_items:
                     break
         return out
+
+
+def _clean_opt_int(val: object) -> int | None:
+    if isinstance(val, int) and not isinstance(val, bool):
+        return val
+    return None
+
+
+def _parse_chat_history_item(raw: dict) -> ChatHistoryItem:
+    kind = str(raw.get("kind") or "other").strip() or "other"
+    nested_raw = raw.get("items")
+    nested = [
+        _parse_chat_history_item(child)
+        for child in (nested_raw if isinstance(nested_raw, list) else ())
+        if isinstance(child, dict)
+    ]
+    return ChatHistoryItem(
+        item_id=str(raw.get("id") or "").strip(),
+        kind=kind,
+        data_type=_clean_opt_int(raw.get("dataType")),
+        sender=str(raw.get("senderName") or "").strip(),
+        sender_id=str(raw.get("senderId") or "").strip(),
+        sent_at=str(raw.get("sentAt") or "").strip(),
+        sent_at_text=str(raw.get("sentAtText") or "").strip(),
+        title=str(raw.get("title") or "").strip(),
+        text=str(raw.get("text") or "").rstrip("\n"),
+        file_ext=str(raw.get("fileExtension") or "").strip(),
+        advertised_size=_clean_opt_int(raw.get("advertisedByteLength")),
+        duration_seconds=_clean_opt_int(raw.get("durationSeconds")),
+        url=str(raw.get("url") or "").strip(),
+        nested_items=nested,
+        unavailable=str(raw.get("unavailable") or "").strip(),
+    )
+
+
+def history_items_from_sources(sources: list[dict]) -> list[ChatHistoryItem]:
+    """Build synthetic `ChatHistoryItem`s from Telegram-side combine-forward source metadata before daemon fetch."""
+    items: list[ChatHistoryItem] = []
+    for s in sources or ():
+        if not isinstance(s, dict):
+            continue
+        t = s.get("type")
+        sub = s.get("appMessageType")
+        sender = str(s.get("senderName") or "").strip()
+        sender_id = str(s.get("senderId") or "").strip()
+        sent_at = str(s.get("createdAt") or "").strip()
+        preview = str(s.get("preview") or "").strip()
+        if t == IMAGE:
+            items.append(ChatHistoryItem(kind="image", sender=sender, sender_id=sender_id, sent_at=sent_at))
+        elif t == VIDEO:
+            items.append(ChatHistoryItem(kind="video", sender=sender, sender_id=sender_id, sent_at=sent_at))
+        elif t == VOICE:
+            items.append(ChatHistoryItem(kind="voice", sender=sender, sender_id=sender_id, sent_at=sent_at))
+        elif t == STICKER:
+            items.append(ChatHistoryItem(kind="sticker", sender=sender, sender_id=sender_id, sent_at=sent_at))
+        elif t == LOCATION:
+            loc_text = preview.removeprefix("📍").strip()
+            items.append(ChatHistoryItem(
+                kind="location", sender=sender, sender_id=sender_id, sent_at=sent_at, text=loc_text,
+            ))
+        elif t == APP and sub in APP_FILE_TYPES:
+            fname = preview.removeprefix("[文件]").strip()
+            items.append(ChatHistoryItem(
+                kind="file", sender=sender, sender_id=sender_id, sent_at=sent_at, title=fname,
+            ))
+        elif t == APP and sub == APP_CHANNELS:
+            ch_title = preview.removeprefix("🎬").strip()
+            items.append(ChatHistoryItem(
+                kind="channels", sender=sender, sender_id=sender_id, sent_at=sent_at, title=ch_title,
+            ))
+        elif t == APP and sub in (APP_FORWARDED, APP_BIG_XML):
+            ntitle = preview.removeprefix("📜").strip().removeprefix("聊天记录").lstrip(" ·").strip() or "聊天记录"
+            items.append(ChatHistoryItem(
+                kind="chat_history", sender=sender, sender_id=sender_id, sent_at=sent_at, title=ntitle,
+            ))
+        else:
+            items.append(ChatHistoryItem(
+                kind="text", sender=sender, sender_id=sender_id, sent_at=sent_at, text=preview,
+            ))
+    return items
 
 
 def _strip_chat_history_tag(line: str) -> tuple[bool, str]:
@@ -957,104 +1140,41 @@ def _strip_chat_history_tag(line: str) -> tuple[bool, str]:
     return False, s
 
 
-def _split_history_sender_line(line: str) -> tuple[str, str] | None:
-    if ": " not in line:
-        return None
-    sender, rest = line.split(": ", 1)
-    if not sender or len(sender) > 80:
-        return None
-    if sender.lower().startswith(("http", "https", "ftp")) and rest.startswith("//"):
-        return None
-    return sender, rest
+def parse_chat_history(msg_or_history: dict | None) -> ParsedChatHistory:
+    """Parse `agent-wechat` v4.0.0's structured `NativeMessage.chatHistory` payload."""
+    if not isinstance(msg_or_history, dict):
+        return ParsedChatHistory(title="聊天记录", unavailable=True)
 
-
-def parse_chat_history(body: str | None, app_type: int | None = None) -> ParsedChatHistory:
-    """Parse `agent-wechat`'s flattened `49/19` or `49/40` `forwarded.rs` text into structured items."""
-    raw = (body or "").replace("\r\n", "\n").replace("\r", "\n").strip("\n")
-    stripped = raw.strip()
-    if not stripped or stripped == _CHAT_HISTORY_UNAVAILABLE:
-        return ParsedChatHistory(title="聊天记录", unavailable=(app_type == APP_BIG_XML or stripped == _CHAT_HISTORY_UNAVAILABLE))
-
-    unavailable = False
-    truncated = False
-    if stripped.endswith(_CHAT_HISTORY_UNAVAILABLE):
-        unavailable = True
-        raw = stripped[:-len(_CHAT_HISTORY_UNAVAILABLE)].rstrip("\n")
-    elif raw.endswith("\n" + _CHAT_HISTORY_TRUNCATED) or stripped == _CHAT_HISTORY_TRUNCATED:
-        truncated = True
-        raw = raw[:raw.rfind(_CHAT_HISTORY_TRUNCATED)].rstrip("\n")
-
-    lines = raw.split("\n") if raw.strip() else []
-    if not lines:
-        return ParsedChatHistory(title="聊天记录", unavailable=unavailable, truncated=truncated)
-
-    has_tag, head_title = _strip_chat_history_tag(lines[0])
-    if not has_tag and len(head_title) > 120:
-        return ParsedChatHistory(title="聊天记录", description=raw.strip(), unavailable=unavailable, truncated=truncated)
-    title = head_title or "聊天记录"
-    rest_lines = lines[1:]
-    if unavailable:
-        desc = "\n".join(x for x in rest_lines if x.strip()).strip()
-        return ParsedChatHistory(title=title, description=desc, unavailable=True, truncated=truncated)
-    if not has_tag:
-        desc = "\n".join(x for x in rest_lines if x.strip()).strip()
-        return ParsedChatHistory(title=title, description=desc, unavailable=False, truncated=truncated)
-
-    root_items: list[ChatHistoryItem] = []
-    # Stack of (depth, target_list, parent_nested_item)
-    stack: list[tuple[int, list[ChatHistoryItem], ChatHistoryItem | None]] = [(0, root_items, None)]
-
-    for line in rest_lines:
-        lead = len(line) - len(line.lstrip(" "))
-        content = line.lstrip(" ")
-        if not content:
-            cur_list = stack[-1][1]
-            if cur_list and not cur_list[-1].is_media and not cur_list[-1].nested_title:
-                cur_list[-1].body += "\n"
-            continue
-        depth = lead // 2 if lead % 2 == 0 else stack[-1][0]
-        if depth > stack[-1][0] + 1:
-            depth = stack[-1][0] + 1
-
-        if content in (_NESTED_HISTORY_OMITTED, _NESTED_HISTORY_UNAVAILABLE):
-            note = "嵌套聊天记录超出层级上限" if content == _NESTED_HISTORY_OMITTED else "嵌套聊天记录暂不可用"
-            parent = stack[-1][2]
-            if parent is not None:
-                parent.nested_note = note
-            elif stack[-1][1] and stack[-1][1][-1].nested_title:
-                stack[-1][1][-1].nested_note = note
-            continue
-
-        while len(stack) > 1 and depth < stack[-1][0]:
-            stack.pop()
-
-        cur_depth, cur_list, _ = stack[-1]
-        is_nested_bare, bare_title = _strip_chat_history_tag(content)
-        if is_nested_bare:
-            item = ChatHistoryItem(sender="", body="", nested_title=bare_title or "聊天记录")
-            cur_list.append(item)
-            stack.append((cur_depth + 1, item.nested_items, item))
-            continue
-
-        split = _split_history_sender_line(content)
-        if split is not None:
-            sender, val = split
-            is_nested, ntitle = _strip_chat_history_tag(val)
-            if is_nested:
-                item = ChatHistoryItem(sender=sender, body="", nested_title=ntitle or "聊天记录")
-                cur_list.append(item)
-                stack.append((cur_depth + 1, item.nested_items, item))
-            elif val == "[media]":
-                cur_list.append(ChatHistoryItem(sender=sender, body="", is_media=True))
+    if isinstance(msg_or_history.get("chatHistory"), dict):
+        ch = msg_or_history["chatHistory"]
+    elif isinstance(msg_or_history.get("items"), list) and "type" not in msg_or_history:
+        ch = msg_or_history
+    else:
+        body = str(msg_or_history.get("body") or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+        title = "聊天记录"
+        desc = ""
+        if body and body != _CHAT_HISTORY_UNAVAILABLE:
+            if body.endswith(_CHAT_HISTORY_UNAVAILABLE):
+                body = body[:-len(_CHAT_HISTORY_UNAVAILABLE)].rstrip("\n")
+            lines = body.split("\n")
+            has_tag, head = _strip_chat_history_tag(lines[0])
+            if has_tag:
+                if head:
+                    title = head
+                desc = "\n".join(x for x in lines[1:] if x.strip()).strip()
             else:
-                cur_list.append(ChatHistoryItem(sender=sender, body=val))
-        else:
-            if cur_list and not cur_list[-1].is_media and not cur_list[-1].nested_title:
-                cur_list[-1].body = f"{cur_list[-1].body}\n{content}" if cur_list[-1].body else content
-            else:
-                cur_list.append(ChatHistoryItem(sender="", body=content))
+                desc = body.strip()
+        return ParsedChatHistory(title=title, description=desc, unavailable=True)
 
-    return ParsedChatHistory(title=title, items=root_items, unavailable=False, truncated=truncated)
+    title = str(ch.get("title") or "").strip() or "聊天记录"
+    truncated = bool(ch.get("truncated"))
+    raw_items = ch.get("items")
+    items = [
+        _parse_chat_history_item(it)
+        for it in (raw_items if isinstance(raw_items, list) else ())
+        if isinstance(it, dict)
+    ]
+    return ParsedChatHistory(title=title, items=items, unavailable=False, truncated=truncated)
 
 
 def _render_history_items_html(items: list[ChatHistoryItem], depth: int = 0) -> list[str]:
@@ -1062,16 +1182,23 @@ def _render_history_items_html(items: list[ChatHistoryItem], depth: int = 0) -> 
     lines: list[str] = []
     for item in items:
         sender_html = f"<b>{_fmt_wx_text(item.sender)}</b>：" if item.sender else ""
-        if item.nested_title:
+        if item.is_nested:
             lines.append(f"{pad}{sender_html}📜 <b>{_fmt_wx_text(item.nested_title)}</b>")
             if item.nested_items:
                 lines.extend(_render_history_items_html(item.nested_items, depth + 1))
             if item.nested_note:
                 lines.append(f"{pad}  <i>（{_esc(item.nested_note)}）</i>")
-        elif item.is_media:
-            lines.append(f"{pad}{sender_html}<i>[图片/媒体]</i>")
+        elif item.kind == "link" and item.url.startswith(("http://", "https://")):
+            label = item.title.strip() or item.url.strip()
+            lines.append(f'{pad}{sender_html}[链接] <a href="{_esc(item.url)}">{_fmt_wx_text(label)}</a>')
+        elif item.kind == "file":
+            fname = item.title.strip() or item.text.strip()
+            size_txt = format_byte_size(item.advertised_size)
+            suffix = f" ({size_txt})" if size_txt else ""
+            body_txt = f"[文件] {fname}{suffix}" if fname else f"[文件]{suffix}"
+            lines.append(f"{pad}{sender_html}{_fmt_wx_text(body_txt)}")
         else:
-            body_html = _fmt_wx_text(format_history_item_body(item.body))
+            body_html = _fmt_wx_text(item.display_body())
             if "\n" in body_html and pad:
                 body_html = body_html.replace("\n", "\n" + pad)
             lines.append(f"{pad}{sender_html}{body_html}")
@@ -1880,6 +2007,9 @@ def format_wx_summary(summary: object, *, direction: str | None = None, resolve_
 
     if kind == "file_upload":
         filename = _clean_summary_str(summary.get("filename"))
+        size_txt = format_byte_size(_clean_opt_int(summary.get("size")))
+        if filename and size_txt:
+            return f"📎 <b>文件上传中</b>：{_fmt_wx_text(filename)}（{size_txt}）"
         return f"📎 <b>文件上传中</b>：{_fmt_wx_text(filename)}" if filename else "📎 <b>文件上传中</b>"
 
     if kind == "group_announcement":
@@ -2002,7 +2132,7 @@ def format_wx_body(msg: dict, *, resolve_name=None) -> str:
         note = f"{_fmt_wx_text(link['note'])}\n" if link.get("note") else ""
         return note + _link_body(link, inline_url=True)
     if t == APP and msg.get("appMessageType") in (APP_FORWARDED, APP_BIG_XML):
-        parsed = parse_chat_history(body, msg.get("appMessageType"))
+        parsed = parse_chat_history(msg)
         return "\n".join(format_chat_history_chunks(parsed))
     if t == STICKER:
         return "[表情]"
@@ -2028,8 +2158,9 @@ def quote_inline_text(q: dict) -> str:
             emb_text = "🎬 " + emb_text[len(pfx):]
             break
     if emb_text == _CHAT_HISTORY_PREFIX or emb_text.startswith(_CHAT_HISTORY_PREFIX + " ") or emb_text.startswith(_CHAT_HISTORY_PREFIX + "\n"):
-        parsed_q = parse_chat_history(emb_text, APP_FORWARDED)
-        return f"📜 {parsed_q.title}" if parsed_q.title and parsed_q.title != "聊天记录" else "[聊天记录]"
+        first_line = emb_text.splitlines()[0]
+        _, h_title = _strip_chat_history_tag(first_line)
+        return f"📜 {h_title}" if h_title and h_title != "聊天记录" else "[聊天记录]"
     if emb_text:
         return emb_text
     if q.get("embeddedImage"):
@@ -2056,6 +2187,7 @@ def quote_inline_text(q: dict) -> str:
     if qt == APP:
         return {
             APP_FILE: "[文件]",
+            APP_FILE_VARIANT: "[文件]",
             APP_FORWARDED: "[聊天记录]",
             APP_BIG_XML: "[聊天记录]",
             APP_CHANNELS: "[视频号]",
@@ -2080,7 +2212,7 @@ def quote_msg_summary(orig: dict) -> str:
         return f"📍 {label}" if label else "[位置]"
     if t == APP:
         link = orig.get("link") or {}
-        if sub == APP_FILE:
+        if sub in APP_FILE_TYPES:
             name = (link.get("title") or "").strip()
             return f"[文件] {name}" if name else "[文件]"
         if sub == APP_CHANNELS:
@@ -2089,7 +2221,7 @@ def quote_msg_summary(orig: dict) -> str:
                 return f"🎬 {title}"
             return f"🎬 视频号 · {link['sourceName']}" if link.get("sourceName") else "[视频号]"
         if sub in (APP_FORWARDED, APP_BIG_XML):
-            parsed = parse_chat_history(body, sub)
+            parsed = parse_chat_history(orig)
             if parsed.title and parsed.title != "聊天记录":
                 return f"📜 聊天记录 · {parsed.title}"
             previews = parsed.preview_lines(max_items=1)

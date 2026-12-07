@@ -217,13 +217,13 @@ class BridgeTests(BridgeTestMixin, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.b.store.tg_for_wx("wxid_bob", None, st_server), (chat, 8821))
 
         self.daemon.add_message(
-            "wx_q1", "wxid_bob", "虎子快点把手手放进去", type_=49, appMessageType=57, server="701",
+            "wx_q1", "wxid_bob", "今天午饭吃什么好呢", type_=49, appMessageType=57, server="701",
             quote={"senderName": "我", "serverId": st_server, "messageId": "committed-st-1"},
         )
         await self.event("wx_q1", "wxid_bob")
         q1_sent = self.b.bot.sent[-1]
         self.assertEqual(q1_sent.kwargs["reply_to"], 8821)
-        self.assertEqual(q1_sent.text, "虎子快点把手手放进去")
+        self.assertEqual(q1_sent.text, "今天午饭吃什么好呢")
 
         # 2) Text sent from TG, then bot update arrives *after* _record_send -> still pairs & enables native reply
         await self.b.on_tg_message(tg_event(chat, 8202, "first from tg"))
@@ -773,7 +773,7 @@ class BridgeTests(BridgeTestMixin, unittest.IsolatedAsyncioTestCase):
             link={
                 "title": "当前版本不支持展示该内容，请升级至最新版本。",
                 "description": "视频文案 <tag>",
-                "sourceName": "老抽搞笑动画",
+                "sourceName": "示例搞笑动画",
                 "url": "https://support.weixin.qq.com/security/readtemplate?t=w_security_center_website/upgrade",
             },
         )
@@ -793,7 +793,7 @@ class BridgeTests(BridgeTestMixin, unittest.IsolatedAsyncioTestCase):
                 "embeddedLink": {
                     "title": "当前版本不支持展示该内容，请升级至最新版本。",
                     "description": "引用的视频文案",
-                    "sourceName": "仙桃电视台",
+                    "sourceName": "示例城市电视台",
                 },
             },
         )
@@ -805,7 +805,7 @@ class BridgeTests(BridgeTestMixin, unittest.IsolatedAsyncioTestCase):
         from bridge import cards as cards_mod
 
         ch1_sent, ch2_sent, lk1_sent, q1_sent = self.b.bot.sent[-4:]
-        self.assertEqual(ch1_sent.text, "🎬 <b>视频号 · 老抽搞笑动画</b>\n视频文案 &lt;tag&gt;")
+        self.assertEqual(ch1_sent.text, "🎬 <b>视频号 · 示例搞笑动画</b>\n视频文案 &lt;tag&gt;")
         self.assertEqual(ch2_sent.text, "🎬 <b>视频号</b>\n仅正文")
         if cards_mod._font_paths()[3]:
             self.assertEqual(lk1_sent.file.name, "link-card.png")
@@ -936,22 +936,144 @@ class BridgeTests(BridgeTestMixin, unittest.IsolatedAsyncioTestCase):
 
     async def test_file_upload_notice_is_skipped(self):
         self.daemon.add_thread("wxid_bob", "Bob")
-        self.daemon.add_message("up1", "wxid_bob", "[File upload notice]\ninvoice.pdf", type_=49, appMessageType=74)
+        self.daemon.add_message("up1", "wxid_bob", "[File uploading] invoice.pdf", type_=49, appMessageType=74)
+        self.daemon.add_message("up2", "wxid_bob", "[File uploading] draft.docx", type_=49, appMessageType=131)
         self.daemon.add_message("f1", "wxid_bob", "invoice.pdf", type_=49, appMessageType=6)
         self.daemon.media["f1"] = [{"id": "asset-f1", "kind": "file", "state": "available", "variant": "original",
                                     "actualVariant": "original", "contentType": "application/pdf", "byteLength": 4,
                                     "filename": "invoice.pdf"}]
         await self.event("up1", "wxid_bob")
+        await self.event("up2", "wxid_bob")
         self.assertEqual(self.b.user.created, [])
         self.assertEqual(self.b.bot.sent, [])
         await self.event("f1", "wxid_bob")
         self.assertEqual(self.b.bot.sent[-1].file.name, "invoice.pdf")
 
+    async def test_v400_file_upload_in_place_reconciliation_and_removal(self):
+        from datetime import datetime, timezone
+
+        self.daemon.add_thread("wxid_bob", "Bob")
+        self.b.store.link("wxid_bob", -701, "Bob")
+        self.b.since = datetime(2026, 12, 6, 10, 0, 0, tzinfo=timezone.utc).timestamp()
+
+        # 1) Live upload notice (49/74) skipped on message.committed, then replaced in place on message.updated
+        self.daemon.add_message(
+            "up_live", "wxid_bob", "[File uploading] report.pdf",
+            type_=49, appMessageType=74, server="7001",
+            createdAt="2026-12-06T10:01:00Z",
+            summary={"kind": "file_upload", "filename": "report.pdf", "size": 4096},
+        )
+        await self.b.handle_event({
+            "cursor": "10", "kind": "message.committed", "createdAt": "2026-12-06T10:01:00Z",
+            "data": {"messageId": "up_live", "threadId": "wxid_bob", "origin": "live", "direction": "incoming"},
+        })
+        self.assertEqual(self.b.bot.sent, [])
+
+        # Daemon replaces the SAME messageId in place with 49/6 and emits message.updated(change="file_upload_completed")
+        self.daemon.add_message(
+            "up_live", "wxid_bob", "report.pdf",
+            type_=49, appMessageType=6, server="7002",
+            createdAt="2026-12-06T10:01:00Z",
+        )
+        self.daemon.media["up_live"] = [{
+            "id": "asset-up-live", "kind": "file", "state": "available", "variant": "original",
+            "actualVariant": "original", "contentType": "application/pdf", "byteLength": 4,
+            "filename": "report.pdf",
+        }]
+        await self.b.handle_event({
+            "cursor": "11", "kind": "message.updated", "createdAt": "2026-12-06T10:02:00Z",
+            "data": {
+                "messageId": "up_live", "threadId": "wxid_bob", "origin": "live",
+                "direction": "incoming", "change": "file_upload_completed",
+            },
+        })
+        self.assertEqual(len(self.b.bot.sent), 1)
+        self.assertEqual(self.b.bot.sent[-1].file.name, "report.pdf")
+
+        # Replaying the same file_upload_completed event must NOT duplicate the file
+        await self.b.handle_event({
+            "cursor": "11", "kind": "message.updated", "createdAt": "2026-12-06T10:02:00Z",
+            "data": {
+                "messageId": "up_live", "threadId": "wxid_bob", "origin": "live",
+                "direction": "incoming", "change": "file_upload_completed",
+            },
+        })
+        self.assertEqual(len(self.b.bot.sent), 1)
+
+        # Recalling the reconciled file (same messageId, new serverId 7002) marks recall in Telegram
+        await self.b.handle_event({
+            "cursor": "12", "kind": "message.recalled", "createdAt": "2026-12-06T10:03:00Z",
+            "data": {"messageId": "up_live", "threadId": "wxid_bob", "serverId": "7002"},
+        })
+        self.assertIn("撤回", self.b.bot.sent[-1].text)
+
+        # 2) Catch-up file_upload_completed: notice started BEFORE bridge.since, finished AFTER bridge.since (49/130 variant!)
+        self.daemon.add_message(
+            "up_catchup", "wxid_bob", "archive.zip",
+            type_=49, appMessageType=130, server="7010",
+            createdAt="2026-12-06T09:50:00Z",  # older than self.b.since (10:00Z)
+        )
+        self.daemon.media["up_catchup"] = [{
+            "id": "asset-up-catchup", "kind": "file", "state": "available", "variant": "original",
+            "actualVariant": "original", "contentType": "application/zip", "byteLength": 4,
+            "filename": "archive.zip",
+        }]
+        await self.b.handle_event({
+            "cursor": "13", "kind": "message.updated", "createdAt": "2026-12-06T10:05:00Z",
+            "data": {
+                "messageId": "up_catchup", "threadId": "wxid_bob", "origin": "catchup",
+                "direction": "incoming", "change": "file_upload_completed",
+            },
+        })
+        self.assertEqual(self.b.bot.sent[-1].file.name, "archive.zip")
+
+        # 3) Catch-up file_upload_completed whose event itself is older than bridge.since is skipped
+        sent_before = len(self.b.bot.sent)
+        self.daemon.add_message(
+            "up_old", "wxid_bob", "old.pdf",
+            type_=49, appMessageType=6, server="7011",
+            createdAt="2026-12-06T09:40:00Z",
+        )
+        await self.b.handle_event({
+            "cursor": "14", "kind": "message.updated", "createdAt": "2026-12-06T09:45:00Z",
+            "data": {
+                "messageId": "up_old", "threadId": "wxid_bob", "origin": "catchup",
+                "direction": "incoming", "change": "file_upload_completed",
+            },
+        })
+        self.assertEqual(len(self.b.bot.sent), sent_before)
+
+        # 4) file_upload_removed deletes notice cleanly (even when daemon returns 404 for messageId)
+        await self.b.handle_event({
+            "cursor": "15", "kind": "message.updated", "createdAt": "2026-12-06T10:06:00Z",
+            "data": {
+                "messageId": "up_gone_404", "threadId": "wxid_bob", "origin": "live",
+                "direction": "incoming", "change": "file_upload_removed",
+            },
+        })
+        self.assertEqual(len(self.b.bot.sent), sent_before)
+
+        # 5) Outgoing file_upload_completed respects forward_outgoing=False
+        self.b.cfg.bridge.forward_outgoing = False
+        self.daemon.add_message(
+            "up_out", "wxid_bob", "mine.pdf",
+            type_=49, appMessageType=6, direction="outgoing", sender="wxid_self", server="7012",
+            createdAt="2026-12-06T10:07:00Z",
+        )
+        await self.b.handle_event({
+            "cursor": "16", "kind": "message.updated", "createdAt": "2026-12-06T10:07:00Z",
+            "data": {
+                "messageId": "up_out", "threadId": "wxid_bob", "origin": "live",
+                "direction": "outgoing", "change": "file_upload_completed",
+            },
+        })
+        self.assertEqual(len(self.b.bot.sent), sent_before)
+
     async def test_wecom_attachment_failure_explains_upstream_limit(self):
         self.daemon.add_thread("room@chatroom", "Team", kind="group")
-        self.daemon.add_message("oi1", "room@chatroom", None, type_=3, sender="25984985782492847@openim")
+        self.daemon.add_message("oi1", "room@chatroom", None, type_=3, sender="10000000000000001@openim")
         self.daemon.add_message("of1", "room@chatroom", "报价单.xlsx", type_=49, appMessageType=6,
-                                sender="25984985782492847@openim", link={"title": "报价单.xlsx"})
+                                sender="10000000000000001@openim", link={"title": "报价单.xlsx"})
         self.daemon.add_message("wf1", "room@chatroom", "a<b>.pdf", type_=49, appMessageType=6, sender="wxid_bob")
         self.daemon.media_errors.update(oi1="unsupported_media", of1="unsupported_media", wf1="unsupported_media")
         for mid in ("oi1", "of1", "wf1"):
@@ -981,15 +1103,15 @@ class BridgeTests(BridgeTestMixin, unittest.IsolatedAsyncioTestCase):
         self.daemon.add_thread("wxid_alice", "Alice")
         self.daemon.add_message("m1", "wxid_alice", "", type=49, appMessageType=51, link={
             "title": "当前版本不支持展示该内容",
-            "description": "#静电#内容过于真实[捂脸][捂脸]",
-            "sourceName": "老抽搞笑动画",
+            "description": "#日常#内容过于真实[捂脸][捂脸]",
+            "sourceName": "示例搞笑动画",
             "url": "https://support.weixin.qq.com/security/readtemplate?t=w_upgrade",
         })
         await self.event("m1", "wxid_alice")
         sent = self.b.bot.sent[-1].text
-        self.assertIn("🎬 <b>视频号 · 老抽搞笑动画</b>", sent)
-        self.assertIn("#静电 内容过于真实🤦🤦", sent)
-        self.assertNotIn("#静电#", sent)
+        self.assertIn("🎬 <b>视频号 · 示例搞笑动画</b>", sent)
+        self.assertIn("#日常 内容过于真实🤦🤦", sent)
+        self.assertNotIn("#日常#", sent)
 
         self.daemon.add_message("m2", "wxid_alice", "看看#日常##搞笑#还挺好[破涕为笑] https://a.b/#x#1 <tag>")
         await self.event("m2", "wxid_alice")
@@ -997,9 +1119,9 @@ class BridgeTests(BridgeTestMixin, unittest.IsolatedAsyncioTestCase):
         self.assertIn("看看 #日常 #搞笑 还挺好😂 https://a.b/#x#1 &lt;tag&gt;", sent2)
 
         # Newly covered official WeChat emojis (e.g. [社会社会]), system pat notices, and quote truncation boundaries
-        self.daemon.add_message("m3", "wxid_alice", "有的，最近我们找供应商把材料价格压了，正在整理新方案[社会社会]")
+        self.daemon.add_message("m3", "wxid_alice", "好的，我们正在整理最新方案细节，稍后发你[社会社会]")
         await self.event("m3", "wxid_alice")
-        self.assertEqual(self.b.bot.sent[-1].text, "有的，最近我们找供应商把材料价格压了，正在整理新方案🫡")
+        self.assertEqual(self.b.bot.sent[-1].text, "好的，我们正在整理最新方案细节，稍后发你🫡")
 
         self.daemon.add_message("m4", "wxid_alice", "Alice 拍了拍我[社会社会]", type=10000)
         await self.event("m4", "wxid_alice")
@@ -1384,7 +1506,7 @@ class BridgeTests(BridgeTestMixin, unittest.IsolatedAsyncioTestCase):
             id=103, message="", action=None, via_bot_id=None, reply_to=None,
             photo=None, voice=None, video_note=None, gif=None, video=None, sticker=None,
             media=SimpleNamespace(document=SimpleNamespace(id=7003)),
-            file=SimpleNamespace(size=100, mime_type="image/jpeg", ext=".jpg", name="IMG_6186.JPG"),
+            file=SimpleNamespace(size=100, mime_type="image/jpeg", ext=".jpg", name="DEMO_0001.JPG"),
         )
         file_bot = SimpleNamespace(
             id=8803, message="", media=SimpleNamespace(document=SimpleNamespace(id=7003)),
@@ -1401,7 +1523,7 @@ class BridgeTests(BridgeTestMixin, unittest.IsolatedAsyncioTestCase):
         )
         alert3 = self.b.bot.sent[-1]
         self.assertEqual(alert3.kwargs["reply_to"], 8803)
-        self.assertEqual(alert3.text, "⚠️ 发送[文件 IMG_6186.JPG]到微信失败：文件太大")
+        self.assertEqual(alert3.text, "⚠️ 发送[文件 DEMO_0001.JPG]到微信失败：文件太大")
 
         # 3) Basic group where bot cannot see user messages -> no bogus user-side reply_to, text still identifies message
         self.b._bot_pair_wait = 0.0
@@ -1423,57 +1545,57 @@ class BridgeTests(BridgeTestMixin, unittest.IsolatedAsyncioTestCase):
         from unittest import mock
 
         self.daemon.add_thread("wxid_alice", "Alice")
-        self.daemon.add_thread("123@chatroom", "饭局群", kind="group")
-        self.daemon.add_contact("wxid_amir", "Amir")
+        self.daemon.add_thread("123@chatroom", "聚餐群", kind="group")
+        self.daemon.add_contact("wxid_demo_member", "DemoMember")
         self.b.store.link("wxid_alice", -1001, "Alice")
-        self.b.store.link("123@chatroom", -1002, "饭局群")
+        self.b.store.link("123@chatroom", -1002, "聚餐群")
 
         # 1) Direct chat location -> single InputMediaVenue message
         self.daemon.add_message(
             "loc1", "wxid_alice", "", type_=48,
-            location={"name": "新粤新疆菜", "address": "体育西路191号佳兆业广场F3-301",
-                      "latitude": 23.133, "longitude": 113.321},
+            location={"name": "示例风味餐厅", "address": "示例大道100号演示广场F3-301",
+                      "latitude": 30.123, "longitude": 120.456},
         )
         before = len(self.b.bot.sent)
         await self.event("loc1", "wxid_alice")
         self.assertEqual(len(self.b.bot.sent) - before, 1)
         m1 = self.b.bot.sent[-1]
         self.assertIsInstance(m1.file, types.InputMediaVenue)
-        self.assertEqual(m1.file.title, "新粤新疆菜")
-        self.assertEqual(m1.file.address, "体育西路191号佳兆业广场F3-301")
-        self.assertEqual((m1.file.geo_point.lat, m1.file.geo_point.long), (23.133, 113.321))
+        self.assertEqual(m1.file.title, "示例风味餐厅")
+        self.assertEqual(m1.file.address, "示例大道100号演示广场F3-301")
+        self.assertEqual((m1.file.geo_point.lat, m1.file.geo_point.long), (30.123, 120.456))
 
         # 2) Group chat location -> sender included in venue title, still single message
         self.daemon.add_message(
-            "loc2", "123@chatroom", "", type_=48, sender="wxid_amir",
-            location={"name": "新粤新疆菜", "address": "体育西路191号佳兆业广场F3-301",
-                      "latitude": 23.133, "longitude": 113.321},
+            "loc2", "123@chatroom", "", type_=48, sender="wxid_demo_member",
+            location={"name": "示例风味餐厅", "address": "示例大道100号演示广场F3-301",
+                      "latitude": 30.123, "longitude": 120.456},
         )
         before = len(self.b.bot.sent)
         await self.event("loc2", "123@chatroom")
         self.assertEqual(len(self.b.bot.sent) - before, 1)
         m2 = self.b.bot.sent[-1]
         self.assertIsInstance(m2.file, types.InputMediaVenue)
-        self.assertEqual(m2.file.title, "Alice in group：新粤新疆菜")
-        self.assertEqual(m2.file.address, "体育西路191号佳兆业广场F3-301")
+        self.assertEqual(m2.file.title, "Alice in group：示例风味餐厅")
+        self.assertEqual(m2.file.address, "示例大道100号演示广场F3-301")
 
         # 3) Outgoing from phone -> "我（手机端）" prefix in venue title
         self.daemon.add_message(
             "loc3", "wxid_alice", "", type_=48, direction="outgoing",
-            location={"name": "广州塔", "address": "", "latitude": 23.1064, "longitude": 113.3245},
+            location={"name": "示例观景塔", "address": "", "latitude": 30.1064, "longitude": 120.3245},
         )
         before = len(self.b.bot.sent)
         await self.event("loc3", "wxid_alice")
         self.assertEqual(len(self.b.bot.sent) - before, 1)
         m3 = self.b.bot.sent[-1]
         self.assertIsInstance(m3.file, types.InputMediaVenue)
-        self.assertEqual(m3.file.title, "我（手机端）：广州塔")
-        self.assertEqual(m3.file.address, "23.106400, 113.324500")
+        self.assertEqual(m3.file.title, "我（手机端）：示例观景塔")
+        self.assertEqual(m3.file.address, "30.106400, 120.324500")
 
         # 4) Missing name with address only -> non-empty title & address
         self.daemon.add_message(
-            "loc4", "123@chatroom", "", type_=48, sender="wxid_amir",
-            location={"name": "", "address": "体育西路191号", "latitude": 23.133, "longitude": 113.321},
+            "loc4", "123@chatroom", "", type_=48, sender="wxid_demo_member",
+            location={"name": "", "address": "示例大道100号", "latitude": 30.123, "longitude": 120.456},
         )
         before = len(self.b.bot.sent)
         await self.event("loc4", "123@chatroom")
@@ -1481,7 +1603,7 @@ class BridgeTests(BridgeTestMixin, unittest.IsolatedAsyncioTestCase):
         m4 = self.b.bot.sent[-1]
         self.assertIsInstance(m4.file, types.InputMediaVenue)
         self.assertEqual(m4.file.title, "Alice in group：位置")
-        self.assertEqual(m4.file.address, "体育西路191号")
+        self.assertEqual(m4.file.address, "示例大道100号")
 
         # 5) Venue rejected by Telegram -> falls back to text + InputMediaGeoPoint
         orig_send_file = self.b.bot.send_file

@@ -99,9 +99,13 @@ class FakeDaemon:
         self.avatar_op = {"id": "avop", "state": "succeeded"}
         self.avatar_lag = 0  # reads after a successful refresh that still miss (profile reader lag)
         self.media: dict[str, list[dict]] = {}  # message id -> media assets (default: one available PNG)
+        self.item_media: dict[tuple[str, str], list[dict]] = {}  # (message id, item id) -> media assets
+        self.item_media_errors: dict[tuple[str, str], tuple[int, str]] = {}
         self.media_bytes: dict[str, tuple[bytes, str]] = {}  # asset id -> (bytes, content_type)
         self.content_requests: list[tuple[str, str | None]] = []  # (asset id, representation)
         self.media_transfers: list[tuple[str, dict]] = []
+        self.item_media_transfers: list[tuple[str, str, dict]] = []
+        self.item_transfer_actual_variant: dict[str, str] = {}  # asset id -> overridden actualVariant on download
         self.transfer_fail_variants: set[str] = set()
         self.transfer_fail_reasons: dict[str, str] = {}
         self.transfer_jobs: dict[str, dict] = {}
@@ -192,6 +196,35 @@ class FakeDaemon:
             return httpx.Response(202, json={"id": "rcop", "state": "queued"})
         if rest[:2] == ["operations", "rcop"]:
             return httpx.Response(200, json=self.recall_op)
+        if rest[0] == "messages" and len(rest) == 5 and rest[2] == "items" and rest[4] == "media" and m == "GET":
+            key = (rest[1], rest[3])
+            if key in self.item_media_errors:
+                st, code = self.item_media_errors[key]
+                return httpx.Response(st, json={"error": {"code": code, "retryable": st >= 500}})
+            return httpx.Response(200, json={"items": self.item_media.get(key, [])})
+        if rest[0] == "messages" and len(rest) == 5 and rest[2] == "items" and rest[4] == "media-transfers" and m == "POST":
+            body = json.loads(request.content)
+            mid, item_id = rest[1], rest[3]
+            if body.get("messageId") != mid:
+                return httpx.Response(400, json={"error": {"code": "message_identity_mismatch", "retryable": False}})
+            self.item_media_transfers.append((mid, item_id, body))
+            jid = f"itemdljob{len(self.item_media_transfers)}"
+            q = body.get("quality")
+            if q in self.transfer_fail_variants or q in self.transfer_fail_reasons:
+                self.transfer_jobs[jid] = {
+                    "id": jid, "state": "failed", "reason": self.transfer_fail_reasons.get(q, "cdn_failed"),
+                }
+            else:
+                for a in self.item_media.get((mid, item_id), []):
+                    if (body.get("assetId") and a.get("id") == body["assetId"]) or (
+                        not body.get("assetId") and q in (a.get("variant"), "best")
+                    ):
+                        a["state"] = "available"
+                        aid = str(a.get("id") or "")
+                        a["actualVariant"] = self.item_transfer_actual_variant.get(aid, a.get("variant"))
+                        break
+                self.transfer_jobs[jid] = {"id": jid, "state": "available"}
+            return httpx.Response(202, json={"id": jid, "state": "queued"})
         if rest[0] == "messages" and len(rest) == 3 and rest[2] == "media-transfers" and m == "POST":
             body = json.loads(request.content)
             mid = rest[1]
@@ -418,7 +451,7 @@ class FakeDaemon:
         if rest[0] == "sends" and m == "GET":
             n = rest[1].removeprefix("send")
             return httpx.Response(200, json={"id": rest[1], "state": "accepted", "serverId": f"90{n}"})
-        if rest[0] == "jobs":
+        if rest[0] in ("jobs", "media-jobs"):
             if rest[1] in self.transfer_jobs:
                 return httpx.Response(200, json=self.transfer_jobs[rest[1]])
             if rest[1].startswith("stjob"):

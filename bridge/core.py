@@ -85,11 +85,11 @@ from .formatting import (
     _topic_gone,
     _unsupported_label,  # noqa: F401
     contact_card_caption_tail,
-    ChatHistoryItem,
     format_chat_history_chunks,
     format_chat_history_compact,
     format_wx_body,
     forum_setup_text,
+    history_items_from_sources,
     parse_chat_history,
     quote_inline_text,
     quote_msg_summary,
@@ -111,10 +111,10 @@ from .wechat import (
     APP,
     APP_BIG_XML,
     APP_CHANNELS,
-    APP_FILE,
+    APP_FILE_TYPES,
     APP_FORWARDED,
     APP_QUOTE,
-    APP_UPLOAD_NOTICE,
+    APP_UPLOAD_NOTICE_TYPES,
     CONTACT_CARD_TYPES,
     IMAGE,
     LOCATION,
@@ -447,7 +447,7 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
             return None
 
     def _parse_chat_history(self, msg: dict):
-        parsed = parse_chat_history(msg.get("body") or "", msg.get("appMessageType"))
+        parsed = parse_chat_history(msg)
         if parsed.items or parsed.description:
             return parsed
         msg_id = str(msg.get("id") or "").strip()
@@ -459,14 +459,7 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
         sources = row.get("sources") if isinstance(row, dict) and isinstance(row.get("sources"), list) else []
         if sources:
             parsed.unavailable = False
-            parsed.items = [
-                ChatHistoryItem(
-                    sender=str(s.get("senderName") or ""),
-                    body=str(s.get("preview") or ""),
-                    is_media=s.get("type") in (IMAGE, STICKER),
-                )
-                for s in sources
-            ]
+            parsed.items = history_items_from_sources(sources)
         return parsed
 
     def _history_buttons(self, msg: dict, parsed=None) -> list | None:
@@ -733,7 +726,7 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
                     log.info("Skipped WeChat message %s in %s: origin %s", data.get("messageId"),
                              data.get("threadId"), origin)
             elif kind == "message.updated":
-                await self.on_wx_message_updated(data)
+                await self.on_wx_message_updated(data, event_created_at=event.get("createdAt"))
             elif kind == "message.recalled":
                 await self.on_wx_recall(data)
             elif kind == "friend_request.updated":
@@ -756,14 +749,15 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
             return False
         return True
 
-    def _is_new(self, msg: dict, origin: str | None) -> bool:
+    def _is_new(self, msg: dict, origin: str | None, *, event_created_at: str | None = None) -> bool:
         """Forward live messages, and caught-up ones created after the bridge started listening."""
         if origin == "live":
             return True
         if origin != "catchup":
             return False
+        raw_ts = event_created_at or msg.get("createdAt")
         try:
-            created = datetime.fromisoformat(msg["createdAt"]).timestamp()
+            created = datetime.fromisoformat(str(raw_ts).replace("Z", "+00:00")).timestamp()
         except (KeyError, TypeError, ValueError):
             return False
         return created >= getattr(self, "since", 0) - 60  # small allowance for clock differences
@@ -782,7 +776,9 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
         """True for messages sent by our own account (never WeChat type-10000 system notices)."""
         return msg.get("direction") == "outgoing" and msg.get("type") != SYSTEM
 
-    async def on_wx_message(self, message_id: str, origin: str | None) -> None:
+    async def on_wx_message(
+        self, message_id: str, origin: str | None, *, event_created_at: str | None = None,
+    ) -> None:
         if self.store.seen_wx_msg(message_id) or message_id in self._delivering_wx_msgs:
             return
         msg = await self.wx.message(message_id)
@@ -793,13 +789,15 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
             self._note_sent_card_echo(thread_id, msg)
             # Our own sends from Telegram come back as outgoing messages: drop the echo.
             if self.pending_sends.get(thread_id):
-                self._spawn_bg(self._deferred_outgoing(msg, origin))
+                self._spawn_bg(self._deferred_outgoing(msg, origin, event_created_at=event_created_at))
                 return
             if msg.get("serverId") and self.store.claim_echo(thread_id, msg["serverId"], msg["id"]):
                 return
-        await self._maybe_forward(msg, origin)
+        await self._maybe_forward(msg, origin, event_created_at=event_created_at)
 
-    async def _maybe_forward(self, msg: dict, origin: str | None) -> bool:
+    async def _maybe_forward(
+        self, msg: dict, origin: str | None, *, event_created_at: str | None = None,
+    ) -> bool:
         mid = str(msg.get("id") or "")
         if mid:
             if self.store.seen_wx_msg(mid) or mid in self._delivering_wx_msgs:
@@ -810,11 +808,11 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
             skip = None
             if self._is_user_outgoing(msg) and not self.cfg.bridge.forward_outgoing:
                 skip = "outgoing (forward_outgoing = false)"
-            elif not self._is_new(msg, origin):
-                skip = f"history (origin {origin}, created {msg.get('createdAt')})"
+            elif not self._is_new(msg, origin, event_created_at=event_created_at):
+                skip = f"history (origin {origin}, created {event_created_at or msg.get('createdAt')})"
             elif msg.get("recall"):
                 skip = "recalled"
-            elif msg.get("type") == APP and msg.get("appMessageType") == APP_UPLOAD_NOTICE:
+            elif msg.get("type") == APP and msg.get("appMessageType") in APP_UPLOAD_NOTICE_TYPES:
                 skip = "file upload notice"
             thread = None
             if skip is None:
@@ -836,7 +834,9 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
             if mid:
                 self._delivering_wx_msgs.discard(mid)
 
-    async def _deferred_outgoing(self, msg: dict, origin: str | None) -> None:
+    async def _deferred_outgoing(
+        self, msg: dict, origin: str | None, *, event_created_at: str | None = None,
+    ) -> None:
         """Wait until in-flight Telegram sends for this chat settle, then decide whether msg is an echo."""
         tid = msg["threadId"]
         for _ in range(600):
@@ -846,7 +846,7 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
         if msg.get("serverId") and self.store.claim_echo(tid, msg["serverId"], msg["id"]):
             return
         if not self.store.seen_wx_msg(msg["id"]) and msg["id"] not in self._delivering_wx_msgs:
-            await self._maybe_forward(msg, origin)
+            await self._maybe_forward(msg, origin, event_created_at=event_created_at)
 
     # --- group creation ---------------------------------------------------
     def _title(self, thread: dict) -> str:
@@ -993,6 +993,38 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
                 matched = True
         if not matched:
             return False
+        card_id = self._pending_group_cards.get(thread_id)
+        if not (card_id and self.owner_id):
+            return True
+        try:
+            thread = await self.wx.thread(thread_id)
+        except WeChatError:
+            thread = {"id": thread_id, "kind": "group" if is_group_id(thread_id) else "direct"}
+        card_text, btns = await self._render_pending_group_card(thread, q)
+        try:
+            await self.bot.edit_message(
+                self.owner_id, card_id, card_text, parse_mode="html", buttons=btns, link_preview=False
+            )
+        except errors.MessageNotModifiedError:
+            pass
+        except Exception:
+            self._pending_group_cards.pop(thread_id, None)
+        return True
+
+    async def _remove_pending_group_msg(self, thread_id: str, message_id: str) -> bool:
+        """Drop a deleted message (e.g. `file_upload_removed`) from the unbound-group queue."""
+        q = self._pending_group_msgs.get(thread_id)
+        if not q:
+            return False
+        mid = Store._norm_id(message_id)
+        before = len(q)
+        q[:] = [qm for qm in q if Store._norm_id(qm.get("id")) != mid]
+        if len(q) == before:
+            return False
+        if not q:
+            self._pending_group_msgs.pop(thread_id, None)
+            self._pending_group_cards.pop(thread_id, None)
+            return True
         card_id = self._pending_group_cards.get(thread_id)
         if not (card_id and self.owner_id):
             return True
@@ -1717,7 +1749,7 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
         is_contact_card = summary.get("kind") == "contact_card"
         is_channels = t == APP and msg.get("appMessageType") == APP_CHANNELS
         dl_cap = self._wx_to_tg_max_media
-        if t in (IMAGE, VIDEO, VOICE, STICKER) or (t == APP and msg.get("appMessageType") == APP_FILE):
+        if t in (IMAGE, VIDEO, VOICE, STICKER) or (t == APP and msg.get("appMessageType") in APP_FILE_TYPES):
             t_dl0 = time.monotonic()
             try:
                 # Animated wxgf stickers keep their frames only in the original bytes (decoding needs ffmpeg).
@@ -2155,7 +2187,7 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
                     caption = (
                         header + prefix
                         + (self._body(msg)
-                           if (t == APP and msg.get("appMessageType") != APP_FILE) or is_contact_card else "")
+                           if (t == APP and msg.get("appMessageType") not in APP_FILE_TYPES) or is_contact_card else "")
                         + channels_err_note
                     )
                     if t == STICKER:
@@ -2216,7 +2248,7 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
                     kwargs = dict(
                         caption=cap_parts[0] or None, parse_mode="html", reply_to=reply,
                         silent=silent, voice_note=is_voice, supports_streaming=is_video,
-                        force_document=(t == APP and msg.get("appMessageType") == APP_FILE) or (
+                        force_document=(t == APP and msg.get("appMessageType") in APP_FILE_TYPES) or (
                             t == VOICE and not send_media.mime.startswith("audio/")),
                         buttons=card_buttons if (is_contact_card and len(cap_parts) == 1 and card_buttons) else None,
                     )
@@ -2405,11 +2437,39 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
             reply_to = None  # the message it replied to went away with the old group/topic
             return await go(new_chat)
 
-    async def on_wx_message_updated(self, data: dict) -> None:
-        """Refresh a previously forwarded message in place when agent-wechat fills in its body (e.g. 49:40 -> 49:19),
-        or re-deliver a streaming voice note that initially timed out before endflag=1."""
+    async def on_wx_message_updated(self, data: dict, *, event_created_at: str | None = None) -> None:
+        """Handle in-place message updates:
+        - v4.0.0 `file_upload_completed`: an upload notice (49/74 or 49/131) became its real file (49/6 or 49/130)
+          under the same messageId; deliver it as a newly arrived file.
+        - v4.0.0 `file_upload_removed`: an upload notice was deleted because its file was already saved or recalled.
+        - Big XML expansion (49/40 -> 49/19) and streaming voice finalization.
+        """
         message_id = data.get("messageId")
         if not message_id:
+            return
+        change = data.get("change")
+        if change == "file_upload_removed":
+            tid = str(data.get("threadId") or "")
+            if tid and tid in self._pending_group_msgs:
+                await self._remove_pending_group_msg(tid, str(message_id))
+            return
+        if change == "file_upload_completed":
+            origin = data.get("origin")
+            if origin is None:
+                origin = "live"
+            if origin in ("live", "catchup") or data.get("direction") == "outgoing":
+                try:
+                    await self.on_wx_message(str(message_id), origin, event_created_at=event_created_at)
+                except WeChatError as e:
+                    if e.status == 404:
+                        log.debug("Completed file upload message %s vanished before fetch: %s", message_id, e)
+                        return
+                    raise
+            else:
+                log.info(
+                    "Skipped completed WeChat file %s in %s: origin %s",
+                    message_id, data.get("threadId"), origin,
+                )
             return
         try:
             msg = await self.wx.message(message_id)
@@ -2426,7 +2486,7 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
         if t == VOICE:
             await self._on_wx_voice_updated(msg, data)
             return
-        if t in (IMAGE, VIDEO, STICKER, *CONTACT_CARD_TYPES) or (t == APP and msg.get("appMessageType") == APP_FILE):
+        if t in (IMAGE, VIDEO, STICKER, *CONTACT_CARD_TYPES) or (t == APP and msg.get("appMessageType") in APP_FILE_TYPES):
             return
         if not thread_id:
             return
