@@ -210,6 +210,15 @@ class FakeTelegramBotApiServer:
                     "text": params.get("text", ""),
                 },
             })
+        if method == "editMessageCaption":
+            return httpx.Response(200, json={
+                "ok": True,
+                "result": {
+                    "message_id": int(params["message_id"]),
+                    "chat": {"id": int(params["chat_id"])},
+                    "caption": params.get("caption", ""),
+                },
+            })
         if method in (
             "sendMessage", "sendPhoto", "sendDocument", "sendVideo", "sendVoice", "sendSticker",
             "sendVenue", "sendLocation",

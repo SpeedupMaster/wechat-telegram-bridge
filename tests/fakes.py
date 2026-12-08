@@ -842,12 +842,13 @@ class FakeBot:
         self.sent.append(s)
         return s
 
-    async def edit_message(self, chat, msg_id, text, **kw):
+    async def edit_message(self, chat, msg_id, text=None, **kw):
         self.edited.append((chat, msg_id, text, kw))
         for s in self.sent:
             if s.chat == chat and s.id == msg_id:
-                s.text = text
-                s.message = text
+                if text is not None:
+                    s.text = text
+                    s.message = text
                 s.kwargs.update(kw)
                 return s
         return Sent(chat, text=text, kwargs=kw)
@@ -926,12 +927,13 @@ class FakeUser:
         self.sent.append(s)
         return s
 
-    async def edit_message(self, chat, msg_id, text, **kw):
+    async def edit_message(self, chat, msg_id, text=None, **kw):
         self.edited.append((chat, msg_id, text, kw))
         for s in self.sent:
             if s.chat == chat and s.id == msg_id:
-                s.text = text
-                s.message = text
+                if text is not None:
+                    s.text = text
+                    s.message = text
                 s.kwargs.update(kw)
                 return s
         return Sent(chat, text=text, kwargs=kw)
@@ -1186,13 +1188,19 @@ class _FakeCallsSocket:
 
 
 class _CallbackEvent:
-    def __init__(self, sender_id: int, data: bytes, chat_id: int | None = None, msg_id: int | None = None):
+    def __init__(self, sender_id: int, data: bytes, chat_id: int | None = None, msg_id: int | None = None,
+                 *, msg=None):
         self.sender_id = sender_id
         self.chat_id = sender_id if chat_id is None else chat_id
         self.msg_id = msg_id
+        self.message_id = msg_id
         self.data = data
+        self._msg = msg
         self.answers: list[tuple[str | None, bool]] = []
         self.edits: list[tuple[str | None, dict]] = []
+
+    async def get_message(self):
+        return self._msg
 
     async def answer(self, message: str | None = None, *, alert: bool = False) -> None:
         self.answers.append((message, alert))

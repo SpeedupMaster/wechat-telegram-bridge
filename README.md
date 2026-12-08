@@ -44,7 +44,7 @@
 - **原生表情包互通**：
   - **微信 → Telegram**：静态表情及单帧 WXGF 自动转为 Telegram 静态贴纸（`.webp`），GIF 及 WXGF 动图表情自动解码为保留透明通道的 Telegram 动态贴纸（`.webm`，需内置 `ffmpeg`）。
   - **Telegram → 微信**：静态贴纸（`.webp`）、动态贴纸（`.tgs` / `.webm`）以及 GIF 动图自动转换为透明通道 GIF 并作为**微信原生表情**发送（静态最高 512 px、动态最高 384 px，内置转换缓存）。
-- **语音条自动转码**：容器内置 `ffmpeg`，微信语音自动转为 Telegram 原生语音条（OGG/Opus），Telegram 发送的语音条直接作为微信语音发出。
+- **语音条自动转码与按需转文字**：容器内置 `ffmpeg`，微信语音自动转为 Telegram 原生语音条（OGG/Opus），Telegram 发送的语音条直接作为微信语音发出；配置 Cloudflare Workers AI（`CF_ACCOUNT_ID` + `CF_API_TOKEN`，每日 10,000 neurons 免费额度，默认 `@cf/openai/whisper-large-v3-turbo`）后，每条微信语音下方自动附带「**📝 转文字**」按钮，点按后将转写结果直接写入语音下方说明文字（超 1024 字自动改为回复消息）。
 - **分享卡片与特色消息**：
   - **横向图文链接卡片**：公众号、小红书、哔哩哔哩、知乎、GitHub 等分享链接，以及抖音 / 抖音极速版、快手 / 快手极速版、小红书、哔哩哔哩等口令分享文案，自动清理冗长追踪参数与口令噪点并渲染为微信风格的紧凑图文卡片，附带平台品牌标识与直达按钮。
   - **丰富消息类型**：支持视频号卡片（含视频自动下载）与视频号直播、个人/公众号/视频号/图片号/企业微信/客服名片（支持名片头像展示、地区与本人标识、陌生人个人名片一键加好友及 `/card` 发送名片）、微信转账与红包/群收款状态卡片、小程序与收藏笔记、群公告、群接龙（`49/53` 结构化展示、`/jielong` 发起/参与与「➕ 参与接龙」按钮）、拍一拍（`49/62` 静默提示、`/pat` 发送与撤回同步删除）、共享表情（`49/8`）、地理位置（渲染为 Telegram 原生 Venue 地标卡片）、**合并转发聊天记录（微信风白底卡片图 + Mini App 仿原生详情页预览，支持查看图片/视频/文件与嵌套记录，未配 Mini App 时自动回退折叠引用块）**、通话记录与微信系统提示等。
@@ -347,6 +347,12 @@ docker compose logs telegram-bridge | grep "PAIRING CODE"
 | `CALL_WEB_LISTEN` | 否 | `127.0.0.1:8780` | 语音接听页面在容器/宿主机本机监听的地址与端口 |
 | `CALL_WEB_APP` | 否 | 空 | `@BotFather` `/newapp` 注册的 Mini App 短名称 |
 | `ARTICLE_PROXY` | 否 | 空 | 仅用于阅读页抓取（小红书笔记、解析抖音与 B 站短链）的独立代理（与 `TG_PROXY` 独立），留空直连 |
+| `CF_ACCOUNT_ID` | 否 | 空 | Cloudflare 账号 ID（与 `CF_API_TOKEN` 同时填写启用语音消息下方「📝 转文字」按钮） |
+| `CF_API_TOKEN` | 否 | 空 | Cloudflare API Token（需 `Workers AI: Read` 权限；每日 10,000 neurons 免费额度） |
+| `VOICE_STT_MODEL` | 否 | `@cf/openai/whisper-large-v3-turbo` | Cloudflare Workers AI 语音转文字模型名 |
+| `VOICE_STT_LANGUAGE` | 否 | 空 | 可选固定识别语言（如 `zh` / `en`）；留空自动识别语言以兼顾中英混说 |
+| `VOICE_STT_PROMPT` | 否 | 简体中文引导词 | 可选 Whisper `initial_prompt` 提示词（默认引导输出规范简体中文与标点） |
+| `VOICE_STT_PROXY` | 否 | 空 | 仅用于请求 Cloudflare Workers AI 的独立代理（与 `TG_PROXY` 独立），留空直连 |
 | `COMPOSE_PROFILES` | 否 | 空 | 设为 `cloudflare` 时随 Compose 启动内置的 `cloudflared` 隧道容器 |
 | `CF_TUNNEL_TOKEN` | 否 | 空 | Cloudflare Tunnel 的隧道 Token |
 | `EMOJI_TO_WECHAT` | 否 | `false` | 是否将 Telegram 发送的常见 Emoji 反向转为微信自带小黄脸代码（如 `😁` → `[呲牙]`、`🤦` → `[捂脸]`、`🫡` → `[社会社会]`） |
@@ -383,6 +389,12 @@ cp config.example.toml config/config.toml
 | `bilibili_reader` | `true` | 同上，B 站视频卡片在 Mini App 内用官方嵌入播放器播放；直播、番剧等直接打开原链接 |
 | `links_in_app` | `true` | 其余链接卡片在 Mini App 内原地打开原网页（免确认），并附「🔗 原链接」按钮 |
 | `article_proxy` | `""` | 仅用于抓取小红书笔记 / 解析抖音与 B 站短链的独立代理（环境变量 `ARTICLE_PROXY`，支持 `http://` / `https://` / `socks5://` / `socks5h://`） |
+| `cf_account_id` | `""` | Cloudflare 账号 ID（环境变量 `CF_ACCOUNT_ID`，与 `cf_api_token` 同时设置启用语音转文字按钮） |
+| `cf_api_token` | `""` | Cloudflare API Token（环境变量 `CF_API_TOKEN`，需 `Workers AI: Read` 权限） |
+| `voice_stt_model` | `"@cf/openai/whisper-large-v3-turbo"` | Cloudflare Workers AI 语音转文字模型（环境变量 `VOICE_STT_MODEL`） |
+| `voice_stt_language` | `""` | 可选固定识别语言（如 `"zh"`），留空为自动检测（环境变量 `VOICE_STT_LANGUAGE`） |
+| `voice_stt_prompt` | 简体中文引导词 | Whisper `initial_prompt` 提示词（环境变量 `VOICE_STT_PROMPT`，设为 `""` 可关闭） |
+| `voice_stt_proxy` | `""` | 请求 Cloudflare Workers AI 的独立代理（环境变量 `VOICE_STT_PROXY`），留空直连 |
 | `friend_requests` | `true` | 是否把新的微信好友请求推送到机器人私聊 |
 | `auto_rename` | `true` | 微信备注/群名变化后是否自动更新 Telegram 群/话题标题（关闭后可发 `/rename` 手动同步） |
 | `gif_as_sticker` | `true` | 是否将 Telegram 发送的 GIF 动图转为微信原生表情发送 |

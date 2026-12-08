@@ -336,6 +336,8 @@ def _map_bot_api_error(code: int, desc: str, parameters: dict[str, Any] | None =
         return errors.TopicDeletedError(request=None)
     if "file is too big" in low or code == 413:
         return BotApiFileTooBigError(desc or "file is too big")
+    if "caption is too long" in low:
+        return errors.MediaCaptionTooLongError(request=None)
     if "chat not found" in low or "group chat was upgraded" in low or "peer_id_invalid" in low:
         return errors.ChatIdInvalidError(request=None)
     if code == 403 or any(p in low for p in (
@@ -500,6 +502,61 @@ def _parse_bot_forward(raw: dict[str, Any]) -> SimpleNamespace | None:
     return None
 
 
+def _bot_entities_to_tl(raw_entities: Any) -> list:
+    """Convert Telegram Bot API MessageEntity dicts into Telethon `types.MessageEntity*` objects."""
+    if not isinstance(raw_entities, list):
+        return []
+    out: list = []
+    for e in raw_entities:
+        if not isinstance(e, dict):
+            continue
+        etype = str(e.get("type") or "")
+        try:
+            off = int(e["offset"])
+            ln = int(e["length"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if ln <= 0:
+            continue
+        if etype == "bold":
+            out.append(types.MessageEntityBold(offset=off, length=ln))
+        elif etype == "italic":
+            out.append(types.MessageEntityItalic(offset=off, length=ln))
+        elif etype == "underline":
+            out.append(types.MessageEntityUnderline(offset=off, length=ln))
+        elif etype == "strikethrough":
+            out.append(types.MessageEntityStrike(offset=off, length=ln))
+        elif etype == "spoiler":
+            out.append(types.MessageEntitySpoiler(offset=off, length=ln))
+        elif etype == "code":
+            out.append(types.MessageEntityCode(offset=off, length=ln))
+        elif etype == "pre":
+            out.append(types.MessageEntityPre(offset=off, length=ln, language=str(e.get("language") or "")))
+        elif etype == "text_link":
+            out.append(types.MessageEntityTextUrl(offset=off, length=ln, url=str(e.get("url") or "")))
+        elif etype == "url":
+            out.append(types.MessageEntityUrl(offset=off, length=ln))
+        elif etype == "email":
+            out.append(types.MessageEntityEmail(offset=off, length=ln))
+        elif etype == "blockquote":
+            out.append(types.MessageEntityBlockquote(offset=off, length=ln))
+        elif etype == "expandable_blockquote":
+            out.append(types.MessageEntityBlockquote(offset=off, length=ln, collapsed=True))
+        elif etype == "custom_emoji":
+            try:
+                out.append(types.MessageEntityCustomEmoji(offset=off, length=ln, document_id=int(e["custom_emoji_id"])))
+            except (KeyError, TypeError, ValueError):
+                pass
+        elif etype == "text_mention":
+            user = e.get("user") if isinstance(e.get("user"), dict) else {}
+            if user.get("id") is not None:
+                try:
+                    out.append(types.MessageEntityMentionName(offset=off, length=ln, user_id=int(user["id"])))
+                except (TypeError, ValueError):
+                    pass
+    return out
+
+
 class BotSentMessage:
     """Sent message wrapper matching the attributes Bridge reads from Telethon's Message."""
 
@@ -524,6 +581,8 @@ class BotIncomingMessage:
         self.id = int(raw["message_id"])
         self.date = int(raw["date"]) if raw.get("date") is not None else None
         self.message = raw.get("text") or raw.get("caption") or ""
+        raw_entities = raw.get("entities") if raw.get("text") is not None else raw.get("caption_entities")
+        self.entities = _bot_entities_to_tl(raw_entities)
         self.fwd_from = _parse_bot_forward(raw)
         self._media_uid = _bot_raw_media_uid(raw)
         self.via_bot_id = int(vb["id"]) if isinstance(vb := raw.get("via_bot"), dict) and vb.get("id") else None
@@ -714,7 +773,15 @@ class BotCallbackEvent:
         chat = msg.get("chat") if isinstance(msg.get("chat"), dict) else {}
         self.chat_id = int(chat["id"]) if chat.get("id") is not None else self.sender_id
         self.msg_id = int(msg["message_id"]) if msg.get("message_id") is not None else None
+        self.message_id = self.msg_id
+        self._raw_message = msg
+        self._has_media = any(k in msg for k in ("photo", "document", "video", "voice", "audio", "animation"))
         self.data = str(raw.get("data") or "").encode("utf-8")
+
+    async def get_message(self) -> BotIncomingMessage | None:
+        if not self._raw_message or self.msg_id is None:
+            return None
+        return BotIncomingMessage(self._client, self._raw_message)
 
     async def answer(self, message: str | None = None, *, alert: bool = False) -> None:
         if not self.query_id:
@@ -734,6 +801,8 @@ class BotCallbackEvent:
             return None
         if "buttons" not in kw:
             kw["buttons"] = None
+        if text is not None and self._has_media:
+            return await self._client.edit_caption(self.chat_id, self.msg_id, text, **kw)
         return await self._client.edit_message(self.chat_id, self.msg_id, text, **kw)
 
 
@@ -1096,6 +1165,31 @@ class BotApiClient:
         res = await self._api("sendMessage", json_body=body)
         return self._note_sent_raw(res)
 
+    async def edit_caption(
+        self,
+        chat: int,
+        msg_id: int,
+        caption: str,
+        *,
+        parse_mode: Any = None,
+        buttons: Any = _UNSET,
+        **_: Any,
+    ) -> BotSentMessage:
+        body: dict[str, Any] = {
+            "chat_id": int(chat),
+            "message_id": int(msg_id),
+            "caption": caption,
+            "parse_mode": _normalize_parse_mode(parse_mode),
+        }
+        if buttons is None:
+            body["reply_markup"] = {"inline_keyboard": []}
+        elif buttons is not _UNSET:
+            body["reply_markup"] = serialize_buttons(buttons)
+        res = await self._api("editMessageCaption", json_body=body)
+        if isinstance(res, dict):
+            return self._note_sent_raw(res)
+        return BotSentMessage({"message_id": int(msg_id), "chat": {"id": int(chat)}, "caption": caption})
+
     async def edit_message(
         self,
         chat: int,
@@ -1132,7 +1226,12 @@ class BotApiClient:
             body["reply_markup"] = {"inline_keyboard": []}
         elif buttons is not _UNSET:
             body["reply_markup"] = serialize_buttons(buttons)
-        res = await self._api("editMessageText", json_body=body)
+        try:
+            res = await self._api("editMessageText", json_body=body)
+        except errors.BadRequestError as e:
+            if "no text in the message" in str(e).lower():
+                return await self.edit_caption(chat, msg_id, text, parse_mode=parse_mode, buttons=buttons)
+            raise
         if isinstance(res, dict):
             return self._note_sent_raw(res)
         return BotSentMessage({"message_id": int(msg_id), "chat": {"id": int(chat)}, "text": text})
@@ -1381,6 +1480,18 @@ class BotApiClient:
             return
 
         if isinstance(raw_cb := upd.get("callback_query"), dict):
+            raw_cb_msg = raw_cb.get("message")
+            if (
+                isinstance(raw_cb_msg, dict)
+                and raw_cb_msg.get("is_topic_message")
+                and raw_cb_msg.get("message_thread_id")
+                and raw_cb_msg.get("message_id")
+            ):
+                cb_chat = raw_cb_msg.get("chat") or {}
+                if cb_chat.get("id") is not None:
+                    self._remember_msg_thread(
+                        int(cb_chat["id"]), int(raw_cb_msg["message_id"]), int(raw_cb_msg["message_thread_id"])
+                    )
             cb_ev = BotCallbackEvent(self, raw_cb)
             for cb, flt in list(self._handlers):
                 if not isinstance(flt, events.CallbackQuery):
