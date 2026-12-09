@@ -1100,6 +1100,8 @@ class CallsMixin:
     async def _sync_dial_msg(self, req: dict) -> None:
         if self.web_app is not None:
             await self.web_app.on_dial_changed(req)
+        if not req.get("chat_id") or not req.get("msg_id"):
+            return
         text, buttons = self._render_dial(req)
         key = self._render_key(text, buttons)
         if req.get("_last_render") == key:
@@ -1242,6 +1244,8 @@ class CallsMixin:
             shown_ids = (req.get("selected") or ())[:DIAL_PICK_SHOWN]
             req["names"] = {cid: names[cid] for cid in shown_ids if cid in names}
         if delete_msgs and await self._delete_dial_msgs(req):
+            return
+        if not req.get("chat_id") or not req.get("msg_id"):
             return
         try:
             await self.bot.edit_message(req["chat_id"], req["msg_id"], text, parse_mode="html", buttons=None,

@@ -14,6 +14,7 @@ from aiohttp import web
 from ..contacts import (
     CHATS_ONLY,
     PRIVACY_FIELDS,
+    _esc,
     extract_wecom_profile,
     format_contact_added_at,
     format_contact_region,
@@ -22,7 +23,7 @@ from ..contacts import (
     op_error,
 )
 from ..emojis import replace_wx_emojis
-from ..formatting import _is_openim
+from ..formatting import _is_official_account, _is_openim
 from ..labels import _sort_labels, validate_label_name
 from ..web import load_text
 from ..wechat import OP_OK, WeChatError, is_group_id
@@ -407,8 +408,20 @@ class ContactsWebMixin:
             moments_url, moments_page_url = self._build_moments_urls(wx_id)
 
         self_id = str(getattr(self.bridge, "_self_wxid", "") or "").strip()
+        is_self = bool(self_id and wx_id == self_id)
         is_wecom = _is_openim(wx_id)
-        can_chat_settings = bool(relation != "non_contact" and (not self_id or wx_id != self_id))
+        can_chat_settings = bool(relation != "non_contact" and not is_self)
+        can_message = bool(relation != "non_contact" and not is_self)
+        can_call = bool(
+            relation != "non_contact"
+            and not is_self
+            and not is_group_id(wx_id)
+            and wx_id != "filehelper"
+            and not _is_official_account(wx_id)
+        )
+        dial_err = self.bridge._dial_unavailable(wx_id) if can_call else ""
+        can_voice_now = bool(can_call and not dial_err)
+        can_video_now = bool(can_voice_now and self.can_dial(False, video=True))
         raw_muted = contact.get("_threadMuted")
         if not isinstance(raw_muted, bool):
             raw_muted = contact.get("muted")
@@ -442,6 +455,9 @@ class ContactsWebMixin:
                 "muted": bool(raw_muted) if can_chat_settings else None,
                 "pinned": bool(raw_pinned) if can_chat_settings else None,
                 "canEditChatSettings": can_chat_settings,
+                "canMessage": can_message,
+                "canCall": can_call,
+                "canVideoCall": bool(can_call and (can_video_now or not can_voice_now)),
                 "privacy": privacy_out,
                 "privacyVersion": version,
                 "privacyUnavailable": privacy_why,
@@ -837,6 +853,137 @@ class ContactsWebMixin:
                 state = await self._build_contact_state(wx_id, eid, ticket, force_contact=True, force_labels=True)
                 return web.json_response(
                     {"ticket": ticket, "ok": True, "message": "已删除标签", **state},
+                    headers={"Cache-Control": "no-store"},
+                )
+
+            if action == "open_chat":
+                existed = self.bridge._dest_for_thread(wx_id) is not None
+                fallback_name = str(payload.get("name") or "").strip() or wx_id
+                if not existed:
+                    try:
+                        thread = await self.bridge.wx.thread(wx_id)
+                    except WeChatError:
+                        thread = {
+                            "id": wx_id,
+                            "kind": "direct",
+                            "displayName": fallback_name,
+                        }
+                        if _is_official_account(wx_id):
+                            thread["classification"] = {"category": "business"}
+                    chat = await self.bridge.ensure_chat(thread)
+                    if chat is None:
+                        if getattr(self.bridge, "_needs_manual_group_bind", lambda _t: False)(thread):
+                            owner_id = self.bridge.owner_id
+                            title_hint = self.bridge._title(await self.bridge._named_thread(thread))
+                            if owner_id is not None:
+                                bind_text = (
+                                    f"➕ <b>为「{_esc(title_hint)}」绑定 Telegram 群</b>\n<code>{_esc(wx_id)}</code>\n\n"
+                                    "请点击下方按钮新建或选择一个 Telegram 群（选定后会自动改群名并同步微信头像）："
+                                )
+                                await self.bridge.bot.send_message(
+                                    owner_id,
+                                    bind_text,
+                                    parse_mode="html",
+                                    buttons=self.bridge._bind_group_buttons(wx_id, title_hint),
+                                )
+                                await self.bridge._prompt_request_chat(owner_id, wx_id, title_hint, thread)
+                            return web.json_response(
+                                {
+                                    "ticket": ticket,
+                                    "needsBind": True,
+                                    "message": "已把建群/绑群按钮发到机器人私聊，请返回私聊选择群组",
+                                },
+                                headers={"Cache-Control": "no-store"},
+                            )
+                        noun = self.bridge._thread_noun(wx_id, thread)
+                        return web.json_response(
+                            {"error": f"暂时无法自动建立 Telegram {noun}"},
+                            status=502,
+                            headers={"Cache-Control": "no-store"},
+                        )
+                jump = await self.bridge._chat_jump_url(wx_id)
+                noun = self.bridge._thread_noun(wx_id)
+                title = self.bridge._link_title(wx_id) or fallback_name
+                return web.json_response(
+                    {
+                        "ticket": ticket,
+                        "chatUrl": jump or "",
+                        "existed": existed,
+                        "title": title,
+                        "message": (
+                            f"已打开 {title}" if jump
+                            else f"已建立 Telegram {noun}「{title}」，请在 Telegram 聊天列表中打开"
+                        ),
+                    },
+                    headers={"Cache-Control": "no-store"},
+                )
+
+            if action == "start_call":
+                call_type = "video" if str(payload.get("callType") or "").strip().lower() == "video" else "voice"
+                is_video = call_type == "video"
+                if why := self.bridge._dial_unavailable(wx_id):
+                    plain = re.sub(r"<[^>]+>", "", why)
+                    return web.json_response(
+                        {"error": plain},
+                        status=400,
+                        headers={"Cache-Control": "no-store"},
+                    )
+                if is_video and not self.can_dial(False, video=True):
+                    return web.json_response(
+                        {"error": "当前 agent-wechat 不支持发起微信视频通话，请改用语音通话"},
+                        status=400,
+                        headers={"Cache-Control": "no-store"},
+                    )
+                name = str(payload.get("name") or "").strip() or self.bridge._link_title(wx_id) or wx_id
+                try:
+                    name = await self.bridge._thread_name(wx_id)
+                except Exception:
+                    pass
+                for old in list(self.bridge._dial_requests.values()):
+                    if (
+                        old.get("live")
+                        and old.get("thread_id") == wx_id
+                        and not old.get("dialing")
+                        and not old.get("invite_call")
+                    ):
+                        await self.bridge._close_dial_request(old, "⚪ 已发起新的呼叫，此链接已失效")
+                while len(self.bridge._dial_requests) > 50:
+                    self.bridge._dial_requests.pop(next(iter(self.bridge._dial_requests)))
+                req = {
+                    "dial_id": secrets.token_hex(6),
+                    "kind": "direct",
+                    "call_type": call_type,
+                    "contact_id": wx_id,
+                    "thread_id": wx_id,
+                    "name": name,
+                    "chat_id": None,
+                    "msg_id": None,
+                    "cmd_msg_id": None,
+                    "bot_cmd_msg_id": None,
+                    "status_text": "点击下方按钮，在通话页面授权设备后拨出",
+                    "live": True,
+                    "dialing": False,
+                    "call_id": None,
+                    "expire_task": None,
+                }
+                self.bridge._dial_requests[req["dial_id"]] = req
+                exp_task = asyncio.create_task(self.bridge._expire_dial(req))
+                req["expire_task"] = exp_task
+                self.bridge._notice_tasks.add(exp_task)
+                exp_task.add_done_callback(self.bridge._notice_tasks.discard)
+                call_token = self.token_for_dial(req, video=is_video)
+                page_url = f"{self.prefix}/call/{quote(call_token, safe='')}"
+                if self.app_name:
+                    handoff = make_handoff_ticket(call_token, self.bridge.cfg.telegram.bot_token)
+                    page_url = f"{page_url}?h={quote(handoff, safe='')}"
+                return web.json_response(
+                    {
+                        "ticket": ticket,
+                        "ok": True,
+                        "callType": call_type,
+                        "pageUrl": page_url,
+                        "callUrl": self.link(call_token),
+                    },
                     headers={"Cache-Control": "no-store"},
                 )
 

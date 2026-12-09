@@ -691,3 +691,95 @@ class ContactMiniAppTests(unittest.IsolatedAsyncioTestCase):
         html_src = load_text("contact.html")
         for needle in ("聊天设置", "消息免打扰", "置顶聊天", "set_mute", "set_pin"):
             self.assertIn(needle, html_src)
+
+    async def test_contact_open_chat_and_start_voice_video_call(self):
+        from bridge.web import load_text
+
+        owner_init = _make_init_data(self.bot_token, 999)
+        self.daemon.add_thread(BOB, "老王")
+        self.b._calls_sock = SimpleNamespace(closed=False)
+        self.b._calls_caps = {"directAudio": True, "directVideo": True}
+
+        # 1) Profile exposes canMessage, canCall, canVideoCall for friends
+        async with self.http.post(
+            f"{self.base}/contact/u_{BOB}/data",
+            json={"initData": owner_init, "action": "get"},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            bob = await r.json()
+        self.assertTrue(bob["contact"]["canMessage"])
+        self.assertTrue(bob["contact"]["canCall"])
+        self.assertTrue(bob["contact"]["canVideoCall"])
+
+        # 2) open_chat returns jump URL for existing linked chat
+        async with self.http.post(
+            f"{self.base}/contact/u_{BOB}/data",
+            json={"ticket": bob["ticket"], "action": "open_chat", "name": "老王"},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            oc = await r.json()
+        self.assertTrue(oc["existed"])
+        self.assertIn("title", oc)
+
+        # 3) start_call creates voice & video dial requests with valid /call/<token>?h=... pageUrl
+        async with self.http.post(
+            f"{self.base}/contact/u_{BOB}/data",
+            json={"ticket": oc["ticket"], "action": "start_call", "callType": "voice", "name": "老王"},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            vc = await r.json()
+        self.assertEqual(vc["callType"], "voice")
+        self.assertIn("/wxcall/call/", vc["pageUrl"])
+        self.assertIn("?h=", vc["pageUrl"])
+        v_token = vc["pageUrl"].split("/wxcall/call/", 1)[1].split("?", 1)[0]
+        self.assertEqual(self.b.web_app.tokens[v_token][0], "dial")
+
+        # Video call replaces previous idle dial request cleanly (no Telegram edit_message error when chat_id is None)
+        async with self.http.post(
+            f"{self.base}/contact/u_{BOB}/data",
+            json={"ticket": vc["ticket"], "action": "start_call", "callType": "video", "name": "老王"},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            vid = await r.json()
+        self.assertEqual(vid["callType"], "video")
+        vid_token = vid["pageUrl"].split("/wxcall/call/", 1)[1].split("?", 1)[0]
+        self.assertEqual(self.b.web_app.tokens[vid_token][0], "vdial")
+
+        # Served /call/<token> shell responds 200 with Call page
+        async with self.http.get(f"{self.base}/call/{vid_token}") as r:
+            self.assertEqual(r.status, 200)
+            call_html = await r.text()
+        self.assertIn("web_app_setup_back_button", call_html)
+
+        # 4) Rejects video call when daemon only supports voice; rejects calls when socket offline
+        self.b._calls_caps = {"directAudio": True, "directVideo": False}
+        async with self.http.post(
+            f"{self.base}/contact/u_{BOB}/data",
+            json={"ticket": vid["ticket"], "action": "start_call", "callType": "video"},
+        ) as r:
+            self.assertEqual(r.status, 400)
+            self.assertIn("视频通话", (await r.json())["error"])
+
+        self.b._calls_sock = None
+        async with self.http.post(
+            f"{self.base}/contact/u_{BOB}/data",
+            json={"ticket": vid["ticket"], "action": "start_call", "callType": "voice"},
+        ) as r:
+            self.assertEqual(r.status, 400)
+            self.assertIn("通话信令未连接", (await r.json())["error"])
+
+        # 5) Official Account hides canCall while keeping canMessage; non_contact hides both
+        oa = "gh_demo_oa"
+        self.daemon.add_contact(oa, "测试号", relation="unknown", classification={"category": "business"})
+        async with self.http.post(
+            f"{self.base}/contact/u_{oa}/data",
+            json={"initData": owner_init, "action": "get"},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            oa_data = await r.json()
+        self.assertTrue(oa_data["contact"]["canMessage"])
+        self.assertFalse(oa_data["contact"]["canCall"])
+
+        html_src = load_text("contact.html")
+        for needle in ("发消息", "音视频通话", "open_chat", "start_call", "视频通话", "语音通话"):
+            self.assertIn(needle, html_src)

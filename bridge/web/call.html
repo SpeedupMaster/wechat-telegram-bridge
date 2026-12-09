@@ -203,6 +203,7 @@ border-top-color:#fff;animation:spin .8s linear infinite}
   if (tg) {
     tg.post('web_app_set_header_color', {color: '#14161b'});
     tg.post('web_app_set_background_color', {color: '#14161b'});
+    tg.post('web_app_setup_back_button', {is_visible: false});
     tg.post('web_app_setup_swipe_behavior', {allow_vertical_swipe: false});
     tg.post('web_app_expand');
     tg.post('web_app_ready');
