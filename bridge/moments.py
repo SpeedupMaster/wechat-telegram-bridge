@@ -18,8 +18,8 @@ _MOMENTS_NO_WEB_APP = (
 )
 
 MOMENT_ERRORS = {
-    "forbidden": "daemon 令牌缺少读取朋友圈所需的 read 或 media 权限",
-    "insufficient_scope": "daemon 令牌缺少读取朋友圈所需的 read 或 media 权限",
+    "forbidden": "daemon 令牌缺少朋友圈所需的 read / media / send 权限",
+    "insufficient_scope": "daemon 令牌缺少朋友圈所需的 read / media / send 权限",
     "invalid_moments_request": "朋友圈查询参数无效",
     "moment_not_found": "找不到该条朋友圈动态",
     "moment_media_unavailable": "该朋友圈媒体不可用或尚未缓存",
@@ -29,11 +29,18 @@ MOMENT_ERRORS = {
     "moments_media_source_invalid": "朋友圈媒体地址无效",
     "moments_media_source_not_allowed": "朋友圈媒体地址不在允许的服务器上",
     "moments_media_too_large": "朋友圈媒体超出大小限制",
-    "moments_rejected": "微信拒绝读取朋友圈（对方可能设置了权限限制）",
+    "moments_rejected": "微信拒绝了此次朋友圈操作（对方可能设置了权限限制）",
     "moments_reply_invalid": "朋友圈响应解析失败",
-    "moments_request_failed": "读取朋友圈失败，请稍后重试",
+    "moments_request_failed": "朋友圈请求失败，请稍后重试",
+    # agent-wechat v4.2.0: Moments interaction codes
+    "moment_comment_not_deletable": "该评论暂时无法删除（缺少服务端评论 ID 或已被移除）",
+    "moment_comment_not_found": "找不到该条朋友圈评论",
+    "moment_comment_not_own": "只能删除自己发表的评论",
+    "moment_reply_not_allowed": "无法回复非好友发表的评论",
+    "moments_profile_refused": "本地微信资料库拒绝写入该朋友圈状态，请稍后刷新查看",
+    "needs_review": "评论已提交但结果未知，为避免重复评论不会自动重试，请稍后刷新确认",
     "auth_required": "微信尚未登录，请先完成登录再试",
-    "not_found": "找不到该朋友圈记录（或当前 agent-wechat 版本不支持朋友圈接口）",
+    "not_found": "找不到该朋友圈记录（或当前 agent-wechat 版本不支持该朋友圈接口）",
 }
 
 
@@ -64,6 +71,13 @@ def _share_meta(share: dict | None) -> tuple[str, str, str]:
     icon, label = {
         "article": ("📄", "公众号文章"),
         "channels": ("📺", "视频号"),
+        "channels_live": ("📡", "视频号直播"),
+        "music": ("🎵", "音乐"),
+        "ting_listen": ("🎧", "听一听"),
+        "ting_category": ("📻", "听一听歌单"),
+        "mini_program": ("🧩", "小程序"),
+        "lite_app": ("⚡", "小应用"),
+        "note": ("📝", "收藏笔记"),
         "link": ("🔗", "分享链接"),
     }.get(kind, ("🔗", "分享"))
     raw_url = str(share.get("url") or "").strip()

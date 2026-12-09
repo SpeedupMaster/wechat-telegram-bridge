@@ -44,6 +44,10 @@ class MomentsDaemon(FakeDaemon):
         self.calls: list[tuple[str, str, dict]] = []
         self.http_error: tuple[int, str] | None = None
         self.media_error: tuple[int, str] | None = None
+        self.notices: list[dict] = []
+        self.moment_ops: dict[str, dict] = {}
+        self.comment_op_override: dict | None = None
+        self._next_cid = 100
 
     def add_post(
         self,
@@ -116,6 +120,84 @@ class MomentsDaemon(FakeDaemon):
             if post is None:
                 return httpx.Response(404, json={"error": {"code": "moment_not_found"}})
             return httpx.Response(200, json=post)
+
+        if len(rest) == 3 and rest[0] == "moments" and rest[2] == "like" and m in ("PUT", "DELETE"):
+            pid = rest[1]
+            self.calls.append((m, f"moments/{pid}/like", {}))
+            post = self.posts_by_id.get(pid)
+            if post is None:
+                return httpx.Response(404, json={"error": {"code": "moment_not_found"}})
+            if m == "PUT":
+                if not any(lk.get("user") == "wxid_me" for lk in post["likes"]):
+                    post["likes"].append({"user": "wxid_me", "name": "我", "at": int(time.time())})
+                post["likedByMe"] = True
+            else:
+                post["likes"] = [lk for lk in post["likes"] if lk.get("user") != "wxid_me"]
+                post["likedByMe"] = False
+            return httpx.Response(200, json=post)
+
+        if len(rest) == 3 and rest[0] == "moments" and rest[2] == "comments" and m == "POST":
+            pid = rest[1]
+            body = json.loads(request.content) if request.content else {}
+            self.calls.append((m, f"moments/{pid}/comments", {**body, "_key": request.headers.get("idempotency-key")}))
+            post = self.posts_by_id.get(pid)
+            if post is None:
+                return httpx.Response(404, json={"error": {"code": "moment_not_found"}})
+            if self.comment_op_override is not None:
+                op = dict(self.comment_op_override)
+                self.moment_ops[op["id"]] = op
+                return httpx.Response(202, json={"id": op["id"], "kind": "moment_comment", "state": "queued"})
+            self._next_cid += 1
+            cid = str(self._next_cid)
+            rt_id = body.get("replyTo")
+            rt_obj = None
+            if rt_id:
+                target = next((c for c in post["comments"] if str(c.get("id")) == str(rt_id)), None)
+                if target is None:
+                    return httpx.Response(404, json={"error": {"code": "moment_comment_not_found"}})
+                rt_obj = {"id": str(target["id"]), "user": target["user"]}
+            post["comments"].append({
+                "id": cid, "user": "wxid_me", "name": "我", "text": body["text"],
+                "replyTo": rt_obj, "at": int(time.time()), "imageCount": 0, "stickers": [],
+            })
+            op_id = f"mcmop_{cid}"
+            self.moment_ops[op_id] = {
+                "id": op_id, "kind": "moment_comment", "state": "succeeded",
+                "result": {"momentId": pid, "replyTo": rt_id, "commentId": cid, "comment": None,
+                           "remoteOutcome": "accepted", "code": None},
+            }
+            return httpx.Response(202, json={"id": op_id, "kind": "moment_comment", "state": "queued"})
+
+        if len(rest) == 4 and rest[0] == "moments" and rest[2] == "comments" and m == "DELETE":
+            pid, cid = rest[1], rest[3]
+            self.calls.append((m, f"moments/{pid}/comments/{cid}", {}))
+            post = self.posts_by_id.get(pid)
+            if post is None:
+                return httpx.Response(404, json={"error": {"code": "moment_not_found"}})
+            target = next((c for c in post["comments"] if str(c.get("id")) == cid), None)
+            if target is None:
+                return httpx.Response(404, json={"error": {"code": "moment_comment_not_found"}})
+            if target.get("user") != "wxid_me":
+                return httpx.Response(403, json={"error": {"code": "moment_comment_not_own"}})
+            post["comments"] = [c for c in post["comments"] if str(c.get("id")) != cid]
+            return httpx.Response(200, json=post)
+
+        if rest == ["moment-notices"] and m == "GET":
+            self.calls.append((m, "moment-notices", params))
+            items = list(self.notices)
+            if params.get("unread") == "true":
+                items = [n for n in items if n.get("unread")]
+            before = params.get("before")
+            if before:
+                ids = [str(n["id"]) for n in items]
+                items = items[ids.index(before) + 1:] if before in ids else []
+            limit = int(params.get("limit") or 20)
+            page = items[:limit]
+            nxt = str(page[-1]["id"]) if len(items) > limit and page else None
+            return httpx.Response(200, json={"items": page, "next": nxt})
+
+        if len(rest) == 2 and rest[0] == "operations" and rest[1] in self.moment_ops and m == "GET":
+            return httpx.Response(200, json=self.moment_ops[rest[1]])
 
         if len(rest) == 5 and rest[0] == "moments" and rest[2] == "media" and rest[4] == "content" and m == "GET":
             pid, idx = rest[1], int(rest[3])
@@ -548,6 +630,160 @@ class MomentsMiniAppTests(unittest.IsolatedAsyncioTestCase):
         self.b.web_app.app_name = ""
         async with self.http.post(f"{self.base}/moments/feed/data", json={"sig": sig}) as r:
             self.assertEqual(r.status, 200)
+
+    async def test_v42_moments_like_comment_delete_notices_and_new_share_cards(self):
+        from bridge.web import load_text
+
+        # Add a music-share post (no URL, with subtitle/album/audioUrl) & a live-stream share post
+        self.daemon.add_post(
+            "10000000000009", ALICE,
+            text="深夜听歌",
+            kind="music",
+            share={
+                "kind": "music",
+                "title": "晴天",
+                "subtitle": "周杰伦",
+                "album": "叶惠美",
+                "source": "QQ音乐",
+                "url": None,
+                "audioUrl": "https://music.example/qingtian.mp3",
+                "coverUrl": "https://music.example/cover.jpg",
+                "appId": "wx_qqmusic",
+                "itemId": None,
+            },
+            comments=[
+                {"id": "55", "user": BOB, "name": "Wang", "text": "经典老歌", "replyTo": None,
+                 "at": 1700000500, "imageCount": 0, "stickers": []},
+            ],
+        )
+        self.daemon.notices = [
+            {
+                "id": "9002", "kind": "reply", "momentId": "10000000000009",
+                "from": BOB, "fromName": "Wang", "text": "我也喜欢这首",
+                "commentId": "55", "replyTo": {"id": "1", "user": "wxid_me"},
+                "at": int(time.time()) - 120, "unread": True, "relatedToMe": True,
+            },
+            {
+                "id": "9001", "kind": "like", "momentId": "10000000000001",
+                "from": ALICE, "fromName": "Alice", "text": "",
+                "commentId": None, "replyTo": None,
+                "at": int(time.time()) - 3600, "unread": False, "relatedToMe": True,
+            },
+        ]
+
+        good_init = _make_init_data(self.bot_token, 999)
+        async with self.http.post(f"{self.base}/moments/feed/data", json={"initData": good_init}) as r:
+            self.assertEqual(r.status, 200)
+            feed = await r.json()
+        ticket = feed["ticket"]
+        self.assertTrue(feed["noticesSupported"])
+        self.assertEqual(feed["unreadNotices"], 1)
+        self.assertIn(BOB, feed["latestNoticeAvatarUrl"])
+        music_post = next(p for p in feed["items"] if p["id"] == "10000000000009")
+        self.assertEqual(music_post["share"]["kind"], "music")
+        self.assertEqual(music_post["share"]["icon"], "🎵")
+        self.assertEqual(music_post["share"]["kindLabel"], "音乐")
+        self.assertEqual(music_post["share"]["subtitle"], "周杰伦")
+        self.assertEqual(music_post["share"]["album"], "叶惠美")
+        self.assertEqual(music_post["share"]["audioUrl"], "https://music.example/qingtian.mp3")
+        self.assertFalse(music_post["comments"][0]["isOwn"])
+        self.assertFalse(music_post["comments"][0]["canDelete"])
+
+        # 1) Like & Unlike
+        async with self.http.post(
+            f"{self.base}/moments/feed/data",
+            json={"ticket": ticket, "action": "like", "momentId": "10000000000009"},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            liked = await r.json()
+        self.assertTrue(liked["post"]["likedByMe"])
+        self.assertTrue(any(lk["user"] == "wxid_me" for lk in liked["post"]["likes"]))
+
+        async with self.http.post(
+            f"{self.base}/moments/feed/data",
+            json={"ticket": ticket, "action": "unlike", "momentId": "10000000000009"},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            unliked = await r.json()
+        self.assertFalse(unliked["post"]["likedByMe"])
+
+        # 2) Comment (reply to BOB's comment #55) with Idempotency-Key -> polls op & returns refreshed post
+        async with self.http.post(
+            f"{self.base}/moments/feed/data",
+            json={
+                "ticket": ticket, "action": "comment", "momentId": "10000000000009",
+                "text": "确实好听", "replyTo": "55", "idempotencyKey": "k-cm-1",
+            },
+        ) as r:
+            self.assertEqual(r.status, 200)
+            cm_res = await r.json()
+        new_cid = cm_res["commentId"]
+        self.assertTrue(new_cid.isdigit())
+        my_cm = next(c for c in cm_res["post"]["comments"] if c["id"] == new_cid)
+        self.assertTrue(my_cm["isOwn"])
+        self.assertTrue(my_cm["canDelete"])
+        self.assertEqual(my_cm["replyToUser"], BOB)
+        self.assertEqual(my_cm["replyToName"], "小王")
+
+        # 3) Delete own comment succeeds; deleting BOB's comment returns 403 with Chinese message
+        async with self.http.post(
+            f"{self.base}/moments/feed/data",
+            json={"ticket": ticket, "action": "delete_comment", "momentId": "10000000000009", "commentId": new_cid},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            del_res = await r.json()
+        self.assertFalse(any(c["id"] == new_cid for c in del_res["post"]["comments"]))
+
+        async with self.http.post(
+            f"{self.base}/moments/feed/data",
+            json={"ticket": ticket, "action": "delete_comment", "momentId": "10000000000009", "commentId": "55"},
+        ) as r:
+            self.assertEqual(r.status, 403)
+            err_own = await r.json()
+        self.assertIn("只能删除自己发表的评论", err_own["error"])
+
+        # 4) Comment returning needs_review surfaces 409 without retrying
+        self.daemon.comment_op_override = {
+            "id": "mcm_nr", "kind": "moment_comment", "state": "needs_review",
+            "result": {"momentId": "10000000000009", "replyTo": None, "commentId": None, "comment": None,
+                       "remoteOutcome": "unknown", "code": None},
+        }
+        try:
+            async with self.http.post(
+                f"{self.base}/moments/feed/data",
+                json={"ticket": ticket, "action": "comment", "momentId": "10000000000009", "text": "试试"},
+            ) as r:
+                self.assertEqual(r.status, 409)
+                nr = await r.json()
+            self.assertIn("不会自动重试", nr["error"])
+        finally:
+            self.daemon.comment_op_override = None
+
+        # 5) Notices RPC (unread & all)
+        async with self.http.post(
+            f"{self.base}/moments/feed/data",
+            json={"ticket": ticket, "action": "notices", "unread": True},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            n_unread = await r.json()
+        self.assertEqual(len(n_unread["items"]), 1)
+        self.assertEqual(n_unread["items"][0]["fromName"], "小王")
+        self.assertEqual(n_unread["items"][0]["replyToName"], "我")
+
+        async with self.http.post(
+            f"{self.base}/moments/feed/data",
+            json={"ticket": ticket, "action": "notices", "unread": False},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            n_all = await r.json()
+        self.assertEqual(len(n_all["items"]), 2)
+
+        # 6) moments.html constraints remain intact
+        html_src = load_text("moments.html")
+        self.assertNotIn("backdrop-filter", html_src)
+        self.assertIn("delete_comment", html_src)
+        self.assertIn("channels_live", html_src)
+        self.assertIn("ting_listen", html_src)
 
 
 if __name__ == "__main__":

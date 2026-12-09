@@ -722,16 +722,21 @@ class WeChatClient:
                              headers={"Idempotency-Key": key}, timeout=_SEND_TIMEOUT)
         return await self._wait_operation(op)
 
-    async def delete_contact_request(self, request_id: str, version: str, key: str) -> dict:
+    async def delete_contact_request(self, request_id: str, version: str, key: str | None = None) -> dict:
         """Delete the local request history only; nothing is rejected or cancelled on WeChat."""
+        headers = {"Idempotency-Key": key} if key else None
         op = await self._req("DELETE", self._a(f"contact-requests/{_id(request_id)}"),
-                             json={"expectedVersion": version}, headers={"Idempotency-Key": key})
+                             json={"expectedVersion": version}, headers=headers)
         return await self._wait_operation(op)
 
-    async def discover_contact(self, query: str) -> dict:
-        """Look a person up on WeChat by exact WeChat ID. Returns a short-lived `recipientRef`
-        (null when WeChat offers no way to add them), plus `contactId` / `request` when already known."""
-        return await self._req("POST", self._a("search/contacts"), json={"query": query}, timeout=_SEND_TIMEOUT)
+    async def discover_contact(self, query: str, *, group_id: str | None = None) -> dict:
+        """Look a person up on WeChat by exact WeChat ID (or WeCom `@openim` ID, optionally within a `@chatroom`).
+        Returns a short-lived `recipientRef` (null when WeChat offers no way to add them), `source`,
+        plus `contactId` / `request` when already known."""
+        body: dict[str, Any] = {"query": query}
+        if group_id:
+            body["groupId"] = group_id
+        return await self._req("POST", self._a("search/contacts"), json=body, timeout=_SEND_TIMEOUT)
 
     async def send_contact_request(self, recipient_ref: str, message: str, key: str,
                                    privacy: dict | None = None) -> dict:
@@ -747,25 +752,34 @@ class WeChatClient:
         op = await self._req("POST", self._a(f"contacts/{_id(username)}/refresh"), timeout=_SEND_TIMEOUT)
         return await self._wait_operation(op, timeout)
 
-    async def update_contact_privacy(self, username: str, privacy: dict, version: str, key: str) -> dict:
+    async def update_contact_privacy(
+        self, username: str, privacy: dict, version: str, key: str | None = None,
+    ) -> dict:
+        headers = {"Idempotency-Key": key} if key else None
         op = await self._req("PATCH", self._a(f"contacts/{_id(username)}"),
                              json={"expectedVersion": version, "privacy": privacy},
-                             headers={"Idempotency-Key": key}, timeout=_SEND_TIMEOUT)
+                             headers=headers, timeout=_SEND_TIMEOUT)
         return await self._wait_operation(op)
 
-    async def set_contact_remark(self, username: str, remark: str | None, version: str, key: str) -> dict:
+    async def set_contact_remark(
+        self, username: str, remark: str | None, version: str, key: str | None = None,
+    ) -> dict:
         """Set (or, with None, clear) my remark for a contact. `version` is the contact's
         `privacyVersion`; the new name shows a few seconds after WeChat accepts it."""
+        headers = {"Idempotency-Key": key} if key else None
         op = await self._req("PATCH", self._a(f"contacts/{_id(username)}"),
                              json={"expectedVersion": version, "remark": remark},
-                             headers={"Idempotency-Key": key}, timeout=_SEND_TIMEOUT)
+                             headers=headers, timeout=_SEND_TIMEOUT)
         return await self._wait_operation(op)
 
-    async def set_contact_labels(self, username: str, label_ids: list[int], version: str, key: str) -> dict:
+    async def set_contact_labels(
+        self, username: str, label_ids: list[int], version: str, key: str | None = None,
+    ) -> dict:
         """Replace a contact's complete set of labels (`[]` clears all; agent-wechat >= 4.1.0)."""
+        headers = {"Idempotency-Key": key} if key else None
         op = await self._req("PATCH", self._a(f"contacts/{_id(username)}"),
                              json={"expectedVersion": version, "labelIds": [int(i) for i in label_ids]},
-                             headers={"Idempotency-Key": key}, timeout=_SEND_TIMEOUT)
+                             headers=headers, timeout=_SEND_TIMEOUT)
         return await self._wait_operation(op)
 
     async def contact_labels(self) -> dict:
@@ -803,9 +817,10 @@ class WeChatClient:
         op = await self._req("POST", self._a("contact-sync"), json={}, timeout=_SEND_TIMEOUT)
         return await self._wait_operation(op, timeout)
 
-    async def remove_contact(self, username: str, key: str) -> dict:
+    async def remove_contact(self, username: str, key: str | None = None) -> dict:
         """Remove the friendship; the chat history stays."""
-        op = await self._req("DELETE", self._a(f"contacts/{_id(username)}"), headers={"Idempotency-Key": key},
+        headers = {"Idempotency-Key": key} if key else None
+        op = await self._req("DELETE", self._a(f"contacts/{_id(username)}"), headers=headers,
                              timeout=_SEND_TIMEOUT)
         return await self._wait_operation(op)
 
@@ -1113,6 +1128,70 @@ class WeChatClient:
         if not r.content:
             raise WeChatError(502, "moment_media_unavailable", True)
         return r.content, mime
+
+    async def like_moment(self, moment_id: str) -> dict:
+        """Like a Moments post and return the updated post (`send` scope, agent-wechat >= 4.2.0)."""
+        data = await self._req(
+            "PUT", self._a(f"moments/{_id(str(moment_id))}/like"), timeout=_SEND_TIMEOUT,
+        )
+        return data if isinstance(data, dict) else {}
+
+    async def unlike_moment(self, moment_id: str) -> dict:
+        """Remove this account's like from a Moments post and return the updated post (`send` scope, >= 4.2.0)."""
+        data = await self._req(
+            "DELETE", self._a(f"moments/{_id(str(moment_id))}/like"), timeout=_SEND_TIMEOUT,
+        )
+        return data if isinstance(data, dict) else {}
+
+    async def comment_moment(
+        self,
+        moment_id: str,
+        text: str,
+        *,
+        reply_to: str | None = None,
+        key: str | None = None,
+        timeout: float = 60,
+    ) -> dict:
+        """Comment on a Moments post or reply to one of its comments (`send` scope, >= 4.2.0).
+        Polls the returned `moment_comment` operation until it settles (never retries on `needs_review`)."""
+        body: dict[str, Any] = {"text": text}
+        if reply_to:
+            body["replyTo"] = str(reply_to)
+        headers = {"Idempotency-Key": key} if key else None
+        op = await self._req(
+            "POST", self._a(f"moments/{_id(str(moment_id))}/comments"),
+            json=body, headers=headers, timeout=_SEND_TIMEOUT,
+        )
+        return await self._wait_operation(op, timeout)
+
+    async def delete_moment_comment(self, moment_id: str, comment_id: str) -> dict:
+        """Delete one of this account's Moments comments and return the updated post (`send` scope, >= 4.2.0)."""
+        data = await self._req(
+            "DELETE", self._a(f"moments/{_id(str(moment_id))}/comments/{_id(str(comment_id))}"),
+            timeout=_SEND_TIMEOUT,
+        )
+        return data if isinstance(data, dict) else {}
+
+    async def moment_notices(
+        self,
+        *,
+        unread: bool = False,
+        before: str | None = None,
+        limit: int = 20,
+    ) -> dict:
+        """List Moments interaction notices (likes, comments, replies, mentions), newest first (`read` scope, >= 4.2.0)."""
+        params: dict[str, Any] = {"limit": max(1, min(100, int(limit)))}
+        if unread:
+            params["unread"] = "true"
+        if before:
+            params["before"] = str(before)
+        data = await self._req("GET", self._a("moment-notices"), params=params, timeout=_SEND_TIMEOUT)
+        if not isinstance(data, dict):
+            return {"items": [], "next": None}
+        return {
+            "items": [it for it in (data.get("items") or []) if isinstance(it, dict)],
+            "next": data.get("next"),
+        }
 
     async def avatar(self, username: str) -> bytes | None:
         try:

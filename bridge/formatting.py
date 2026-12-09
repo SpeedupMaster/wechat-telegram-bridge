@@ -840,8 +840,38 @@ def _is_link_card(msg: dict) -> bool:
 
 
 def _link_url(link: dict | None) -> str:
-    url = ((link or {}).get("url") or "").strip()
-    return url if url.startswith(("http://", "https://")) else ""
+    if not isinstance(link, dict):
+        return ""
+    cands = [link.get("url")]
+    if isinstance(music := link.get("music"), dict):
+        cands.extend((music.get("lowUrl"), music.get("dataUrl"), music.get("lowDataUrl")))
+    for raw in cands:
+        url = str(raw or "").strip()
+        if url.startswith(("http://", "https://")):
+            return url
+    return ""
+
+
+def _music_summary_desc(link: dict | None) -> str:
+    """Build a concise description line for music cards (49/3 & 49/76) using v4.2.0 `link.music`."""
+    if not isinstance(link, dict):
+        return ""
+    desc = str(link.get("description") or "").strip()
+    music = link.get("music")
+    if not isinstance(music, dict):
+        return desc
+    title = str(link.get("title") or "").strip()
+    singer = str(music.get("singer") or "").strip() or desc
+    album = str(music.get("album") or "").strip()
+    maker = str(music.get("mvMakerNickname") or "").strip()
+    parts: list[str] = []
+    if singer:
+        parts.append(singer)
+    elif maker:
+        parts.append(maker)
+    if album and album != title and album not in parts:
+        parts.append(album)
+    return " · ".join(parts) if parts else desc
 
 
 def _link_buttons(link: dict | None, app_type: int | None, open_url: str | None = None,
@@ -866,7 +896,7 @@ def _link_body(link: dict, app_type: int | None = None, *, inline_url: bool = Fa
         "douyin": "🎬", "kuaishou": "🎬", "music": "🎵", "video": "🎬",
     }.get(src.brand, "🔗")
     title = (link.get("title") or "").strip()
-    desc = (link.get("description") or "").strip()
+    desc = _music_summary_desc(link)
     url = _link_url(link)
     if title:
         head = (
@@ -1155,6 +1185,23 @@ MEDIA_REASONS = {
     "moments_rejected": "微信拒绝读取朋友圈",
     "moments_reply_invalid": "朋友圈响应解析失败",
     "moments_request_failed": "读取朋友圈失败，请稍后重试",
+    # agent-wechat v4.2.0: OA articles, favorites add, moments interactions, WeCom contacts
+    "article_link_required": "该消息不包含可读取的公众号文章链接",
+    "article_unavailable": "该公众号文章暂时无法读取（可能已删除、违规或需要微信客户端验证）",
+    "article_upstream_rejected": "微信拒绝了该公众号文章的访问授权",
+    "invalid_favorite_text": "收藏文本不能为空或超过大小限制",
+    "favorite_media_upload_failed": "上传媒体到微信收藏失败",
+    "favorite_media_unavailable": "该消息的媒体附件不可用，无法收藏",
+    "unsupported_favorite_message_type": "暂不支持收藏该类型的消息",
+    "moment_comment_not_deletable": "该朋友圈评论暂时无法删除",
+    "moment_comment_not_found": "找不到该条朋友圈评论",
+    "moment_comment_not_own": "只能删除自己发表的评论",
+    "moment_reply_not_allowed": "无法回复非好友发表的评论",
+    "moments_profile_refused": "本地资料库拒绝写入该朋友圈状态",
+    "wecom_labels_unsupported": "企业微信联系人不支持设置标签",
+    "wecom_privacy_unsupported": "企业微信联系人不支持该朋友权限设置",
+    "wecom_context_required": "查找该企业微信联系人需要所在群上下文",
+    "wecom_contact_required": "指定群聊上下文时仅支持查找企业微信联系人",
 }
 
 WX_TYPE_NAMES = {
@@ -1186,6 +1233,7 @@ APP_TYPE_NAMES = {
     62: "拍一拍",
     63: "视频号直播",
     74: "文件上传中",
+    76: "音乐视频",
     87: "群公告",
     130: "文件",
     131: "文件上传中",

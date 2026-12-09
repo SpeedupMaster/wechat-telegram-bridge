@@ -456,8 +456,12 @@ def identify_link_source(link: dict | None, app_type: int | None = None) -> Link
         return LinkSource(source_name or "GitHub", "github", (36, 41, 47), "🔗 打开 GitHub")
     if has_domain("youtube.com", "youtu.be"):
         return LinkSource(source_name or "YouTube", "video", (255, 0, 0), "🎬 打开视频")
-    if has_domain("music.163.com", "y.qq.com") or app_type == 3:
-        return LinkSource(source_name or host or "音乐", "music", (230, 57, 70), "🎵 打开音乐")
+    music = link.get("music") if isinstance(link.get("music"), dict) else None
+    if has_domain("music.163.com", "y.qq.com", "kugou.com", "kuwo.cn") or app_type in (3, 76) or music is not None:
+        is_mv = app_type == 76 or (music is not None and music.get("subtype") == 76)
+        music_app = " ".join(str((music or {}).get("appName") or "").split())
+        label = source_name or music_app or host or ("音乐视频" if is_mv else "音乐")
+        return LinkSource(label, "music", (230, 57, 70), "🎵 打开音乐视频" if is_mv else "🎵 打开音乐")
     if app_type == 4:
         return LinkSource(source_name or host or "视频", "video", (59, 130, 246), "🎬 打开视频")
     return LinkSource(source_name or host or "网页链接", "link", (87, 107, 149), "🔗 打开链接")

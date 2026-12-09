@@ -7,6 +7,7 @@ import html
 import logging
 import secrets
 import time
+from datetime import datetime
 
 from telethon import Button, errors, functions, types, utils
 
@@ -27,7 +28,7 @@ from .formatting import (
     contact_card_caption_tail,
     format_wx_summary,
 )
-from .wechat import CONTACT_CARD_TYPES, OP_OK, SEND_OK, Media, WeChatError, is_group_id
+from .wechat import _CHINA_TZ, CONTACT_CARD_TYPES, OP_OK, SEND_OK, Media, WeChatError, is_group_id
 
 log = logging.getLogger("contacts")
 
@@ -90,6 +91,19 @@ _CARD_SYSTEM_IDS = {
 
 RELATIONS = {"friend": "✅ 微信好友", "non_contact": "⚠️ 不是微信好友", "unknown": "❔ 好友关系未知"}
 _CONTACT_OPEN_PROMPT = "点击下方按钮在 Mini App 中打开"
+
+CONTACT_SOURCE_LABELS = {
+    "qq_id": "通过 QQ 号添加",
+    "wechat_id_search": "通过搜索微信号添加",
+    "friend_verification": "通过好友验证添加",
+    "phone_contacts": "通过手机通讯录添加",
+    "group_chat": "通过群聊添加",
+    "phone_number_search": "通过搜索手机号添加",
+    "contact_card": "通过名片分享添加",
+    "people_nearby": "通过附近的人添加",
+    "qr_code": "通过扫一扫添加",
+    "facebook": "通过 Facebook 添加",
+}
 
 
 def _esc(s) -> str:
@@ -167,6 +181,90 @@ def format_contact_region(contact: dict | None, fallback: str = "") -> str:
         if country:
             return country
     return " ".join(str(fallback or "").split())
+
+
+def format_contact_source(contact: dict | None) -> str:
+    """Format v4.2.0 `contact.source` (`{"code": int, "kind": str | None}`) as a Chinese label."""
+    if not isinstance(contact, dict):
+        return ""
+    src = contact.get("source")
+    if isinstance(src, dict):
+        kind = str(src.get("kind") or "").strip()
+        if kind:
+            return CONTACT_SOURCE_LABELS.get(kind, "")
+    return ""
+
+
+def format_contact_added_at(contact: dict | None) -> str:
+    """Format v4.2.0 `contact.addedAt` (RFC 3339) in Asia/Shanghai date format (`YYYY-MM-DD`)."""
+    if not isinstance(contact, dict):
+        return ""
+    raw = str(contact.get("addedAt") or "").strip()
+    if not raw:
+        return ""
+    try:
+        dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        if dt.tzinfo is not None:
+            dt = dt.astimezone(_CHINA_TZ)
+        return dt.strftime("%Y-%m-%d")
+    except ValueError:
+        return ""
+
+
+def extract_wecom_profile(contact: dict | None) -> dict | None:
+    """Extract v4.2.0 WeCom (`classification.openIm`) company, customInfo lines, and channelsUsername."""
+    if not isinstance(contact, dict):
+        return None
+    cls = contact.get("classification")
+    oi = cls.get("openIm") if isinstance(cls, dict) else None
+    company = ""
+    custom_info: list[dict] = []
+    channels_username = ""
+
+    if isinstance(oi, dict):
+        for k in ("companyName", "corpName", "shortName", "descWording"):
+            v = str(oi.get(k) or "").strip()
+            if v:
+                company = v
+                break
+        if not company and isinstance(oi.get("wordings"), list):
+            for w in oi["wordings"]:
+                if isinstance(w, dict) and (txt := str(w.get("text") or "").strip()):
+                    company = txt
+                    break
+        channels_username = str(oi.get("channelsUsername") or "").strip()
+        if isinstance(oi.get("customInfo"), list):
+            for item in oi["customInfo"]:
+                if not isinstance(item, dict):
+                    continue
+                title = " ".join(str(item.get("title") or "").split())
+                text = " ".join(str(item.get("text") or "").split())
+                if not title and not text:
+                    continue
+                act = item.get("action") if isinstance(item.get("action"), dict) else {}
+                raw_url = str(act.get("url") or "").strip()
+                safe_url = raw_url if raw_url.startswith(("http://", "https://")) else ""
+                custom_info.append({
+                    "title": title,
+                    "text": text,
+                    "url": safe_url,
+                    "tel": str(act.get("tel") or "").strip(),
+                    "mailTo": str(act.get("mailTo") or "").strip(),
+                })
+    if not company:
+        for k in ("companyName", "corpName", "openImCompany"):
+            v = str(contact.get(k) or "").strip()
+            if v:
+                company = v
+                break
+
+    if not (company or custom_info or channels_username):
+        return None
+    return {
+        "company": company,
+        "customInfo": custom_info,
+        "channelsUsername": channels_username,
+    }
 
 
 def _digest(*parts) -> str:
@@ -494,6 +592,38 @@ class ContactsMixin:
         await event.reply("\n".join(lines), parse_mode="html", buttons=buttons)
 
     # --- adding friends -----------------------------------------------------------
+    async def _discover_contact_with_context(self, query: str, *, group_id: str | None = None) -> dict:
+        """Discover a WeChat or WeCom contact; retries with remembered `@chatroom` context on `wecom_context_required`."""
+        try:
+            return await self.wx.discover_contact(query, group_id=group_id)
+        except WeChatError as e:
+            if e.code != "wecom_context_required" or group_id or not _is_openim(query):
+                raise
+            candidates: list[str] = []
+            seen: set[str] = set()
+
+            def _add_room(rid: str | None) -> None:
+                r = str(rid or "").strip()
+                if r and r.endswith("@chatroom") and r not in seen:
+                    seen.add(r)
+                    candidates.append(r)
+
+            if (wa := getattr(self, "web_app", None)) is not None:
+                for rid in getattr(wa, "_openim_rooms", {}).get(query, ()):
+                    _add_room(rid)
+            for tid, uid in list(getattr(self, "names", {}).keys()):
+                if uid == query:
+                    _add_room(tid)
+            if not candidates:
+                raise
+            last_err: WeChatError = e
+            for rid in candidates[:3]:
+                try:
+                    return await self.wx.discover_contact(query, group_id=rid)
+                except WeChatError as e2:
+                    last_err = e2
+            raise last_err
+
     async def cmd_add(self, event, arg: str) -> None:
         query, _, greeting = arg.strip().partition(" ")
         greeting = greeting.strip()
@@ -514,7 +644,7 @@ class ContactsMixin:
                 parse_mode="html")
             return
         try:
-            res = await self.wx.discover_contact(query)
+            res = await self._discover_contact_with_context(query)
         except WeChatError as e:
             await event.reply(f"⚠️ 搜索 <code>{_esc(query)}</code> 失败：{_esc(friendly(e.code))}", parse_mode="html")
             return
@@ -647,6 +777,24 @@ class ContactsMixin:
             lines.append(f"备注：{_esc(remark)}" + ("（正在与微信同步…）" if contact.get("remarkPending") else ""))
         elif contact.get("remarkPending"):
             lines.append("备注：正在与微信同步…")
+        if reg := format_contact_region(contact):
+            lines.append(f"地区：{_esc(reg)}")
+        if sig := str(contact.get("signature") or "").strip():
+            lines.append(f"签名：{_esc(one_line(sig, 120))}")
+        if src_label := format_contact_source(contact):
+            lines.append(f"来源：{_esc(src_label)}")
+        if added_at := format_contact_added_at(contact):
+            lines.append(f"添加时间：{_esc(added_at)}")
+        if wecom := extract_wecom_profile(contact):
+            if wecom["company"]:
+                lines.append(f"企业：{_esc(wecom['company'])}")
+            for info in wecom["customInfo"][:5]:
+                if info["title"] and info["text"]:
+                    lines.append(f"{_esc(info['title'])}：{_esc(info['text'])}")
+                else:
+                    lines.append(_esc(info["title"] or info["text"]))
+            if wecom["channelsUsername"]:
+                lines.append(f"视频号：<code>{_esc(wecom['channelsUsername'])}</code>")
         raw_labels = contact.get("labels")
         contact_labels = (
             [lb for lb in raw_labels if isinstance(lb, dict) and lb.get("name")]
@@ -969,7 +1117,6 @@ class ContactsMixin:
                 contact_id == self._self_wxid
                 or contact_id == str(msg.get("threadId") or "").strip()
                 or is_group_id(contact_id)
-                or _is_openim(contact_id)
                 or contact_id in _CARD_SYSTEM_IDS
             ):
                 return None

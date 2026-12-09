@@ -660,6 +660,8 @@ class FakeDaemon:
             return httpx.Response(200, json={"items": []})
         if rest == ["contact-labels"] and m == "GET":
             return httpx.Response(200, json={"items": [], "refreshPending": False})
+        if rest == ["moment-notices"] and m == "GET":
+            return httpx.Response(200, json={"items": [], "next": None})
         raise AssertionError(f"unexpected {m} {path}")
 
 

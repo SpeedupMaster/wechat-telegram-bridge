@@ -80,6 +80,7 @@ from .formatting import (
     _member_name,  # noqa: F401
     _msg_link,
     _msg_topic,
+    _music_summary_desc,
     _normalize_wx_text,
     _plain_sender,
     _prepare_wx_mentions,
@@ -807,6 +808,15 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
                 if self.web_app is not None:
                     self.web_app.invalidate_group(data.get("groupId"))
                 await self.on_wx_profile_changed(data.get("groupId"))
+            elif kind == "thread.updated":
+                if self.web_app is not None:
+                    tid = data.get("threadId")
+                    if tid and is_group_id(tid):
+                        self.web_app.invalidate_group(tid)
+                    elif tid:
+                        self.web_app.invalidate_contact(tid)
+                    else:
+                        self.web_app.invalidate_directory()
             elif kind == "account.connection":
                 if self.web_app is not None and data.get("state") == "connected":
                     self.web_app.maybe_prewarm_directory()
@@ -2026,14 +2036,18 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
                 media = _guess_image_media(cover, "channels-cover")
         elif (link_info := _msg_link(msg))[0] and self.cfg.bridge.link_card_images:
             link, link_app_type, is_native_link = link_info
+            music = link.get("music") if isinstance(link.get("music"), dict) else None
+            card_app_type = link_app_type or (music.get("subtype") if music else None)
+            card_source = link.get("sourceName") or (music.get("appName") if music else None)
+            card_desc = _music_summary_desc(link)
             thumb_bytes = await self.wx.download_link_thumbnail(msg) if is_native_link else None
             card_png = await asyncio.to_thread(
                 cards.render_link_card,
                 title=_normalize_wx_text(link.get("title")),
-                description=_normalize_wx_text(link.get("description")),
-                url=link.get("url"),
-                source_name=_normalize_wx_text(link.get("sourceName")),
-                app_type=link_app_type,
+                description=_normalize_wx_text(card_desc),
+                url=_link_url(link) or link.get("url"),
+                source_name=_normalize_wx_text(card_source),
+                app_type=card_app_type,
                 thumbnail_bytes=thumb_bytes,
             )
             self._schedule_card_cache_clear()

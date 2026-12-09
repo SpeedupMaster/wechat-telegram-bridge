@@ -869,9 +869,10 @@ class DirectoryWebMixin:
 
             if action == "discover":
                 query = str(body.get("query") or "").strip()
+                group_id = str(body.get("groupId") or "").strip() or None
                 if not query:
                     return web.json_response({"error": "请输入要搜索的微信号"}, status=400)
-                res = await self.bridge.wx.discover_contact(query)
+                res = await self.bridge._discover_contact_with_context(query, group_id=group_id)
                 req = res.get("request") if isinstance(res.get("request"), dict) else None
                 cid = str(res.get("contactId") or "").strip()
                 ref = str(res.get("recipientRef") or "").strip()

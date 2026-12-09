@@ -11,7 +11,16 @@ from urllib.parse import quote
 
 from aiohttp import web
 
-from ..contacts import CHATS_ONLY, PRIVACY_FIELDS, format_contact_region, friendly, op_error
+from ..contacts import (
+    CHATS_ONLY,
+    PRIVACY_FIELDS,
+    extract_wecom_profile,
+    format_contact_added_at,
+    format_contact_region,
+    format_contact_source,
+    friendly,
+    op_error,
+)
 from ..emojis import replace_wx_emojis
 from ..formatting import _is_openim
 from ..labels import _sort_labels, validate_label_name
@@ -341,6 +350,9 @@ class ContactsWebMixin:
         region = _clean_region(contact, cached_regions.get(wx_id, "") if isinstance(cached_regions, dict) else "")
         signature = str(contact.get("signature") or "").strip()
         gender = _clean_gender(contact)
+        source_label = format_contact_source(contact)
+        added_at = format_contact_added_at(contact)
+        wecom_info = extract_wecom_profile(contact)
 
         raw_labels = contact.get("labels")
         contact_labels = [
@@ -391,6 +403,9 @@ class ContactsWebMixin:
                 "region": region,
                 "signature": replace_wx_emojis(signature),
                 "gender": gender,
+                "source": source_label,
+                "addedAt": added_at,
+                "wecomInfo": wecom_info,
                 "relation": relation,
                 "relationLabel": _RELATION_LABELS.get(relation, relation),
                 "avatarUrl": avatar_url,

@@ -1274,6 +1274,112 @@ class ContactsTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("已直接添加", cb_card.answers[-1][0])
         self.assertTrue(any("发起聊天" in lbl or "打开聊天" in lbl for row in self.labels(cb_card.edits[-1][1]["buttons"]) for lbl in row))
 
+    async def test_v42_contact_card_wecom_open_group_discovery_optional_keys_and_music_cards(self):
+        from unittest import mock
+        from bridge import cards
+        from bridge.formatting import APP_TYPE_NAMES, _link_body, _link_url
+        from tests.fakes import _png
+
+        # 1) Saved WeCom contact card (type 66 with contactId) renders open-chat button
+        wecom_saved = "25984000010@openim"
+        self.daemon.add_contact(
+            wecom_saved, "赵企微", nickname="赵企微", relation="friend",
+            privacyVersion="w5", privacyUnavailable="ordinary_contact_required",
+            source={"code": 17, "kind": "contact_card"},
+            addedAt="2026-08-10T02:00:00Z",
+            classification={
+                "category": "openim",
+                "openIm": {
+                    "wordings": [{"languageId": 1, "text": "云海互联"}],
+                    "channelsUsername": "v2_zhao_ch",
+                    "customInfo": [{"title": "部门", "text": "研发部", "iconUrl": None, "imageUrls": []}],
+                },
+            },
+        )
+        card_txt, _ = await self.b.contact_card(wecom_saved)
+        self.assertIn("通过名片分享添加", card_txt)
+        self.assertIn("2026-08-10", card_txt)
+        self.assertIn("企业：云海互联", card_txt)
+        self.assertIn("部门：研发部", card_txt)
+        self.assertIn("v2_zhao_ch", card_txt)
+
+        btns = await self.b._contact_card_buttons({
+            "id": "m_wc_saved", "threadId": "wxid_other",
+            "summary": {"kind": "contact_card", "cardKind": "wecom", "nickname": "赵企微", "contactId": wecom_saved},
+        })
+        self.assertIsNotNone(btns)
+        self.assertTrue(any("发起聊天" in lbl or "打开聊天" in lbl for row in self.labels(btns) for lbl in row))
+
+        # 2) _discover_contact_with_context retries with remembered @chatroom on wecom_context_required
+        target_wc = "25984000011@openim"
+        self.b.names[("888@chatroom", target_wc)] = "群企微"
+        orig_discover = self.b.wx.discover_contact
+        seen_calls: list[tuple[str, str | None]] = []
+
+        async def mock_discover(q: str, *, group_id: str | None = None):
+            seen_calls.append((q, group_id))
+            if not group_id:
+                from bridge.wechat import WeChatError
+                raise WeChatError(400, "wecom_context_required")
+            return {"displayName": q, "source": "wecom", "recipientRef": "ref_ctx", "contactId": None, "request": None}
+
+        with mock.patch.object(self.b.wx, "discover_contact", side_effect=mock_discover):
+            res = await self.b._discover_contact_with_context(target_wc)
+        self.assertEqual(seen_calls, [(target_wc, None), (target_wc, "888@chatroom")])
+        self.assertEqual(res["recipientRef"], "ref_ctx")
+
+        # 3) Repeatable contact mutations work without Idempotency-Key (v4.2.0 #1121)
+        self.daemon.add_contact("wxid_optkey", "OptKey", relation="friend", privacyVersion="v1")
+        self.daemon.request_calls.clear()
+        op_rmk = await self.b.wx.set_contact_remark("wxid_optkey", "新名", "v1")
+        self.assertEqual(op_rmk["state"], "succeeded")
+        self.assertIsNone(self.daemon.request_calls[-1][3])
+        op_del = await self.b.wx.remove_contact("wxid_optkey")
+        self.assertEqual(op_del["state"], "succeeded")
+        self.assertIsNone(self.daemon.request_calls[-1][3])
+
+        # 4) Music cards (49/3 & 49/76) with v4.2.0 link.music
+        self.assertEqual(APP_TYPE_NAMES[76], "音乐视频")
+        mv_link = {
+            "title": "夜曲",
+            "description": None,
+            "url": None,
+            "sourceName": None,
+            "music": {
+                "subtype": 76,
+                "singer": "周杰伦",
+                "album": "十一月的萧邦",
+                "appName": "QQ音乐",
+                "dataUrl": "https://music.example/yequ.mp3",
+                "lowUrl": "https://y.qq.com/song/yequ",
+            },
+        }
+        src = cards.identify_link_source(mv_link, 76)
+        self.assertEqual(src.brand, "music")
+        self.assertEqual(src.label, "QQ音乐")
+        self.assertEqual(src.button_label, "🎵 打开音乐视频")
+        self.assertEqual(_link_url(mv_link), "https://y.qq.com/song/yequ")
+        body = _link_body(mv_link, 76, inline_url=True)
+        self.assertIn("周杰伦 · 十一月的萧邦", body)
+        self.assertIn("来自 QQ音乐", body)
+
+        self.daemon.add_thread("9@chatroom", "Team", kind="group")
+        self.b.store.link("9@chatroom", -715, "👥 Team")
+        self.daemon.add_message(
+            "m_mv_76", "9@chatroom", body="[Music]\n夜曲", type_=49, app_type=76,
+            direction="incoming", sender="wxid_other", server="9176",
+            createdAt="2099-01-01T00:00:00+00:00", link=mv_link,
+        )
+        with mock.patch("bridge.cards.render_link_card", return_value=_png(800, 220, (255, 255, 255))) as r_mock:
+            await self.b.handle_event({
+                "cursor": "105", "kind": "message.committed",
+                "data": {"messageId": "m_mv_76", "threadId": "9@chatroom", "origin": "live", "direction": "incoming"},
+            })
+        self.assertEqual(r_mock.call_args.kwargs["app_type"], 76)
+        self.assertEqual(r_mock.call_args.kwargs["description"], "周杰伦 · 十一月的萧邦")
+        self.assertEqual(r_mock.call_args.kwargs["source_name"], "QQ音乐")
+        self.assertEqual(self.b.bot.sent[-1].kwargs["buttons"][0][0].text, "🎵 打开音乐视频")
+
 
 if __name__ == "__main__":
     unittest.main()

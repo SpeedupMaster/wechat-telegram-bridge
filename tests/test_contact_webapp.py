@@ -535,3 +535,60 @@ class ContactMiniAppTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("企业微信联系人不支持设置标签", err["error"])
         self.assertEqual(self.daemon.calls, [])
         self.assertIn("!c.isWecom", load_text("contact.html"))
+
+    async def test_v42_contact_source_added_at_and_wecom_profile_fields(self):
+        from bridge.web import load_text
+
+        owner_init = _make_init_data(self.bot_token, 999)
+        self.daemon.contacts[BOB]["source"] = {"code": 30, "kind": "qr_code"}
+        self.daemon.contacts[BOB]["addedAt"] = "2026-06-15T10:30:00Z"
+        async with self.http.post(
+            f"{self.base}/contact/u_{BOB}/data",
+            json={"initData": owner_init, "action": "get"},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            bob_data = await r.json()
+        self.assertEqual(bob_data["contact"]["source"], "通过扫一扫添加")
+        self.assertEqual(bob_data["contact"]["addedAt"], "2026-06-15")
+        self.assertIsNone(bob_data["contact"]["wecomInfo"])
+
+        wecom_id = "25984000008@openim"
+        self.daemon.add_contact(
+            wecom_id, "林架构", nickname="林架构", relation="friend",
+            privacyVersion="w2", privacyUnavailable="ordinary_contact_required",
+            source={"code": 14, "kind": "group_chat"},
+            addedAt="2026-07-01T18:00:00Z",
+            classification={
+                "category": "openim",
+                "openIm": {
+                    "wordings": [{"languageId": 1, "text": "星辰科技"}],
+                    "channelsUsername": "v2_demo_channels",
+                    "customInfo": [
+                        {"title": "职位", "text": "技术总监", "iconUrl": None, "imageUrls": [], "action": None},
+                        {
+                            "title": "官网", "text": "访问主页", "iconUrl": None, "imageUrls": [],
+                            "action": {"type": 1, "url": "https://example.com", "tel": None, "mailTo": None, "name": None, "pagePath": None},
+                        },
+                    ],
+                },
+            },
+        )
+        eid = self.b.web_app.contact_link(wecom_id).split("startapp=c_", 1)[1]
+        async with self.http.post(
+            f"{self.base}/contact/{eid}/data",
+            json={"initData": owner_init, "action": "get"},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            wc = await r.json()
+        self.assertEqual(wc["contact"]["source"], "通过群聊添加")
+        self.assertEqual(wc["contact"]["addedAt"], "2026-07-02")
+        self.assertEqual(wc["contact"]["wecomInfo"]["company"], "星辰科技")
+        self.assertEqual(wc["contact"]["wecomInfo"]["channelsUsername"], "v2_demo_channels")
+        self.assertEqual(len(wc["contact"]["wecomInfo"]["customInfo"]), 2)
+        self.assertEqual(wc["contact"]["wecomInfo"]["customInfo"][1]["url"], "https://example.com")
+        self.assertIn("wecomInfo", load_text("contact.html"))
+
+        # SSE thread.updated invalidates cached contact entry
+        self.assertIn(BOB, self.b.web_app._contact_cache)
+        await self.b.handle_event({"kind": "thread.updated", "data": {"threadId": BOB}})
+        self.assertNotIn(BOB, self.b.web_app._contact_cache)

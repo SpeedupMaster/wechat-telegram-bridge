@@ -376,6 +376,14 @@
     background: var(--chip-bg);
     color: var(--sub);
   }
+  .wecom-corp {
+    display: inline-block;
+    font-size: 13px;
+    font-weight: 500;
+    color: #e68a2e;
+    margin-left: 2px;
+  }
+  [data-theme="dark"] .wecom-corp { color: #f0a14b; }
 
   .meta-stack {
     margin-top: 3px;
@@ -2217,6 +2225,12 @@
         : '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="9" r="6"/><line x1="12" y1="15" x2="12" y2="22"/><line x1="9" y1="19" x2="15" y2="19"/></svg>';
       nameRow.appendChild(gSpan);
     }
+    if (c.wecomInfo && c.wecomInfo.company) {
+      var corp = document.createElement('span');
+      corp.className = 'wecom-corp';
+      corp.textContent = '@' + c.wecomInfo.company;
+      nameRow.appendChild(corp);
+    }
     if (c.relationLabel) {
       var badge = document.createElement('span');
       badge.className = 'rel-badge ' + (c.relation || 'unknown');
@@ -2476,6 +2490,112 @@
       grpMom.appendChild(momCell);
       secMom.appendChild(grpMom);
       wrap.appendChild(secMom);
+    }
+
+    // 4b. WeCom custom profile lines & Channels info (agent-wechat >= 4.2.0)
+    if (c.wecomInfo && ((c.wecomInfo.customInfo && c.wecomInfo.customInfo.length) || c.wecomInfo.channelsUsername)) {
+      var secWc = document.createElement('section');
+      secWc.className = 'section';
+      var wcHd = document.createElement('div');
+      wcHd.className = 'section-hd';
+      wcHd.textContent = '企业信息';
+      secWc.appendChild(wcHd);
+      var grpWc = document.createElement('div');
+      grpWc.className = 'card-group';
+      (c.wecomInfo.customInfo || []).forEach(function (info) {
+        var clickable = !!(info.url || info.tel || info.mailTo);
+        var cell = document.createElement(clickable ? 'button' : 'div');
+        cell.className = 'cell' + (clickable ? ' tap' : '');
+        if (clickable) cell.type = 'button';
+        var left = document.createElement('div');
+        left.className = 'cell-left';
+        var t = document.createElement('span');
+        t.className = 'cell-title';
+        t.textContent = info.title || '详情';
+        left.appendChild(t);
+        var right = document.createElement('div');
+        right.className = 'cell-right';
+        var v = document.createElement('span');
+        v.className = 'cell-val';
+        v.textContent = info.text || info.tel || info.mailTo || info.url || '';
+        right.appendChild(v);
+        if (info.url) {
+          right.appendChild(makeChevron());
+          cell.addEventListener('click', function () {
+            if (!(inTg && postTg('web_app_open_link', {url: info.url}))) window.open(info.url, '_blank', 'noopener');
+          });
+        } else if (info.tel) {
+          cell.addEventListener('click', function () { copyText(info.tel, info.title || '电话'); });
+        } else if (info.mailTo) {
+          cell.addEventListener('click', function () { copyText(info.mailTo, info.title || '邮箱'); });
+        }
+        cell.appendChild(left);
+        cell.appendChild(right);
+        grpWc.appendChild(cell);
+      });
+      if (c.wecomInfo.channelsUsername) {
+        var chCell = document.createElement('button');
+        chCell.className = 'cell tap';
+        chCell.type = 'button';
+        var chLeft = document.createElement('div');
+        chLeft.className = 'cell-left';
+        var chT = document.createElement('span');
+        chT.className = 'cell-title';
+        chT.textContent = '视频号';
+        chLeft.appendChild(chT);
+        var chRight = document.createElement('div');
+        chRight.className = 'cell-right';
+        var chV = document.createElement('span');
+        chV.className = 'cell-val';
+        chV.textContent = c.wecomInfo.channelsUsername;
+        chRight.appendChild(chV);
+        chCell.appendChild(chLeft);
+        chCell.appendChild(chRight);
+        chCell.addEventListener('click', function () { copyText(c.wecomInfo.channelsUsername, '视频号'); });
+        grpWc.appendChild(chCell);
+      }
+      secWc.appendChild(grpWc);
+      wrap.appendChild(secWc);
+    }
+
+    // 4c. More info: contact source & added date (agent-wechat >= 4.2.0)
+    if (c.source || c.addedAt) {
+      var secMore = document.createElement('section');
+      secMore.className = 'section';
+      var moreHd = document.createElement('div');
+      moreHd.className = 'section-hd';
+      moreHd.textContent = '更多信息';
+      secMore.appendChild(moreHd);
+      var grpMore = document.createElement('div');
+      grpMore.className = 'card-group';
+      if (c.source) {
+        var srcCell = document.createElement('div');
+        srcCell.className = 'cell';
+        srcCell.innerHTML = '<div class="cell-left"><span class="cell-title">来源</span></div>';
+        var srcRight = document.createElement('div');
+        srcRight.className = 'cell-right';
+        var srcVal = document.createElement('span');
+        srcVal.className = 'cell-val';
+        srcVal.textContent = c.source;
+        srcRight.appendChild(srcVal);
+        srcCell.appendChild(srcRight);
+        grpMore.appendChild(srcCell);
+      }
+      if (c.addedAt) {
+        var addCell = document.createElement('div');
+        addCell.className = 'cell';
+        addCell.innerHTML = '<div class="cell-left"><span class="cell-title">添加时间</span></div>';
+        var addRight = document.createElement('div');
+        addRight.className = 'cell-right';
+        var addVal = document.createElement('span');
+        addVal.className = 'cell-val';
+        addVal.textContent = c.addedAt;
+        addRight.appendChild(addVal);
+        addCell.appendChild(addRight);
+        grpMore.appendChild(addCell);
+      }
+      secMore.appendChild(grpMore);
+      wrap.appendChild(secMore);
     }
 
     // 5. Remove contact card

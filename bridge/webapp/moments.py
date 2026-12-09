@@ -13,11 +13,13 @@ from aiohttp import web
 
 from .. import stickers
 from ..emojis import replace_wx_emojis
+from ..formatting import MEDIA_REASONS
+from ..moments import MOMENT_ERRORS
 from ..moments import _format_location as _format_moment_location
 from ..moments import _moment_api_error
 from ..moments import _share_meta as _moment_share_meta
 from ..web import load_text
-from ..wechat import WeChatError
+from ..wechat import OP_OK, WeChatError
 from .auth import (
     MOMENTS_PREFIX,
     make_handoff_ticket,
@@ -33,6 +35,23 @@ log = logging.getLogger(__name__)
 _MOMENT_ENTRY_RE = re.compile(r"^[A-Za-z0-9_-]{1,60}$")
 _MOMENT_ID_RE = re.compile(r"^[0-9]{1,32}$")
 _MOMENT_AUTHOR_SAFE_RE = re.compile(r"^[A-Za-z0-9_-]{1,56}$")
+
+
+def _safe_http_url(raw: object) -> str:
+    s = str(raw or "").strip()
+    return s if s.startswith(("http://", "https://")) else ""
+
+
+def _moment_op_error(op: dict) -> str:
+    state = str(op.get("state") or "unknown")
+    if state == "needs_review":
+        return MOMENT_ERRORS["needs_review"]
+    if state == "expired":
+        return "评论操作已过期，请刷新朋友圈确认后再试"
+    result = op.get("result") if isinstance(op.get("result"), dict) else {}
+    err = op.get("error") if isinstance(op.get("error"), dict) else {}
+    code = str(result.get("code") or op.get("reason") or err.get("code") or state)
+    return MOMENT_ERRORS.get(code) or MEDIA_REASONS.get(code) or code
 
 
 def _format_wx_moment_rel_time(ts: object, *, now: float | None = None) -> str:
@@ -223,16 +242,26 @@ class MomentsWebMixin:
         share_out = None
         if isinstance(post.get("share"), dict):
             sh = post["share"]
-            _, _, safe_url = _moment_share_meta(sh)
+            s_icon, s_label, safe_url = _moment_share_meta(sh)
             share_out = {
                 "kind": str(sh.get("kind") or "link"),
+                "icon": s_icon,
+                "kindLabel": s_label,
                 "title": replace_wx_emojis(str(sh.get("title") or "").strip()),
+                "subtitle": replace_wx_emojis(str(sh.get("subtitle") or "").strip()),
+                "album": replace_wx_emojis(str(sh.get("album") or "").strip()),
                 "source": str(sh.get("source") or "").strip(),
                 "url": safe_url,
+                "audioUrl": _safe_http_url(sh.get("audioUrl") or sh.get("lowAudioUrl")),
+                "coverUrl": _safe_http_url(sh.get("coverUrl")),
+                "appId": str(sh.get("appId") or "").strip(),
+                "itemId": str(sh.get("itemId") or "").strip(),
             }
 
         loc_label = _format_moment_location(post.get("location"))
         loc_out = {"label": loc_label} if loc_label else None
+
+        self_id = str(getattr(self.bridge, "_self_wxid", "") or "").strip()
 
         likes_out: list[dict] = []
         for lk in post.get("likes") or []:
@@ -247,24 +276,36 @@ class MomentsWebMixin:
         for cm in post.get("comments") or []:
             if not isinstance(cm, dict):
                 continue
+            cid = str(cm.get("id") or "").strip()
             cu = str(cm.get("user") or "").strip()
             if cu:
                 seen_uids.add(cu)
             rt = cm.get("replyTo") if isinstance(cm.get("replyTo"), dict) else None
             rt_user = str(rt.get("user") or "").strip() if rt else ""
+            rt_id = str(rt.get("id") or "").strip() if rt else ""
             if rt_user:
                 seen_uids.add(rt_user)
             rt_name = await _name(rt_user) if rt_user else ""
+            is_own = bool(self_id and cu == self_id)
+            can_delete = bool(is_own and cid.isdigit() and int(cid) > 0)
             comments_out.append({
-                "id": str(cm.get("id") or ""),
+                "id": cid,
                 "user": cu,
                 "name": await _name(cu, cm.get("name")),
+                "isOwn": is_own,
+                "canDelete": can_delete,
+                "replyToId": rt_id,
                 "replyToUser": rt_user,
                 "replyToName": rt_name,
                 "text": replace_wx_emojis(str(cm.get("text") or "").strip()),
+                "timeText": _format_wx_moment_rel_time(cm.get("at")),
                 "imageCount": int(cm.get("imageCount") or 0),
                 "stickerCount": len(cm.get("stickers") or []),
             })
+
+        liked_by_me = bool(post.get("likedByMe")) or (
+            bool(self_id) and any(lk["user"] == self_id for lk in likes_out)
+        )
 
         return {
             "id": pid,
@@ -280,7 +321,46 @@ class MomentsWebMixin:
             "location": loc_out,
             "likes": likes_out,
             "comments": comments_out,
-            "likedByMe": bool(post.get("likedByMe")),
+            "likedByMe": liked_by_me,
+        }
+
+    async def _enrich_notice_for_web(
+        self, notice: dict, eid: str, ticket: str, seen_uids: set[str], seen_pids: set[str],
+    ) -> dict:
+        nid = str(notice.get("id") or "").strip()
+        mid = str(notice.get("momentId") or "").strip()
+        if mid:
+            seen_pids.add(mid)
+        frm = str(notice.get("from") or "").strip()
+        if frm:
+            seen_uids.add(frm)
+        from_name = await self.bridge._moment_person_name(frm, notice.get("fromName"))
+        rt = notice.get("replyTo") if isinstance(notice.get("replyTo"), dict) else None
+        rt_user = str(rt.get("user") or "").strip() if rt else ""
+        rt_id = str(rt.get("id") or "").strip() if rt else ""
+        if rt_user:
+            seen_uids.add(rt_user)
+        rt_name = await self.bridge._moment_person_name(rt_user) if rt_user else ""
+        avatar_url = (
+            f"{self.prefix}/moments/{quote(eid)}/avatar/{quote(frm, safe='')}?ticket={quote(ticket, safe='')}"
+            if frm else ""
+        )
+        return {
+            "id": nid,
+            "kind": str(notice.get("kind") or "other"),
+            "momentId": mid,
+            "from": frm,
+            "fromName": from_name,
+            "fromAvatarUrl": avatar_url,
+            "text": replace_wx_emojis(str(notice.get("text") or "").strip()),
+            "commentId": str(notice.get("commentId") or "").strip(),
+            "replyToId": rt_id,
+            "replyToUser": rt_user,
+            "replyToName": rt_name,
+            "at": notice.get("at"),
+            "timeText": _format_wx_moment_rel_time(notice.get("at")),
+            "unread": bool(notice.get("unread")),
+            "relatedToMe": bool(notice.get("relatedToMe")),
         }
 
     async def _moments_data(self, request: web.Request) -> web.Response:
@@ -317,6 +397,7 @@ class MomentsWebMixin:
         if self_id:
             seen_uids.add(self_id)
 
+        action = str(payload.get("action") or "").strip()
         author = str(payload.get("author") or "").strip()
         moment_id = str(payload.get("momentId") or "").strip()
         before = str(payload.get("before") or "").strip() or None
@@ -340,6 +421,101 @@ class MomentsWebMixin:
             return {"id": "", "name": fallback_name, "avatarUrl": ""}
 
         try:
+            if action in ("like", "unlike"):
+                if not _MOMENT_ID_RE.fullmatch(moment_id):
+                    return web.json_response(
+                        {"error": "朋友圈动态 ID 无效"}, status=400, headers={"Cache-Control": "no-store"},
+                    )
+                raw_post = (
+                    await self.bridge.wx.like_moment(moment_id)
+                    if action == "like" else await self.bridge.wx.unlike_moment(moment_id)
+                )
+                if not raw_post.get("id"):
+                    raw_post = await self.bridge.wx.moment(moment_id)
+                enriched = await self._enrich_moment_for_web(raw_post, eid, ticket, seen_uids, seen_pids)
+                self._note_moments_allowed(eid, seen_uids, seen_pids)
+                return web.json_response(
+                    {"ticket": ticket, "ok": True, "post": enriched},
+                    headers={"Cache-Control": "no-store"},
+                )
+
+            if action == "comment":
+                if not _MOMENT_ID_RE.fullmatch(moment_id):
+                    return web.json_response(
+                        {"error": "朋友圈动态 ID 无效"}, status=400, headers={"Cache-Control": "no-store"},
+                    )
+                text = str(payload.get("text") or "").strip()
+                if not text:
+                    return web.json_response(
+                        {"error": "评论内容不能为空"}, status=400, headers={"Cache-Control": "no-store"},
+                    )
+                if len(text) > 2000:
+                    return web.json_response(
+                        {"error": "评论内容过长（最多 2000 字）"}, status=400, headers={"Cache-Control": "no-store"},
+                    )
+                reply_to = str(payload.get("replyTo") or "").strip() or None
+                if reply_to and not _MOMENT_ID_RE.fullmatch(reply_to):
+                    return web.json_response(
+                        {"error": "被回复的评论 ID 无效"}, status=400, headers={"Cache-Control": "no-store"},
+                    )
+                idem_key = str(payload.get("idempotencyKey") or "").strip()[:200] or f"m-cm-{secrets.token_hex(8)}"
+                op = await self.bridge.wx.comment_moment(moment_id, text, reply_to=reply_to, key=idem_key)
+                if op.get("state") not in OP_OK:
+                    status_code = 409 if op.get("state") == "needs_review" else 502
+                    return web.json_response(
+                        {"error": _moment_op_error(op), "state": op.get("state")},
+                        status=status_code,
+                        headers={"Cache-Control": "no-store"},
+                    )
+                raw_post = await self.bridge.wx.moment(moment_id)
+                enriched = await self._enrich_moment_for_web(raw_post, eid, ticket, seen_uids, seen_pids)
+                self._note_moments_allowed(eid, seen_uids, seen_pids)
+                res_obj = op.get("result") if isinstance(op.get("result"), dict) else {}
+                return web.json_response(
+                    {
+                        "ticket": ticket,
+                        "ok": True,
+                        "post": enriched,
+                        "commentId": str(res_obj.get("commentId") or ""),
+                    },
+                    headers={"Cache-Control": "no-store"},
+                )
+
+            if action == "delete_comment":
+                comment_id = str(payload.get("commentId") or "").strip()
+                if not _MOMENT_ID_RE.fullmatch(moment_id) or not _MOMENT_ID_RE.fullmatch(comment_id):
+                    return web.json_response(
+                        {"error": "朋友圈动态或评论 ID 无效"}, status=400, headers={"Cache-Control": "no-store"},
+                    )
+                raw_post = await self.bridge.wx.delete_moment_comment(moment_id, comment_id)
+                if not raw_post.get("id"):
+                    raw_post = await self.bridge.wx.moment(moment_id)
+                enriched = await self._enrich_moment_for_web(raw_post, eid, ticket, seen_uids, seen_pids)
+                self._note_moments_allowed(eid, seen_uids, seen_pids)
+                return web.json_response(
+                    {"ticket": ticket, "ok": True, "post": enriched},
+                    headers={"Cache-Control": "no-store"},
+                )
+
+            if action == "notices":
+                unread_only = bool(payload.get("unread"))
+                try:
+                    n_limit = max(1, min(100, int(payload.get("limit") or 20)))
+                except (TypeError, ValueError):
+                    n_limit = 20
+                n_page = await self.bridge.wx.moment_notices(
+                    unread=unread_only, before=before, limit=n_limit,
+                )
+                n_items = [
+                    await self._enrich_notice_for_web(n, eid, ticket, seen_uids, seen_pids)
+                    for n in (n_page.get("items") or [])
+                ]
+                self._note_moments_allowed(eid, seen_uids, seen_pids)
+                return web.json_response(
+                    {"ticket": ticket, "items": n_items, "next": n_page.get("next")},
+                    headers={"Cache-Control": "no-store"},
+                )
+
             if moment_id:
                 if not _MOMENT_ID_RE.fullmatch(moment_id):
                     return web.json_response({"error": "朋友圈动态 ID 无效"}, status=400, headers={"Cache-Control": "no-store"})
@@ -348,7 +524,7 @@ class MomentsWebMixin:
                 profile = await _build_profile(str(raw_post.get("author") or self_id), "动态详情")
                 self._note_moments_allowed(eid, seen_uids, seen_pids)
                 return web.json_response(
-                    {"ticket": ticket, "mode": "single", "profile": profile, "post": enriched},
+                    {"ticket": ticket, "mode": "single", "selfId": self_id, "profile": profile, "post": enriched},
                     headers={"Cache-Control": "no-store"},
                 )
 
@@ -360,15 +536,40 @@ class MomentsWebMixin:
                 for p in (page.get("items") or [])
             ]
             profile = await _build_profile(author or self_id, "朋友圈")
+
+            unread_notices = 0
+            latest_notice_avatar = ""
+            notices_supported = False
+            if not author and not before:
+                try:
+                    u_page = await self.bridge.wx.moment_notices(unread=True, limit=20)
+                    notices_supported = True
+                    u_items = u_page.get("items") or []
+                    unread_notices = len(u_items)
+                    if u_items:
+                        u_from = str(u_items[0].get("from") or "").strip()
+                        if u_from:
+                            seen_uids.add(u_from)
+                            latest_notice_avatar = (
+                                f"{self.prefix}/moments/{quote(eid)}/avatar/{quote(u_from, safe='')}"
+                                f"?ticket={quote(ticket, safe='')}"
+                            )
+                except WeChatError:
+                    notices_supported = False
+
             self._note_moments_allowed(eid, seen_uids, seen_pids)
             return web.json_response(
                 {
                     "ticket": ticket,
                     "mode": "album" if author else "feed",
+                    "selfId": self_id,
                     "profile": profile,
                     "items": items,
                     "next": page.get("next"),
                     "notice": page.get("notice") or "",
+                    "noticesSupported": notices_supported,
+                    "unreadNotices": unread_notices,
+                    "latestNoticeAvatarUrl": latest_notice_avatar,
                 },
                 headers={"Cache-Control": "no-store"},
             )

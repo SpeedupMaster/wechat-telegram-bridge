@@ -170,7 +170,19 @@
   }
   .nav-btn:active { background: rgba(128, 128, 128, 0.18); }
   .nav-btn.left { left: 8px; }
+  .nav-btn.right { right: 8px; }
   .nav-btn[hidden] { display: none; }
+  .nav-dot {
+    position: absolute;
+    top: 6px;
+    right: 6px;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: #fa5151;
+    box-shadow: 0 0 0 1.5px rgba(0, 0, 0, 0.25);
+  }
+  .nav-dot[hidden] { display: none; }
   @keyframes spin { to { transform: rotate(360deg); } }
 
   /* Pull-to-refresh WeChat Moments colorful aperture indicator (no disc background) */
@@ -730,9 +742,13 @@
   }
   .comment-row {
     margin: 2px 0;
+    padding: 2px 3px;
+    border-radius: 3px;
     color: var(--fg);
     word-break: break-word;
   }
+  .comment-row.tappable { cursor: pointer; }
+  .comment-row.tappable:active { background: var(--card-active); }
   .cm-name {
     color: var(--wx-blue);
     font-weight: 500;
@@ -743,6 +759,236 @@
     color: var(--time);
     font-size: 12.5px;
   }
+
+  /* Unread Moments notices pill (WeChat style below cover) */
+  .notice-pill-wrap {
+    padding: 18px 16px 4px;
+    display: flex;
+    justify-content: center;
+  }
+  .notice-pill-wrap[hidden] { display: none; }
+  .notice-pill {
+    border: 0;
+    background: #3a3a3a;
+    color: #ffffff;
+    border-radius: 6px;
+    padding: 6px 12px 6px 7px;
+    display: inline-flex;
+    align-items: center;
+    gap: 9px;
+    font-size: 13.5px;
+    font-weight: 500;
+    cursor: pointer;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.14);
+  }
+  .notice-pill:active { opacity: 0.85; }
+  .notice-pill-av {
+    width: 26px;
+    height: 26px;
+    border-radius: 4px;
+    overflow: hidden;
+    flex: 0 0 auto;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: #ffffff;
+    font-size: 12px;
+    font-weight: 600;
+  }
+  .notice-pill-av img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .notice-pill-arr { opacity: 0.72; font-size: 15px; line-height: 1; }
+
+  /* Notices list view */
+  .notices-tabs {
+    display: flex;
+    gap: 8px;
+    padding: 10px 16px 8px;
+    border-bottom: 0.5px solid var(--divider);
+  }
+  .notices-tab {
+    border: 0;
+    background: var(--card-bg);
+    color: var(--time);
+    font-size: 13px;
+    font-weight: 500;
+    padding: 6px 14px;
+    border-radius: 14px;
+    cursor: pointer;
+  }
+  .notices-tab.active {
+    background: var(--accent);
+    color: #ffffff;
+  }
+  .notice-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 11px;
+    padding: 12px 16px;
+    border-bottom: 0.5px solid var(--divider);
+    cursor: pointer;
+  }
+  .notice-row:active { background: var(--card-bg); }
+  .notice-av {
+    width: 42px;
+    height: 42px;
+    border-radius: 5px;
+    overflow: hidden;
+    flex: 0 0 auto;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: #ffffff;
+    font-size: 16px;
+    font-weight: 600;
+  }
+  .notice-av img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .notice-main { flex: 1 1 auto; min-width: 0; }
+  .notice-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .notice-name {
+    color: var(--wx-blue);
+    font-size: 15px;
+    font-weight: 500;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .notice-time {
+    color: var(--time);
+    font-size: 12px;
+    flex: 0 0 auto;
+  }
+  .notice-body {
+    margin-top: 3px;
+    font-size: 14px;
+    line-height: 1.45;
+    color: var(--fg);
+    word-break: break-word;
+  }
+  .notice-kind {
+    color: var(--time);
+    font-size: 13px;
+  }
+  .notice-unread-dot {
+    display: inline-block;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: #fa5151;
+    margin-right: 6px;
+    vertical-align: 1px;
+  }
+
+  /* Rich share card metadata */
+  .share-sub {
+    margin-top: 2px;
+    font-size: 12.5px;
+    color: var(--time);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  /* Bottom comment / reply composer */
+  .composer-mask {
+    position: fixed;
+    inset: 0;
+    z-index: 95;
+    background: rgba(0, 0, 0, 0.24);
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-end;
+  }
+  .composer-mask[hidden] { display: none; }
+  .composer-bar {
+    background: var(--nav-bg);
+    border-top: 0.5px solid var(--nav-border);
+    padding: 8px 10px calc(8px + var(--safe-bottom));
+    display: flex;
+    align-items: flex-end;
+    gap: 8px;
+    width: 100%;
+    max-width: 640px;
+    margin: 0 auto;
+  }
+  .composer-input {
+    flex: 1 1 auto;
+    min-height: 36px;
+    max-height: 108px;
+    padding: 8px 10px;
+    border: 0.5px solid var(--divider);
+    border-radius: 6px;
+    background: var(--bg);
+    color: var(--fg);
+    font: inherit;
+    font-size: 15px;
+    line-height: 1.35;
+    resize: none;
+    outline: none;
+  }
+  .composer-send {
+    flex: 0 0 auto;
+    height: 36px;
+    padding: 0 14px;
+    border: 0;
+    border-radius: 6px;
+    background: var(--accent);
+    color: #ffffff;
+    font-size: 14px;
+    font-weight: 500;
+    cursor: pointer;
+  }
+  .composer-send:disabled {
+    opacity: 0.45;
+    cursor: default;
+  }
+
+  /* Delete own comment confirmation sheet */
+  .sheet-mask {
+    position: fixed;
+    inset: 0;
+    z-index: 98;
+    background: rgba(0, 0, 0, 0.45);
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-end;
+  }
+  .sheet-mask[hidden] { display: none; }
+  .sheet-box {
+    width: 100%;
+    max-width: 640px;
+    margin: 0 auto;
+    background: var(--nav-bg);
+    border-radius: 12px 12px 0 0;
+    overflow: hidden;
+    padding-bottom: var(--safe-bottom);
+  }
+  .sheet-title {
+    padding: 13px 16px;
+    text-align: center;
+    font-size: 13px;
+    color: var(--time);
+    background: var(--bg);
+    border-bottom: 0.5px solid var(--divider);
+  }
+  .sheet-btn {
+    width: 100%;
+    border: 0;
+    background: var(--bg);
+    color: var(--fg);
+    font-size: 16px;
+    padding: 15px 16px;
+    cursor: pointer;
+    display: block;
+    text-align: center;
+  }
+  .sheet-btn:active { background: var(--card-bg); }
+  .sheet-btn.danger { color: var(--err); font-weight: 500; }
+  .sheet-gap { height: 8px; background: var(--nav-bg); }
 
   /* Footer / loading / album notice / empty & error states */
   .footer {
@@ -867,6 +1113,10 @@
       <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
     </button>
     <div class="nav-title" id="navTitle">朋友圈</div>
+    <button class="nav-btn right" id="noticesBtn" type="button" aria-label="互动消息" hidden>
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+      <span class="nav-dot" id="noticesDot" hidden></span>
+    </button>
   </header>
 
   <div class="ptr-indicator" id="ptrIndicator" aria-hidden="true">
@@ -905,8 +1155,32 @@
       </div>
     </section>
 
+    <div class="notice-pill-wrap" id="noticePillWrap" hidden>
+      <button class="notice-pill" id="noticePill" type="button">
+        <span class="notice-pill-av" id="noticePillAv"></span>
+        <span id="noticePillText">新消息</span>
+        <span class="notice-pill-arr">›</span>
+      </button>
+    </div>
+
     <main class="feed" id="feed"></main>
     <div class="footer" id="footer"></div>
+  </div>
+</div>
+
+<div class="composer-mask" id="composerMask" hidden>
+  <div class="composer-bar" id="composerBar">
+    <textarea class="composer-input" id="composerInput" rows="1" maxlength="2000" placeholder="评论"></textarea>
+    <button class="composer-send" id="composerSend" type="button" disabled>发送</button>
+  </div>
+</div>
+
+<div class="sheet-mask" id="sheetMask" hidden>
+  <div class="sheet-box">
+    <div class="sheet-title" id="sheetTitle">删除我的评论</div>
+    <button class="sheet-btn danger" id="sheetConfirm" type="button">删除</button>
+    <div class="sheet-gap"></div>
+    <button class="sheet-btn" id="sheetCancel" type="button">取消</button>
   </div>
 </div>
 
@@ -998,6 +1272,20 @@
   var navbar = document.getElementById('navbar');
   var navTitle = document.getElementById('navTitle');
   var backBtn = document.getElementById('backBtn');
+  var noticesBtn = document.getElementById('noticesBtn');
+  var noticesDot = document.getElementById('noticesDot');
+  var noticePillWrap = document.getElementById('noticePillWrap');
+  var noticePill = document.getElementById('noticePill');
+  var noticePillAv = document.getElementById('noticePillAv');
+  var noticePillText = document.getElementById('noticePillText');
+  var composerMask = document.getElementById('composerMask');
+  var composerBar = document.getElementById('composerBar');
+  var composerInput = document.getElementById('composerInput');
+  var composerSend = document.getElementById('composerSend');
+  var sheetMask = document.getElementById('sheetMask');
+  var sheetTitle = document.getElementById('sheetTitle');
+  var sheetConfirm = document.getElementById('sheetConfirm');
+  var sheetCancel = document.getElementById('sheetCancel');
   var ptrIndicator = document.getElementById('ptrIndicator');
   var ptrIcon = document.getElementById('ptrIcon');
   var ptrContent = document.getElementById('ptrContent');
@@ -1047,12 +1335,22 @@
     mode: CFG.initialMomentId ? 'single' : (CFG.initialAuthor ? 'album' : 'feed'),
     author: CFG.initialAuthor || '',
     momentId: CFG.initialMomentId || '',
+    selfId: '',
     profile: {id: '', name: '朋友圈', avatarUrl: ''},
     posts: [],
     next: null,
     notice: '',
-    hasLoaded: false
+    hasLoaded: false,
+    noticesSupported: false,
+    unreadNotices: 0,
+    latestNoticeAvatarUrl: '',
+    notices: [],
+    noticesNext: null,
+    noticesUnreadOnly: false
   };
+  var busyLikes = {};
+  var composerCtx = null; // {post, replyTo, key, sending}
+  var sheetCtx = null; // {post, comment, busy}
 
   function closePop() {
     if (openPop) {
@@ -1079,11 +1377,11 @@
     }
   }
   function updateNavbar() {
-    setNavbarSolid(state.mode === 'single' || scrollTopNow() > 175);
+    setNavbarSolid(state.mode === 'single' || state.mode === 'notices' || scrollTopNow() > 175);
   }
   if ('IntersectionObserver' in window && navSentinel) {
     var navIo = new IntersectionObserver(function (entries) {
-      if (state.mode === 'single') { setNavbarSolid(true); return; }
+      if (state.mode === 'single' || state.mode === 'notices') { setNavbarSolid(true); return; }
       var entry = entries[0];
       if (!entry) return;
       setNavbarSolid(!entry.isIntersecting && entry.boundingClientRect.top < 0);
@@ -1321,9 +1619,15 @@
       sig: sig,
       ticket: ticket
     };
+    if (opts.action) body.action = opts.action;
     if (opts.author) body.author = opts.author;
     if (opts.before) body.before = opts.before;
     if (opts.momentId) body.momentId = opts.momentId;
+    if (opts.commentId) body.commentId = opts.commentId;
+    if (opts.replyTo) body.replyTo = opts.replyTo;
+    if (opts.text !== undefined) body.text = opts.text;
+    if (opts.idempotencyKey) body.idempotencyKey = opts.idempotencyKey;
+    if (opts.unread) body.unread = true;
     if (opts.refresh) body.refresh = true;
     if (opts.limit) body.limit = opts.limit;
 
@@ -1341,10 +1645,7 @@
     return data;
   }
 
-  function openAuthorAlbum(authorId, authorName) {
-    if (!authorId) return;
-    if (state.mode === 'album' && state.author === authorId) return;
-    stopActiveVideo();
+  function pushNavState() {
     navStack.push({
       mode: state.mode,
       author: state.author,
@@ -1353,8 +1654,18 @@
       posts: state.posts.slice(),
       next: state.next,
       notice: state.notice,
+      notices: state.notices.slice(),
+      noticesNext: state.noticesNext,
+      noticesUnreadOnly: state.noticesUnreadOnly,
       scrollY: window.scrollY
     });
+  }
+
+  function openAuthorAlbum(authorId, authorName) {
+    if (!authorId) return;
+    if (state.mode === 'album' && state.author === authorId) return;
+    stopActiveVideo();
+    pushNavState();
     state.mode = 'album';
     state.author = authorId;
     state.momentId = '';
@@ -1367,7 +1678,39 @@
     loadPage({reset: true, refresh: false});
   }
 
+  function openSingleMoment(mid) {
+    if (!mid) return;
+    if (state.mode === 'single' && state.momentId === mid) return;
+    stopActiveVideo();
+    pushNavState();
+    state.mode = 'single';
+    state.author = '';
+    state.momentId = mid;
+    state.posts = [];
+    state.next = null;
+    state.notice = '';
+    state.hasLoaded = false;
+    window.scrollTo(0, 0);
+    loadPage({reset: true, refresh: false});
+  }
+
+  function openNoticesView(unreadOnly) {
+    if (state.mode === 'notices') return;
+    closePop();
+    stopActiveVideo();
+    pushNavState();
+    state.mode = 'notices';
+    state.noticesUnreadOnly = !!unreadOnly;
+    state.notices = [];
+    state.noticesNext = null;
+    state.hasLoaded = false;
+    window.scrollTo(0, 0);
+    loadNotices({reset: true});
+  }
+
   function handleMomentsBack() {
+    if (!sheetMask.hidden) { closeDeleteSheet(); return; }
+    if (!composerMask.hidden) { closeComposer(); return; }
     closePop();
     stopActiveVideo();
     if (navStack.length) {
@@ -1379,6 +1722,9 @@
       state.posts = prev.posts;
       state.next = prev.next;
       state.notice = prev.notice;
+      state.notices = prev.notices || [];
+      state.noticesNext = prev.noticesNext || null;
+      state.noticesUnreadOnly = !!prev.noticesUnreadOnly;
       state.hasLoaded = true;
       renderAll();
       window.scrollTo(0, prev.scrollY || 0);
@@ -1466,7 +1812,7 @@
       ptrContent.style.transform = '';
     }
     document.addEventListener('touchstart', function (ev) {
-      if (backBtn.hidden || !lb.hidden || ev.touches.length !== 1) return;
+      if (backBtn.hidden || !lb.hidden || !composerMask.hidden || !sheetMask.hidden || ev.touches.length !== 1) return;
       var t = ev.touches[0];
       if (t.clientX > EDGE_ZONE) return;
       tracking = true; locked = false; armed = false;
@@ -1581,9 +1927,9 @@
 
   function canStartPull(target, isMouse) {
     if (loading || ptrRefreshing) return false;
-    if (!lb.hidden) return false;
+    if (!lb.hidden || !composerMask.hidden || !sheetMask.hidden) return false;
     if (scrollTopNow() > 0) return false;
-    if (target && target.closest && target.closest('button, a, input, video, .dots-pop')) return false;
+    if (target && target.closest && target.closest('button, a, input, textarea, video, .dots-pop')) return false;
     if (isMouse && target && target.closest &&
         target.closest('.post-text, .comment-row, .likes-row, .share-card, .post-subline')) {
       return false;
@@ -1709,16 +2055,156 @@
       openAuthorAlbum(state.profile.id, state.profile.name);
     }
   });
+  noticesBtn.addEventListener('click', function () { openNoticesView(false); });
+  noticePill.addEventListener('click', function () { openNoticesView(true); });
 
-  function onMomentLike(post) {
-    closePop();
-    showToast(post && post.likedByMe ? '取消点赞功能即将支持' : '点赞功能即将支持');
+  function newClientKey(prefix) {
+    return (prefix || 'm') + '-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
   }
 
-  function onMomentComment(_post) {
-    closePop();
-    showToast('评论功能即将支持');
+  function replacePostInPlace(updated) {
+    if (!updated || !updated.id) return;
+    for (var i = 0; i < state.posts.length; i++) {
+      if (state.posts[i] && state.posts[i].id === updated.id) {
+        state.posts[i] = updated;
+        break;
+      }
+    }
+    var curEl = feedEl.querySelector('article[data-post-id="' + updated.id + '"]');
+    if (curEl && curEl.parentNode) {
+      curEl.parentNode.replaceChild(buildPostNode(updated), curEl);
+    }
   }
+
+  async function onMomentLike(post) {
+    closePop();
+    if (!post || !post.id || busyLikes[post.id]) return;
+    busyLikes[post.id] = true;
+    var action = post.likedByMe ? 'unlike' : 'like';
+    try {
+      if (inTg) postTg('web_app_trigger_haptic_feedback', {type: 'impact', impact_style: 'light'});
+      var data = await apiFetch({action: action, momentId: post.id});
+      if (data.post) replacePostInPlace(data.post);
+      showToast(action === 'like' ? '已点赞' : '已取消点赞');
+    } catch (e) {
+      showToast((e && e.message) || '操作失败');
+    } finally {
+      delete busyLikes[post.id];
+    }
+  }
+
+  function closeComposer() {
+    composerMask.hidden = true;
+    composerInput.value = '';
+    composerInput.style.height = '';
+    composerSend.disabled = true;
+    composerSend.textContent = '发送';
+    composerCtx = null;
+  }
+
+  function onMomentComment(post, replyTo) {
+    closePop();
+    if (!post || !post.id) return;
+    composerCtx = {
+      post: post,
+      replyTo: replyTo || null,
+      key: newClientKey('mcm'),
+      sending: false
+    };
+    composerInput.value = '';
+    composerInput.style.height = '';
+    composerInput.placeholder = replyTo && (replyTo.name || replyTo.user)
+      ? ('回复 ' + (replyTo.name || replyTo.user) + '：')
+      : '评论';
+    composerSend.disabled = true;
+    composerSend.textContent = '发送';
+    composerMask.hidden = false;
+    setTimeout(function () { try { composerInput.focus(); } catch (e) {} }, 30);
+  }
+
+  async function submitComposer() {
+    if (!composerCtx || composerCtx.sending) return;
+    var txt = composerInput.value.trim();
+    if (!txt) return;
+    composerCtx.sending = true;
+    composerSend.disabled = true;
+    composerSend.textContent = '发送中';
+    try {
+      var data = await apiFetch({
+        action: 'comment',
+        momentId: composerCtx.post.id,
+        text: txt,
+        replyTo: composerCtx.replyTo ? composerCtx.replyTo.id : '',
+        idempotencyKey: composerCtx.key
+      });
+      if (data.post) replacePostInPlace(data.post);
+      var wasReply = !!composerCtx.replyTo;
+      closeComposer();
+      showToast(wasReply ? '已回复' : '已评论');
+    } catch (e) {
+      if (composerCtx) composerCtx.sending = false;
+      composerSend.disabled = !composerInput.value.trim();
+      composerSend.textContent = '发送';
+      showToast((e && e.message) || '评论失败');
+    }
+  }
+
+  composerInput.addEventListener('input', function () {
+    composerInput.style.height = 'auto';
+    composerInput.style.height = Math.min(108, composerInput.scrollHeight) + 'px';
+    composerSend.disabled = !composerInput.value.trim() || !!(composerCtx && composerCtx.sending);
+  });
+  composerInput.addEventListener('keydown', function (e) {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      submitComposer();
+    }
+  });
+  composerSend.addEventListener('click', submitComposer);
+  composerMask.addEventListener('click', function (e) {
+    if (e.target === composerMask && !(composerCtx && composerCtx.sending)) closeComposer();
+  });
+  composerBar.addEventListener('click', function (e) { e.stopPropagation(); });
+
+  function openDeleteSheet(post, cm) {
+    if (!post || !cm || !cm.id) return;
+    sheetCtx = {post: post, comment: cm, busy: false};
+    sheetTitle.textContent = '删除我的评论？';
+    sheetConfirm.disabled = false;
+    sheetConfirm.textContent = '删除';
+    sheetMask.hidden = false;
+  }
+
+  function closeDeleteSheet() {
+    sheetMask.hidden = true;
+    sheetCtx = null;
+  }
+
+  sheetCancel.addEventListener('click', closeDeleteSheet);
+  sheetMask.addEventListener('click', function (e) {
+    if (e.target === sheetMask && !(sheetCtx && sheetCtx.busy)) closeDeleteSheet();
+  });
+  sheetConfirm.addEventListener('click', async function () {
+    if (!sheetCtx || sheetCtx.busy) return;
+    sheetCtx.busy = true;
+    sheetConfirm.disabled = true;
+    sheetConfirm.textContent = '删除中…';
+    try {
+      var data = await apiFetch({
+        action: 'delete_comment',
+        momentId: sheetCtx.post.id,
+        commentId: sheetCtx.comment.id
+      });
+      if (data.post) replacePostInPlace(data.post);
+      closeDeleteSheet();
+      showToast('已删除评论');
+    } catch (e) {
+      if (sheetCtx) sheetCtx.busy = false;
+      sheetConfirm.disabled = false;
+      sheetConfirm.textContent = '删除';
+      showToast((e && e.message) || '删除评论失败');
+    }
+  });
 
   function fitMediaBox(w, h, maxW, maxH, minW, minH) {
     var nw = Number(w), nh = Number(h);
@@ -1740,6 +2226,7 @@
   function buildPostNode(post) {
     var art = document.createElement('article');
     art.className = 'post';
+    if (post.id) art.setAttribute('data-post-id', post.id);
 
     // Left avatar
     var av = document.createElement('div');
@@ -1888,37 +2375,61 @@
       body.appendChild(mwrapG);
     }
 
-    // Shared link / article / Channels
+    // Shared card (all 10 MomentShareKind types: link, article, channels, channels_live, music, ting_*, mini_program, lite_app, note)
     var share = post.share;
-    if (share && (share.title || share.url)) {
-      if (share.kind === 'channels' && videos.length) {
-        // Channels video already renders thumbnail above; show WeChat-style blue source footer
+    if (share && (share.title || share.url || share.subtitle || share.album || share.source || share.kindLabel)) {
+      var SHARE_ICONS = {
+        article: '📄', channels: '📺', channels_live: '📡',
+        music: '🎵', ting_listen: '🎧', ting_category: '📻',
+        mini_program: '🧩', lite_app: '⚡', note: '📝', link: '🔗'
+      };
+      var SHARE_LABELS = {
+        article: '公众号文章', channels: '视频号', channels_live: '视频号直播',
+        music: '音乐', ting_listen: '听一听', ting_category: '听一听歌单',
+        mini_program: '小程序', lite_app: '小应用', note: '收藏笔记', link: '分享链接'
+      };
+      var skind = share.kind || 'link';
+      var skindLabel = share.kindLabel || SHARE_LABELS[skind] || '分享';
+      if ((skind === 'channels' || skind === 'channels_live') && videos.length) {
         var chLine = document.createElement('div');
         chLine.className = 'post-subline';
-        chLine.textContent = '视频号 · ' + (share.source || share.title || '');
+        chLine.textContent = skindLabel + ' · ' + (share.source || share.title || '');
         body.appendChild(chLine);
       } else {
+        var openTarget = share.url || share.audioUrl || '';
         var scard = document.createElement('div');
-        scard.className = 'share-card' + (share.url ? '' : ' no-link');
+        scard.className = 'share-card' + (openTarget ? '' : ' no-link');
         var sico = document.createElement('div');
         sico.className = 'share-icon';
-        sico.textContent = share.kind === 'article' ? '📄' : (share.kind === 'channels' ? '📺' : '🔗');
+        sico.textContent = share.icon || SHARE_ICONS[skind] || '🔗';
         scard.appendChild(sico);
         var sinfo = document.createElement('div');
         sinfo.className = 'share-info';
         var stitle = document.createElement('div');
         stitle.className = 'share-title';
-        stitle.textContent = share.title || share.url || '分享内容';
+        stitle.textContent = share.title || share.subtitle || share.url || skindLabel;
         sinfo.appendChild(stitle);
-        if (share.source) {
+        var subParts = [];
+        if (share.subtitle && share.subtitle !== stitle.textContent) subParts.push(share.subtitle);
+        if (share.album && share.album !== share.subtitle) subParts.push(share.album);
+        if (subParts.length) {
+          var ssub = document.createElement('div');
+          ssub.className = 'share-sub';
+          ssub.textContent = subParts.join(' · ');
+          sinfo.appendChild(ssub);
+        }
+        var srcParts = [];
+        if (skind !== 'link' && skind !== 'article') srcParts.push(skindLabel);
+        if (share.source) srcParts.push(share.source);
+        if (srcParts.length) {
           var ssrc = document.createElement('div');
           ssrc.className = 'share-src';
-          ssrc.textContent = (share.kind === 'channels' ? '视频号 · ' : '') + share.source;
+          ssrc.textContent = srcParts.join(' · ');
           sinfo.appendChild(ssrc);
         }
         scard.appendChild(sinfo);
-        if (share.url) {
-          scard.addEventListener('click', function () { openExternalUrl(share.url); });
+        if (openTarget) {
+          scard.addEventListener('click', function () { openExternalUrl(openTarget); });
         }
         body.appendChild(scard);
       }
@@ -2024,18 +2535,25 @@
         clist.className = 'comments-list';
         comments.forEach(function (cm) {
           var crow = document.createElement('div');
-          crow.className = 'comment-row';
+          var canTap = !!(cm.canDelete || (!cm.isOwn && cm.id));
+          crow.className = 'comment-row' + (canTap ? ' tappable' : '');
           var who = document.createElement('span');
           who.className = 'cm-name';
           who.textContent = cm.name || cm.user || '';
-          who.addEventListener('click', function () { openAuthorAlbum(cm.user, cm.name); });
+          who.addEventListener('click', function (e) {
+            e.stopPropagation();
+            openAuthorAlbum(cm.user, cm.name);
+          });
           crow.appendChild(who);
           if (cm.replyToName || cm.replyToUser) {
             crow.appendChild(document.createTextNode('回复'));
             var target = document.createElement('span');
             target.className = 'cm-name';
             target.textContent = cm.replyToName || cm.replyToUser;
-            target.addEventListener('click', function () { openAuthorAlbum(cm.replyToUser, cm.replyToName); });
+            target.addEventListener('click', function (e) {
+              e.stopPropagation();
+              openAuthorAlbum(cm.replyToUser, cm.replyToName);
+            });
             crow.appendChild(target);
           }
           crow.appendChild(document.createTextNode(': '));
@@ -2054,6 +2572,15 @@
             sb.textContent = (cm.text || cm.imageCount > 0 ? ' ' : '') + '[表情]';
             crow.appendChild(sb);
           }
+          if (canTap) {
+            crow.addEventListener('click', function () {
+              if (cm.canDelete) {
+                openDeleteSheet(post, cm);
+              } else {
+                onMomentComment(post, cm);
+              }
+            });
+          }
           clist.appendChild(crow);
         });
         box.appendChild(clist);
@@ -2066,24 +2593,128 @@
   }
 
   function renderHeader() {
-    var isSingle = state.mode === 'single';
-    coverEl.hidden = isSingle;
-    feedEl.style.paddingTop = isSingle ? 'calc(46px + var(--safe-top))' : '0';
+    var hideCover = state.mode === 'single' || state.mode === 'notices';
+    coverEl.hidden = hideCover;
+    feedEl.style.paddingTop = hideCover ? 'calc(46px + var(--safe-top))' : '0';
     var canBack = navStack.length > 0 || state.mode !== 'feed' || backToPrev;
     backBtn.hidden = !canBack;
     if (inTg) postTg('web_app_setup_back_button', {is_visible: canBack});
+    noticesBtn.hidden = !(state.mode === 'feed' && state.noticesSupported);
+    noticesDot.hidden = !(state.unreadNotices > 0);
+
+    var showPill = state.mode === 'feed' && state.unreadNotices > 0;
+    noticePillWrap.hidden = !showPill;
+    if (showPill) {
+      fillAvatar(noticePillAv, '新', state.latestNoticeAvatarUrl);
+      noticePillText.textContent = state.unreadNotices + ' 条新消息';
+    }
+
     if (state.mode === 'album') {
       var label = (state.profile && state.profile.name) || state.author || '好友';
       navTitle.textContent = label + '的朋友圈';
       coverName.textContent = label;
     } else if (state.mode === 'single') {
       navTitle.textContent = '动态详情';
+    } else if (state.mode === 'notices') {
+      navTitle.textContent = '消息';
     } else {
       navTitle.textContent = '朋友圈';
       coverName.textContent = (state.profile && state.profile.name) || '朋友圈';
     }
     fillAvatar(coverAvatar, (state.profile && state.profile.name) || '我', state.profile && state.profile.avatarUrl);
     updateNavbar();
+  }
+
+  function buildNoticesNode() {
+    var frag = document.createDocumentFragment();
+    var tabs = document.createElement('div');
+    tabs.className = 'notices-tabs';
+    var tAll = document.createElement('button');
+    tAll.type = 'button';
+    tAll.className = 'notices-tab' + (state.noticesUnreadOnly ? '' : ' active');
+    tAll.textContent = '全部消息';
+    tAll.addEventListener('click', function () {
+      if (!state.noticesUnreadOnly) return;
+      state.noticesUnreadOnly = false;
+      loadNotices({reset: true});
+    });
+    var tUnread = document.createElement('button');
+    tUnread.type = 'button';
+    tUnread.className = 'notices-tab' + (state.noticesUnreadOnly ? ' active' : '');
+    tUnread.textContent = '仅未读';
+    tUnread.addEventListener('click', function () {
+      if (state.noticesUnreadOnly) return;
+      state.noticesUnreadOnly = true;
+      loadNotices({reset: true});
+    });
+    tabs.appendChild(tAll);
+    tabs.appendChild(tUnread);
+    frag.appendChild(tabs);
+
+    state.notices.forEach(function (n) {
+      var row = document.createElement('div');
+      row.className = 'notice-row';
+      var av = document.createElement('div');
+      av.className = 'notice-av';
+      fillAvatar(av, n.fromName || n.from, n.fromAvatarUrl);
+      av.addEventListener('click', function (e) {
+        e.stopPropagation();
+        if (n.from) openAuthorAlbum(n.from, n.fromName);
+      });
+      row.appendChild(av);
+
+      var main = document.createElement('div');
+      main.className = 'notice-main';
+      var head = document.createElement('div');
+      head.className = 'notice-head';
+      var nm = document.createElement('span');
+      nm.className = 'notice-name';
+      if (n.unread) {
+        var dot = document.createElement('span');
+        dot.className = 'notice-unread-dot';
+        nm.appendChild(dot);
+      }
+      nm.appendChild(document.createTextNode(n.fromName || n.from || '好友'));
+      head.appendChild(nm);
+      if (n.timeText) {
+        var tm = document.createElement('span');
+        tm.className = 'notice-time';
+        tm.textContent = n.timeText;
+        head.appendChild(tm);
+      }
+      main.appendChild(head);
+
+      var body = document.createElement('div');
+      body.className = 'notice-body';
+      if (n.kind === 'like') {
+        var lk = document.createElement('span');
+        lk.className = 'notice-kind';
+        lk.textContent = '❤️ 赞了你的动态';
+        body.appendChild(lk);
+      } else if (n.kind === 'reply') {
+        var rk = document.createElement('span');
+        rk.className = 'notice-kind';
+        rk.textContent = '回复' + (n.replyToName ? (' ' + n.replyToName) : '') + '：';
+        body.appendChild(rk);
+        body.appendChild(document.createTextNode(n.text || ''));
+      } else if (n.kind === 'mention') {
+        var mk = document.createElement('span');
+        mk.className = 'notice-kind';
+        mk.textContent = '提到了你' + (n.text ? '：' : '');
+        body.appendChild(mk);
+        if (n.text) body.appendChild(document.createTextNode(n.text));
+      } else {
+        body.textContent = n.text || (n.kind === 'comment' ? '评论了你的动态' : '朋友圈新互动');
+      }
+      main.appendChild(body);
+      row.appendChild(main);
+
+      if (n.momentId) {
+        row.addEventListener('click', function () { openSingleMoment(n.momentId); });
+      }
+      frag.appendChild(row);
+    });
+    return frag;
   }
 
   function renderFooter(errMsg) {
@@ -2097,7 +2728,11 @@
       btn.className = 'retry-btn';
       btn.textContent = '重试';
       btn.addEventListener('click', function () {
-        loadPage({reset: state.posts.length === 0, refresh: false});
+        if (state.mode === 'notices') {
+          loadNotices({reset: state.notices.length === 0});
+        } else {
+          loadPage({reset: state.posts.length === 0, refresh: false});
+        }
       });
       box.appendChild(document.createElement('br'));
       box.appendChild(btn);
@@ -2105,7 +2740,32 @@
       return;
     }
     if (loading) {
-      if (!ptrRefreshing) footerEl.textContent = '正在加载朋友圈…';
+      if (!ptrRefreshing) footerEl.textContent = state.mode === 'notices' ? '正在加载消息…' : '正在加载朋友圈…';
+      return;
+    }
+    if (state.mode === 'notices') {
+      if (state.hasLoaded && !state.notices.length) {
+        var nEmpty = document.createElement('div');
+        nEmpty.className = 'state-box';
+        nEmpty.textContent = state.noticesUnreadOnly ? '暂无未读的朋友圈互动消息' : '暂无朋友圈互动消息';
+        footerEl.appendChild(nEmpty);
+        return;
+      }
+      if (state.noticesNext) {
+        var nMore = document.createElement('button');
+        nMore.type = 'button';
+        nMore.className = 'load-more-btn';
+        nMore.textContent = '加载更多';
+        nMore.addEventListener('click', function () { loadNotices({reset: false}); });
+        footerEl.appendChild(nMore);
+        return;
+      }
+      if (state.notices.length > 0) {
+        var nEnd = document.createElement('div');
+        nEnd.className = 'notice-line';
+        nEnd.textContent = '没有更多消息了';
+        footerEl.appendChild(nEnd);
+      }
       return;
     }
     if (state.hasLoaded && !state.posts.length) {
@@ -2141,13 +2801,60 @@
     stopActiveVideo();
     renderHeader();
     feedEl.innerHTML = '';
+    if (state.mode === 'notices') {
+      feedEl.appendChild(buildNoticesNode());
+      renderFooter('');
+      return;
+    }
     var frag = document.createDocumentFragment();
     state.posts.forEach(function (post) { frag.appendChild(buildPostNode(post)); });
     feedEl.appendChild(frag);
     renderFooter('');
   }
 
+  async function loadNotices(opts) {
+    if (loading) return;
+    loading = true;
+    if (opts.reset) {
+      state.notices = [];
+      state.noticesNext = null;
+      renderAll();
+    } else {
+      renderFooter('');
+    }
+    try {
+      var data = await apiFetch({
+        action: 'notices',
+        unread: state.noticesUnreadOnly,
+        before: opts.reset ? '' : (state.noticesNext || ''),
+        limit: 20
+      });
+      var incoming = Array.isArray(data.items) ? data.items : [];
+      if (opts.reset) {
+        state.notices = incoming;
+      } else {
+        var seen = {};
+        state.notices.forEach(function (n) { seen[n.id] = true; });
+        incoming.forEach(function (n) { if (!seen[n.id]) state.notices.push(n); });
+      }
+      state.noticesNext = data.next || null;
+      state.hasLoaded = true;
+      renderAll();
+    } catch (e) {
+      renderHeader();
+      renderFooter(e && e.message ? e.message : '读取互动消息失败');
+    } finally {
+      loading = false;
+      finishPtrRefresh();
+      if (!footerEl.querySelector('.err')) renderFooter('');
+    }
+  }
+
   async function loadPage(opts) {
+    if (state.mode === 'notices') {
+      await loadNotices({reset: !!opts.reset});
+      return;
+    }
     if (loading) return;
     loading = true;
     if (opts.reset) {
@@ -2159,6 +2866,7 @@
       var data;
       if (state.mode === 'single' && state.momentId) {
         data = await apiFetch({momentId: state.momentId, refresh: !!opts.refresh});
+        if (data.selfId) state.selfId = data.selfId;
         if (data.profile) state.profile = data.profile;
         state.posts = data.post ? [data.post] : [];
         state.next = null;
@@ -2172,7 +2880,13 @@
           refresh: !!opts.refresh,
           limit: 12
         });
+        if (data.selfId) state.selfId = data.selfId;
         if (data.profile) state.profile = data.profile;
+        if (state.mode === 'feed' && opts.reset) {
+          state.noticesSupported = !!data.noticesSupported;
+          state.unreadNotices = Number(data.unreadNotices || 0);
+          state.latestNoticeAvatarUrl = data.latestNoticeAvatarUrl || '';
+        }
         var incoming = Array.isArray(data.items) ? data.items : [];
         if (opts.reset) {
           state.posts = incoming;
@@ -2207,7 +2921,10 @@
   // Auto-load next page when scrolling near bottom
   if ('IntersectionObserver' in window) {
     var io = new IntersectionObserver(function (entries) {
-      if (entries[0] && entries[0].isIntersecting && state.next && !loading && state.mode !== 'single') {
+      if (!entries[0] || !entries[0].isIntersecting || loading) return;
+      if (state.mode === 'notices' && state.noticesNext) {
+        loadNotices({reset: false});
+      } else if (state.mode !== 'single' && state.mode !== 'notices' && state.next) {
         loadPage({reset: false, refresh: false});
       }
     }, {rootMargin: '220px'});

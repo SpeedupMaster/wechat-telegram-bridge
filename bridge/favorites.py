@@ -64,6 +64,11 @@ FAV_ERRORS = {
     "invalid_favorite_type": "收藏类型参数无效",
     "favorite_change_rejected": "微信拒绝了此次收藏修改",
     "favorite_change_uncertain": "收藏修改未收到微信确认，已停止重试，下次同步将显示最新结果",
+    # agent-wechat v4.2.0: Favorites add codes
+    "invalid_favorite_text": "收藏文本不能为空或超过大小限制（最大 512 KiB）",
+    "favorite_media_upload_failed": "上传媒体到微信收藏失败，请稍后重试",
+    "favorite_media_unavailable": "该消息的媒体附件不可用或尚未下载，无法收藏",
+    "unsupported_favorite_message_type": "暂不支持收藏该类型的消息（仅支持文本、链接、位置、图片和视频）",
     "auth_required": "微信尚未登录，请先完成登录再试",
     "not_found": "找不到该收藏记录（或当前 agent-wechat 版本不支持收藏夹接口）",
 }
