@@ -265,22 +265,40 @@
   }
   .hero-refresh {
     position: absolute;
-    top: 12px;
-    right: 12px;
-    width: 32px;
-    height: 32px;
+    top: 10px;
+    right: 10px;
+    width: 34px;
+    height: 34px;
     border: 0;
     border-radius: 50%;
-    background: var(--chip-bg);
-    color: var(--sub);
+    background: transparent;
+    color: var(--muted);
     cursor: pointer;
     display: flex;
     align-items: center;
     justify-content: center;
+    transition: background 0.14s ease, color 0.14s ease;
   }
-  .hero-refresh:active { opacity: 0.68; }
-  .hero-refresh.spinning svg { animation: spin 0.75s linear infinite; }
+  .hero-refresh:active {
+    background: var(--chip-bg);
+    color: var(--fg);
+  }
+  .hero-refresh.spinning {
+    color: var(--accent);
+  }
+  .hero-refresh.spinning svg { animation: spin 0.8s linear infinite; }
   @keyframes spin { to { transform: rotate(360deg); } }
+
+  .ico-wrap {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 auto;
+    line-height: 0;
+  }
+  .ico-wrap svg {
+    display: block;
+  }
 
   .avatar-wrap {
     width: 64px;
@@ -1223,7 +1241,7 @@
 
   function makeSvg(w, h, innerHtml, cls) {
     var wrap = document.createElement('span');
-    if (cls) wrap.className = cls;
+    wrap.className = cls ? ('ico-wrap ' + cls) : 'ico-wrap';
     wrap.innerHTML = '<svg width="' + w + '" height="' + h + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">' + innerHtml + '</svg>';
     return wrap;
   }
@@ -1231,7 +1249,14 @@
   function makeCheck() { return makeSvg(18, 18, '<polyline points="20 6 9 17 4 12"/>', 'check-mark'); }
   function makeCopyIcon() { return makeSvg(12.5, 12.5, '<rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>'); }
   function makeRefreshSvg(size) {
-    return makeSvg(size || 16, size || 16, '<path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/>');
+    return makeSvg(
+      size || 16,
+      size || 16,
+      '<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/>' +
+      '<path d="M21 3v5h-5"/>' +
+      '<path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/>' +
+      '<path d="M8 16H3v5"/>'
+    );
   }
   function makeMomentsIcon() {
     var wrap = document.createElement('span');
@@ -2038,7 +2063,7 @@
     refBtn.className = 'hero-refresh' + (state.busyRefresh ? ' spinning' : '');
     refBtn.type = 'button';
     refBtn.setAttribute('aria-label', '从微信刷新资料');
-    refBtn.appendChild(makeRefreshSvg(15));
+    refBtn.appendChild(makeRefreshSvg(16));
     refBtn.addEventListener('click', refreshCurrentView);
     hero.appendChild(refBtn);
 
