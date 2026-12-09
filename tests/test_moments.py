@@ -374,9 +374,9 @@ class MomentsMiniAppTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(_btn_url(btn), "https://t.me/mybot/app?startapp=m_feed")
         self.assertEqual(self.daemon.calls, [])
 
-        # /moments <friend>: single "<friend>的朋友圈" button
+        # /moments <friend>: single "<friend>的朋友圈" button with consistent prompt width
         bob_txt, bob_kw = await self.private("/moments 小王")
-        self.assertIn("小王的朋友圈", bob_txt)
+        self.assertEqual(bob_txt, txt)
         self.assertEqual(len(bob_kw["buttons"]), 1)
         self.assertEqual(len(bob_kw["buttons"][0]), 1)
         bob_btn = bob_kw["buttons"][0][0]

@@ -11,6 +11,7 @@ from .wechat import WeChatError, is_group_id
 log = logging.getLogger("moments")
 
 _SELF_TOKENS = frozenset({"me", "self", "我", "自己"})
+_MOMENTS_OPEN_PROMPT = "点击下方按钮在 Mini App 中打开"
 _MOMENTS_NO_WEB_APP = (
     "没有配置 Mini App 服务地址（<code>WEB_APP_URL</code>），无法在 Telegram 浏览微信朋友圈。"
     "配置方法见 README「配置 Telegram Mini App 与网页服务」。"
@@ -108,7 +109,7 @@ class MomentsMixin:
         try:
             if not raw:
                 await event.reply(
-                    "<b>朋友圈</b>",
+                    _MOMENTS_OPEN_PROMPT,
                     parse_mode="html",
                     buttons=[[Button.url("朋友圈", wa.moments_link())]],
                     link_preview=False,
@@ -130,7 +131,7 @@ class MomentsMixin:
 
             if raw.isdigit() and len(raw) >= 10:
                 await event.reply(
-                    "<b>朋友圈动态</b>",
+                    _MOMENTS_OPEN_PROMPT,
                     parse_mode="html",
                     buttons=[[Button.url("查看朋友圈动态", wa.moments_link(moment_id=raw))]],
                     link_preview=False,
@@ -146,7 +147,7 @@ class MomentsMixin:
                     )
                     return
                 await event.reply(
-                    "<b>我的朋友圈</b>",
+                    _MOMENTS_OPEN_PROMPT,
                     parse_mode="html",
                     buttons=[[Button.url("我的朋友圈", wa.moments_link(author=self_id))]],
                     link_preview=False,
@@ -156,7 +157,7 @@ class MomentsMixin:
             if raw.startswith("wxid_"):
                 name = await self._moment_person_name(raw)
                 await event.reply(
-                    f"<b>{_esc(name)}的朋友圈</b>",
+                    _MOMENTS_OPEN_PROMPT,
                     parse_mode="html",
                     buttons=[[Button.url(f"{_short(name, 26)}的朋友圈", wa.moments_link(author=raw))]],
                     link_preview=False,
@@ -176,7 +177,7 @@ class MomentsMixin:
                 cid = str(cands[0]["id"])
                 cname = cands[0].get("displayName") or cands[0].get("remark") or cands[0].get("nickname") or cid
                 await event.reply(
-                    f"<b>{_esc(cname)}的朋友圈</b>",
+                    _MOMENTS_OPEN_PROMPT,
                     parse_mode="html",
                     buttons=[[Button.url(f"{_short(cname, 26)}的朋友圈", wa.moments_link(author=cid))]],
                     link_preview=False,
@@ -225,6 +226,6 @@ class MomentsMixin:
             await say(f"⚠️ 读取朋友圈失败：{_esc(_moment_api_error(e))}")
             return
         await say(
-            f"<b>{_esc(name)}的朋友圈</b>",
+            _MOMENTS_OPEN_PROMPT,
             [[Button.url(f"{_short(name, 26)}的朋友圈", wa.moments_link(author=wx_id))]],
         )
