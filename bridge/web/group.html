@@ -2740,6 +2740,11 @@
       if (initialTab === 'members' && state.members.length) state.view = 'members';
       else if (initialTab === 'qr' && state.group && state.group.canShowQr) state.view = 'qr';
       else if (initialTab === 'announcement') state.view = 'announcement';
+      else if (initialTab === 'invite' && state.group && state.group.canInvite) {
+        state.loading = false;
+        openInviteView();
+        return;
+      } else if (initialTab === 'kick' && state.group && state.group.canKick) state.view = 'kick';
       else state.view = 'main';
       state.loading = false;
       render();

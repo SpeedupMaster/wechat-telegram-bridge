@@ -212,10 +212,14 @@ class ContactsMixin:
 
         if not self.wx_ready:
             return await say("🔐 微信尚未登录，登录后再改备注。")
+        arg = arg.strip()
+        if not arg and (wa := getattr(self, "web_app", None)) is not None:
+            if is_group_id(wx_id):
+                return await say(_CONTACT_OPEN_PROMPT, [[Button.url("群聊管理", wa.group_link(wx_id))]])
+            return await say(_CONTACT_OPEN_PROMPT, [[Button.url("好友资料", wa.contact_link(wx_id))]])
         if is_group_id(wx_id):
             await self._cmd_group_remark(say, wx_id, arg)
             return
-        arg = arg.strip()
         try:
             contact = await self.wx.contact(wx_id)
         except WeChatError as e:
@@ -392,6 +396,14 @@ class ContactsMixin:
         return [Button.inline(label, self._make_ui_token(payload))]
 
     async def cmd_requests(self, event) -> None:
+        if (wa := getattr(self, "web_app", None)) is not None:
+            await event.reply(
+                _CONTACT_OPEN_PROMPT,
+                parse_mode="html",
+                buttons=[[Button.url("新的朋友", wa.directory_link(tab="requests"))]],
+                link_preview=False,
+            )
+            return
         page = await self.wx.contact_requests(direction="incoming", actionable=True, limit=10)
         items = page.get("items") or []
         total = max(int(page.get("pendingIncomingCount") or 0), len(items))
@@ -434,6 +446,14 @@ class ContactsMixin:
         query, _, greeting = arg.strip().partition(" ")
         greeting = greeting.strip()
         if not query:
+            if (wa := getattr(self, "web_app", None)) is not None:
+                await event.reply(
+                    _CONTACT_OPEN_PROMPT,
+                    parse_mode="html",
+                    buttons=[[Button.url("添加朋友", wa.directory_link(tab="add"))]],
+                    link_preview=False,
+                )
+                return
             await event.reply(
                 "➕ <b>添加微信好友</b>\n\n用法：<code>/add 微信号 [验证消息]</code>\n"
                 "例如 <code>/add wxid_abc123 你好，我是小王</code>\n\n"

@@ -15,6 +15,7 @@ log = logging.getLogger("favorites")
 FAV_PAGE_SIZE = 8
 FAV_TAG_PAGE_SIZE = 10
 FAV_TAG_NAME_MAX_CHARS = 28
+_FAV_OPEN_PROMPT = "点击下方按钮在 Mini App 中打开"
 
 FAV_TYPES: dict[str, tuple[str, str]] = {
     "text": ("💬", "文字"),
@@ -623,6 +624,14 @@ class FavoritesMixin:
         raw = (arg or "").strip()
         try:
             if not raw:
+                if (wa := getattr(self, "web_app", None)) is not None:
+                    await event.reply(
+                        _FAV_OPEN_PROMPT,
+                        parse_mode="html",
+                        buttons=[[Button.url("收藏夹", wa.favorites_link())]],
+                        link_preview=False,
+                    )
+                    return
                 sid = self._new_fav_session()
                 text, buttons = await self._render_fav_list(sid)
                 await event.reply(text, parse_mode="html", buttons=buttons, link_preview=False)

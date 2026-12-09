@@ -66,7 +66,7 @@ class GroupsWebMixin:
     def group_link(self, room: str, *, tab: str = "") -> str:
         """Mini App link (`?startapp=g_<eid>`) or signed browser URL for a WeChat group."""
         rid = str(room or "").strip()
-        tab_norm = tab if tab in ("members", "qr", "announcement") else ""
+        tab_norm = tab if tab in ("members", "qr", "announcement", "invite", "kick") else ""
         if not tab_norm and rid.endswith("@im.chatroom"):
             stem = rid[:-len("@im.chatroom")]
             eid = f"i_{stem}" if _GROUP_STEM_SAFE_RE.fullmatch(stem) else ""

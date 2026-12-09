@@ -330,6 +330,14 @@ class LabelsMixin:
         """Private `/labels [add|rename|del|refresh ...]` command."""
         raw = (arg or "").strip()
         if not raw:
+            if (wa := getattr(self, "web_app", None)) is not None:
+                await event.reply(
+                    _CONTACT_OPEN_PROMPT,
+                    parse_mode="html",
+                    buttons=[[Button.url("联系人标签", wa.directory_link(tab="labels"))]],
+                    link_preview=False,
+                )
+                return
             try:
                 text, buttons = await self._build_labels_list()
             except WeChatError as e:

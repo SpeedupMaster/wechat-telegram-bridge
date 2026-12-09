@@ -28,7 +28,7 @@ from .auth import (
 
 log = logging.getLogger(__name__)
 
-_DIR_TABS = frozenset({"main", "requests", "chats_only", "groups", "labels", "oa", "wecom", "add"})
+_DIR_TABS = frozenset({"main", "requests", "chats_only", "groups", "new_group", "labels", "oa", "wecom", "add"})
 _DIR_SYSTEM_IDS = frozenset(_CARD_SYSTEM_IDS | _SYSTEM_IDS | {"weixin", "qmessage", "tmessage"})
 _ALPHA_RE = re.compile(r"[A-Za-z]")
 _LABEL_BATCH_MAX = 50

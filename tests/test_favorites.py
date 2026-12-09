@@ -494,9 +494,12 @@ class FavoritesMiniAppTests(unittest.IsolatedAsyncioTestCase):
         return getattr(btn, "url", None) or getattr(btn.type, "url", None)
 
     async def test_favorites_mini_app_links_auth_and_rpc(self):
-        # 1) /fav, /fav 101, /fav 链接, /fav tags attach Mini App URL buttons
-        _, kw_list = await self.private("/fav")
-        self.assertIn("Mini App", kw_list["buttons"][0][0].text)
+        # 1) Bare /fav uses compact Mini App prompt; filtered/detail commands still attach Mini App URL buttons
+        txt_list, kw_list = await self.private("/fav")
+        self.assertEqual(txt_list, "点击下方按钮在 Mini App 中打开")
+        self.assertEqual(len(kw_list["buttons"]), 1)
+        self.assertEqual(len(kw_list["buttons"][0]), 1)
+        self.assertEqual(kw_list["buttons"][0][0].text, "收藏夹")
         self.assertEqual(self.btn_url(kw_list["buttons"][0][0]), "https://t.me/mybot/app?startapp=f_list")
 
         _, kw_detail = await self.private("/fav 101")

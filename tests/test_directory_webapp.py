@@ -13,14 +13,15 @@ from urllib.parse import urlencode
 
 import aiohttp
 import httpx
+from telethon import types
 
 from bridge.config import BridgeConfig, Config, TelegramConfig, WeChatConfig
 from bridge.core import Bridge
-from bridge.formatting import HELP, PRIVATE_BOT_COMMANDS, format_help
+from bridge.formatting import GROUP_HELP, HELP, PRIVATE_BOT_COMMANDS, TOPIC_GROUP_HELP, TOPIC_HELP, format_help
 from bridge.moments import _MOMENTS_OPEN_PROMPT
 from bridge.webapp import WebApp
 from bridge.webapp.directory import char_pinyin_initial, pinyin_initial, pinyin_initials, pinyin_sort_key
-from tests.fakes import AVATAR, FakeBot, FakeUser
+from tests.fakes import AVATAR, FakeBot, FakeUser, tg_event
 from tests.test_groups import GroupDaemon
 
 SELF_ID = "wxid_demo_self"
@@ -501,6 +502,101 @@ class DirectoryMiniAppTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(r.status, 200)
             oc = await r.json()
         self.assertTrue(oc["existed"])
+
+    async def test_webapp_streamlined_menus_smart_info_and_scheme_a_shortcuts(self):
+        # 1) Streamlined bot command menus when WEB_APP_URL is configured
+        await self.b.sync_bot_commands()
+        scopes = {s: [c for c, _ in cmds] for s, cmds in self.b.bot.commands}
+        priv = scopes[types.BotCommandScopeUsers]
+        grp = scopes[types.BotCommandScopeChats]
+        self.assertEqual(
+            priv,
+            ["contacts", "moments", "fav", "open", "transfers", "chats", "link", "status", "wxlogin", "help"],
+        )
+        self.assertEqual(
+            grp,
+            [
+                "info", "moments", "members", "call", "recall", "pat", "card", "jielong",
+                "transfers", "wx", "rename", "avatar", "link", "unlink", "oaforum", "help",
+            ],
+        )
+        for hidden_priv in ("find", "requests", "labels", "add", "newgroup", "syncnames"):
+            self.assertNotIn(hidden_priv, priv)
+        for hidden_grp in (
+            "contact", "group", "remark", "labels", "announce", "groupqr",
+            "invite", "kick", "groupname", "myname", "mute", "unmute", "leave",
+        ):
+            self.assertNotIn(hidden_grp, grp)
+
+        # Help texts are streamlined when web_app=True, and legacy full CLI when web_app=False
+        self.assertIn("<code>/info</code>", format_help(GROUP_HELP, web_app=True))
+        self.assertNotIn("<code>/groupqr</code>", format_help(GROUP_HELP, web_app=True))
+        self.assertIn("<code>/groupqr</code>", format_help(GROUP_HELP, web_app=False))
+        self.assertIn("<code>/contacts</code>", format_help(TOPIC_HELP, web_app=True))
+        self.assertNotIn("<code>/requests</code>", format_help(TOPIC_HELP, web_app=True))
+        self.assertIn("<code>/requests</code>", format_help(TOPIC_HELP, web_app=False))
+        self.assertIn("<code>/info</code>", format_help(TOPIC_GROUP_HELP, web_app=True))
+
+        # 2) Smart /info dispatches to Contact Profile in direct chat and Group Info in group chat
+        await self.b.on_tg_message(tg_event(-901, 20, "/info"))
+        direct_info = self.b.bot.sent[-1]
+        self.assertEqual(direct_info.text, _MOMENTS_OPEN_PROMPT)
+        self.assertEqual(direct_info.kwargs["buttons"][0][0].text, "好友资料")
+        self.assertEqual(_btn_url(direct_info.kwargs["buttons"][0][0]), f"https://t.me/mybot/app?startapp=c_u_{FRIEND_L}")
+
+        await self.b.on_tg_message(tg_event(-902, 21, "/info"))
+        group_info = self.b.bot.sent[-1]
+        self.assertEqual(group_info.text, _MOMENTS_OPEN_PROMPT)
+        self.assertEqual(group_info.kwargs["buttons"][0][0].text, "群聊管理")
+        self.assertEqual(_btn_url(group_info.kwargs["buttons"][0][0]), "https://t.me/mybot/app?startapp=g_r_101")
+
+        # 3) Scheme A private bare shortcuts jump directly to corresponding Mini App tabs
+        for cmd, btn_label, expected_param in (
+            ("/requests", "新的朋友", "d_requests"),
+            ("/labels", "联系人标签", "d_labels"),
+            ("/add", "添加朋友", "d_add"),
+            ("/newgroup", "发起群聊", "d_new_group"),
+        ):
+            txt, kw = await self._run_private_cmd(cmd)
+            self.assertEqual(txt, _MOMENTS_OPEN_PROMPT)
+            self.assertEqual(kw["buttons"][0][0].text, btn_label)
+            self.assertEqual(_btn_url(kw["buttons"][0][0]), f"https://t.me/mybot/app?startapp={expected_param}")
+
+        # Private commands with arguments still execute CLI actions directly
+        txt_add_lbl, _ = await self._run_private_cmd("/labels add 测试分组")
+        self.assertIn("已新建联系人标签", txt_add_lbl)
+
+        # 4) Scheme A bare chat/group shortcuts open corresponding Mini App tabs; with args execute CLI directly
+        await self.b.on_tg_message(tg_event(-901, 22, "/remark"))
+        self.assertEqual(self.b.bot.sent[-1].kwargs["buttons"][0][0].text, "好友资料")
+        await self.b.on_tg_message(tg_event(-902, 23, "/remark"))
+        self.assertEqual(self.b.bot.sent[-1].kwargs["buttons"][0][0].text, "群聊管理")
+
+        for mid, cmd, btn_label, expected_tab in (
+            (24, "/announce", "群公告", "announcement"),
+            (25, "/groupqr", "群二维码", "qr"),
+            (26, "/invite", "邀请成员", "invite"),
+            (27, "/kick", "移出成员", "kick"),
+            (28, "/groupname", "群聊管理", ""),
+            (29, "/myname", "群聊管理", ""),
+        ):
+            await self.b.on_tg_message(tg_event(-902, mid, cmd))
+            sent = self.b.bot.sent[-1]
+            self.assertEqual(sent.text, _MOMENTS_OPEN_PROMPT)
+            self.assertEqual(sent.kwargs["buttons"][0][0].text, btn_label)
+            url = _btn_url(sent.kwargs["buttons"][0][0])
+            self.assertTrue(url and "?startapp=g_" in url, (cmd, url))
+            if expected_tab:
+                start_param = url.split("?startapp=", 1)[1]
+                async with self.http.get(f"{self.base}/?tgWebAppStartParam={start_param}") as r:
+                    self.assertEqual(r.status, 200)
+                    self.assertIn(f'"initialTab": "{expected_tab}"', await r.text())
+
+        # Group CLI commands with arguments & one-shot /mute still work when manually typed
+        await self.b.on_tg_message(tg_event(-902, 30, "/mute"))
+        self.assertIn("免打扰", self.b.bot.sent[-1].text)
+        await self.b.on_tg_message(tg_event(-902, 31, "/myname 研发小李"))
+        self.assertIn("研发小李", self.b.bot.sent[-1].text)
 
 
 if __name__ == "__main__":

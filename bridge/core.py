@@ -43,6 +43,10 @@ from .formatting import (
     TOPIC_GROUP_HELP,
     TOPIC_HELP,  # noqa: F401
     TOPIC_PRIVATE_BOT_COMMANDS,
+    WEBAPP_GROUP_BOT_COMMANDS,
+    WEBAPP_PRIVATE_BOT_COMMANDS,
+    WEBAPP_TOPIC_GROUP_BOT_COMMANDS,
+    WEBAPP_TOPIC_PRIVATE_BOT_COMMANDS,
     UNSUPPORTED_TRANSPORT_CODES,  # noqa: F401
     WX_TYPE_NAMES,  # noqa: F401
     _avatar_photo,
@@ -330,9 +334,16 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
     # ======================================================================
     async def sync_bot_commands(self) -> None:
         """Register private and group `/` menus with Telegram."""
-        private, group = ((TOPIC_PRIVATE_BOT_COMMANDS, TOPIC_GROUP_BOT_COMMANDS) if self.topics
-                          else (PRIVATE_BOT_COMMANDS, GROUP_BOT_COMMANDS))
-        if self.web_app is None:
+        if self.web_app is not None:
+            private, group = (
+                (WEBAPP_TOPIC_PRIVATE_BOT_COMMANDS, WEBAPP_TOPIC_GROUP_BOT_COMMANDS)
+                if self.topics else (WEBAPP_PRIVATE_BOT_COMMANDS, WEBAPP_GROUP_BOT_COMMANDS)
+            )
+        else:
+            private, group = (
+                (TOPIC_PRIVATE_BOT_COMMANDS, TOPIC_GROUP_BOT_COMMANDS)
+                if self.topics else (PRIVATE_BOT_COMMANDS, GROUP_BOT_COMMANDS)
+            )
             private = [item for item in private if item[0] not in ("moments", "contacts")]
             group = [item for item in group if item[0] != "moments"]
         scopes = [
@@ -3002,7 +3013,14 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
                 await self.bot.send_message(chat_id, f"{head}<code>{_esc(thread_id)}</code>",
                                             parse_mode="html", reply_to=await self._bot_reply_id(chat_id, msg.id))
                 return
-            if cmd_name in ("/contact", "/info"):
+            if cmd_name == "/info":
+                reply_id = await self._bot_reply_id(chat_id, msg.id)
+                if self.web_app is not None and is_group_id(thread_id):
+                    await self.on_group_command(chat_id, reply_id, thread_id, "/group", "")
+                else:
+                    await self.cmd_contact(chat_id, reply_id, thread_id)
+                return
+            if cmd_name == "/contact":
                 await self.cmd_contact(chat_id, await self._bot_reply_id(chat_id, msg.id), thread_id)
                 return
             if cmd_name in ("/card", "/sharecard"):
