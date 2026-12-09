@@ -477,6 +477,42 @@ class ContactsMixin:
         ]
         return "\n".join(lines), buttons
 
+    # --- Address Book Mini App (/contacts in private chat) ---------------------------
+    async def cmd_contacts(self, event, arg: str = "") -> None:
+        """Private `/contacts [tab]` (alias `/txl`) command: open WeChat Address Book Mini App."""
+        wa = getattr(self, "web_app", None)
+        if wa is None:
+            await event.reply(
+                "没有配置 Mini App 服务地址（<code>WEB_APP_URL</code>），无法打开微信通讯录 Mini App。\n\n"
+                "你仍可使用私聊命令：<code>/find</code> 搜索联系人/群 · <code>/requests</code> 好友请求 · "
+                "<code>/labels</code> 标签 · <code>/add</code> 添加好友 · <code>/newgroup</code> 建群。",
+                parse_mode="html",
+            )
+            return
+        if not self.wx_ready:
+            await event.reply(
+                "🔐 微信尚未登录，请先在手机微信上确认登录或扫码登录，也可以点击下方按钮重新发起登录。",
+                buttons=self._wx_login_buttons(),
+            )
+            return
+        raw = (arg or "").strip().lower()
+        tab_aliases = {
+            "requests": "requests", "new": "requests", "新朋友": "requests", "好友请求": "requests",
+            "chats_only": "chats_only", "chatsonly": "chats_only", "仅聊天": "chats_only",
+            "groups": "groups", "group": "groups", "群聊": "groups",
+            "labels": "labels", "label": "labels", "标签": "labels",
+            "oa": "oa", "公众号": "oa", "服务号": "oa",
+            "wecom": "wecom", "openim": "wecom", "企业微信": "wecom",
+            "add": "add", "添加": "add", "加好友": "add",
+        }
+        tab = tab_aliases.get(raw, "main")
+        await event.reply(
+            _CONTACT_OPEN_PROMPT,
+            parse_mode="html",
+            buttons=[[Button.url("通讯录", wa.directory_link(tab=tab))]],
+            link_preview=False,
+        )
+
     # --- contact card (/contact in a bridged chat) -----------------------------------
     async def cmd_contact(self, chat_id: int, reply_to: int | None, wx_id: str) -> None:
         """`/contact` (alias `/info`) inside a bridged chat: Mini App button when configured, else card."""

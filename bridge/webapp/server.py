@@ -8,6 +8,7 @@ and public HTTPS reverse proxy (`web_app_url`):
   - WeChat Favorites browser & editor (`favorites.py`)
   - WeChat Contact profile & label editor (`contacts.py`)
   - WeChat Group info & management (`groups.py`)
+  - WeChat Address Book / Contacts directory (`directory.py`)
   - Link / video reader & in-place redirects (`reader.py`)
 """
 from __future__ import annotations
@@ -21,9 +22,18 @@ from urllib.parse import urlsplit
 from aiohttp import web
 
 from .. import article as articles
-from .auth import CONTACT_PREFIX, FAVORITES_PREFIX, GROUP_PREFIX, HISTORY_PREFIX, MOMENTS_PREFIX, READER_PREFIX
+from .auth import (
+    CONTACT_PREFIX,
+    DIRECTORY_PREFIX,
+    FAVORITES_PREFIX,
+    GROUP_PREFIX,
+    HISTORY_PREFIX,
+    MOMENTS_PREFIX,
+    READER_PREFIX,
+)
 from .calls import CallSession, CallsWebMixin
 from .contacts import ContactsWebMixin
+from .directory import DirectoryWebMixin
 from .favorites import FavoritesWebMixin
 from .groups import GroupsWebMixin
 from .history import HistoryWebMixin
@@ -44,6 +54,7 @@ class WebApp(
     FavoritesWebMixin,
     ContactsWebMixin,
     GroupsWebMixin,
+    DirectoryWebMixin,
     ReaderWebMixin,
     WebAvatarMixin,
 ):
@@ -85,6 +96,7 @@ class WebApp(
         self._contact_entries: OrderedDict[str, tuple[str, str]] = OrderedDict()
         self._group_entries: OrderedDict[str, tuple[str, str]] = OrderedDict()
         self._group_allowed_avatars: OrderedDict[str, set[str]] = OrderedDict()
+        self._directory_allowed_avatars: OrderedDict[str, set[str]] = OrderedDict()
 
     # ------------------------------------------------------------------ HTTP lifecycle & routing
     def make_app(self) -> web.Application:
@@ -113,6 +125,9 @@ class WebApp(
         app.router.add_post(p + "/group/{eid}/data", self._group_data)
         app.router.add_get(p + "/group/{eid}/avatar/{uid}", self._group_avatar)
         app.router.add_get(p + "/group/{eid}/qr", self._group_qr)
+        app.router.add_get(p + "/directory/{eid}", self._directory_page)
+        app.router.add_post(p + "/directory/{eid}/data", self._directory_data)
+        app.router.add_get(p + "/directory/{eid}/avatar/{uid}", self._directory_avatar)
         app.router.add_get(p + "/ws", self._ws)
         app.router.add_get(p + "/healthz", self._health)
         return app
@@ -158,6 +173,8 @@ class WebApp(
             return self._contact_shell(start[len(CONTACT_PREFIX):])
         if start.startswith(GROUP_PREFIX):  # Group info & management links share the Mini App's single URL
             return self._group_shell(start[len(GROUP_PREFIX):])
+        if start.startswith(DIRECTORY_PREFIX):  # Address book / directory links share the Mini App's single URL
+            return self._directory_shell(start[len(DIRECTORY_PREFIX):])
         return self._call_page_response()
 
     def _spawn(self, coro) -> None:

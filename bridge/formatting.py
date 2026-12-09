@@ -209,6 +209,7 @@ HELP = (
     "• <code>/labels</code> [add | rename | del | refresh] — 查看与管理微信联系人标签\n"
     "• <code>/fav</code> [关键词 | 类型 | tags] — 浏览、搜索与管理微信收藏夹（别名 <code>/favorites</code>）\n"
     "• <code>/moments</code> [好友名 | me | 动态ID] — 通过 Mini App 打开朋友圈或指定好友的朋友圈（别名 <code>/pyq</code>）\n"
+    "• <code>/contacts</code> — 通过 Mini App 打开微信通讯录（好友、新朋友、群聊、标签、添加好友，别名 <code>/txl</code>）\n"
     "• <code>/add</code> 微信号 [验证消息] — 按微信号添加微信好友\n"
     "• <code>/newgroup</code> 关键词 关键词 [| 群名] — 勾选好友新建微信群\n"
     "• <code>/syncnames</code> — 从微信重新同步全部好友资料与备注（不改标题）\n"
@@ -291,6 +292,7 @@ TOPIC_HELP = (
     "• <code>/labels</code> [add | rename | del | refresh] — 查看与管理微信联系人标签\n"
     "• <code>/fav</code> [关键词 | 类型 | tags] — 浏览、搜索与管理微信收藏夹（别名 <code>/favorites</code>）\n"
     "• <code>/moments</code> [好友名 | me | 动态ID] — 通过 Mini App 打开朋友圈或指定好友的朋友圈（别名 <code>/pyq</code>）\n"
+    "• <code>/contacts</code> — 通过 Mini App 打开微信通讯录（好友、新朋友、群聊、标签、添加好友，别名 <code>/txl</code>）\n"
     "• <code>/add</code> 微信号 [验证消息] — 按微信号添加微信好友\n"
     "• <code>/newgroup</code> 关键词 关键词 [| 群名] — 勾选好友新建微信群\n"
     "• <code>/syncnames</code> — 从微信重新同步全部好友资料与备注（不改标题）\n"
@@ -366,7 +368,10 @@ def format_help(template: str, *, web_app: bool = True) -> str:
     """Return a help text template, omitting Mini App-only commands when `WEB_APP_URL` is unset."""
     if web_app:
         return template
-    return "\n".join(line for line in template.split("\n") if "<code>/moments</code>" not in line)
+    return "\n".join(
+        line for line in template.split("\n")
+        if "<code>/moments</code>" not in line and "<code>/contacts</code>" not in line
+    )
 
 
 def forum_setup_text(bot_username: str) -> str:
@@ -389,6 +394,7 @@ PRIVATE_BOT_COMMANDS = [
     ("labels", "查看与管理微信联系人标签"),
     ("fav", "浏览、搜索与管理微信收藏夹"),
     ("moments", "浏览微信朋友圈动态与好友相册"),
+    ("contacts", "打开微信通讯录（好友、新朋友、群聊、标签）"),
     ("add", "按微信号添加微信好友"),
     ("newgroup", "勾选好友新建微信群"),
     ("syncnames", "从微信重新同步好友备注"),
@@ -439,6 +445,7 @@ TOPIC_PRIVATE_BOT_COMMANDS = [
     ("labels", "查看与管理微信联系人标签"),
     ("fav", "浏览、搜索与管理微信收藏夹"),
     ("moments", "浏览微信朋友圈动态与好友相册"),
+    ("contacts", "打开微信通讯录（好友、新朋友、群聊、标签）"),
     ("add", "按微信号添加微信好友"),
     ("newgroup", "勾选好友新建微信群"),
     ("syncnames", "从微信重新同步好友备注"),

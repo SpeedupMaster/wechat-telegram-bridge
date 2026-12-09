@@ -1,0 +1,507 @@
+"""WeChat Address Book (通讯录) Mini App tests."""
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from urllib.parse import urlencode
+
+import aiohttp
+import httpx
+
+from bridge.config import BridgeConfig, Config, TelegramConfig, WeChatConfig
+from bridge.core import Bridge
+from bridge.formatting import HELP, PRIVATE_BOT_COMMANDS, format_help
+from bridge.moments import _MOMENTS_OPEN_PROMPT
+from bridge.webapp import WebApp
+from bridge.webapp.directory import char_pinyin_initial, pinyin_initial, pinyin_initials, pinyin_sort_key
+from tests.fakes import AVATAR, FakeBot, FakeUser
+from tests.test_groups import GroupDaemon
+
+SELF_ID = "wxid_demo_self"
+FRIEND_A = "wxid_anna"
+FRIEND_L = "wxid_linmei"
+FRIEND_Z = "wxid_zeng"
+FRIEND_C = "wxid_chu"
+FRIEND_NUM = "wxid_num"
+WECOM_USER = "25984000001@openim"
+OA_ID = "gh_demo_news"
+ROOM_SAVED = "101@chatroom"
+ROOM_OTHER = "202@im.chatroom"
+NEW_ROOM = "303@chatroom"
+
+
+def _btn_url(btn) -> str | None:
+    return getattr(btn, "url", None) or getattr(getattr(btn, "type", None), "url", None)
+
+
+def _make_init_data(bot_token: str, user_id: int) -> str:
+    pairs = {
+        "auth_date": str(int(time.time())),
+        "user": json.dumps({"id": user_id, "first_name": "Owner"}, separators=(",", ":")),
+    }
+    check = "\n".join(f"{k}={v}" for k, v in sorted(pairs.items()))
+    secret = hmac.new(b"WebAppData", bot_token.encode(), hashlib.sha256).digest()
+    pairs["hash"] = hmac.new(secret, check.encode(), hashlib.sha256).hexdigest()
+    return urlencode(pairs)
+
+
+class DirectoryDaemon(GroupDaemon):
+    def __init__(self):
+        super().__init__()
+        self.labels: list[dict] = [
+            {"id": 1, "name": "同事", "sortOrder": 1},
+            {"id": 2, "name": "朋友", "sortOrder": 2},
+        ]
+        self.next_label_id = 10
+        self.created_groups: list[dict] = []
+
+    def handler(self, request: httpx.Request) -> httpx.Response:
+        path = request.url.path.removeprefix("/v1/")
+        rest = path.split("/")[2:]
+        m = request.method
+
+        if rest == ["operations", "ctop"] and m == "GET":
+            return httpx.Response(200, json=self.contact_op)
+
+        # Contact labels CRUD
+        if rest == ["contact-labels"] and m == "GET":
+            return httpx.Response(200, json={"items": list(self.labels), "refreshPending": False})
+        if rest == ["contact-labels", "refresh"] and m == "POST":
+            return httpx.Response(200, json={"id": "lbref", "state": "succeeded"})
+        if rest == ["contact-labels"] and m == "POST":
+            body = json.loads(request.content)
+            name = body["name"]
+            for lb in self.labels:
+                if lb["name"] == name:
+                    return httpx.Response(200, json={"id": "lbnew", "state": "succeeded", "result": {"id": lb["id"], "name": name, "reused": True}})
+            lid = self.next_label_id
+            self.next_label_id += 1
+            self.labels.append({"id": lid, "name": name, "sortOrder": lid})
+            return httpx.Response(200, json={"id": "lbnew", "state": "succeeded", "result": {"id": lid, "name": name}})
+        if len(rest) == 2 and rest[0] == "contact-labels" and m == "PATCH":
+            lid = int(rest[1])
+            body = json.loads(request.content)
+            for lb in self.labels:
+                if lb["id"] == lid:
+                    lb["name"] = body["name"]
+                    for c in self.contacts.values():
+                        for clb in c.get("labels") or []:
+                            if clb.get("id") == lid:
+                                clb["name"] = body["name"]
+                    return httpx.Response(200, json={"id": "lbren", "state": "succeeded"})
+            return httpx.Response(404, json={"error": {"code": "contact_label_not_found"}})
+        if len(rest) == 2 and rest[0] == "contact-labels" and m == "DELETE":
+            lid = int(rest[1])
+            self.labels = [lb for lb in self.labels if lb["id"] != lid]
+            for c in self.contacts.values():
+                if isinstance(c.get("labels"), list):
+                    c["labels"] = [clb for clb in c["labels"] if clb.get("id") != lid]
+            return httpx.Response(200, json={"id": "lbdel", "state": "succeeded"})
+
+        # Contact label update via PATCH /contacts/{id}
+        if len(rest) == 2 and rest[0] == "contacts" and m == "PATCH":
+            body = json.loads(request.content)
+            if "labelIds" in body:
+                cur = self.contacts.get(rest[1]) or {}
+                if body.get("expectedVersion") != cur.get("privacyVersion"):
+                    return httpx.Response(412, json={"error": {"code": "stale_contact_privacy"}})
+                by_id = {lb["id"]: lb["name"] for lb in self.labels}
+                cur["labels"] = [{"id": int(i), "name": by_id.get(int(i), f"#{i}")} for i in body["labelIds"]]
+                cur["privacyVersion"] = str(cur.get("privacyVersion") or "") + "x"
+                return httpx.Response(200, json={"id": "ctlb", "state": "succeeded"})
+
+        # List groups (return rich group objects with savedToContacts / memberCount)
+        if rest == ["groups"] and m == "GET":
+            q = (request.url.params.get("search") or "").lower()
+            items = [
+                g for g in self.groups.values()
+                if not q or q in (g.get("displayName") or "").lower() or q in g["id"].lower()
+            ]
+            return httpx.Response(200, json={"items": items, "nextCursor": None})
+
+        # Create group via POST /groups
+        if rest == ["groups"] and m == "POST":
+            body = json.loads(request.content)
+            self.created_groups.append(body)
+            gname = body.get("name") or "新群聊"
+            self.add_group(NEW_ROOM, gname, memberCount=len(body.get("members") or []) + 1, savedToContacts=False)
+            return httpx.Response(200, json={
+                "id": "gcreate",
+                "state": "succeeded",
+                "result": {"roomId": NEW_ROOM, "remoteOutcome": "accepted"},
+            })
+
+        return super().handler(request)
+
+
+class PinyinHelperTests(unittest.TestCase):
+    def test_pinyin_initials_and_sorting(self):
+        self.assertEqual(char_pinyin_initial("a"), "A")
+        self.assertEqual(char_pinyin_initial("安"), "A")
+        self.assertEqual(char_pinyin_initial("林"), "L")
+        self.assertEqual(char_pinyin_initial("曾"), "Z")  # polyphonic surname
+        self.assertEqual(char_pinyin_initial("褚"), "C")  # GB2312 Level-2 surname
+        self.assertEqual(char_pinyin_initial("梓"), "Z")  # Level-2 given name char
+        self.assertEqual(char_pinyin_initial("1"), "#")
+        self.assertEqual(pinyin_initial("林梅"), "L")
+        self.assertEqual(pinyin_initial("123测试"), "#")
+        self.assertEqual(pinyin_initial("林梅", py_hint="Custom"), "C")
+        self.assertIn("lm", pinyin_initials("林梅"))
+
+        names = ["123客服", "周宁", "安娜", "Bob", "林梅", "曾工"]
+        ordered = sorted(names, key=pinyin_sort_key)
+        self.assertEqual(ordered[-1], "123客服")
+        self.assertLess(ordered.index("安娜"), ordered.index("Bob"))
+        self.assertLess(ordered.index("Bob"), ordered.index("林梅"))
+        self.assertLess(ordered.index("林梅"), ordered.index("曾工"))
+
+
+class DirectoryMiniAppTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.bot_token = "123456:TEST_BOT_TOKEN"
+        cfg = Config(
+            WeChatConfig(token="secret-token"),
+            TelegramConfig(api_id=1, api_hash="x", bot_token=self.bot_token),
+            BridgeConfig(
+                create_interval_seconds=0,
+                sync_avatar=False,
+                web_app_url="https://example.com/wxcall",
+                web_app_listen="127.0.0.1:0",
+                web_app_name="app",
+            ),
+            Path(self.tmp.name) / "config.toml",
+        )
+        self.daemon = DirectoryDaemon()
+        self.daemon.avatar_refreshed.extend([FRIEND_A, FRIEND_L, FRIEND_Z, WECOM_USER, OA_ID, ROOM_SAVED])
+        self.b = Bridge(cfg, user_client=FakeUser(), bot_client=FakeBot())
+        await self.b.wx.http.aclose()
+        self.b.wx.http = httpx.AsyncClient(
+            transport=httpx.MockTransport(self.daemon.handler),
+            base_url="http://mock/v1/",
+            headers={"Authorization": "Bearer secret-token"},
+        )
+        self.b.wx._read_retry_delays = ()
+        self.b.wx._poll_initial_delay = 0.0
+        self.b.wx._avatar_poll_interval = 0.0
+        self.b._bot_pair_wait = 0.0
+        self.b.bot_input = object()
+        self.b.bot_me = SimpleNamespace(id=777, username="mybot")
+        self.b.owner_id = 999
+        self.b.wx_ready = True
+        self.b.tg_ready.set()
+        self.b._self_wxid = SELF_ID
+        await self.b.wx.resolve_account()
+
+        # Populate synthetic directory fixtures
+        self.daemon.add_contact(
+            FRIEND_A, "安娜", alias="anna_demo", nickname="Anna", remark="安娜", relation="friend",
+            privacy={"chatsOnly": True, "hideMyPosts": False, "hideTheirPosts": False},
+            privacyVersion="v1", labels=[{"id": 2, "name": "朋友"}],
+        )
+        self.daemon.add_contact(
+            FRIEND_L, "林梅", alias="linmei_demo", nickname="Lin", remark="林梅", relation="friend",
+            privacy={"chatsOnly": False, "hideMyPosts": False, "hideTheirPosts": False},
+            privacyVersion="v1", labels=[{"id": 1, "name": "同事"}],
+        )
+        self.daemon.add_contact(
+            FRIEND_Z, "曾工", alias="zeng_demo", nickname="Zeng", remark="曾工", relation="friend",
+            privacy={"chatsOnly": False, "hideMyPosts": False, "hideTheirPosts": False},
+            privacyVersion="v1", labels=[],
+        )
+        self.daemon.add_contact(
+            FRIEND_C, "褚涛", alias="chu_demo", relation="friend", privacyVersion="v1", labels=[],
+        )
+        self.daemon.add_contact(
+            FRIEND_NUM, "123演示", relation="friend", privacyVersion="v1", labels=[],
+        )
+        self.daemon.add_contact(
+            WECOM_USER, "陈经理", relation="friend",
+            classification={"category": "openim", "openIm": {"wordings": [{"languageId": 1, "text": "星辰科技"}]}},
+        )
+        self.daemon.add_contact(
+            OA_ID, "科技早报", alias="tech_daily", relation="unknown",
+            classification={"category": "business"},
+        )
+        self.daemon.add_group(ROOM_SAVED, "核心研发群", savedToContacts=True, memberCount=12)
+        self.daemon.add_group(ROOM_OTHER, "外部联调群", savedToContacts=False, memberCount=5)
+        self.daemon.add_request("req1", "wxid_newbie", "小周", message="你好，交流项目", direction="incoming")
+        self.daemon.add_request("req2", "wxid_wait", "吴磊", message="我是小李", direction="outgoing", actionable=False)
+
+        self.b.store.link(FRIEND_L, -901, "林梅")
+        self.b.store.link(ROOM_SAVED, -902, "👥 核心研发群")
+
+        await self.b.web_app.start()
+        self.base = f"http://127.0.0.1:{self.b.web_app.bound_port}/wxcall"
+        self.http = aiohttp.ClientSession()
+
+    async def asyncTearDown(self):
+        await self.http.close()
+        await self.b.web_app.stop()
+        await self.b.close()
+        self.b.store.db.close()
+        self.tmp.cleanup()
+
+    async def _run_private_cmd(self, text: str):
+        box = []
+
+        async def reply(msg, **kw):
+            box.append((msg, kw))
+            return SimpleNamespace(text=msg, kwargs=kw)
+
+        await self.b.on_bot_command(SimpleNamespace(sender_id=999, raw_text=text, reply=reply))
+        return box[-1]
+
+    async def test_private_contacts_command_and_menu_filtering(self):
+        self.assertIn("contacts", [c for c, _ in PRIVATE_BOT_COMMANDS])
+        self.assertIn("<code>/contacts</code>", format_help(HELP, web_app=True))
+        self.assertNotIn("<code>/contacts</code>", format_help(HELP, web_app=False))
+
+        for cmd, expected_tab in (("/contacts", "d_main"), ("/txl", "d_main"), ("/contacts 群聊", "d_groups")):
+            text, kw = await self._run_private_cmd(cmd)
+            self.assertEqual(text, _MOMENTS_OPEN_PROMPT)
+            self.assertEqual(len(kw["buttons"]), 1)
+            self.assertEqual(len(kw["buttons"][0]), 1)
+            btn = kw["buttons"][0][0]
+            self.assertEqual(btn.text, "通讯录")
+            self.assertEqual(_btn_url(btn), f"https://t.me/mybot/app?startapp={expected_tab}")
+
+        # Fallback text when web_app is None
+        saved_wa = self.b.web_app
+        self.b.web_app = None
+        try:
+            text, kw = await self._run_private_cmd("/contacts")
+            self.assertIn("WEB_APP_URL", text)
+            self.assertIsNone(kw.get("buttons"))
+        finally:
+            self.b.web_app = saved_wa
+
+    async def test_shell_auth_directory_state_and_cross_page_links(self):
+        # 1) HTML shell via ?tgWebAppStartParam=d_main
+        async with self.http.get(f"{self.base}/?tgWebAppStartParam=d_main") as r:
+            self.assertEqual(r.status, 200)
+            html_page = await r.text()
+            self.assertIn("通讯录", html_page)
+            self.assertIn('"eid": "main"', html_page)
+            self.assertIn("maximum-scale=1, user-scalable=no", html_page)
+            self.assertIn("overflow-x: clip", html_page)
+            self.assertIn("web_app_setup_back_button", html_page)
+            self.assertIn("setupEdgeSwipeBack", html_page)
+            self.assertIn("az-rail", html_page)
+            self.assertNotIn("backdrop-filter", html_page)
+            self.assertIn("default-src 'none'", r.headers["Content-Security-Policy"])
+
+        # Group HTML now supports ?back=1
+        async with self.http.get(f"{self.base}/?tgWebAppStartParam=g_r_101&back=1") as r:
+            self.assertEqual(r.status, 200)
+            self.assertIn("backToPrev", await r.text())
+
+        # 2) Auth rejections
+        async with self.http.post(f"{self.base}/directory/main/data", json={}) as r:
+            self.assertEqual(r.status, 403)
+        async with self.http.post(
+            f"{self.base}/directory/main/data",
+            json={"initData": _make_init_data(self.bot_token, 12345)},
+        ) as r:
+            self.assertEqual(r.status, 403)
+        async with self.http.post(
+            f"{self.base}/directory/bogus/data",
+            json={"initData": _make_init_data(self.bot_token, 999)},
+        ) as r:
+            self.assertEqual(r.status, 404)
+
+        # 3) Authorized load: verify classification, A-Z sorting, counts
+        owner_init = _make_init_data(self.bot_token, 999)
+        async with self.http.post(f"{self.base}/directory/main/data", json={"initData": owner_init}) as r:
+            self.assertEqual(r.status, 200)
+            data = await r.json()
+        ticket = data["ticket"]
+
+        self.assertEqual(data["counts"]["friends"], 5)
+        self.assertEqual(data["counts"]["pendingRequests"], 1)
+        self.assertEqual(data["counts"]["chatsOnly"], 1)
+        self.assertEqual(data["counts"]["groups"], 2)
+        self.assertEqual(data["counts"]["savedGroups"], 1)
+        self.assertEqual(data["counts"]["labels"], 2)
+        self.assertEqual(data["counts"]["oa"], 1)
+        self.assertEqual(data["counts"]["wecom"], 1)
+
+        # Friend ordering: A -> C -> L -> Z -> #
+        self.assertEqual(
+            [(f["id"], f["letter"]) for f in data["friends"]],
+            [(FRIEND_A, "A"), (FRIEND_C, "C"), (FRIEND_L, "L"), (FRIEND_Z, "Z"), (FRIEND_NUM, "#")],
+        )
+        # WeCom company extracted from openIm wordings
+        self.assertEqual(data["wecom"][0]["id"], WECOM_USER)
+        self.assertEqual(data["wecom"][0]["company"], "星辰科技")
+        # Saved group sorted first
+        self.assertEqual([g["id"] for g in data["groups"]], [ROOM_SAVED, ROOM_OTHER])
+
+        # 4) Scoped avatar proxy
+        async with self.http.get(f"http://127.0.0.1:{self.b.web_app.bound_port}{data['friends'][0]['avatarUrl']}") as r:
+            self.assertEqual(r.status, 200)
+            self.assertEqual(await r.read(), AVATAR)
+        async with self.http.get(f"{self.base}/directory/main/avatar/wxid_unauthorized?ticket={ticket}") as r:
+            self.assertEqual(r.status, 403)
+
+        # 5) Cross-page contact/group links with &back=1
+        async with self.http.post(
+            f"{self.base}/directory/main/data",
+            json={"ticket": ticket, "action": "open_contact", "uid": FRIEND_L},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            self.assertEqual((await r.json())["pageUrl"], f"/wxcall/?tgWebAppStartParam=c_u_{FRIEND_L}&back=1")
+        async with self.http.post(
+            f"{self.base}/directory/main/data",
+            json={"ticket": ticket, "action": "open_group", "room": ROOM_SAVED},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            self.assertEqual((await r.json())["pageUrl"], "/wxcall/?tgWebAppStartParam=g_r_101&back=1")
+
+        # 6) Plain browser signed URL mode
+        plain_wa = WebApp(self.b, "https://example.com/wxcall", "127.0.0.1:0", "")
+        signed = plain_wa.directory_link(tab="groups")
+        self.assertIn("https://example.com/wxcall/directory/groups?sig=", signed)
+        sig = signed.split("sig=", 1)[1]
+        self.b.web_app.app_name = ""
+        async with self.http.post(f"{self.base}/directory/groups/data", json={"sig": sig}) as r:
+            self.assertEqual(r.status, 200)
+
+    async def test_requests_discover_labels_create_group_sync_and_open_chat(self):
+        owner_init = _make_init_data(self.bot_token, 999)
+        async with self.http.post(f"{self.base}/directory/main/data", json={"initData": owner_init}) as r:
+            ticket = (await r.json())["ticket"]
+
+        # 1) Requests list & accept (chats-only) + delete
+        async with self.http.post(
+            f"{self.base}/directory/main/data",
+            json={"ticket": ticket, "action": "requests"},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            rq = await r.json()
+        self.assertEqual(rq["pendingRequests"], 1)
+        self.assertEqual(rq["requests"][0]["id"], "req1")
+        self.assertTrue(rq["requests"][0]["actionable"])
+
+        async with self.http.post(
+            f"{self.base}/directory/main/data",
+            json={"ticket": ticket, "action": "accept_request", "requestId": "req1", "chatsOnly": True},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            acc = await r.json()
+        self.assertEqual(acc["pendingRequests"], 0)
+        self.assertIn("仅聊天", acc["message"])
+
+        async with self.http.post(
+            f"{self.base}/directory/main/data",
+            json={"ticket": ticket, "action": "delete_request", "requestId": "req2"},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            self.assertNotIn("req2", [x["id"] for x in (await r.json())["requests"]])
+
+        # 2) Discover & send friend request
+        self.daemon.discovery = {"recipientRef": "ref_token_123", "displayName": "孙敏"}
+        async with self.http.post(
+            f"{self.base}/directory/main/data",
+            json={"ticket": ticket, "action": "discover", "query": "sunmin_wx"},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            disc = (await r.json())["result"]
+        self.assertEqual(disc["recipientRef"], "ref_token_123")
+
+        async with self.http.post(
+            f"{self.base}/directory/main/data",
+            json={
+                "ticket": ticket,
+                "action": "send_request",
+                "recipientRef": "ref_token_123",
+                "greeting": "你好，请多关照",
+                "chatsOnly": False,
+            },
+        ) as r:
+            self.assertEqual(r.status, 200)
+            self.assertIn("已发送", (await r.json())["message"])
+
+        # 3) Labels CRUD + batch member edit
+        async with self.http.post(
+            f"{self.base}/directory/main/data",
+            json={"ticket": ticket, "action": "label_create", "name": "设计组"},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            cr = await r.json()
+        new_lid = cr["createdLabelId"]
+        self.assertIsNotNone(new_lid)
+
+        async with self.http.post(
+            f"{self.base}/directory/main/data",
+            json={"ticket": ticket, "action": "label_rename", "id": new_lid, "name": "产品设计"},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            self.assertIn("产品设计", [lb["name"] for lb in (await r.json())["labels"]])
+
+        async with self.http.post(
+            f"{self.base}/directory/main/data",
+            json={
+                "ticket": ticket,
+                "action": "label_set_members",
+                "labelId": new_lid,
+                "addIds": [FRIEND_L, FRIEND_Z],
+                "removeIds": [],
+            },
+        ) as r:
+            self.assertEqual(r.status, 200)
+            sm = await r.json()
+        lb_obj = next(lb for lb in sm["labels"] if lb["id"] == new_lid)
+        self.assertEqual(lb_obj["count"], 2)
+
+        async with self.http.post(
+            f"{self.base}/directory/main/data",
+            json={"ticket": ticket, "action": "label_delete", "id": new_lid},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            self.assertNotIn(new_lid, [lb["id"] for lb in (await r.json())["labels"]])
+
+        # 4) Create group (requires >= 2 members)
+        async with self.http.post(
+            f"{self.base}/directory/main/data",
+            json={"ticket": ticket, "action": "create_group", "members": [FRIEND_L]},
+        ) as r:
+            self.assertEqual(r.status, 400)
+
+        async with self.http.post(
+            f"{self.base}/directory/main/data",
+            json={"ticket": ticket, "action": "create_group", "members": [FRIEND_L, FRIEND_Z], "name": "项目协作群"},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            cg = await r.json()
+        self.assertEqual(cg["groupId"], NEW_ROOM)
+        self.assertEqual(cg["groupPageUrl"], "/wxcall/?tgWebAppStartParam=g_r_303&back=1")
+        self.assertEqual(self.daemon.created_groups[-1]["name"], "项目协作群")
+
+        # 5) Sync contacts
+        async with self.http.post(
+            f"{self.base}/directory/main/data",
+            json={"ticket": ticket, "action": "sync_contacts"},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            self.assertTrue((await r.json())["complete"])
+        self.assertEqual(self.daemon.contact_syncs, 1)
+
+        # 6) Open chat (existing bridged chat)
+        async with self.http.post(
+            f"{self.base}/directory/main/data",
+            json={"ticket": ticket, "action": "open_chat", "wxId": ROOM_SAVED, "name": "核心研发群"},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            oc = await r.json()
+        self.assertTrue(oc["existed"])
+
+
+if __name__ == "__main__":
+    unittest.main()

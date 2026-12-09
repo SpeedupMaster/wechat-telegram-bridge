@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from .auth import (
     CONTACT_PREFIX,
+    DIRECTORY_PREFIX,
     FAVORITES_PREFIX,
     GROUP_PREFIX,
     HANDOFF_TICKET_TTL,
@@ -11,12 +12,14 @@ from .auth import (
     MOMENTS_PREFIX,
     READER_PREFIX,
     make_contact_sig,
+    make_directory_sig,
     make_favorites_sig,
     make_group_sig,
     make_handoff_ticket,
     make_history_sig,
     make_moments_sig,
     verify_contact_sig,
+    verify_directory_sig,
     verify_favorites_sig,
     verify_group_sig,
     verify_handoff_ticket,
@@ -55,6 +58,7 @@ from .calls import (
     encode_wxv1_frame,
 )
 from .contacts import CONTACT_HTML
+from .directory import DIRECTORY_HTML
 from .favorites import FAVORITES_HTML
 from .groups import GROUP_HTML
 from .history import HISTORY_HTML
@@ -72,6 +76,8 @@ __all__ = [
     "CallSession",
     "DETACH_GRACE_SECONDS",
     "DIAL_REQUEST_TTL",
+    "DIRECTORY_HTML",
+    "DIRECTORY_PREFIX",
     "ENDING_MEDIA_GRACE_SECONDS",
     "FAVORITES_HTML",
     "FAVORITES_PREFIX",
@@ -105,12 +111,14 @@ __all__ = [
     "decode_wxv1_frame",
     "encode_wxv1_frame",
     "make_contact_sig",
+    "make_directory_sig",
     "make_favorites_sig",
     "make_group_sig",
     "make_handoff_ticket",
     "make_history_sig",
     "make_moments_sig",
     "verify_contact_sig",
+    "verify_directory_sig",
     "verify_favorites_sig",
     "verify_group_sig",
     "verify_handoff_ticket",

@@ -333,7 +333,7 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
         private, group = ((TOPIC_PRIVATE_BOT_COMMANDS, TOPIC_GROUP_BOT_COMMANDS) if self.topics
                           else (PRIVATE_BOT_COMMANDS, GROUP_BOT_COMMANDS))
         if self.web_app is None:
-            private = [item for item in private if item[0] != "moments"]
+            private = [item for item in private if item[0] not in ("moments", "contacts")]
             group = [item for item in group if item[0] != "moments"]
         scopes = [
             (types.BotCommandScopeDefault(), private),

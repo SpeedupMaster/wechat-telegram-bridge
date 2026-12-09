@@ -1,0 +1,3191 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<title>通讯录</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #ededed;
+    --card: #ffffff;
+    --card-active: #ececef;
+    --card-border: rgba(0, 0, 0, 0.06);
+    --input-bg: #ffffff;
+    --input-sub-bg: #f2f2f4;
+    --fg: #18181a;
+    --sub: #76767a;
+    --muted: #a8a8ae;
+    --wx-blue: #576b95;
+    --wecom-orange: #e68a2e;
+    --accent: #07c160;
+    --accent-soft: rgba(7, 193, 96, 0.12);
+    --accent-border: rgba(7, 193, 96, 0.48);
+    --danger: #fa5151;
+    --danger-soft: rgba(250, 81, 81, 0.11);
+    --divider: rgba(0, 0, 0, 0.08);
+    --chip-bg: #f3f3f5;
+    --chip-border: rgba(0, 0, 0, 0.12);
+    --switch-off: #e0e0e5;
+    --avatar-bg: #d9dde3;
+    --avatar-ring: rgba(0, 0, 0, 0.08);
+    --btn-disabled-bg: #e5e5e8;
+    --btn-disabled-fg: #b2b2b8;
+    --sheet-handle: rgba(0, 0, 0, 0.16);
+    --seg-bg: rgba(0, 0, 0, 0.06);
+    --seg-active: #ffffff;
+    --safe-top: env(safe-area-inset-top, 0px);
+    --safe-bottom: env(safe-area-inset-bottom, 0px);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #111113;
+      --card: #1c1c1e;
+      --card-active: #27272b;
+      --card-border: rgba(255, 255, 255, 0.06);
+      --input-bg: #1c1c1e;
+      --input-sub-bg: #27272a;
+      --fg: rgba(255, 255, 255, 0.92);
+      --sub: rgba(255, 255, 255, 0.56);
+      --muted: rgba(255, 255, 255, 0.34);
+      --wx-blue: #7d90a9;
+      --wecom-orange: #f0a14b;
+      --accent: #07c160;
+      --accent-soft: rgba(7, 193, 96, 0.18);
+      --accent-border: rgba(7, 193, 96, 0.55);
+      --danger: #ff6b6b;
+      --danger-soft: rgba(255, 107, 107, 0.16);
+      --divider: rgba(255, 255, 255, 0.08);
+      --chip-bg: #27272b;
+      --chip-border: rgba(255, 255, 255, 0.12);
+      --switch-off: #3a3a3f;
+      --avatar-bg: #2c2f36;
+      --avatar-ring: rgba(255, 255, 255, 0.12);
+      --btn-disabled-bg: #2c2c30;
+      --btn-disabled-fg: rgba(255, 255, 255, 0.3);
+      --sheet-handle: rgba(255, 255, 255, 0.22);
+      --seg-bg: rgba(255, 255, 255, 0.08);
+      --seg-active: #2e2e33;
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #111113;
+    --card: #1c1c1e;
+    --card-active: #27272b;
+    --card-border: rgba(255, 255, 255, 0.06);
+    --input-bg: #1c1c1e;
+    --input-sub-bg: #27272a;
+    --fg: rgba(255, 255, 255, 0.92);
+    --sub: rgba(255, 255, 255, 0.56);
+    --muted: rgba(255, 255, 255, 0.34);
+    --wx-blue: #7d90a9;
+    --wecom-orange: #f0a14b;
+    --accent: #07c160;
+    --accent-soft: rgba(7, 193, 96, 0.18);
+    --accent-border: rgba(7, 193, 96, 0.55);
+    --danger: #ff6b6b;
+    --danger-soft: rgba(255, 107, 107, 0.16);
+    --divider: rgba(255, 255, 255, 0.08);
+    --chip-bg: #27272b;
+    --chip-border: rgba(255, 255, 255, 0.12);
+    --switch-off: #3a3a3f;
+    --avatar-bg: #2c2f36;
+    --avatar-ring: rgba(255, 255, 255, 0.12);
+    --btn-disabled-bg: #2c2c30;
+    --btn-disabled-fg: rgba(255, 255, 255, 0.3);
+    --sheet-handle: rgba(255, 255, 255, 0.22);
+    --seg-bg: rgba(255, 255, 255, 0.08);
+    --seg-active: #2e2e33;
+  }
+
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    max-width: 100%;
+    overflow-x: clip;
+    overscroll-behavior: none;
+    background: var(--bg);
+    color: var(--fg);
+  }
+  body {
+    font: 15px/1.46 -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB",
+          "Microsoft YaHei UI", "Microsoft YaHei", "Helvetica Neue", Arial, sans-serif;
+    -webkit-text-size-adjust: 100%;
+    -webkit-font-smoothing: antialiased;
+    overflow-wrap: break-word;
+    padding-bottom: calc(28px + var(--safe-bottom));
+  }
+  body.view-sheet { background: var(--card); }
+  body.modal-open { overflow: hidden; }
+
+  .app-shell {
+    position: relative;
+    width: 100%;
+    max-width: 640px;
+    margin: 0 auto;
+    min-height: 100vh;
+    overflow-x: clip;
+    touch-action: pan-y;
+  }
+  .view-stage {
+    position: relative;
+    width: 100%;
+    min-height: 100vh;
+    background: var(--bg);
+    will-change: transform;
+  }
+  body.view-sheet .view-stage { background: var(--card); }
+  .view-stage.swiping { box-shadow: -8px 0 28px rgba(0, 0, 0, 0.28); }
+
+  .ico-wrap {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 auto;
+    line-height: 0;
+  }
+  .ico-wrap svg { display: block; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  /* Left-edge swipe-back pill */
+  .edge-back-pill {
+    position: fixed;
+    left: 10px;
+    top: 50%;
+    transform: translateY(-50%) scale(0.75);
+    z-index: 45;
+    width: 34px;
+    height: 34px;
+    border-radius: 50%;
+    background: rgba(24, 24, 28, 0.72);
+    color: #ffffff;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity 0.12s ease, transform 0.12s ease, background 0.12s ease;
+  }
+  .edge-back-pill.visible { opacity: 0.78; transform: translateY(-50%) scale(0.95); }
+  .edge-back-pill.armed { opacity: 1; transform: translateY(-50%) scale(1.06); background: var(--accent); }
+
+  /* Top navigation bar (main & sub-views) */
+  .subbar {
+    position: sticky;
+    top: 0;
+    z-index: 30;
+    height: calc(48px + var(--safe-top));
+    padding: var(--safe-top) 12px 0;
+    background: var(--card);
+    border-bottom: 0.5px solid var(--divider);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .subbar.canvas { background: var(--bg); border-bottom-color: transparent; }
+  .subbar.canvas.scrolled { border-bottom-color: var(--divider); }
+  .subbar-left, .subbar-right { min-width: 72px; display: flex; align-items: center; gap: 2px; }
+  .subbar-right { justify-content: flex-end; }
+  .subbar-title {
+    position: absolute;
+    left: 88px;
+    right: 88px;
+    top: calc(var(--safe-top) + 24px);
+    transform: translateY(-50%);
+    text-align: center;
+    font-size: 17px;
+    font-weight: 600;
+    color: var(--fg);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    pointer-events: none;
+  }
+  .nav-text-btn {
+    border: 0;
+    background: transparent;
+    color: var(--fg);
+    font: inherit;
+    font-size: 15.5px;
+    padding: 6px 4px;
+    border-radius: 6px;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    white-space: nowrap;
+  }
+  .nav-text-btn:active { opacity: 0.6; }
+  .nav-text-btn.accent { color: var(--accent); font-weight: 500; }
+  .nav-done-btn {
+    height: 30px;
+    padding: 0 13px;
+    border: 0;
+    border-radius: 6px;
+    background: var(--accent);
+    color: #ffffff;
+    font: inherit;
+    font-size: 13.5px;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .nav-done-btn.danger { background: var(--danger); }
+  .nav-done-btn:active { opacity: 0.82; }
+  .nav-done-btn:disabled {
+    background: var(--btn-disabled-bg);
+    color: var(--btn-disabled-fg);
+    cursor: default;
+  }
+  .ghost-icon-btn {
+    width: 36px;
+    height: 36px;
+    border: 0;
+    border-radius: 50%;
+    background: transparent;
+    color: var(--fg);
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    transition: background 0.14s ease, color 0.14s ease;
+  }
+  .ghost-icon-btn.muted { color: var(--sub); }
+  .ghost-icon-btn:active { background: var(--card-active); }
+  .ghost-icon-btn.spinning { color: var(--accent); }
+  .ghost-icon-btn.spinning svg { animation: spin 0.8s linear infinite; }
+
+  /* WeChat main search bar */
+  .main-search-wrap {
+    padding: 6px 12px 10px;
+    background: var(--bg);
+  }
+  .wx-search {
+    background: var(--input-bg);
+    border-radius: 8px;
+    height: 36px;
+    padding: 0 10px;
+    display: flex;
+    align-items: center;
+    gap: 7px;
+  }
+  .wx-search.sub { background: var(--input-sub-bg); height: 38px; border-radius: 9px; }
+  .search-ico { color: var(--muted); }
+  .search-input {
+    flex: 1 1 auto;
+    min-width: 0;
+    border: 0;
+    outline: 0;
+    background: transparent;
+    color: var(--fg);
+    font: inherit;
+    font-size: 16px;
+    line-height: 22px;
+  }
+  .search-input::placeholder { color: var(--muted); }
+  .search-clear {
+    border: 0;
+    background: rgba(128, 128, 128, 0.3);
+    color: var(--card);
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    font-size: 13px;
+    line-height: 1;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+    flex: 0 0 auto;
+  }
+  .search-clear[hidden] { display: none; }
+
+  /* Official WeChat colorful top menu list */
+  .wx-list {
+    background: var(--card);
+    border-top: 0.5px solid var(--card-border);
+    border-bottom: 0.5px solid var(--card-border);
+  }
+  .wx-row {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-height: 56px;
+    padding: 8px 28px 8px 16px;
+    width: 100%;
+    border: 0;
+    background: transparent;
+    color: var(--fg);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+  }
+  .wx-row.no-index { padding-right: 16px; }
+  .wx-row + .wx-row::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    left: 68px;
+    right: 0;
+    height: 0.5px;
+    background: var(--divider);
+  }
+  .wx-row:active { background: var(--card-active); }
+
+  .fn-icon {
+    width: 40px;
+    height: 40px;
+    border-radius: 7px;
+    flex: 0 0 40px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: #ffffff;
+  }
+  .fn-icon.orange { background: #fa9d3b; }
+  .fn-icon.green { background: #07c160; }
+  .fn-icon.blue { background: #2782d7; }
+  .fn-icon.wecom { background: #2b7cd3; }
+
+  .av-box {
+    width: 40px;
+    height: 40px;
+    border-radius: 7px;
+    overflow: hidden;
+    background: var(--avatar-bg);
+    box-shadow: inset 0 0 0 0.5px var(--avatar-ring);
+    flex: 0 0 40px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: #ffffff;
+    font-size: 16px;
+    font-weight: 600;
+  }
+  .av-box img { width: 100%; height: 100%; object-fit: cover; display: block; }
+
+  .row-body { flex: 1 1 auto; min-width: 0; }
+  .row-title-line { display: flex; align-items: center; gap: 6px; min-width: 0; }
+  .row-title {
+    font-size: 16px;
+    line-height: 1.35;
+    color: var(--fg);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .row-sub {
+    font-size: 12.5px;
+    color: var(--sub);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    margin-top: 2px;
+  }
+  .wecom-corp {
+    font-size: 13px;
+    color: var(--wecom-orange);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    flex: 0 1 auto;
+  }
+  .row-right {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex: 0 0 auto;
+  }
+  .row-count { font-size: 13.5px; color: var(--muted); }
+  .badge-dot {
+    min-width: 19px;
+    height: 19px;
+    padding: 0 6px;
+    border-radius: 999px;
+    background: var(--danger);
+    color: #ffffff;
+    font-size: 11.5px;
+    font-weight: 600;
+    line-height: 19px;
+    text-align: center;
+  }
+  .mini-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 6px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 500;
+    line-height: 1.45;
+    flex: 0 0 auto;
+  }
+  .mini-pill.muted { background: var(--chip-bg); color: var(--sub); }
+  .mini-pill.wecom { background: rgba(43, 124, 211, 0.14); color: #3b82f6; }
+  .mini-pill.green { background: var(--accent-soft); color: var(--accent); }
+  .chev { color: var(--muted); }
+  .chev-slot { width: 16px; height: 16px; flex: 0 0 16px; }
+
+  .quick-chat-btn {
+    border: 0;
+    background: var(--chip-bg);
+    color: var(--wx-blue);
+    border-radius: 6px;
+    padding: 5px 9px;
+    font: inherit;
+    font-size: 12.5px;
+    font-weight: 500;
+    cursor: pointer;
+    flex: 0 0 auto;
+    white-space: nowrap;
+  }
+  .quick-chat-btn:active { opacity: 0.68; }
+
+  /* A-Z sticky section header */
+  .sec-hd {
+    position: sticky;
+    top: calc(48px + var(--safe-top));
+    z-index: 12;
+    padding: 5px 16px;
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--sub);
+    background: var(--bg);
+    line-height: 1.4;
+  }
+  .dir-footer {
+    padding: 20px 16px 26px;
+    text-align: center;
+    color: var(--sub);
+    font-size: 14px;
+  }
+  .dir-sync-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    margin-top: 8px;
+    border: 0;
+    background: transparent;
+    color: var(--wx-blue);
+    font: inherit;
+    font-size: 13px;
+    padding: 6px 10px;
+    border-radius: 6px;
+    cursor: pointer;
+  }
+  .dir-sync-link:active { background: var(--card-active); }
+
+  /* Floating A-Z Index Bar (WeChat right rail) */
+  .az-rail {
+    position: fixed;
+    right: max(3px, calc((100vw - 640px) / 2 + 3px));
+    top: 52%;
+    transform: translateY(-50%);
+    z-index: 36;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 6px 2px;
+    user-select: none;
+    touch-action: none;
+  }
+  .az-rail[hidden] { display: none; }
+  .az-item {
+    width: 17px;
+    height: 17px;
+    border-radius: 50%;
+    font-size: 10.5px;
+    font-weight: 600;
+    color: var(--sub);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    line-height: 1;
+    cursor: pointer;
+    transition: background 0.1s ease, color 0.1s ease;
+  }
+  .az-item.active {
+    background: var(--accent);
+    color: #ffffff;
+  }
+  .az-hud {
+    position: fixed;
+    left: 50%;
+    top: 46%;
+    transform: translate(-50%, -50%);
+    z-index: 70;
+    width: 66px;
+    height: 66px;
+    border-radius: 14px;
+    background: rgba(28, 28, 32, 0.86);
+    color: #ffffff;
+    font-size: 30px;
+    font-weight: 600;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    pointer-events: none;
+  }
+  .az-hud[hidden] { display: none; }
+
+  /* Sub-views shared layout */
+  .sub-body { padding: 10px 14px 28px; }
+  .seg-bar {
+    margin-top: 10px;
+    padding: 3px;
+    border-radius: 9px;
+    background: var(--seg-bg);
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 3px;
+  }
+  .seg-btn {
+    border: 0;
+    border-radius: 7px;
+    height: 32px;
+    background: transparent;
+    color: var(--sub);
+    font: inherit;
+    font-size: 13.5px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background 0.14s ease, color 0.14s ease;
+  }
+  .seg-btn.active {
+    background: var(--seg-active);
+    color: var(--fg);
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
+  }
+
+  /* Inset cards for requests / add friend / label detail */
+  .inset-wrap { padding: 12px 12px 28px; }
+  .card-box {
+    background: var(--card);
+    border: 0.5px solid var(--card-border);
+    border-radius: 12px;
+    overflow: hidden;
+  }
+  .card-box + .card-box { margin-top: 10px; }
+  .sec-caption {
+    font-size: 12.5px;
+    color: var(--sub);
+    padding: 12px 6px 6px;
+  }
+  .req-item {
+    position: relative;
+    padding: 13px 14px;
+    display: flex;
+    align-items: flex-start;
+    gap: 11px;
+  }
+  .req-item + .req-item::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    left: 65px;
+    right: 0;
+    height: 0.5px;
+    background: var(--divider);
+  }
+  .req-main { flex: 1 1 auto; min-width: 0; }
+  .req-top { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+  .req-name { font-size: 15.5px; font-weight: 500; color: var(--fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .req-when { font-size: 11.5px; color: var(--muted); flex: 0 0 auto; }
+  .req-msg { font-size: 13.5px; color: var(--sub); margin-top: 3px; line-height: 1.45; }
+  .req-hist { margin-top: 6px; padding-left: 8px; border-left: 2px solid var(--divider); font-size: 12px; color: var(--muted); line-height: 1.5; }
+  .req-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+  .btn-sm {
+    height: 30px;
+    padding: 0 12px;
+    border-radius: 6px;
+    border: 0;
+    font: inherit;
+    font-size: 13px;
+    font-weight: 500;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+  }
+  .btn-sm.primary { background: var(--accent); color: #ffffff; }
+  .btn-sm.soft { background: var(--chip-bg); color: var(--fg); }
+  .btn-sm.danger-soft { background: var(--danger-soft); color: var(--danger); }
+  .btn-sm:active { opacity: 0.78; }
+  .btn-sm:disabled { opacity: 0.5; cursor: default; }
+
+  /* Add friend panel */
+  .add-bar {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+  }
+  .add-bar .wx-search { flex: 1 1 auto; }
+  .add-go-btn {
+    height: 38px;
+    padding: 0 16px;
+    border: 0;
+    border-radius: 9px;
+    background: var(--accent);
+    color: #ffffff;
+    font: inherit;
+    font-size: 14.5px;
+    font-weight: 600;
+    cursor: pointer;
+    flex: 0 0 auto;
+  }
+  .add-go-btn:disabled { background: var(--btn-disabled-bg); color: var(--btn-disabled-fg); cursor: default; }
+  .add-result-card {
+    margin-top: 14px;
+    background: var(--card);
+    border: 0.5px solid var(--card-border);
+    border-radius: 12px;
+    padding: 16px;
+  }
+  .field-label { font-size: 12.5px; color: var(--sub); margin: 12px 0 6px; }
+  .wx-input-box {
+    display: flex;
+    align-items: center;
+    background: var(--input-sub-bg);
+    border-radius: 9px;
+    padding: 0 12px;
+    height: 44px;
+  }
+  .wx-input {
+    flex: 1 1 auto;
+    min-width: 0;
+    border: 0;
+    outline: 0;
+    background: transparent;
+    color: var(--fg);
+    font: inherit;
+    font-size: 16px;
+  }
+  .wx-input::placeholder { color: var(--muted); }
+  .switch-line {
+    margin-top: 14px;
+    padding: 10px 0 4px;
+    border-top: 0.5px solid var(--divider);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .wx-switch {
+    position: relative;
+    width: 50px;
+    height: 30px;
+    border-radius: 15px;
+    border: 0;
+    padding: 0;
+    background: var(--switch-off);
+    cursor: pointer;
+    flex: 0 0 auto;
+    transition: background 0.2s ease;
+  }
+  .wx-switch::after {
+    content: "";
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 26px;
+    height: 26px;
+    border-radius: 50%;
+    background: #ffffff;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.24);
+    transition: transform 0.2s cubic-bezier(0.25, 0.8, 0.25, 1);
+  }
+  .wx-switch[aria-checked="true"] { background: var(--accent); }
+  .wx-switch[aria-checked="true"]::after { transform: translateX(20px); }
+  .primary-full-btn {
+    margin-top: 14px;
+    width: 100%;
+    height: 44px;
+    border: 0;
+    border-radius: 10px;
+    background: var(--accent);
+    color: #ffffff;
+    font: inherit;
+    font-size: 15.5px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .primary-full-btn:disabled { opacity: 0.5; cursor: default; }
+
+  /* Multi-select pickers (New Group / Label Members) */
+  .selected-strip {
+    margin-top: 10px;
+    padding-bottom: 10px;
+    border-bottom: 0.5px solid var(--divider);
+  }
+  .strip-hd {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 7px;
+    font-size: 12.5px;
+    color: var(--sub);
+  }
+  .selected-pills { display: flex; flex-wrap: wrap; gap: 7px; }
+  .sel-pill {
+    display: inline-flex;
+    align-items: center;
+    height: 28px;
+    padding: 0 10px;
+    border-radius: 14px;
+    border: 1px solid var(--accent-border);
+    background: var(--accent-soft);
+    color: var(--accent);
+    font: inherit;
+    font-size: 13px;
+    font-weight: 500;
+    cursor: pointer;
+  }
+  .person-list { margin-top: 8px; }
+  .person-row {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 11px;
+    min-height: 56px;
+    padding: 8px 4px;
+    width: 100%;
+    border: 0;
+    background: transparent;
+    color: var(--fg);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+  }
+  .person-row + .person-row::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    left: 55px;
+    right: 0;
+    height: 0.5px;
+    background: var(--divider);
+  }
+  .person-list.pickable .person-row + .person-row::before { left: 88px; }
+  .person-row:active { background: var(--card-active); border-radius: 8px; }
+  .chk-circle {
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    border: 1.5px solid var(--chip-border);
+    flex: 0 0 auto;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: #ffffff;
+    transition: background 0.14s ease, border-color 0.14s ease;
+  }
+  .chk-circle.on { background: var(--accent); border-color: var(--accent); }
+
+  /* Label action row */
+  .action-strip {
+    display: flex;
+    gap: 8px;
+    margin-bottom: 12px;
+  }
+  .action-strip .btn-sm { flex: 1 1 0; height: 36px; font-size: 13.5px; }
+
+  /* Search results sections */
+  .search-group-hd {
+    padding: 10px 16px 6px;
+    font-size: 12.5px;
+    font-weight: 500;
+    color: var(--sub);
+    background: var(--bg);
+  }
+
+  /* Empty / Loading / Error */
+  .state-box {
+    padding: 68px 24px;
+    text-align: center;
+    color: var(--sub);
+    font-size: 14.5px;
+    line-height: 1.6;
+  }
+  .empty-hint {
+    padding: 40px 20px;
+    text-align: center;
+    color: var(--sub);
+    font-size: 14px;
+    line-height: 1.6;
+  }
+  .spinner {
+    width: 24px;
+    height: 24px;
+    margin: 0 auto 12px;
+    border: 2.5px solid var(--divider);
+    border-top-color: var(--accent);
+    border-radius: 50%;
+    animation: spin 0.75s linear infinite;
+  }
+
+  /* Bottom sheet modal */
+  .modal-mask {
+    position: fixed;
+    inset: 0;
+    z-index: 80;
+    background: rgba(0, 0, 0, 0.5);
+    display: flex;
+    align-items: flex-end;
+    justify-content: center;
+  }
+  .modal-mask[hidden] { display: none; }
+  .modal-sheet {
+    width: 100%;
+    max-width: 640px;
+    background: var(--card);
+    border-radius: 16px 16px 0 0;
+    padding: 8px 16px calc(18px + var(--safe-bottom));
+    will-change: transform;
+  }
+  .sheet-handle {
+    width: 36px;
+    height: 4px;
+    border-radius: 2px;
+    background: var(--sheet-handle);
+    margin: 0 auto 10px;
+  }
+  .sheet-hdr {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    min-height: 32px;
+    margin-bottom: 14px;
+    gap: 8px;
+  }
+  .sheet-title {
+    font-size: 16.5px;
+    font-weight: 600;
+    color: var(--fg);
+    text-align: center;
+    flex: 1 1 auto;
+  }
+  .sheet-hdr .sheet-title {
+    position: absolute;
+    left: 68px;
+    right: 68px;
+    top: 50%;
+    transform: translateY(-50%);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    pointer-events: none;
+  }
+  .sheet-cancel {
+    border: 0;
+    background: transparent;
+    color: var(--sub);
+    font: inherit;
+    font-size: 15.5px;
+    padding: 4px 2px;
+    cursor: pointer;
+    min-width: 48px;
+    text-align: left;
+  }
+  .modal-desc {
+    font-size: 14px;
+    line-height: 1.58;
+    color: var(--sub);
+    margin: 4px 0 18px;
+    text-align: center;
+  }
+  .modal-field {
+    display: flex;
+    align-items: center;
+    background: var(--input-sub-bg);
+    border-radius: 10px;
+    padding: 0 12px;
+    height: 46px;
+    margin-bottom: 10px;
+  }
+  .modal-input {
+    flex: 1 1 auto;
+    min-width: 0;
+    border: 0;
+    outline: 0;
+    background: transparent;
+    color: var(--fg);
+    font: inherit;
+    font-size: 16px;
+    line-height: 22px;
+  }
+  .modal-input::placeholder { color: var(--muted); }
+  .modal-hint { font-size: 12.5px; line-height: 1.5; color: var(--sub); margin: 2px 2px 6px; }
+  .modal-err { font-size: 13px; color: var(--danger); margin: -4px 2px 10px; }
+  .modal-btns { display: flex; gap: 10px; }
+  .modal-btn {
+    flex: 1 1 0;
+    height: 44px;
+    border-radius: 10px;
+    border: 0;
+    font: inherit;
+    font-size: 15.5px;
+    font-weight: 500;
+    cursor: pointer;
+  }
+  .modal-btn.cancel { background: var(--chip-bg); color: var(--fg); }
+  .modal-btn.primary { background: var(--accent); color: #ffffff; }
+  .modal-btn.danger { background: var(--danger); color: #ffffff; }
+  .modal-btn:disabled { opacity: 0.5; cursor: default; }
+
+  /* Toast */
+  .toast {
+    position: fixed;
+    left: 16px;
+    right: 16px;
+    bottom: calc(36px + var(--safe-bottom));
+    margin: 0 auto;
+    width: fit-content;
+    max-width: calc(100vw - 32px);
+    z-index: 120;
+    background: rgba(28, 28, 32, 0.92);
+    color: #ffffff;
+    font-size: 13.5px;
+    padding: 8px 16px;
+    border-radius: 20px;
+    text-align: center;
+    pointer-events: none;
+  }
+  .toast[hidden] { display: none; }
+</style>
+</head>
+<body>
+<div class="app-shell" id="appShell">
+  <div class="edge-back-pill" id="edgeBackPill" aria-hidden="true">
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
+  </div>
+  <div class="view-stage" id="viewStage">
+    <main id="main"></main>
+  </div>
+</div>
+
+<div class="az-rail" id="azRail" hidden aria-label="字母索引"></div>
+<div class="az-hud" id="azHud" hidden aria-hidden="true"></div>
+
+<div class="modal-mask" id="modalMask" hidden>
+  <div class="modal-sheet" id="modalSheet"></div>
+</div>
+
+<div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+
+<script nonce="__NONCE__">
+(function () {
+  var CFG = __CFG__;
+  var base = CFG.base || '';
+  var eid = CFG.eid || 'main';
+  var sig = CFG.sig || '';
+  var initialTab = CFG.initialTab || 'main';
+
+  // Telegram Mini App initData & theme extraction
+  var hp = {};
+  try {
+    location.hash.slice(1).split('&').forEach(function (kv) {
+      var i = kv.indexOf('=');
+      if (i > 0) hp[decodeURIComponent(kv.slice(0, i))] = decodeURIComponent(kv.slice(i + 1));
+    });
+  } catch (e) {}
+
+  var initData = hp.tgWebAppData || '';
+  try {
+    if (initData) sessionStorage.setItem('tgWebAppData', initData);
+    else initData = sessionStorage.getItem('tgWebAppData') || '';
+  } catch (e) {}
+
+  var inTg = !!(initData || hp.tgWebAppVersion);
+  var theme = null;
+  try {
+    var rawTheme = hp.tgWebAppThemeParams || sessionStorage.getItem('tgWebAppThemeParams');
+    if (rawTheme) {
+      sessionStorage.setItem('tgWebAppThemeParams', rawTheme);
+      theme = JSON.parse(rawTheme);
+    }
+  } catch (e) {}
+
+  var root = document.documentElement;
+  function okColor(c) { return typeof c === 'string' && /^#[0-9a-fA-F]{6}$/.test(c); }
+  function isDarkHex(c) {
+    if (!okColor(c)) return false;
+    var r = parseInt(c.slice(1, 3), 16), g = parseInt(c.slice(3, 5), 16), b = parseInt(c.slice(5, 7), 16);
+    return (r * 0.299 + g * 0.587 + b * 0.114) < 138;
+  }
+  var sysDark = !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+  var dark = (theme && okColor(theme.bg_color)) ? isDarkHex(theme.bg_color) : sysDark;
+  root.setAttribute('data-theme', dark ? 'dark' : 'light');
+
+  function postTg(type, data) {
+    try {
+      if (window.TelegramWebviewProxy && window.TelegramWebviewProxy.postEvent) {
+        window.TelegramWebviewProxy.postEvent(type, JSON.stringify(data || ''));
+      } else if (window.external && 'notify' in window.external) {
+        window.external.notify(JSON.stringify({eventType: type, eventData: data || ''}));
+      } else if (window.parent !== window) {
+        window.parent.postMessage(JSON.stringify({eventType: type, eventData: data || ''}), '*');
+      } else { return false; }
+      return true;
+    } catch (e) { return false; }
+  }
+  function haptic(style) {
+    if (!inTg) return;
+    if (style === 'select') postTg('web_app_trigger_haptic_feedback', {type: 'selection_change'});
+    else postTg('web_app_trigger_haptic_feedback', {type: 'impact', impact_style: style || 'light'});
+  }
+
+  var lastChromeColor = '';
+  function syncTgChrome(isSheetView, showNativeBack) {
+    if (!inTg) return;
+    var color = isSheetView ? (dark ? '#1c1c1e' : '#ffffff') : (dark ? '#111113' : '#ededed');
+    if (color !== lastChromeColor) {
+      lastChromeColor = color;
+      postTg('web_app_set_header_color', {color: color});
+      postTg('web_app_set_background_color', {color: color});
+    }
+    postTg('web_app_setup_back_button', {is_visible: !!showNativeBack});
+  }
+
+  if (inTg) {
+    syncTgChrome(false, false);
+    postTg('web_app_setup_swipe_behavior', {allow_vertical_swipe: false});
+    postTg('web_app_expand');
+    postTg('web_app_ready');
+  }
+
+  var viewStage = document.getElementById('viewStage');
+  var edgeBackPill = document.getElementById('edgeBackPill');
+  var mainEl = document.getElementById('main');
+  var azRail = document.getElementById('azRail');
+  var azHud = document.getElementById('azHud');
+  var modalMask = document.getElementById('modalMask');
+  var modalSheet = document.getElementById('modalSheet');
+  var toastEl = document.getElementById('toast');
+
+  var AVATAR_COLORS = ['#4f8ef7', '#07c160', '#f59f00', '#fa5151', '#7950f2', '#15aabf'];
+  var PICK_MAX = 40;
+  var RETURN_KEY = 'wxDirReturnState:' + eid;
+
+  var ticket = '';
+  var toastTimer = null;
+  var azHudTimer = null;
+  var activeAzLetter = '';
+  var pendingScrollY = null;
+
+  var state = {
+    view: 'main', // main | requests | add | chats_only | groups | new_group | labels | label_detail | label_members | oa | wecom
+    prevView: 'main',
+    loading: true,
+    error: '',
+    busySync: false,
+    busyAction: false,
+    friends: [],
+    groups: [],
+    labels: [],
+    labelsSupported: true,
+    labelsRefreshPending: false,
+    officialAccounts: [],
+    wecom: [],
+    counts: {friends: 0, pendingRequests: 0, chatsOnly: 0, groups: 0, savedGroups: 0, labels: 0, oa: 0, wecom: 0},
+    mainQuery: '',
+    // Requests
+    requestsLoaded: false,
+    requestsLoading: false,
+    requests: [],
+    // Add friend
+    addQuery: '',
+    addSearching: false,
+    addResult: null,
+    addError: '',
+    addGreeting: '',
+    addChatsOnly: false,
+    addSending: false,
+    // Chats only
+    chatsOnlyQuery: '',
+    // Groups
+    groupTab: 'saved', // 'saved' | 'all'
+    groupQuery: '',
+    // New group
+    newGroupName: '',
+    newGroupQuery: '',
+    newGroupSelected: {}, // uid -> name
+    // Labels
+    labelQuery: '',
+    activeLabelId: null,
+    labelMemberQuery: '',
+    labelMemberSelected: {}, // uid -> true
+    labelMemberInitial: {}, // uid -> true
+    // OA & WeCom
+    oaQuery: '',
+    wecomQuery: ''
+  };
+
+  function showToast(msg) {
+    if (!msg) return;
+    toastEl.textContent = msg;
+    toastEl.hidden = false;
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () {
+      toastEl.hidden = true;
+      toastTimer = null;
+    }, 2200);
+  }
+
+  function colorForId(id) {
+    var s = String(id || 'c');
+    var h = 0;
+    for (var i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0;
+    return AVATAR_COLORS[h % AVATAR_COLORS.length];
+  }
+
+  function makeSvg(w, h, innerHtml, cls, sw) {
+    var wrap = document.createElement('span');
+    wrap.className = cls ? ('ico-wrap ' + cls) : 'ico-wrap';
+    wrap.innerHTML = '<svg width="' + w + '" height="' + h + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="' + (sw || 1.9) + '" stroke-linecap="round" stroke-linejoin="round">' + innerHtml + '</svg>';
+    return wrap;
+  }
+  function makeChevron() { return makeSvg(16, 16, '<polyline points="9 18 15 12 9 6"/>', 'chev chev-slot'); }
+  function makeRefreshSvg(size) {
+    return makeSvg(
+      size || 17,
+      size || 17,
+      '<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/>' +
+      '<path d="M21 3v5h-5"/>' +
+      '<path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/>' +
+      '<path d="M8 16H3v5"/>'
+    );
+  }
+  function makeUserPlusSvg() {
+    return makeSvg(20, 20, '<path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="8.5" cy="7" r="4"/><line x1="20" y1="8" x2="20" y2="14"/><line x1="23" y1="11" x2="17" y2="11"/>', '', 1.85);
+  }
+  function makeSearchSvg() {
+    return makeSvg(16, 16, '<circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>', 'search-ico');
+  }
+
+  function makeFnIcon(kind) {
+    var box = document.createElement('div');
+    if (kind === 'requests') {
+      box.className = 'fn-icon orange';
+      box.appendChild(makeSvg(22, 22, '<path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="8.5" cy="7" r="4"/><line x1="20" y1="8" x2="20" y2="14"/><line x1="23" y1="11" x2="17" y2="11"/>', '', 2));
+    } else if (kind === 'chats_only') {
+      box.className = 'fn-icon orange';
+      box.appendChild(makeSvg(22, 22, '<path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/><circle cx="12" cy="10" r="2.2"/><path d="M8.5 15.8a4 4 0 0 1 7 0"/>', '', 1.9));
+    } else if (kind === 'groups') {
+      box.className = 'fn-icon green';
+      box.appendChild(makeSvg(22, 22, '<path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>', '', 2));
+    } else if (kind === 'labels') {
+      box.className = 'fn-icon blue';
+      box.appendChild(makeSvg(21, 21, '<path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><line x1="7" y1="7" x2="7.01" y2="7"/>', '', 2));
+    } else if (kind === 'oa') {
+      box.className = 'fn-icon blue';
+      box.appendChild(makeSvg(21, 21, '<path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/>', '', 2));
+    } else {
+      box.className = 'fn-icon wecom';
+      box.appendChild(makeSvg(21, 21, '<rect x="3" y="4" width="18" height="16" rx="3"/><path d="M8 10h8M8 14h5"/>', '', 2));
+    }
+    return box;
+  }
+
+  function makeAvatar(url, name, uid) {
+    var box = document.createElement('div');
+    box.className = 'av-box';
+    box.style.background = colorForId(uid);
+    var initial = String(name || uid || '?').trim().slice(0, 1).toUpperCase();
+    box.textContent = initial;
+    if (url) {
+      var img = document.createElement('img');
+      img.alt = name || '';
+      img.loading = 'lazy';
+      img.decoding = 'async';
+      img.onerror = function () {
+        if (img.parentNode) img.parentNode.removeChild(img);
+        if (!box.textContent) box.textContent = initial;
+      };
+      img.src = url;
+      box.textContent = '';
+      box.appendChild(img);
+    }
+    return box;
+  }
+
+  async function apiCall(body) {
+    var req = Object.assign({}, body, {initData: initData, ticket: ticket, sig: sig});
+    var res = await fetch(base + '/directory/' + encodeURIComponent(eid) + '/data', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(req),
+      cache: 'no-store'
+    });
+    var data = null;
+    try { data = await res.json(); } catch (e) {}
+    if (!res.ok) throw new Error((data && data.error) || ('请求失败（' + res.status + '）'));
+    if (data && data.ticket) ticket = data.ticket;
+    return data || {};
+  }
+
+  function applyDirState(data) {
+    if (Array.isArray(data.friends)) state.friends = data.friends;
+    if (Array.isArray(data.groups)) state.groups = data.groups;
+    if (Array.isArray(data.labels)) state.labels = data.labels;
+    if (typeof data.labelsSupported === 'boolean') state.labelsSupported = data.labelsSupported;
+    if (typeof data.labelsRefreshPending === 'boolean') state.labelsRefreshPending = data.labelsRefreshPending;
+    if (Array.isArray(data.officialAccounts)) state.officialAccounts = data.officialAccounts;
+    if (Array.isArray(data.wecom)) state.wecom = data.wecom;
+    if (data.counts && typeof data.counts === 'object') state.counts = data.counts;
+    if (Array.isArray(data.requests)) {
+      state.requests = data.requests;
+      state.requestsLoaded = true;
+    }
+    if (typeof data.pendingRequests === 'number') {
+      state.counts.pendingRequests = data.pendingRequests;
+    }
+  }
+
+  function saveReturnState() {
+    try {
+      sessionStorage.setItem(RETURN_KEY, JSON.stringify({
+        view: state.view,
+        groupTab: state.groupTab,
+        activeLabelId: state.activeLabelId,
+        scrollY: window.scrollY || 0,
+        ts: Date.now()
+      }));
+    } catch (e) {}
+  }
+
+  function popReturnState() {
+    try {
+      var raw = sessionStorage.getItem(RETURN_KEY);
+      if (!raw) return null;
+      sessionStorage.removeItem(RETURN_KEY);
+      var obj = JSON.parse(raw);
+      if (!obj || (Date.now() - (obj.ts || 0)) > 600000) return null;
+      return obj;
+    } catch (e) { return null; }
+  }
+
+  function openExternalTgLink(url) {
+    if (!url) return;
+    if (inTg && url.indexOf('https://t.me/') === 0) {
+      if (postTg('web_app_open_tg_link', {path_full: url.slice('https://t.me'.length)})) return;
+    }
+    window.open(url, '_blank', 'noopener,noreferrer');
+  }
+
+  async function openContactProfile(uid) {
+    if (!uid || state.busyAction) return;
+    haptic('light');
+    state.busyAction = true;
+    try {
+      var res = await apiCall({action: 'open_contact', uid: uid});
+      if (res.pageUrl) {
+        saveReturnState();
+        window.location.href = res.pageUrl;
+      }
+    } catch (e) {
+      showToast(e.message || '暂时无法打开好友资料');
+    } finally {
+      state.busyAction = false;
+    }
+  }
+
+  async function openGroupDetail(room) {
+    if (!room || state.busyAction) return;
+    haptic('light');
+    state.busyAction = true;
+    try {
+      var res = await apiCall({action: 'open_group', room: room});
+      if (res.pageUrl) {
+        saveReturnState();
+        window.location.href = res.pageUrl;
+      }
+    } catch (e) {
+      showToast(e.message || '暂时无法打开群聊管理');
+    } finally {
+      state.busyAction = false;
+    }
+  }
+
+  async function openTelegramChat(wxId, name) {
+    if (!wxId || state.busyAction) return;
+    haptic('light');
+    state.busyAction = true;
+    showToast('正在打开聊天…');
+    try {
+      var res = await apiCall({action: 'open_chat', wxId: wxId, name: name || ''});
+      if (res.chatUrl) {
+        openExternalTgLink(res.chatUrl);
+      } else if (res.message) {
+        showToast(res.message);
+      }
+    } catch (e) {
+      showToast(e.message || '打开聊天失败');
+    } finally {
+      state.busyAction = false;
+    }
+  }
+
+  // Modal sheet helpers
+  function setModalVisible(open) {
+    modalMask.hidden = !open;
+    document.body.classList.toggle('modal-open', !!open);
+    if (!open) {
+      modalSheet.style.transition = '';
+      modalSheet.style.transform = '';
+      modalSheet.textContent = '';
+    }
+  }
+  function closeModal() { setModalVisible(false); }
+  modalMask.addEventListener('click', function (ev) { if (ev.target === modalMask) closeModal(); });
+
+  (function setupSheetSwipeDown() {
+    var sy = 0, dy = 0, active = false;
+    modalSheet.addEventListener('touchstart', function (ev) {
+      if (modalMask.hidden || ev.touches.length !== 1) return;
+      if (ev.target && (ev.target.tagName === 'INPUT' || ev.target.tagName === 'TEXTAREA')) return;
+      sy = ev.touches[0].clientY; dy = 0; active = true;
+      modalSheet.style.transition = 'none';
+    }, {passive: true});
+    modalSheet.addEventListener('touchmove', function (ev) {
+      if (!active || ev.touches.length !== 1) return;
+      dy = ev.touches[0].clientY - sy;
+      if (dy > 0) modalSheet.style.transform = 'translate3d(0,' + dy + 'px,0)';
+    }, {passive: true});
+    modalSheet.addEventListener('touchend', function () {
+      if (!active) return;
+      active = false;
+      modalSheet.style.transition = 'transform 0.2s cubic-bezier(0.22,1,0.36,1)';
+      if (dy > 76) {
+        modalSheet.style.transform = 'translate3d(0,100%,0)';
+        setTimeout(closeModal, 190);
+      } else {
+        modalSheet.style.transform = 'translate3d(0,0,0)';
+      }
+    }, {passive: true});
+  })();
+
+  function openTextSheet(opts) {
+    modalSheet.textContent = '';
+    var handle = document.createElement('div'); handle.className = 'sheet-handle';
+    modalSheet.appendChild(handle);
+    var hdr = document.createElement('div'); hdr.className = 'sheet-hdr';
+    var cBtn = document.createElement('button'); cBtn.className = 'sheet-cancel'; cBtn.type = 'button'; cBtn.textContent = '取消';
+    cBtn.addEventListener('click', closeModal);
+    var titleEl = document.createElement('div'); titleEl.className = 'sheet-title'; titleEl.textContent = opts.title || '';
+    var sBtn = document.createElement('button'); sBtn.className = 'nav-done-btn'; sBtn.type = 'button'; sBtn.textContent = opts.saveLabel || '完成';
+    hdr.appendChild(cBtn); hdr.appendChild(titleEl); hdr.appendChild(sBtn);
+    modalSheet.appendChild(hdr);
+
+    var field = document.createElement('div'); field.className = 'modal-field';
+    var inp = document.createElement('input');
+    inp.className = 'modal-input'; inp.type = 'text';
+    inp.placeholder = opts.placeholder || ''; inp.value = opts.value || '';
+    if (opts.maxLength) inp.maxLength = opts.maxLength;
+    var clr = document.createElement('button'); clr.className = 'search-clear'; clr.type = 'button'; clr.textContent = '×';
+    clr.hidden = !inp.value;
+    clr.addEventListener('click', function () { inp.value = ''; clr.hidden = true; errEl.textContent = ''; inp.focus(); });
+    inp.addEventListener('input', function () { clr.hidden = !inp.value; errEl.textContent = ''; });
+    field.appendChild(inp); field.appendChild(clr);
+    modalSheet.appendChild(field);
+
+    var errEl = document.createElement('div'); errEl.className = 'modal-err';
+    modalSheet.appendChild(errEl);
+    if (opts.hint) {
+      var hEl = document.createElement('p'); hEl.className = 'modal-hint'; hEl.textContent = opts.hint;
+      modalSheet.appendChild(hEl);
+    }
+
+    var busy = false;
+    async function submit() {
+      if (busy) return;
+      var val = inp.value.trim();
+      if (opts.required && !val) { errEl.textContent = opts.requiredMsg || '不能为空'; return; }
+      busy = true; sBtn.disabled = true; cBtn.disabled = true; sBtn.textContent = '保存中';
+      try {
+        await opts.onSubmit(val);
+        closeModal();
+        render();
+      } catch (e) {
+        errEl.textContent = (e && e.message) || '操作失败';
+        busy = false; sBtn.disabled = false; cBtn.disabled = false; sBtn.textContent = opts.saveLabel || '完成';
+      }
+    }
+    sBtn.addEventListener('click', submit);
+    inp.addEventListener('keydown', function (ev) { if (ev.key === 'Enter') { ev.preventDefault(); submit(); } });
+    setModalVisible(true);
+    setTimeout(function () { inp.focus(); }, 40);
+  }
+
+  function openConfirmModal(opts) {
+    modalSheet.textContent = '';
+    var handle = document.createElement('div'); handle.className = 'sheet-handle';
+    modalSheet.appendChild(handle);
+    var titleEl = document.createElement('div'); titleEl.className = 'sheet-title'; titleEl.style.marginBottom = '6px';
+    titleEl.textContent = opts.title || '确认操作';
+    modalSheet.appendChild(titleEl);
+    var descEl = document.createElement('p'); descEl.className = 'modal-desc'; descEl.textContent = opts.desc || '';
+    modalSheet.appendChild(descEl);
+    var errEl = document.createElement('div'); errEl.className = 'modal-err'; errEl.style.textAlign = 'center';
+    modalSheet.appendChild(errEl);
+
+    var btns = document.createElement('div'); btns.className = 'modal-btns';
+    var cBtn = document.createElement('button'); cBtn.className = 'modal-btn cancel'; cBtn.type = 'button'; cBtn.textContent = '取消';
+    cBtn.addEventListener('click', closeModal);
+    var okBtn = document.createElement('button');
+    okBtn.className = 'modal-btn ' + (opts.primary ? 'primary' : 'danger');
+    okBtn.type = 'button'; okBtn.textContent = opts.confirmLabel || '确认';
+    var busy = false;
+    okBtn.addEventListener('click', async function () {
+      if (busy) return;
+      busy = true; okBtn.disabled = true; cBtn.disabled = true; okBtn.textContent = '处理中…';
+      try {
+        await opts.onConfirm();
+        closeModal();
+        render();
+      } catch (e) {
+        errEl.textContent = (e && e.message) || '操作失败';
+        busy = false; okBtn.disabled = false; cBtn.disabled = false; okBtn.textContent = opts.confirmLabel || '确认';
+      }
+    });
+    btns.appendChild(cBtn); btns.appendChild(okBtn);
+    modalSheet.appendChild(btns);
+    setModalVisible(true);
+  }
+
+  // Navigation & back handling
+  function navigateTo(nextView, opts) {
+    opts = opts || {};
+    state.prevView = opts.from || state.view;
+    state.view = nextView;
+    window.scrollTo(0, 0);
+    render();
+  }
+
+  function goBack() {
+    if (!modalMask.hidden) { closeModal(); return true; }
+    if (state.view === 'label_members') {
+      state.view = 'label_detail';
+      window.scrollTo(0, 0);
+      render();
+      return true;
+    }
+    if (state.view === 'label_detail') {
+      state.view = 'labels';
+      window.scrollTo(0, 0);
+      render();
+      return true;
+    }
+    if (state.view === 'new_group') {
+      state.view = 'groups';
+      window.scrollTo(0, 0);
+      render();
+      return true;
+    }
+    if (state.view === 'add' && state.prevView === 'requests') {
+      state.view = 'requests';
+      window.scrollTo(0, 0);
+      render();
+      return true;
+    }
+    if (state.view !== 'main') {
+      state.view = 'main';
+      window.scrollTo(0, 0);
+      render();
+      return true;
+    }
+    return false;
+  }
+
+  window.Telegram = window.Telegram || {};
+  window.Telegram.WebView = window.Telegram.WebView || {};
+  var prevTgReceive = window.Telegram.WebView.receiveEvent;
+  window.Telegram.WebView.receiveEvent = function (eventType, eventData) {
+    if (eventType === 'back_button_pressed') goBack();
+    if (typeof prevTgReceive === 'function') prevTgReceive(eventType, eventData);
+  };
+  window.addEventListener('message', function (ev) {
+    try {
+      var d = typeof ev.data === 'string' ? JSON.parse(ev.data) : ev.data;
+      if (d && d.eventType === 'back_button_pressed') goBack();
+    } catch (e) {}
+  });
+  if (window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.onEvent) {
+    try { window.Telegram.WebApp.onEvent('backButtonClicked', goBack); } catch (e) {}
+  }
+
+  // Left-edge swipe-back gesture
+  (function setupEdgeSwipeBack() {
+    var EDGE_ZONE = 42, COMMIT_DIST = 78;
+    var tracking = false, locked = false, armed = false, startX = 0, startY = 0, startAt = 0, lastDx = 0;
+
+    function canSwipeBack() {
+      return !state.loading && !state.error && state.view !== 'main' && modalMask.hidden;
+    }
+    function resetStage() {
+      tracking = false; locked = false; armed = false; lastDx = 0;
+      edgeBackPill.classList.remove('visible', 'armed');
+      viewStage.classList.remove('swiping');
+      viewStage.style.transition = '';
+      viewStage.style.transform = '';
+    }
+    document.addEventListener('touchstart', function (ev) {
+      if (!canSwipeBack() || ev.touches.length !== 1) return;
+      var t = ev.touches[0];
+      if (t.clientX > EDGE_ZONE) return;
+      tracking = true; locked = false; armed = false;
+      startX = t.clientX; startY = t.clientY; startAt = Date.now(); lastDx = 0;
+    }, {passive: true});
+    document.addEventListener('touchmove', function (ev) {
+      if (!tracking || ev.touches.length !== 1) return;
+      var t = ev.touches[0], dx = t.clientX - startX, dy = t.clientY - startY;
+      if (!locked) {
+        if (dx < 10 && Math.abs(dy) < 10) return;
+        if (dx <= 0 || Math.abs(dy) * 1.15 > dx) { tracking = false; return; }
+        locked = true;
+        viewStage.classList.add('swiping');
+        viewStage.style.transition = 'none';
+      }
+      if (ev.cancelable) ev.preventDefault();
+      var vw = window.innerWidth || 390;
+      lastDx = Math.max(0, Math.min(vw, dx));
+      viewStage.style.transform = 'translate3d(' + lastDx + 'px,0,0)';
+      edgeBackPill.classList.toggle('visible', lastDx > 16);
+      var nowArmed = lastDx >= COMMIT_DIST;
+      if (nowArmed !== armed) {
+        armed = nowArmed;
+        edgeBackPill.classList.toggle('armed', armed);
+        if (armed) haptic('light');
+      }
+    }, {passive: false});
+    function finish() {
+      if (!tracking) return;
+      if (!locked) { tracking = false; return; }
+      var dt = Math.max(1, Date.now() - startAt);
+      var commit = lastDx >= COMMIT_DIST || (lastDx >= 42 && (lastDx / dt) > 0.45);
+      tracking = false; locked = false;
+      edgeBackPill.classList.remove('visible', 'armed');
+      var vw = window.innerWidth || 390;
+      viewStage.style.transition = 'transform 0.19s cubic-bezier(0.22,1,0.36,1)';
+      viewStage.style.transform = commit ? ('translate3d(' + vw + 'px,0,0)') : 'translate3d(0,0,0)';
+      setTimeout(function () { resetStage(); if (commit) goBack(); }, 195);
+    }
+    document.addEventListener('touchend', finish, {passive: true});
+    document.addEventListener('touchcancel', finish, {passive: true});
+  })();
+
+  // Actions
+  async function loadDirectory(silent) {
+    if (!silent) { state.loading = true; state.error = ''; render(); }
+    try {
+      var data = await apiCall({action: 'get'});
+      applyDirState(data);
+      state.loading = false;
+      state.error = '';
+      render();
+      if (pendingScrollY !== null) {
+        var sy = pendingScrollY;
+        pendingScrollY = null;
+        setTimeout(function () { window.scrollTo(0, sy); }, 20);
+      }
+    } catch (e) {
+      state.loading = false;
+      state.error = e.message || '加载通讯录失败';
+      render();
+    }
+  }
+
+  async function syncFromWeChat() {
+    if (state.busySync) return;
+    haptic('light');
+    state.busySync = true;
+    render();
+    showToast('正在从微信同步通讯录…');
+    try {
+      var data = await apiCall({action: 'sync_contacts'});
+      applyDirState(data);
+      showToast(data.message || '已从微信同步通讯录');
+    } catch (e) {
+      showToast(e.message || '同步通讯录失败');
+    } finally {
+      state.busySync = false;
+      render();
+    }
+  }
+
+  async function openRequestsView() {
+    state.view = 'requests';
+    state.requestsLoading = !state.requestsLoaded;
+    window.scrollTo(0, 0);
+    render();
+    try {
+      var data = await apiCall({action: 'requests'});
+      applyDirState(data);
+    } catch (e) {
+      showToast(e.message || '读取好友请求失败');
+    } finally {
+      state.requestsLoading = false;
+      render();
+    }
+  }
+
+  async function acceptFriendRequest(rid, chatsOnly) {
+    if (state.busyAction) return;
+    haptic('light');
+    state.busyAction = true;
+    render();
+    try {
+      var data = await apiCall({action: 'accept_request', requestId: rid, chatsOnly: !!chatsOnly});
+      applyDirState(data);
+      if (state.view === 'add') {
+        state.addResult = null;
+        state.addQuery = '';
+        state.view = 'requests';
+      }
+      showToast(data.message || '已通过好友请求');
+    } catch (e) {
+      showToast(e.message || '操作失败');
+    } finally {
+      state.busyAction = false;
+      render();
+    }
+  }
+
+  async function deleteFriendRequest(rid) {
+    if (state.busyAction) return;
+    haptic('light');
+    state.busyAction = true;
+    render();
+    try {
+      var data = await apiCall({action: 'delete_request', requestId: rid});
+      applyDirState(data);
+      showToast(data.message || '已删除本地记录');
+    } catch (e) {
+      showToast(e.message || '删除失败');
+    } finally {
+      state.busyAction = false;
+      render();
+    }
+  }
+
+  async function searchAddFriend() {
+    var q = state.addQuery.trim();
+    if (!q || state.addSearching) return;
+    haptic('light');
+    state.addSearching = true;
+    state.addResult = null;
+    state.addError = '';
+    render();
+    try {
+      var data = await apiCall({action: 'discover', query: q});
+      state.addResult = data.result || null;
+      if (!state.addResult) state.addError = '未找到该微信用户';
+    } catch (e) {
+      state.addError = e.message || '搜索失败';
+    } finally {
+      state.addSearching = false;
+      render();
+    }
+  }
+
+  async function sendAddFriendRequest() {
+    if (!state.addResult || !state.addResult.recipientRef || state.addSending) return;
+    haptic('light');
+    state.addSending = true;
+    render();
+    try {
+      var data = await apiCall({
+        action: 'send_request',
+        recipientRef: state.addResult.recipientRef,
+        greeting: state.addGreeting.trim(),
+        chatsOnly: !!state.addChatsOnly
+      });
+      applyDirState(data);
+      showToast(data.message || '已发送好友请求');
+      state.addResult = null;
+      state.addQuery = '';
+      state.addGreeting = '';
+      state.addChatsOnly = false;
+      state.view = 'requests';
+      window.scrollTo(0, 0);
+    } catch (e) {
+      showToast(e.message || '发送失败');
+    } finally {
+      state.addSending = false;
+      render();
+    }
+  }
+
+  async function submitCreateGroup() {
+    var ids = Object.keys(state.newGroupSelected);
+    if (ids.length < 2 || state.busyAction) return;
+    haptic('light');
+    state.busyAction = true;
+    syncDoneBtn('newGroupDoneBtn', ids.length, '完成', true);
+    try {
+      var data = await apiCall({
+        action: 'create_group',
+        members: ids,
+        name: state.newGroupName.trim()
+      });
+      applyDirState(data);
+      state.newGroupName = '';
+      state.newGroupQuery = '';
+      state.newGroupSelected = {};
+      showToast(data.message || '已创建微信群聊');
+      if (data.groupPageUrl) {
+        state.view = 'groups';
+        state.groupTab = 'all';
+        saveReturnState();
+        window.location.href = data.groupPageUrl;
+        return;
+      }
+      state.view = 'groups';
+      state.groupTab = 'all';
+      window.scrollTo(0, 0);
+    } catch (e) {
+      showToast(e.message || '创建群聊失败');
+    } finally {
+      state.busyAction = false;
+      render();
+    }
+  }
+
+  async function refreshLabels() {
+    if (state.busyAction) return;
+    haptic('light');
+    state.busyAction = true;
+    render();
+    try {
+      var data = await apiCall({action: 'label_refresh'});
+      applyDirState(data);
+      showToast(data.message || '已刷新标签');
+    } catch (e) {
+      showToast(e.message || '刷新标签失败');
+    } finally {
+      state.busyAction = false;
+      render();
+    }
+  }
+
+  function openCreateLabelModal() {
+    openTextSheet({
+      title: '新建标签',
+      placeholder: '输入标签名称',
+      maxLength: 36,
+      required: true,
+      requiredMsg: '标签名称不能为空',
+      hint: '不能包含顿号、逗号或分号（、，；,;）。',
+      onSubmit: async function (val) {
+        var data = await apiCall({action: 'label_create', name: val});
+        applyDirState(data);
+        showToast(data.message || '已新建标签');
+      }
+    });
+  }
+
+  function openRenameLabelModal(lb) {
+    openTextSheet({
+      title: '重命名标签',
+      placeholder: '输入新的标签名称',
+      value: lb.name || '',
+      maxLength: 36,
+      required: true,
+      requiredMsg: '标签名称不能为空',
+      onSubmit: async function (val) {
+        if (val === lb.name) return;
+        var data = await apiCall({action: 'label_rename', id: lb.id, name: val});
+        applyDirState(data);
+        showToast(data.message || '已重命名标签');
+      }
+    });
+  }
+
+  function askDeleteLabel(lb) {
+    openConfirmModal({
+      title: '删除标签「' + lb.name + '」？',
+      desc: '删除后该标签会从所有微信好友身上移除，好友关系与聊天记录不受影响。',
+      confirmLabel: '确认删除',
+      onConfirm: async function () {
+        var data = await apiCall({action: 'label_delete', id: lb.id});
+        applyDirState(data);
+        state.activeLabelId = null;
+        state.view = 'labels';
+        window.scrollTo(0, 0);
+        showToast(data.message || '已删除标签');
+      }
+    });
+  }
+
+  async function saveLabelMembers() {
+    var lid = state.activeLabelId;
+    if (lid === null || state.busyAction) return;
+    var addIds = [];
+    var removeIds = [];
+    Object.keys(state.labelMemberSelected).forEach(function (uid) {
+      if (state.labelMemberSelected[uid] && !state.labelMemberInitial[uid]) addIds.push(uid);
+    });
+    Object.keys(state.labelMemberInitial).forEach(function (uid) {
+      if (state.labelMemberInitial[uid] && !state.labelMemberSelected[uid]) removeIds.push(uid);
+    });
+    if (!addIds.length && !removeIds.length) {
+      state.view = 'label_detail';
+      window.scrollTo(0, 0);
+      render();
+      return;
+    }
+    haptic('light');
+    state.busyAction = true;
+    syncDoneBtn('labelMembersDoneBtn', addIds.length + removeIds.length, '保存', true);
+    try {
+      var data = await apiCall({action: 'label_set_members', labelId: lid, addIds: addIds, removeIds: removeIds});
+      applyDirState(data);
+      state.view = 'label_detail';
+      window.scrollTo(0, 0);
+      showToast(data.message || '已更新标签成员');
+    } catch (e) {
+      showToast(e.message || '更新标签成员失败');
+    } finally {
+      state.busyAction = false;
+      render();
+    }
+  }
+
+  // Fuzzy match helper (name, remark, nickname, alias, id, pinyin initials)
+  function matchesItem(item, q) {
+    if (!q) return true;
+    var hay = [
+      item.nameRendered, item.name, item.remark, item.nickname, item.alias, item.id, item.py, item.company
+    ].join(' ').toLowerCase();
+    return hay.indexOf(q) !== -1;
+  }
+
+  function makeSubbar(titleText, rightEl, isCanvas, customLeftEl) {
+    var bar = document.createElement('header');
+    bar.className = 'subbar' + (isCanvas ? ' canvas' : '');
+    var left = document.createElement('div');
+    left.className = 'subbar-left';
+    if (customLeftEl) {
+      left.appendChild(customLeftEl);
+    } else {
+      var back = document.createElement('button');
+      back.className = 'nav-text-btn';
+      back.type = 'button';
+      back.appendChild(makeSvg(19, 19, '<polyline points="15 18 9 12 15 6"/>'));
+      back.appendChild(document.createTextNode('返回'));
+      back.addEventListener('click', goBack);
+      left.appendChild(back);
+    }
+    var title = document.createElement('div');
+    title.className = 'subbar-title';
+    title.textContent = titleText;
+    var right = document.createElement('div');
+    right.className = 'subbar-right';
+    if (rightEl) right.appendChild(rightEl);
+    bar.appendChild(left);
+    bar.appendChild(title);
+    bar.appendChild(right);
+    return bar;
+  }
+
+  function makeSearchBox(value, placeholder, isSub, onChange, onEnter) {
+    var box = document.createElement('div');
+    box.className = 'wx-search' + (isSub ? ' sub' : '');
+    box.appendChild(makeSearchSvg());
+    var inp = document.createElement('input');
+    inp.className = 'search-input';
+    inp.type = 'search';
+    inp.placeholder = placeholder || '搜索';
+    inp.value = value || '';
+    var clr = document.createElement('button');
+    clr.className = 'search-clear';
+    clr.type = 'button';
+    clr.textContent = '×';
+    clr.hidden = !inp.value;
+    clr.addEventListener('click', function () {
+      inp.value = '';
+      clr.hidden = true;
+      onChange('');
+      inp.focus();
+    });
+    inp.addEventListener('input', function () {
+      clr.hidden = !inp.value;
+      onChange(inp.value);
+    });
+    if (onEnter) {
+      inp.addEventListener('keydown', function (ev) {
+        if (ev.key === 'Enter') { ev.preventDefault(); onEnter(inp.value); }
+      });
+    }
+    box.appendChild(inp);
+    box.appendChild(clr);
+    return {box: box, input: inp};
+  }
+
+  function syncDoneBtn(id, count, verb, busy) {
+    var btn = document.getElementById(id);
+    if (!btn) return;
+    if (busy) { btn.textContent = '处理中'; btn.disabled = true; return; }
+    btn.textContent = count > 0 ? (verb + '(' + count + ')') : verb;
+    btn.disabled = count < (id === 'newGroupDoneBtn' ? 2 : 1);
+  }
+
+  // A-Z floating rail sync & drag scrubbing
+  function setActiveAz(letter) {
+    if (letter === activeAzLetter) return;
+    activeAzLetter = letter;
+    var nodes = azRail.querySelectorAll('.az-item');
+    for (var i = 0; i < nodes.length; i++) {
+      nodes[i].classList.toggle('active', nodes[i].getAttribute('data-letter') === letter);
+    }
+  }
+
+  function showAzHud(letter) {
+    if (!letter || letter === 'SEARCH') { azHud.hidden = true; return; }
+    azHud.textContent = letter;
+    azHud.hidden = false;
+    if (azHudTimer) clearTimeout(azHudTimer);
+    azHudTimer = setTimeout(function () { azHud.hidden = true; }, 650);
+  }
+
+  function scrollToAzLetter(letter, withHud) {
+    if (letter === 'SEARCH') {
+      window.scrollTo({top: 0, behavior: 'auto'});
+      setActiveAz('');
+      if (withHud) azHud.hidden = true;
+      return;
+    }
+    var sec = document.getElementById('az-sec-' + (letter === '#' ? 'hash' : letter));
+    if (!sec) return;
+    var top = sec.getBoundingClientRect().top + window.scrollY - 48;
+    window.scrollTo({top: Math.max(0, top), behavior: 'auto'});
+    if (letter !== activeAzLetter) haptic('select');
+    setActiveAz(letter);
+    if (withHud) showAzHud(letter);
+  }
+
+  function buildAzRail(letters) {
+    if (state.view !== 'main' || state.mainQuery.trim() || !letters.length || state.loading || state.error) {
+      azRail.hidden = true;
+      azRail.textContent = '';
+      return;
+    }
+    azRail.textContent = '';
+    var searchDot = document.createElement('div');
+    searchDot.className = 'az-item';
+    searchDot.setAttribute('data-letter', 'SEARCH');
+    searchDot.appendChild(makeSvg(10, 10, '<circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>', '', 2.5));
+    azRail.appendChild(searchDot);
+    letters.forEach(function (lt) {
+      var el = document.createElement('div');
+      el.className = 'az-item' + (activeAzLetter === lt ? ' active' : '');
+      el.setAttribute('data-letter', lt);
+      el.textContent = lt;
+      azRail.appendChild(el);
+    });
+    azRail.hidden = false;
+  }
+
+  (function setupAzRailScrub() {
+    var dragging = false;
+    function pickFromY(clientY) {
+      var items = azRail.querySelectorAll('.az-item');
+      if (!items.length) return;
+      var rect = azRail.getBoundingClientRect();
+      var ratio = (clientY - rect.top) / Math.max(1, rect.height);
+      var idx = Math.max(0, Math.min(items.length - 1, Math.floor(ratio * items.length)));
+      var lt = items[idx].getAttribute('data-letter');
+      if (lt) scrollToAzLetter(lt, true);
+    }
+    azRail.addEventListener('touchstart', function (ev) {
+      if (ev.touches.length !== 1) return;
+      dragging = true;
+      if (ev.cancelable) ev.preventDefault();
+      pickFromY(ev.touches[0].clientY);
+    }, {passive: false});
+    azRail.addEventListener('touchmove', function (ev) {
+      if (!dragging || ev.touches.length !== 1) return;
+      if (ev.cancelable) ev.preventDefault();
+      pickFromY(ev.touches[0].clientY);
+    }, {passive: false});
+    azRail.addEventListener('touchend', function () { dragging = false; }, {passive: true});
+    azRail.addEventListener('mousedown', function (ev) { dragging = true; pickFromY(ev.clientY); });
+    window.addEventListener('mousemove', function (ev) { if (dragging) pickFromY(ev.clientY); });
+    window.addEventListener('mouseup', function () { dragging = false; });
+  })();
+
+  window.addEventListener('scroll', function () {
+    var bar = mainEl.querySelector('.subbar.canvas');
+    if (bar) bar.classList.toggle('scrolled', window.scrollY > 4);
+    if (state.view !== 'main' || state.mainQuery.trim() || azRail.hidden) return;
+    var headers = mainEl.querySelectorAll('[data-az-sec]');
+    var found = '';
+    for (var i = 0; i < headers.length; i++) {
+      var r = headers[i].getBoundingClientRect();
+      if (r.top <= 62) found = headers[i].getAttribute('data-az-sec');
+      else break;
+    }
+    setActiveAz(found);
+  }, {passive: true});
+
+  // Main View: 通讯录
+  function buildMainContentHost() {
+    var frag = document.createDocumentFragment();
+    var q = state.mainQuery.trim().toLowerCase();
+
+    if (q) {
+      // Cross-category live search
+      var fHits = state.friends.filter(function (f) { return matchesItem(f, q); });
+      var gHits = state.groups.filter(function (g) { return matchesItem(g, q); });
+      var wHits = state.wecom.filter(function (w) { return matchesItem(w, q); });
+      var oHits = state.officialAccounts.filter(function (o) { return matchesItem(o, q); });
+      var lHits = state.labels.filter(function (lb) { return (lb.name || '').toLowerCase().indexOf(q) !== -1; });
+
+      var total = fHits.length + gHits.length + wHits.length + oHits.length + lHits.length;
+      if (!total) {
+        var em = document.createElement('div');
+        em.className = 'empty-hint';
+        em.textContent = '没有找到匹配「' + state.mainQuery.trim() + '」的联系人、群聊或标签';
+        frag.appendChild(em);
+        buildAzRail([]);
+        return frag;
+      }
+
+      if (fHits.length) {
+        var fh = document.createElement('div'); fh.className = 'search-group-hd'; fh.textContent = '联系人 (' + fHits.length + ')';
+        frag.appendChild(fh);
+        var fl = document.createElement('div'); fl.className = 'wx-list';
+        fHits.slice(0, 60).forEach(function (f) {
+          var row = document.createElement('button'); row.className = 'wx-row no-index'; row.type = 'button';
+          row.appendChild(makeAvatar(f.avatarUrl, f.nameRendered || f.name, f.id));
+          var bd = document.createElement('div'); bd.className = 'row-body';
+          var tl = document.createElement('div'); tl.className = 'row-title-line';
+          var tt = document.createElement('span'); tt.className = 'row-title'; tt.textContent = f.nameRendered || f.name;
+          tl.appendChild(tt);
+          if (f.chatsOnly) { var p = document.createElement('span'); p.className = 'mini-pill muted'; p.textContent = '仅聊天'; tl.appendChild(p); }
+          bd.appendChild(tl);
+          if (f.nickname && f.nickname !== (f.nameRendered || f.name)) {
+            var sub = document.createElement('div'); sub.className = 'row-sub'; sub.textContent = '昵称：' + f.nickname; bd.appendChild(sub);
+          } else if (f.alias) {
+            var sub2 = document.createElement('div'); sub2.className = 'row-sub'; sub2.textContent = '微信号：' + f.alias; bd.appendChild(sub2);
+          }
+          row.appendChild(bd);
+          row.appendChild(makeChevron());
+          row.addEventListener('click', function () { openContactProfile(f.id); });
+          fl.appendChild(row);
+        });
+        frag.appendChild(fl);
+      }
+
+      if (gHits.length) {
+        var gh = document.createElement('div'); gh.className = 'search-group-hd'; gh.textContent = '群聊 (' + gHits.length + ')';
+        frag.appendChild(gh);
+        var gl = document.createElement('div'); gl.className = 'wx-list';
+        gHits.slice(0, 40).forEach(function (g) {
+          var row = document.createElement('button'); row.className = 'wx-row no-index'; row.type = 'button';
+          row.appendChild(makeAvatar(g.avatarUrl, g.nameRendered || g.name, g.id));
+          var bd = document.createElement('div'); bd.className = 'row-body';
+          var tl = document.createElement('div'); tl.className = 'row-title-line';
+          var tt = document.createElement('span'); tt.className = 'row-title'; tt.textContent = g.nameRendered || g.name;
+          tl.appendChild(tt);
+          if (g.isWecom) { var wp = document.createElement('span'); wp.className = 'mini-pill wecom'; wp.textContent = '企微'; tl.appendChild(wp); }
+          bd.appendChild(tl);
+          if (g.memberCount) {
+            var sub = document.createElement('div'); sub.className = 'row-sub'; sub.textContent = g.memberCount + ' 位成员'; bd.appendChild(sub);
+          }
+          row.appendChild(bd);
+          row.appendChild(makeChevron());
+          row.addEventListener('click', function () { openGroupDetail(g.id); });
+          gl.appendChild(row);
+        });
+        frag.appendChild(gl);
+      }
+
+      if (lHits.length) {
+        var lh = document.createElement('div'); lh.className = 'search-group-hd'; lh.textContent = '标签 (' + lHits.length + ')';
+        frag.appendChild(lh);
+        var ll = document.createElement('div'); ll.className = 'wx-list';
+        lHits.forEach(function (lb) {
+          var row = document.createElement('button'); row.className = 'wx-row no-index'; row.type = 'button';
+          row.appendChild(makeFnIcon('labels'));
+          var bd = document.createElement('div'); bd.className = 'row-body';
+          var tt = document.createElement('div'); tt.className = 'row-title'; tt.textContent = lb.name + ' (' + (lb.count || 0) + ')';
+          bd.appendChild(tt);
+          row.appendChild(bd);
+          row.appendChild(makeChevron());
+          row.addEventListener('click', function () { state.activeLabelId = lb.id; navigateTo('label_detail'); });
+          ll.appendChild(row);
+        });
+        frag.appendChild(ll);
+      }
+
+      if (wHits.length) {
+        var wh = document.createElement('div'); wh.className = 'search-group-hd'; wh.textContent = '企业微信联系人 (' + wHits.length + ')';
+        frag.appendChild(wh);
+        var wl = document.createElement('div'); wl.className = 'wx-list';
+        wHits.slice(0, 30).forEach(function (w) {
+          var row = document.createElement('button'); row.className = 'wx-row no-index'; row.type = 'button';
+          row.appendChild(makeAvatar(w.avatarUrl, w.nameRendered || w.name, w.id));
+          var bd = document.createElement('div'); bd.className = 'row-body';
+          var tl = document.createElement('div'); tl.className = 'row-title-line';
+          var tt = document.createElement('span'); tt.className = 'row-title'; tt.textContent = w.nameRendered || w.name;
+          tl.appendChild(tt);
+          if (w.company) { var cp = document.createElement('span'); cp.className = 'wecom-corp'; cp.textContent = '@' + w.company; tl.appendChild(cp); }
+          bd.appendChild(tl);
+          row.appendChild(bd);
+          row.appendChild(makeChevron());
+          row.addEventListener('click', function () { openContactProfile(w.id); });
+          wl.appendChild(row);
+        });
+        frag.appendChild(wl);
+      }
+
+      if (oHits.length) {
+        var oh = document.createElement('div'); oh.className = 'search-group-hd'; oh.textContent = '公众号 (' + oHits.length + ')';
+        frag.appendChild(oh);
+        var ol = document.createElement('div'); ol.className = 'wx-list';
+        oHits.slice(0, 30).forEach(function (o) {
+          var row = document.createElement('button'); row.className = 'wx-row no-index'; row.type = 'button';
+          row.appendChild(makeAvatar(o.avatarUrl, o.nameRendered || o.name, o.id));
+          var bd = document.createElement('div'); bd.className = 'row-body';
+          var tt = document.createElement('div'); tt.className = 'row-title'; tt.textContent = o.nameRendered || o.name;
+          bd.appendChild(tt);
+          row.appendChild(bd);
+          var cBtn = document.createElement('span'); cBtn.className = 'quick-chat-btn'; cBtn.textContent = o.hasChat ? '打开聊天' : '发起聊天';
+          row.appendChild(cBtn);
+          row.addEventListener('click', function () { openTelegramChat(o.id, o.name); });
+          ol.appendChild(row);
+        });
+        frag.appendChild(ol);
+      }
+
+      buildAzRail([]);
+      return frag;
+    }
+
+    // 1. Official WeChat colorful top menu entries
+    var menu = document.createElement('div');
+    menu.className = 'wx-list';
+    var entries = [
+      {kind: 'requests', title: '新的朋友', badge: state.counts.pendingRequests || 0, count: 0, onClick: openRequestsView},
+      {kind: 'chats_only', title: '仅聊天的朋友', badge: 0, count: state.counts.chatsOnly || 0, onClick: function () { state.chatsOnlyQuery = ''; navigateTo('chats_only'); }},
+      {kind: 'groups', title: '群聊', badge: 0, count: state.counts.groups || 0, onClick: function () {
+        state.groupQuery = '';
+        state.groupTab = (state.counts.savedGroups || 0) > 0 ? 'saved' : 'all';
+        navigateTo('groups');
+      }},
+      {kind: 'labels', title: '标签', badge: 0, count: state.counts.labels || 0, show: state.labelsSupported, onClick: function () { state.labelQuery = ''; navigateTo('labels'); }},
+      {kind: 'oa', title: '公众号', badge: 0, count: state.counts.oa || 0, onClick: function () { state.oaQuery = ''; navigateTo('oa'); }},
+      {kind: 'wecom', title: '企业微信联系人', badge: 0, count: state.counts.wecom || 0, onClick: function () { state.wecomQuery = ''; navigateTo('wecom'); }}
+    ];
+
+    entries.forEach(function (ent) {
+      if (ent.show === false) return;
+      var row = document.createElement('button');
+      row.className = 'wx-row';
+      row.type = 'button';
+      row.appendChild(makeFnIcon(ent.kind));
+      var bd = document.createElement('div'); bd.className = 'row-body';
+      var tt = document.createElement('div'); tt.className = 'row-title'; tt.textContent = ent.title;
+      bd.appendChild(tt);
+      row.appendChild(bd);
+      var rt = document.createElement('div'); rt.className = 'row-right';
+      if (ent.badge > 0) {
+        var dot = document.createElement('span'); dot.className = 'badge-dot';
+        dot.textContent = ent.badge > 99 ? '99+' : String(ent.badge);
+        rt.appendChild(dot);
+      } else if (ent.count > 0) {
+        var cnt = document.createElement('span'); cnt.className = 'row-count'; cnt.textContent = String(ent.count);
+        rt.appendChild(cnt);
+      }
+      row.appendChild(rt);
+      row.addEventListener('click', ent.onClick);
+      menu.appendChild(row);
+    });
+    frag.appendChild(menu);
+
+    // 2. A-Z Grouped Friend List
+    var groupsByLetter = {};
+    var letters = [];
+    state.friends.forEach(function (f) {
+      var lt = f.letter || '#';
+      if (!groupsByLetter[lt]) {
+        groupsByLetter[lt] = [];
+        letters.push(lt);
+      }
+      groupsByLetter[lt].push(f);
+    });
+
+    if (!state.friends.length) {
+      var empty = document.createElement('div');
+      empty.className = 'empty-hint';
+      empty.textContent = '暂未缓存微信好友，可点击下方按钮从微信同步全部通讯录。';
+      frag.appendChild(empty);
+    } else {
+      letters.forEach(function (lt) {
+        var sh = document.createElement('div');
+        sh.className = 'sec-hd';
+        sh.id = 'az-sec-' + (lt === '#' ? 'hash' : lt);
+        sh.setAttribute('data-az-sec', lt);
+        sh.textContent = lt;
+        frag.appendChild(sh);
+
+        var secList = document.createElement('div');
+        secList.className = 'wx-list';
+        groupsByLetter[lt].forEach(function (f) {
+          var row = document.createElement('button');
+          row.className = 'wx-row';
+          row.type = 'button';
+          row.appendChild(makeAvatar(f.avatarUrl, f.nameRendered || f.name, f.id));
+          var bd = document.createElement('div'); bd.className = 'row-body';
+          var tl = document.createElement('div'); tl.className = 'row-title-line';
+          var tt = document.createElement('span'); tt.className = 'row-title'; tt.textContent = f.nameRendered || f.name;
+          tl.appendChild(tt);
+          if (f.chatsOnly) {
+            var p = document.createElement('span'); p.className = 'mini-pill muted'; p.textContent = '仅聊天';
+            tl.appendChild(p);
+          }
+          bd.appendChild(tl);
+          row.appendChild(bd);
+          row.addEventListener('click', function () { openContactProfile(f.id); });
+          secList.appendChild(row);
+        });
+        frag.appendChild(secList);
+      });
+    }
+
+    var foot = document.createElement('div');
+    foot.className = 'dir-footer';
+    var cntLine = document.createElement('div');
+    cntLine.textContent = state.friends.length + ' 位朋友';
+    foot.appendChild(cntLine);
+    var syncBtn = document.createElement('button');
+    syncBtn.className = 'dir-sync-link';
+    syncBtn.type = 'button';
+    syncBtn.disabled = state.busySync;
+    syncBtn.appendChild(makeRefreshSvg(14));
+    syncBtn.appendChild(document.createTextNode(state.busySync ? '正在从微信同步…' : '从微信同步通讯录'));
+    syncBtn.addEventListener('click', syncFromWeChat);
+    foot.appendChild(syncBtn);
+    frag.appendChild(foot);
+
+    buildAzRail(letters);
+    return frag;
+  }
+
+  function refreshMainContentHost() {
+    var host = document.getElementById('mainDirHost');
+    if (host) { host.textContent = ''; host.appendChild(buildMainContentHost()); }
+  }
+
+  function renderMainView() {
+    var frag = document.createDocumentFragment();
+    var refBtn = document.createElement('button');
+    refBtn.className = 'ghost-icon-btn muted' + (state.busySync ? ' spinning' : '');
+    refBtn.type = 'button';
+    refBtn.setAttribute('aria-label', '从微信同步通讯录');
+    refBtn.appendChild(makeRefreshSvg(17));
+    refBtn.addEventListener('click', syncFromWeChat);
+
+    var addBtn = document.createElement('button');
+    addBtn.className = 'ghost-icon-btn';
+    addBtn.type = 'button';
+    addBtn.setAttribute('aria-label', '添加朋友');
+    addBtn.appendChild(makeUserPlusSvg());
+    addBtn.addEventListener('click', function () {
+      state.addResult = null;
+      state.addError = '';
+      navigateTo('add', {from: 'main'});
+    });
+
+    frag.appendChild(makeSubbar('通讯录', addBtn, true, refBtn));
+
+    var sw = document.createElement('div');
+    sw.className = 'main-search-wrap';
+    var sb = makeSearchBox(state.mainQuery, '搜索好友、拼音首字母、群聊或标签', false, function (val) {
+      state.mainQuery = val;
+      refreshMainContentHost();
+    });
+    sw.appendChild(sb.box);
+    frag.appendChild(sw);
+
+    var host = document.createElement('div');
+    host.id = 'mainDirHost';
+    host.appendChild(buildMainContentHost());
+    frag.appendChild(host);
+    return frag;
+  }
+
+  // Sub-view: 新的朋友
+  function renderRequestsView() {
+    var frag = document.createDocumentFragment();
+    var addLink = document.createElement('button');
+    addLink.className = 'nav-text-btn accent';
+    addLink.type = 'button';
+    addLink.textContent = '添加朋友';
+    addLink.addEventListener('click', function () {
+      state.addResult = null; state.addError = '';
+      navigateTo('add', {from: 'requests'});
+    });
+    frag.appendChild(makeSubbar('新的朋友', addLink, true));
+
+    var wrap = document.createElement('div');
+    wrap.className = 'inset-wrap';
+
+    // Quick add-friend shortcut card
+    var scCard = document.createElement('div'); scCard.className = 'card-box';
+    var scRow = document.createElement('button'); scRow.className = 'wx-row no-index'; scRow.type = 'button';
+    scRow.appendChild(makeFnIcon('requests'));
+    var scBody = document.createElement('div'); scBody.className = 'row-body';
+    var scTitle = document.createElement('div'); scTitle.className = 'row-title'; scTitle.textContent = '按微信号添加朋友';
+    var scSub = document.createElement('div'); scSub.className = 'row-sub'; scSub.textContent = '搜索微信号并发送好友验证';
+    scBody.appendChild(scTitle); scBody.appendChild(scSub);
+    scRow.appendChild(scBody); scRow.appendChild(makeChevron());
+    scRow.addEventListener('click', function () {
+      state.addResult = null; state.addError = '';
+      navigateTo('add', {from: 'requests'});
+    });
+    scCard.appendChild(scRow);
+    wrap.appendChild(scCard);
+
+    if (state.requestsLoading) {
+      var ld = document.createElement('div'); ld.className = 'state-box';
+      var sp = document.createElement('div'); sp.className = 'spinner';
+      ld.appendChild(sp); ld.appendChild(document.createTextNode('正在加载好友请求…'));
+      wrap.appendChild(ld);
+      frag.appendChild(wrap);
+      return frag;
+    }
+
+    var pending = state.requests.filter(function (r) { return r.actionable; });
+    var others = state.requests.filter(function (r) { return !r.actionable; });
+
+    function renderReqCardList(items) {
+      var box = document.createElement('div'); box.className = 'card-box';
+      items.forEach(function (r) {
+        var row = document.createElement('div'); row.className = 'req-item';
+        row.appendChild(makeAvatar(r.avatarUrl, r.nameRendered || r.name, r.peerId || r.id));
+        var rm = document.createElement('div'); rm.className = 'req-main';
+        var top = document.createElement('div'); top.className = 'req-top';
+        var nm = document.createElement('span'); nm.className = 'req-name'; nm.textContent = r.nameRendered || r.name;
+        top.appendChild(nm);
+        if (r.when) {
+          var wh = document.createElement('span'); wh.className = 'req-when'; wh.textContent = r.when;
+          top.appendChild(wh);
+        }
+        rm.appendChild(top);
+        if (r.messageRendered || r.message) {
+          var mg = document.createElement('div'); mg.className = 'req-msg'; mg.textContent = r.messageRendered || r.message;
+          rm.appendChild(mg);
+        }
+        if (r.history && r.history.length) {
+          var hs = document.createElement('div'); hs.className = 'req-hist';
+          r.history.forEach(function (h) {
+            var ln = document.createElement('div');
+            ln.textContent = (h.direction === 'incoming' ? 'TA：' : '我：') + (h.messageRendered || h.message);
+            hs.appendChild(ln);
+          });
+          rm.appendChild(hs);
+        }
+        var acts = document.createElement('div'); acts.className = 'req-actions';
+        if (r.actionable) {
+          var bOk = document.createElement('button'); bOk.className = 'btn-sm primary'; bOk.type = 'button';
+          bOk.textContent = '通过'; bOk.disabled = state.busyAction;
+          bOk.addEventListener('click', function () { acceptFriendRequest(r.id, false); });
+          var bCo = document.createElement('button'); bCo.className = 'btn-sm soft'; bCo.type = 'button';
+          bCo.textContent = '仅聊天通过'; bCo.disabled = state.busyAction;
+          bCo.addEventListener('click', function () { acceptFriendRequest(r.id, true); });
+          var bDel = document.createElement('button'); bDel.className = 'btn-sm danger-soft'; bDel.type = 'button';
+          bDel.textContent = '删除'; bDel.disabled = state.busyAction;
+          bDel.addEventListener('click', function () { deleteFriendRequest(r.id); });
+          acts.appendChild(bOk); acts.appendChild(bCo); acts.appendChild(bDel);
+        } else if (r.state === 'contact') {
+          var tag = document.createElement('span'); tag.className = 'mini-pill green'; tag.textContent = '已添加';
+          acts.appendChild(tag);
+          if (r.canOpenContact) {
+            var vp = document.createElement('button'); vp.className = 'btn-sm soft'; vp.type = 'button'; vp.textContent = '查看资料';
+            vp.addEventListener('click', function () { openContactProfile(r.peerId); });
+            acts.appendChild(vp);
+          }
+        } else {
+          var st = document.createElement('span'); st.className = 'mini-pill muted';
+          st.textContent = r.direction === 'outgoing' ? '等待对方验证' : '已过期';
+          acts.appendChild(st);
+        }
+        rm.appendChild(acts);
+        row.appendChild(rm);
+        box.appendChild(row);
+      });
+      return box;
+    }
+
+    if (pending.length) {
+      var cap1 = document.createElement('div'); cap1.className = 'sec-caption';
+      cap1.textContent = '待处理的好友请求 (' + pending.length + ')';
+      wrap.appendChild(cap1);
+      wrap.appendChild(renderReqCardList(pending));
+    }
+    if (others.length) {
+      var cap2 = document.createElement('div'); cap2.className = 'sec-caption';
+      cap2.textContent = '近期记录';
+      wrap.appendChild(cap2);
+      wrap.appendChild(renderReqCardList(others));
+    }
+    if (!pending.length && !others.length) {
+      var em = document.createElement('div'); em.className = 'empty-hint';
+      em.textContent = '暂时没有好友请求记录。';
+      wrap.appendChild(em);
+    }
+
+    frag.appendChild(wrap);
+    return frag;
+  }
+
+  // Sub-view: 添加朋友
+  function renderAddFriendView() {
+    var frag = document.createDocumentFragment();
+    frag.appendChild(makeSubbar('添加朋友', null, true));
+
+    var wrap = document.createElement('div');
+    wrap.className = 'inset-wrap';
+
+    var bar = document.createElement('div'); bar.className = 'add-bar';
+    var sb = makeSearchBox(state.addQuery, '输入对方准确的微信号', false, function (v) {
+      state.addQuery = v;
+      var btn = document.getElementById('addSearchBtn');
+      if (btn) btn.disabled = !v.trim() || state.addSearching;
+    }, function () { searchAddFriend(); });
+    var go = document.createElement('button');
+    go.id = 'addSearchBtn';
+    go.className = 'add-go-btn';
+    go.type = 'button';
+    go.textContent = state.addSearching ? '搜索中' : '搜索';
+    go.disabled = !state.addQuery.trim() || state.addSearching;
+    go.addEventListener('click', searchAddFriend);
+    bar.appendChild(sb.box); bar.appendChild(go);
+    wrap.appendChild(bar);
+
+    if (state.addError) {
+      var errCard = document.createElement('div'); errCard.className = 'add-result-card';
+      errCard.style.color = 'var(--danger)'; errCard.style.fontSize = '14px';
+      errCard.textContent = state.addError;
+      wrap.appendChild(errCard);
+    } else if (state.addResult) {
+      var r = state.addResult;
+      var card = document.createElement('div'); card.className = 'add-result-card';
+
+      var head = document.createElement('div');
+      head.style.display = 'flex'; head.style.alignItems = 'center'; head.style.gap = '12px';
+      head.appendChild(makeAvatar(r.avatarUrl, r.displayNameRendered || r.displayName, r.contactId || r.query));
+      var info = document.createElement('div'); info.className = 'row-body';
+      var nm = document.createElement('div'); nm.className = 'row-title'; nm.style.fontWeight = '600';
+      nm.textContent = r.displayNameRendered || r.displayName;
+      var sub = document.createElement('div'); sub.className = 'row-sub'; sub.textContent = '微信号：' + r.query;
+      info.appendChild(nm); info.appendChild(sub);
+      head.appendChild(info);
+      card.appendChild(head);
+
+      if (r.contactId) {
+        var note = document.createElement('div'); note.className = 'req-msg'; note.style.marginTop = '12px';
+        note.textContent = '对方已经是你的微信好友了。';
+        card.appendChild(note);
+        var acts = document.createElement('div'); acts.className = 'req-actions';
+        var b1 = document.createElement('button'); b1.className = 'btn-sm primary'; b1.type = 'button'; b1.textContent = '查看好友资料';
+        b1.addEventListener('click', function () { openContactProfile(r.contactId); });
+        var b2 = document.createElement('button'); b2.className = 'btn-sm soft'; b2.type = 'button'; b2.textContent = '打开聊天';
+        b2.addEventListener('click', function () { openTelegramChat(r.contactId, r.displayName); });
+        acts.appendChild(b1); acts.appendChild(b2);
+        card.appendChild(acts);
+      } else if (r.request && r.request.direction === 'incoming' && r.request.actionable) {
+        var note2 = document.createElement('div'); note2.className = 'req-msg'; note2.style.marginTop = '12px';
+        note2.textContent = '对方已向你发过好友请求' + (r.request.message ? ('：「' + r.request.message + '」') : '') + '，可直接通过。';
+        card.appendChild(note2);
+        var acts2 = document.createElement('div'); acts2.className = 'req-actions';
+        var a1 = document.createElement('button'); a1.className = 'btn-sm primary'; a1.type = 'button'; a1.textContent = '通过请求';
+        a1.addEventListener('click', function () { acceptFriendRequest(r.request.id, false); });
+        var a2 = document.createElement('button'); a2.className = 'btn-sm soft'; a2.type = 'button'; a2.textContent = '仅聊天通过';
+        a2.addEventListener('click', function () { acceptFriendRequest(r.request.id, true); });
+        acts2.appendChild(a1); acts2.appendChild(a2);
+        card.appendChild(acts2);
+      } else if (!r.recipientRef) {
+        var note3 = document.createElement('div'); note3.className = 'req-msg'; note3.style.marginTop = '12px';
+        note3.textContent = '找到了该用户，但微信未返回添加凭证（对方可能关闭了「通过微信号添加我」）。';
+        card.appendChild(note3);
+      } else {
+        if (r.request && r.request.state === 'request_sent') {
+          var sentN = document.createElement('div'); sentN.className = 'req-msg'; sentN.style.marginTop = '10px';
+          sentN.textContent = '之前已发过好友请求，对方尚未通过，可再次发送验证。';
+          card.appendChild(sentN);
+        }
+        var lbl = document.createElement('div'); lbl.className = 'field-label'; lbl.textContent = '验证消息（选填）';
+        card.appendChild(lbl);
+        var ib = document.createElement('div'); ib.className = 'wx-input-box';
+        var gi = document.createElement('input'); gi.className = 'wx-input'; gi.type = 'text';
+        gi.placeholder = '例如：你好，我是…'; gi.maxLength = 300; gi.value = state.addGreeting;
+        gi.addEventListener('input', function () { state.addGreeting = gi.value; });
+        ib.appendChild(gi); card.appendChild(ib);
+
+        var swLine = document.createElement('div'); swLine.className = 'switch-line';
+        var swText = document.createElement('div');
+        swText.innerHTML = '<div style="font-size:15px">仅聊天</div><div style="font-size:12px;color:var(--sub)">通过后互相看不到朋友圈与状态</div>';
+        var sw = document.createElement('button');
+        sw.className = 'wx-switch'; sw.type = 'button'; sw.setAttribute('role', 'switch');
+        sw.setAttribute('aria-checked', state.addChatsOnly ? 'true' : 'false');
+        sw.addEventListener('click', function () {
+          state.addChatsOnly = !state.addChatsOnly;
+          sw.setAttribute('aria-checked', state.addChatsOnly ? 'true' : 'false');
+          haptic('light');
+        });
+        swLine.appendChild(swText); swLine.appendChild(sw);
+        card.appendChild(swLine);
+
+        var sendBtn = document.createElement('button');
+        sendBtn.className = 'primary-full-btn'; sendBtn.type = 'button';
+        sendBtn.disabled = state.addSending;
+        sendBtn.textContent = state.addSending ? '正在发送…' : '发送好友请求';
+        sendBtn.addEventListener('click', sendAddFriendRequest);
+        card.appendChild(sendBtn);
+      }
+      wrap.appendChild(card);
+    } else {
+      var tip = document.createElement('div'); tip.className = 'empty-hint';
+      tip.textContent = '输入对方的准确微信号或 wxid 搜索；找到后可先填写验证消息、设置朋友权限再发送请求。';
+      wrap.appendChild(tip);
+    }
+
+    frag.appendChild(wrap);
+    return frag;
+  }
+
+  // Sub-view: 仅聊天的朋友
+  function buildChatsOnlyHost() {
+    var frag = document.createDocumentFragment();
+    var q = state.chatsOnlyQuery.trim().toLowerCase();
+    var list = state.friends.filter(function (f) { return f.chatsOnly && matchesItem(f, q); });
+    if (!list.length) {
+      var em = document.createElement('div'); em.className = 'empty-hint';
+      em.textContent = q
+        ? '没有匹配的仅聊天好友'
+        : '当前没有标记为「仅聊天」的好友。点击任意好友进入资料页即可调整朋友权限。';
+      frag.appendChild(em);
+      return frag;
+    }
+    var box = document.createElement('div'); box.className = 'person-list';
+    list.forEach(function (f) {
+      var row = document.createElement('button'); row.className = 'person-row'; row.type = 'button';
+      row.appendChild(makeAvatar(f.avatarUrl, f.nameRendered || f.name, f.id));
+      var bd = document.createElement('div'); bd.className = 'row-body';
+      var tt = document.createElement('div'); tt.className = 'row-title'; tt.textContent = f.nameRendered || f.name;
+      bd.appendChild(tt);
+      if (f.alias) {
+        var sb = document.createElement('div'); sb.className = 'row-sub'; sb.textContent = '微信号：' + f.alias; bd.appendChild(sb);
+      }
+      row.appendChild(bd);
+      row.appendChild(makeChevron());
+      row.addEventListener('click', function () { openContactProfile(f.id); });
+      box.appendChild(row);
+    });
+    frag.appendChild(box);
+    return frag;
+  }
+
+  function renderChatsOnlyView() {
+    var frag = document.createDocumentFragment();
+    frag.appendChild(makeSubbar('仅聊天的朋友 (' + (state.counts.chatsOnly || 0) + ')', null, false));
+    var body = document.createElement('div'); body.className = 'sub-body';
+    var sb = makeSearchBox(state.chatsOnlyQuery, '搜索仅聊天的朋友', true, function (v) {
+      state.chatsOnlyQuery = v;
+      var h = document.getElementById('chatsOnlyHost');
+      if (h) { h.textContent = ''; h.appendChild(buildChatsOnlyHost()); }
+    });
+    body.appendChild(sb.box);
+    var host = document.createElement('div'); host.id = 'chatsOnlyHost';
+    host.appendChild(buildChatsOnlyHost());
+    body.appendChild(host);
+    frag.appendChild(body);
+    return frag;
+  }
+
+  // Sub-view: 群聊
+  function buildGroupsHost() {
+    var frag = document.createDocumentFragment();
+    var q = state.groupQuery.trim().toLowerCase();
+    var pool = state.groupTab === 'saved'
+      ? state.groups.filter(function (g) { return g.savedToContacts; })
+      : state.groups;
+    var list = pool.filter(function (g) { return matchesItem(g, q); });
+    if (!list.length) {
+      var em = document.createElement('div'); em.className = 'empty-hint';
+      if (q) {
+        em.textContent = '没有匹配的群聊';
+      } else if (state.groupTab === 'saved') {
+        em.textContent = '还没有保存到通讯录的群聊。可切换到「全部群聊」，或在群聊管理页开启「保存到通讯录」。';
+      } else {
+        em.textContent = '暂未缓存任何群聊，可点右上角「+」发起新群聊。';
+      }
+      frag.appendChild(em);
+      return frag;
+    }
+    var box = document.createElement('div'); box.className = 'person-list';
+    list.forEach(function (g) {
+      var row = document.createElement('div'); row.className = 'person-row';
+      row.appendChild(makeAvatar(g.avatarUrl, g.nameRendered || g.name, g.id));
+      var bd = document.createElement('div'); bd.className = 'row-body';
+      var tl = document.createElement('div'); tl.className = 'row-title-line';
+      var tt = document.createElement('span'); tt.className = 'row-title'; tt.textContent = g.nameRendered || g.name;
+      tl.appendChild(tt);
+      if (g.isWecom) { var wp = document.createElement('span'); wp.className = 'mini-pill wecom'; wp.textContent = '企微'; tl.appendChild(wp); }
+      bd.appendChild(tl);
+      var parts = [];
+      if (g.memberCount) parts.push(g.memberCount + ' 人');
+      if (g.savedToContacts && state.groupTab === 'all') parts.push('已存通讯录');
+      if (parts.length) {
+        var sub = document.createElement('div'); sub.className = 'row-sub'; sub.textContent = parts.join(' · ');
+        bd.appendChild(sub);
+      }
+      row.appendChild(bd);
+
+      var chatBtn = document.createElement('button');
+      chatBtn.className = 'quick-chat-btn';
+      chatBtn.type = 'button';
+      chatBtn.textContent = g.hasChat ? '发消息' : '打开聊天';
+      chatBtn.addEventListener('click', function (ev) {
+        ev.stopPropagation();
+        openTelegramChat(g.id, g.name);
+      });
+      row.appendChild(chatBtn);
+      row.appendChild(makeChevron());
+      row.addEventListener('click', function () { openGroupDetail(g.id); });
+      box.appendChild(row);
+    });
+    frag.appendChild(box);
+    return frag;
+  }
+
+  function renderGroupsView() {
+    var frag = document.createDocumentFragment();
+    var newBtn = document.createElement('button');
+    newBtn.className = 'nav-text-btn accent';
+    newBtn.type = 'button';
+    newBtn.textContent = '发起群聊';
+    newBtn.addEventListener('click', function () {
+      state.newGroupName = '';
+      state.newGroupQuery = '';
+      state.newGroupSelected = {};
+      navigateTo('new_group');
+    });
+    frag.appendChild(makeSubbar('群聊 (' + state.groups.length + ')', newBtn, false));
+
+    var body = document.createElement('div'); body.className = 'sub-body';
+    var sb = makeSearchBox(state.groupQuery, '搜索群聊名称或拼音', true, function (v) {
+      state.groupQuery = v;
+      var h = document.getElementById('groupsHost');
+      if (h) { h.textContent = ''; h.appendChild(buildGroupsHost()); }
+    });
+    body.appendChild(sb.box);
+
+    var seg = document.createElement('div'); seg.className = 'seg-bar';
+    var bSaved = document.createElement('button');
+    bSaved.className = 'seg-btn' + (state.groupTab === 'saved' ? ' active' : '');
+    bSaved.type = 'button';
+    bSaved.textContent = '保存到通讯录 (' + (state.counts.savedGroups || 0) + ')';
+    bSaved.addEventListener('click', function () { state.groupTab = 'saved'; render(); });
+    var bAll = document.createElement('button');
+    bAll.className = 'seg-btn' + (state.groupTab === 'all' ? ' active' : '');
+    bAll.type = 'button';
+    bAll.textContent = '全部群聊 (' + state.groups.length + ')';
+    bAll.addEventListener('click', function () { state.groupTab = 'all'; render(); });
+    seg.appendChild(bSaved); seg.appendChild(bAll);
+    body.appendChild(seg);
+
+    var host = document.createElement('div'); host.id = 'groupsHost';
+    host.appendChild(buildGroupsHost());
+    body.appendChild(host);
+    frag.appendChild(body);
+    return frag;
+  }
+
+  // Sub-view: 发起群聊
+  function buildNewGroupHost() {
+    var frag = document.createDocumentFragment();
+    var selIds = Object.keys(state.newGroupSelected);
+    if (selIds.length) {
+      var strip = document.createElement('div'); strip.className = 'selected-strip';
+      var shd = document.createElement('div'); shd.className = 'strip-hd';
+      var sc = document.createElement('span'); sc.textContent = '已选 ' + selIds.length + ' / ' + PICK_MAX + ' 人（至少 2 人）';
+      var cl = document.createElement('button'); cl.className = 'nav-text-btn'; cl.style.fontSize = '12.5px'; cl.style.color = 'var(--sub)';
+      cl.type = 'button'; cl.textContent = '清空';
+      cl.addEventListener('click', function () { state.newGroupSelected = {}; refreshNewGroupHost(); });
+      shd.appendChild(sc); shd.appendChild(cl); strip.appendChild(shd);
+
+      var pills = document.createElement('div'); pills.className = 'selected-pills';
+      selIds.forEach(function (uid) {
+        var sp = document.createElement('button'); sp.className = 'sel-pill'; sp.type = 'button';
+        sp.textContent = (state.newGroupSelected[uid] || uid) + ' ×';
+        sp.addEventListener('click', function () { delete state.newGroupSelected[uid]; refreshNewGroupHost(); });
+        pills.appendChild(sp);
+      });
+      strip.appendChild(pills);
+      frag.appendChild(strip);
+    }
+
+    var q = state.newGroupQuery.trim().toLowerCase();
+    var list = state.friends.filter(function (f) { return matchesItem(f, q); });
+    if (!list.length) {
+      var em = document.createElement('div'); em.className = 'empty-hint'; em.textContent = '没有匹配的微信好友';
+      frag.appendChild(em);
+      return frag;
+    }
+
+    var box = document.createElement('div'); box.className = 'person-list pickable';
+    list.forEach(function (f) {
+      var on = !!state.newGroupSelected[f.id];
+      var row = document.createElement('button'); row.className = 'person-row'; row.type = 'button';
+      var chk = document.createElement('span'); chk.className = 'chk-circle' + (on ? ' on' : '');
+      if (on) chk.appendChild(makeSvg(13, 13, '<polyline points="20 6 9 17 4 12"/>'));
+      row.appendChild(chk);
+      row.appendChild(makeAvatar(f.avatarUrl, f.nameRendered || f.name, f.id));
+      var bd = document.createElement('div'); bd.className = 'row-body';
+      var tt = document.createElement('div'); tt.className = 'row-title'; tt.textContent = f.nameRendered || f.name;
+      bd.appendChild(tt);
+      row.appendChild(bd);
+      row.addEventListener('click', function () {
+        haptic('light');
+        if (state.newGroupSelected[f.id]) {
+          delete state.newGroupSelected[f.id];
+        } else {
+          if (Object.keys(state.newGroupSelected).length >= PICK_MAX) {
+            showToast('一次最多选择 ' + PICK_MAX + ' 位好友');
+            return;
+          }
+          state.newGroupSelected[f.id] = f.nameRendered || f.name || f.id;
+        }
+        refreshNewGroupHost();
+      });
+      box.appendChild(row);
+    });
+    frag.appendChild(box);
+    return frag;
+  }
+
+  function refreshNewGroupHost() {
+    var h = document.getElementById('newGroupHost');
+    if (h) { h.textContent = ''; h.appendChild(buildNewGroupHost()); }
+    syncDoneBtn('newGroupDoneBtn', Object.keys(state.newGroupSelected).length, '完成', state.busyAction);
+  }
+
+  function renderNewGroupView() {
+    var frag = document.createDocumentFragment();
+    var done = document.createElement('button');
+    done.id = 'newGroupDoneBtn';
+    done.className = 'nav-done-btn';
+    done.type = 'button';
+    done.textContent = '完成';
+    done.disabled = Object.keys(state.newGroupSelected).length < 2;
+    done.addEventListener('click', submitCreateGroup);
+    frag.appendChild(makeSubbar('发起群聊', done, false));
+
+    var body = document.createElement('div'); body.className = 'sub-body';
+    var nameBox = document.createElement('div'); nameBox.className = 'wx-input-box'; nameBox.style.marginBottom = '10px';
+    var nameInp = document.createElement('input'); nameInp.className = 'wx-input'; nameInp.type = 'text';
+    nameInp.placeholder = '群聊名称（选填，不填则由微信自动命名）'; nameInp.maxLength = 120;
+    nameInp.value = state.newGroupName;
+    nameInp.addEventListener('input', function () { state.newGroupName = nameInp.value; });
+    nameBox.appendChild(nameInp);
+    body.appendChild(nameBox);
+
+    var sb = makeSearchBox(state.newGroupQuery, '搜索好友', true, function (v) {
+      state.newGroupQuery = v;
+      refreshNewGroupHost();
+    });
+    body.appendChild(sb.box);
+
+    var host = document.createElement('div'); host.id = 'newGroupHost';
+    host.appendChild(buildNewGroupHost());
+    body.appendChild(host);
+    frag.appendChild(body);
+    return frag;
+  }
+
+  // Sub-view: 标签列表
+  function buildLabelsHost() {
+    var frag = document.createDocumentFragment();
+    var q = state.labelQuery.trim().toLowerCase();
+    var list = state.labels.filter(function (lb) {
+      return !q || (lb.name || '').toLowerCase().indexOf(q) !== -1;
+    });
+    if (!list.length) {
+      var em = document.createElement('div'); em.className = 'empty-hint';
+      em.textContent = q
+        ? '没有匹配的标签'
+        : (state.labelsRefreshPending ? '正在后台同步微信标签，可点右上角刷新…' : '当前还没有联系人标签，点右上角「新建」创建一个。');
+      frag.appendChild(em);
+      return frag;
+    }
+    var box = document.createElement('div'); box.className = 'person-list';
+    list.forEach(function (lb) {
+      var row = document.createElement('button'); row.className = 'person-row'; row.type = 'button';
+      row.appendChild(makeFnIcon('labels'));
+      var bd = document.createElement('div'); bd.className = 'row-body';
+      var tt = document.createElement('div'); tt.className = 'row-title'; tt.textContent = lb.name;
+      var sb = document.createElement('div'); sb.className = 'row-sub'; sb.textContent = (lb.count || 0) + ' 位朋友';
+      bd.appendChild(tt); bd.appendChild(sb);
+      row.appendChild(bd);
+      row.appendChild(makeChevron());
+      row.addEventListener('click', function () {
+        state.activeLabelId = lb.id;
+        navigateTo('label_detail');
+      });
+      box.appendChild(row);
+    });
+    frag.appendChild(box);
+    return frag;
+  }
+
+  function renderLabelsView() {
+    var frag = document.createDocumentFragment();
+    var rightWrap = document.createElement('div');
+    rightWrap.style.display = 'flex'; rightWrap.style.alignItems = 'center'; rightWrap.style.gap = '2px';
+    var refBtn = document.createElement('button');
+    refBtn.className = 'ghost-icon-btn muted' + (state.busyAction ? ' spinning' : '');
+    refBtn.type = 'button'; refBtn.setAttribute('aria-label', '从微信刷新标签');
+    refBtn.appendChild(makeRefreshSvg(16));
+    refBtn.addEventListener('click', refreshLabels);
+    var addBtn = document.createElement('button');
+    addBtn.className = 'nav-text-btn accent'; addBtn.type = 'button'; addBtn.textContent = '新建';
+    addBtn.addEventListener('click', openCreateLabelModal);
+    rightWrap.appendChild(refBtn); rightWrap.appendChild(addBtn);
+    frag.appendChild(makeSubbar('标签 (' + state.labels.length + ')', rightWrap, false));
+
+    var body = document.createElement('div'); body.className = 'sub-body';
+    var sb = makeSearchBox(state.labelQuery, '搜索标签', true, function (v) {
+      state.labelQuery = v;
+      var h = document.getElementById('labelsHost');
+      if (h) { h.textContent = ''; h.appendChild(buildLabelsHost()); }
+    });
+    body.appendChild(sb.box);
+
+    var host = document.createElement('div'); host.id = 'labelsHost';
+    host.appendChild(buildLabelsHost());
+    body.appendChild(host);
+    frag.appendChild(body);
+    return frag;
+  }
+
+  // Sub-view: 标签详情
+  function renderLabelDetailView() {
+    var lb = null;
+    for (var i = 0; i < state.labels.length; i++) {
+      if (state.labels[i].id === state.activeLabelId) { lb = state.labels[i]; break; }
+    }
+    if (!lb) { state.view = 'labels'; return renderLabelsView(); }
+
+    var members = state.friends.filter(function (f) {
+      return Array.isArray(f.labelIds) && f.labelIds.indexOf(lb.id) !== -1;
+    });
+
+    var frag = document.createDocumentFragment();
+    var editBtn = document.createElement('button');
+    editBtn.className = 'nav-text-btn accent'; editBtn.type = 'button'; editBtn.textContent = '重命名';
+    editBtn.addEventListener('click', function () { openRenameLabelModal(lb); });
+    frag.appendChild(makeSubbar(lb.name + ' (' + members.length + ')', editBtn, false));
+
+    var body = document.createElement('div'); body.className = 'sub-body';
+    var strip = document.createElement('div'); strip.className = 'action-strip';
+    var mBtn = document.createElement('button'); mBtn.className = 'btn-sm primary'; mBtn.type = 'button'; mBtn.textContent = '增删成员';
+    mBtn.addEventListener('click', function () {
+      var sel = {};
+      var init = {};
+      members.forEach(function (f) { sel[f.id] = true; init[f.id] = true; });
+      state.labelMemberSelected = sel;
+      state.labelMemberInitial = init;
+      state.labelMemberQuery = '';
+      navigateTo('label_members');
+    });
+    var dBtn = document.createElement('button'); dBtn.className = 'btn-sm danger-soft'; dBtn.type = 'button'; dBtn.textContent = '删除标签';
+    dBtn.addEventListener('click', function () { askDeleteLabel(lb); });
+    strip.appendChild(mBtn); strip.appendChild(dBtn);
+    body.appendChild(strip);
+
+    if (!members.length) {
+      var em = document.createElement('div'); em.className = 'empty-hint';
+      em.textContent = '该标签下暂无好友，点上方「增删成员」可直接批量添加。';
+      body.appendChild(em);
+    } else {
+      var box = document.createElement('div'); box.className = 'person-list';
+      members.forEach(function (f) {
+        var row = document.createElement('button'); row.className = 'person-row'; row.type = 'button';
+        row.appendChild(makeAvatar(f.avatarUrl, f.nameRendered || f.name, f.id));
+        var bd = document.createElement('div'); bd.className = 'row-body';
+        var tt = document.createElement('div'); tt.className = 'row-title'; tt.textContent = f.nameRendered || f.name;
+        bd.appendChild(tt);
+        row.appendChild(bd);
+        row.appendChild(makeChevron());
+        row.addEventListener('click', function () { openContactProfile(f.id); });
+        box.appendChild(row);
+      });
+      body.appendChild(box);
+    }
+    frag.appendChild(body);
+    return frag;
+  }
+
+  // Sub-view: 标签增删成员
+  function countLabelMemberChanges() {
+    var n = 0;
+    Object.keys(state.labelMemberSelected).forEach(function (u) { if (state.labelMemberSelected[u] && !state.labelMemberInitial[u]) n++; });
+    Object.keys(state.labelMemberInitial).forEach(function (u) { if (state.labelMemberInitial[u] && !state.labelMemberSelected[u]) n++; });
+    return n;
+  }
+
+  function buildLabelMembersHost() {
+    var frag = document.createDocumentFragment();
+    var q = state.labelMemberQuery.trim().toLowerCase();
+    var list = state.friends.filter(function (f) { return matchesItem(f, q); });
+    if (!list.length) {
+      var em = document.createElement('div'); em.className = 'empty-hint'; em.textContent = '没有匹配的微信好友';
+      frag.appendChild(em);
+      return frag;
+    }
+    var box = document.createElement('div'); box.className = 'person-list pickable';
+    list.forEach(function (f) {
+      var on = !!state.labelMemberSelected[f.id];
+      var row = document.createElement('button'); row.className = 'person-row'; row.type = 'button';
+      var chk = document.createElement('span'); chk.className = 'chk-circle' + (on ? ' on' : '');
+      if (on) chk.appendChild(makeSvg(13, 13, '<polyline points="20 6 9 17 4 12"/>'));
+      row.appendChild(chk);
+      row.appendChild(makeAvatar(f.avatarUrl, f.nameRendered || f.name, f.id));
+      var bd = document.createElement('div'); bd.className = 'row-body';
+      var tt = document.createElement('div'); tt.className = 'row-title'; tt.textContent = f.nameRendered || f.name;
+      bd.appendChild(tt);
+      row.appendChild(bd);
+      row.addEventListener('click', function () {
+        haptic('light');
+        if (state.labelMemberSelected[f.id]) delete state.labelMemberSelected[f.id];
+        else state.labelMemberSelected[f.id] = true;
+        refreshLabelMembersHost();
+      });
+      box.appendChild(row);
+    });
+    frag.appendChild(box);
+    return frag;
+  }
+
+  function refreshLabelMembersHost() {
+    var h = document.getElementById('labelMembersHost');
+    if (h) { h.textContent = ''; h.appendChild(buildLabelMembersHost()); }
+    var diff = countLabelMemberChanges();
+    var btn = document.getElementById('labelMembersDoneBtn');
+    if (btn) {
+      btn.textContent = diff > 0 ? ('保存(' + diff + ')') : '保存';
+      btn.disabled = diff === 0 || state.busyAction;
+    }
+  }
+
+  function renderLabelMembersView() {
+    var frag = document.createDocumentFragment();
+    var done = document.createElement('button');
+    done.id = 'labelMembersDoneBtn';
+    done.className = 'nav-done-btn'; done.type = 'button';
+    done.textContent = '保存';
+    done.disabled = countLabelMemberChanges() === 0;
+    done.addEventListener('click', saveLabelMembers);
+    frag.appendChild(makeSubbar('选择标签成员', done, false));
+
+    var body = document.createElement('div'); body.className = 'sub-body';
+    var sb = makeSearchBox(state.labelMemberQuery, '搜索好友', true, function (v) {
+      state.labelMemberQuery = v;
+      refreshLabelMembersHost();
+    });
+    body.appendChild(sb.box);
+    var host = document.createElement('div'); host.id = 'labelMembersHost';
+    host.appendChild(buildLabelMembersHost());
+    body.appendChild(host);
+    frag.appendChild(body);
+    return frag;
+  }
+
+  // Sub-view: 公众号 / 服务号
+  function buildOaHost() {
+    var frag = document.createDocumentFragment();
+    var q = state.oaQuery.trim().toLowerCase();
+    var list = state.officialAccounts.filter(function (o) { return matchesItem(o, q); });
+    if (!list.length) {
+      var em = document.createElement('div'); em.className = 'empty-hint';
+      em.textContent = q ? '没有匹配的公众号或服务号' : '暂未缓存公众号 / 服务号记录。';
+      frag.appendChild(em);
+      return frag;
+    }
+    var box = document.createElement('div'); box.className = 'person-list';
+    list.forEach(function (o) {
+      var row = document.createElement('button'); row.className = 'person-row'; row.type = 'button';
+      row.appendChild(makeAvatar(o.avatarUrl, o.nameRendered || o.name, o.id));
+      var bd = document.createElement('div'); bd.className = 'row-body';
+      var tt = document.createElement('div'); tt.className = 'row-title'; tt.textContent = o.nameRendered || o.name;
+      bd.appendChild(tt);
+      if (o.alias) {
+        var sub = document.createElement('div'); sub.className = 'row-sub'; sub.textContent = o.alias; bd.appendChild(sub);
+      }
+      row.appendChild(bd);
+      var btn = document.createElement('span'); btn.className = 'quick-chat-btn';
+      btn.textContent = o.hasChat ? '打开聊天' : '发起聊天';
+      row.appendChild(btn);
+      row.addEventListener('click', function () { openTelegramChat(o.id, o.name); });
+      box.appendChild(row);
+    });
+    frag.appendChild(box);
+    return frag;
+  }
+
+  function renderOaView() {
+    var frag = document.createDocumentFragment();
+    frag.appendChild(makeSubbar('公众号 (' + state.officialAccounts.length + ')', null, false));
+    var body = document.createElement('div'); body.className = 'sub-body';
+    var sb = makeSearchBox(state.oaQuery, '搜索公众号或服务号', true, function (v) {
+      state.oaQuery = v;
+      var h = document.getElementById('oaHost');
+      if (h) { h.textContent = ''; h.appendChild(buildOaHost()); }
+    });
+    body.appendChild(sb.box);
+    var host = document.createElement('div'); host.id = 'oaHost';
+    host.appendChild(buildOaHost());
+    body.appendChild(host);
+    frag.appendChild(body);
+    return frag;
+  }
+
+  // Sub-view: 企业微信联系人
+  function buildWecomHost() {
+    var frag = document.createDocumentFragment();
+    var q = state.wecomQuery.trim().toLowerCase();
+    var list = state.wecom.filter(function (w) { return matchesItem(w, q); });
+    if (!list.length) {
+      var em = document.createElement('div'); em.className = 'empty-hint';
+      em.textContent = q ? '没有匹配的企业微信联系人' : '通讯录中暂无企业微信外部联系人。';
+      frag.appendChild(em);
+      return frag;
+    }
+    var box = document.createElement('div'); box.className = 'person-list';
+    list.forEach(function (w) {
+      var row = document.createElement('div'); row.className = 'person-row';
+      row.appendChild(makeAvatar(w.avatarUrl, w.nameRendered || w.name, w.id));
+      var bd = document.createElement('div'); bd.className = 'row-body';
+      var tl = document.createElement('div'); tl.className = 'row-title-line';
+      var tt = document.createElement('span'); tt.className = 'row-title'; tt.textContent = w.nameRendered || w.name;
+      tl.appendChild(tt);
+      if (w.company) {
+        var cp = document.createElement('span'); cp.className = 'wecom-corp'; cp.textContent = '@' + w.company;
+        tl.appendChild(cp);
+      }
+      bd.appendChild(tl);
+      row.appendChild(bd);
+
+      var chatBtn = document.createElement('button');
+      chatBtn.className = 'quick-chat-btn'; chatBtn.type = 'button';
+      chatBtn.textContent = w.hasChat ? '发消息' : '打开聊天';
+      chatBtn.addEventListener('click', function (ev) {
+        ev.stopPropagation();
+        openTelegramChat(w.id, w.name);
+      });
+      row.appendChild(chatBtn);
+      row.appendChild(makeChevron());
+      row.addEventListener('click', function () { openContactProfile(w.id); });
+      box.appendChild(row);
+    });
+    frag.appendChild(box);
+    return frag;
+  }
+
+  function renderWecomView() {
+    var frag = document.createDocumentFragment();
+    frag.appendChild(makeSubbar('企业微信联系人 (' + state.wecom.length + ')', null, false));
+    var body = document.createElement('div'); body.className = 'sub-body';
+    var sb = makeSearchBox(state.wecomQuery, '搜索企业微信联系人或公司', true, function (v) {
+      state.wecomQuery = v;
+      var h = document.getElementById('wecomHost');
+      if (h) { h.textContent = ''; h.appendChild(buildWecomHost()); }
+    });
+    body.appendChild(sb.box);
+    var host = document.createElement('div'); host.id = 'wecomHost';
+    host.appendChild(buildWecomHost());
+    body.appendChild(host);
+    frag.appendChild(body);
+    return frag;
+  }
+
+  // Root render
+  function render() {
+    var sheetViews = {chats_only: 1, groups: 1, new_group: 1, labels: 1, label_detail: 1, label_members: 1, oa: 1, wecom: 1};
+    var isSheet = !state.loading && !state.error && !!sheetViews[state.view];
+    var showNativeBack = !state.loading && !state.error && state.view !== 'main';
+    document.body.classList.toggle('view-sheet', isSheet);
+    syncTgChrome(isSheet, showNativeBack);
+
+    mainEl.textContent = '';
+    if (state.loading) {
+      azRail.hidden = true;
+      var ld = document.createElement('div'); ld.className = 'state-box';
+      var sp = document.createElement('div'); sp.className = 'spinner';
+      ld.appendChild(sp); ld.appendChild(document.createTextNode('正在加载微信通讯录…'));
+      mainEl.appendChild(ld);
+      return;
+    }
+    if (state.error) {
+      azRail.hidden = true;
+      var er = document.createElement('div'); er.className = 'state-box';
+      er.textContent = state.error;
+      var rb = document.createElement('button'); rb.className = 'primary-full-btn'; rb.style.maxWidth = '180px';
+      rb.type = 'button'; rb.textContent = '重新加载';
+      rb.addEventListener('click', function () { loadDirectory(false); });
+      var bw = document.createElement('div'); bw.appendChild(rb); er.appendChild(bw);
+      mainEl.appendChild(er);
+      return;
+    }
+
+    if (state.view !== 'main') azRail.hidden = true;
+
+    if (state.view === 'requests') mainEl.appendChild(renderRequestsView());
+    else if (state.view === 'add') mainEl.appendChild(renderAddFriendView());
+    else if (state.view === 'chats_only') mainEl.appendChild(renderChatsOnlyView());
+    else if (state.view === 'groups') mainEl.appendChild(renderGroupsView());
+    else if (state.view === 'new_group') mainEl.appendChild(renderNewGroupView());
+    else if (state.view === 'labels') mainEl.appendChild(renderLabelsView());
+    else if (state.view === 'label_detail') mainEl.appendChild(renderLabelDetailView());
+    else if (state.view === 'label_members') mainEl.appendChild(renderLabelMembersView());
+    else if (state.view === 'oa') mainEl.appendChild(renderOaView());
+    else if (state.view === 'wecom') mainEl.appendChild(renderWecomView());
+    else mainEl.appendChild(renderMainView());
+  }
+
+  // Initial state restoration (supports returning from Contact Profile or Group Info)
+  var restored = popReturnState();
+  if (restored && restored.view) {
+    state.view = restored.view;
+    if (restored.groupTab) state.groupTab = restored.groupTab;
+    if (restored.activeLabelId !== undefined && restored.activeLabelId !== null) state.activeLabelId = restored.activeLabelId;
+    if (typeof restored.scrollY === 'number') pendingScrollY = restored.scrollY;
+  } else if (initialTab && initialTab !== 'main') {
+    state.view = initialTab;
+  }
+
+  window.addEventListener('pageshow', function (ev) {
+    if (ev.persisted && !state.loading) loadDirectory(true);
+  });
+
+  if (state.view === 'requests') {
+    loadDirectory(false).then(function () {
+      if (!state.error) openRequestsView();
+    });
+  } else {
+    loadDirectory(false);
+  }
+})();
+</script>
+</body>
+</html>

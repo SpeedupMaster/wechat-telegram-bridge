@@ -647,6 +647,53 @@ class WeChatClient:
         data = await self._req("GET", self._a("contacts"), params=params)
         return data.get("items", [])
 
+    async def list_contacts(
+        self,
+        *,
+        search: str = "",
+        relation: str | None = "friend",
+        limit: int = 200,
+        max_pages: int = 25,
+    ) -> list[dict]:
+        """List cached contacts with bounded cursor pagination (respects daemon limit <= 200)."""
+        items: list[dict] = []
+        seen: set[str] = set()
+        seen_cursors: set[str] = set()
+        cursor: str | None = None
+        q = (search or "").strip()
+        page_limit = max(1, min(200, int(limit)))
+        for _ in range(max(1, int(max_pages))):
+            params: dict[str, Any] = {"limit": page_limit}
+            if q:
+                params["search"] = q
+            if relation:
+                params["relation"] = relation
+            if cursor:
+                params["cursor"] = cursor
+            data = await self._req("GET", self._a("contacts"), params=params)
+            if not isinstance(data, dict):
+                break
+            raw_items = data.get("items") or []
+            added = 0
+            has_tombstone = False
+            for c in raw_items:
+                if not isinstance(c, dict):
+                    continue
+                if c.get("deleted"):
+                    has_tombstone = True
+                    continue
+                cid = str(c.get("id") or c.get("username") or "").strip()
+                if cid and cid not in seen:
+                    seen.add(cid)
+                    items.append(c)
+                    added += 1
+            nxt = str(data.get("nextCursor") or "").strip()
+            if not nxt or nxt in seen_cursors or (added == 0 and not has_tombstone):
+                break
+            seen_cursors.add(nxt)
+            cursor = nxt
+        return items
+
     # --- friend requests and contact settings -------------------------------
     async def contact_requests(self, *, direction: str | None = None, actionable: bool | None = None,
                                limit: int = 20, cursor: str | None = None) -> dict:
@@ -772,6 +819,50 @@ class WeChatClient:
     async def search_groups(self, text: str, limit: int = 20) -> list[dict]:
         data = await self._req("GET", self._a("groups"), params={"search": text, "limit": limit})
         return data.get("items", [])
+
+    async def list_groups(
+        self,
+        *,
+        search: str = "",
+        limit: int = 200,
+        max_pages: int = 15,
+    ) -> list[dict]:
+        """List cached groups with bounded cursor pagination (respects daemon limit <= 200)."""
+        items: list[dict] = []
+        seen: set[str] = set()
+        seen_cursors: set[str] = set()
+        cursor: str | None = None
+        q = (search or "").strip()
+        page_limit = max(1, min(200, int(limit)))
+        for _ in range(max(1, int(max_pages))):
+            params: dict[str, Any] = {"limit": page_limit}
+            if q:
+                params["search"] = q
+            if cursor:
+                params["cursor"] = cursor
+            data = await self._req("GET", self._a("groups"), params=params)
+            if not isinstance(data, dict):
+                break
+            raw_items = data.get("items") or []
+            added = 0
+            has_tombstone = False
+            for g in raw_items:
+                if not isinstance(g, dict):
+                    continue
+                if g.get("deleted"):
+                    has_tombstone = True
+                    continue
+                gid = str(g.get("id") or g.get("roomId") or "").strip()
+                if gid and gid not in seen:
+                    seen.add(gid)
+                    items.append(g)
+                    added += 1
+            nxt = str(data.get("nextCursor") or "").strip()
+            if not nxt or nxt in seen_cursors or (added == 0 and not has_tombstone):
+                break
+            seen_cursors.add(nxt)
+            cursor = nxt
+        return items
 
     async def group_member(self, room: str, username: str) -> dict | None:
         data = await self._req("GET", self._a(f"groups/{_id(room)}/members/{_id(username)}"))

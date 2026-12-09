@@ -1047,6 +1047,8 @@ class CommandsMixin:
                 await self.cmd_favorites(event, arg)
             elif cmd in ("/moments", "/pyq"):
                 await self.cmd_moments(event, arg)
+            elif cmd in ("/contacts", "/txl"):
+                await self.cmd_contacts(event, arg)
             elif cmd == "/add":
                 await self.cmd_add(event, arg)
             elif cmd == "/newgroup":

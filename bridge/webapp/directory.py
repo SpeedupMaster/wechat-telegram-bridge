@@ -1,0 +1,1101 @@
+"""WeChat Address Book (通讯录) Mini App routes, pinyin indexing, and RPC."""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import re
+import secrets
+from urllib.parse import quote
+
+from aiohttp import web
+
+from ..contacts import CHATS_ONLY, _CARD_SYSTEM_IDS, _digest, _esc, ago, friendly, one_line, op_error
+from ..emojis import replace_wx_emojis
+from ..formatting import _is_official_account, _is_openim
+from ..groups import NAME_MAX_BYTES, PICK_MAX, _SYSTEM_IDS, _api_error, op_outcome
+from ..labels import validate_label_name
+from ..web import load_text
+from ..wechat import OP_OK, WeChatError, is_group_id, is_wecom_group_id
+from .auth import (
+    DIRECTORY_PREFIX,
+    make_directory_sig,
+    make_handoff_ticket,
+    verify_directory_sig,
+    verify_handoff_ticket,
+    verify_init_data,
+)
+
+log = logging.getLogger(__name__)
+
+_DIR_TABS = frozenset({"main", "requests", "chats_only", "groups", "labels", "oa", "wecom", "add"})
+_DIR_SYSTEM_IDS = frozenset(_CARD_SYSTEM_IDS | _SYSTEM_IDS | {"weixin", "qmessage", "tmessage"})
+_ALPHA_RE = re.compile(r"[A-Za-z]")
+_LABEL_BATCH_MAX = 50
+
+# GB2312 Level-1 Hanzi pinyin boundaries (3,755 most common simplified characters, strictly pinyin-ordered).
+_GBK_PINYIN_BOUNDS: tuple[tuple[int, str], ...] = (
+    (0xB0A1, "A"),
+    (0xB0C5, "B"),
+    (0xB2C1, "C"),
+    (0xB4EE, "D"),
+    (0xB6EA, "E"),
+    (0xB7A2, "F"),
+    (0xB8C1, "G"),
+    (0xB9FE, "H"),
+    (0xBBF7, "J"),
+    (0xBFA6, "K"),
+    (0xC0AC, "L"),
+    (0xC2E8, "M"),
+    (0xC4C3, "N"),
+    (0xC5B6, "O"),
+    (0xC5BE, "P"),
+    (0xC6DA, "Q"),
+    (0xC8BB, "R"),
+    (0xC8F6, "S"),
+    (0xCBFA, "T"),
+    (0xCDDA, "W"),
+    (0xCEF4, "X"),
+    (0xD1B9, "Y"),
+    (0xD4D1, "Z"),
+)
+
+# Polyphonic surnames & frequent Level-2 Hanzi (surnames + modern given-name characters).
+_EXTRA_PINYIN_INITIALS: dict[str, str] = {
+    # Common polyphonic surnames (use surname reading at start of contact names)
+    "曾": "Z", "单": "S", "仇": "Q", "查": "Z", "区": "O", "解": "X", "朴": "P",
+    "盖": "G", "乐": "Y", "种": "C", "繁": "P", "秘": "B", "冼": "X", "覃": "Q",
+    "折": "S", "尉": "Y", "翟": "Z", "缪": "M", "柏": "B", "晟": "S",
+    # GB2312 Level-2 surnames
+    "褚": "C", "窦": "D", "滕": "T", "邬": "W", "臧": "Z", "闵": "M", "昝": "Z",
+    "裘": "Q", "贲": "B", "嵇": "J", "荀": "X", "於": "Y", "芮": "R", "羿": "Y",
+    "邴": "B", "隗": "W", "宓": "M", "郗": "X", "栾": "L", "钭": "T", "郜": "G",
+    "邰": "T", "蔺": "L", "胥": "X", "莘": "S", "逄": "P", "郦": "L", "璩": "Q",
+    "濮": "P", "扈": "H", "郏": "J", "晏": "Y", "瞿": "Q", "庾": "Y", "暨": "J",
+    "阙": "Q", "殳": "S", "夔": "K", "厍": "S", "晁": "C", "訾": "Z", "阚": "K",
+    "乜": "N", "蒯": "K", "竺": "Z", "逯": "L", "岑": "C", "闫": "Y", "佟": "T",
+    "佘": "S", "谌": "C", "亓": "Q", "仝": "T", "鄢": "Y", "佴": "N", "沐": "M",
+    # Frequent modern given-name / nickname Level-2 characters
+    "梓": "Z", "宸": "C", "茗": "M", "岚": "L", "曜": "Y", "璟": "J", "皓": "H",
+    "昊": "H", "鑫": "X", "淼": "M", "焱": "Y", "垚": "Y", "琪": "Q", "婷": "T",
+    "婧": "J", "婕": "J", "茜": "Q", "萱": "X", "怡": "Y", "馨": "X", "昱": "Y",
+    "晔": "Y", "曦": "X", "晖": "H", "炫": "X", "璇": "X", "瑜": "Y", "瑾": "J",
+    "瑶": "Y", "玥": "Y", "悦": "Y", "轩": "X", "睿": "R", "涵": "H", "祺": "Q",
+    "翊": "Y", "奕": "Y", "亦": "Y", "丞": "C", "骁": "X", "潇": "X", "汐": "X",
+    "妍": "Y", "嫣": "Y", "妤": "Y", "婉": "W", "璐": "L", "琳": "L", "琦": "Q",
+    "玮": "W", "琛": "C", "煜": "Y", "烨": "Y", "炜": "W", "铭": "M", "铠": "K",
+    "铎": "D", "钊": "Z", "钧": "J", "熙": "X", "楠": "N", "榕": "R", "桦": "H",
+    "斐": "F", "麟": "L", "麒": "Q", "骐": "Q", "骏": "J", "彦": "Y", "彬": "B",
+    "彤": "T", "沛": "P", "泽": "Z", "洋": "Y", "浩": "H", "瀚": "H", "泓": "H",
+    "润": "R", "渊": "Y", "清": "Q", "湛": "Z", "澄": "C", "澈": "C", "峻": "J",
+    "峥": "Z", "嵘": "R", "嵩": "S", "屹": "Y", "巍": "W", "凯": "K", "楷": "K",
+    "硕": "S", "祥": "X", "禧": "X", "喆": "Z", "嘉": "J", "雯": "W",
+    "霏": "F", "霓": "N", "霖": "L", "霄": "X", "霁": "J", "颖": "Y",
+    "歆": "X", "晗": "H", "昕": "X", "旸": "Y", "昀": "Y", "昂": "A", "昇": "S",
+    "旻": "M", "晚": "W", "晴": "Q",
+}
+
+
+def char_pinyin_initial(ch: str) -> str:
+    """Return uppercase `'A'`–`'Z'` pinyin initial for a single character, or `'#'`."""
+    if not ch:
+        return "#"
+    if "A" <= ch <= "Z":
+        return ch
+    if "a" <= ch <= "z":
+        return ch.upper()
+    if ch in _EXTRA_PINYIN_INITIALS:
+        return _EXTRA_PINYIN_INITIALS[ch]
+    try:
+        raw = ch.encode("gbk")
+    except UnicodeEncodeError:
+        return "#"
+    if len(raw) != 2:
+        return "#"
+    code = (raw[0] << 8) | raw[1]
+    if code < 0xB0A1 or code > 0xD7F9:
+        return "#"
+    for bound, letter in reversed(_GBK_PINYIN_BOUNDS):
+        if code >= bound:
+            return letter
+    return "#"
+
+
+def pinyin_initial(text: str, *, py_hint: str = "") -> str:
+    """Section index letter (`'A'`–`'Z'` or `'#'`) for a display name (prefers daemon pinyin hint)."""
+    hint = (py_hint or "").strip()
+    if hint:
+        first = hint[0]
+        if "A" <= first <= "Z":
+            return first
+        if "a" <= first <= "z":
+            return first.upper()
+    s = (text or "").strip()
+    if not s:
+        return "#"
+    return char_pinyin_initial(s[0])
+
+
+def pinyin_initials(text: str, *, py_hint: str = "") -> str:
+    """Compact lowercase pinyin-initials string for fast client-side fuzzy search."""
+    parts: list[str] = []
+    hint = (py_hint or "").strip().lower()
+    if hint:
+        parts.append(hint)
+    initials = "".join(
+        ch_i.lower()
+        for ch in (text or "").strip()[:32]
+        if (ch_i := char_pinyin_initial(ch)) != "#"
+    )
+    if initials and initials not in parts:
+        parts.append(initials)
+    return " ".join(parts)
+
+
+def pinyin_sort_key(text: str, *, py_hint: str = "") -> tuple[int, str, str]:
+    """Deterministic sort key grouping `A`–`Z` first, then `#`, and ordering by pinyin within sections."""
+    letter = pinyin_initial(text, py_hint=py_hint)
+    rank = (ord(letter) - ord("A")) if ("A" <= letter <= "Z") else 26
+    hint = (py_hint or "").strip().lower()
+    if hint:
+        return (rank, hint, (text or "").lower())
+    # Encode characters into a comparable string preserving GB2312 Level-1 pinyin order
+    tokens: list[str] = []
+    for ch in (text or "").strip()[:24]:
+        if ch in _EXTRA_PINYIN_INITIALS:
+            tokens.append(_EXTRA_PINYIN_INITIALS[ch].lower() + "~")
+        elif "A" <= ch <= "Z" or "a" <= ch <= "z" or ch.isdigit():
+            tokens.append(ch.lower())
+        else:
+            try:
+                raw = ch.encode("gbk")
+                if len(raw) == 2 and 0xB0A1 <= ((raw[0] << 8) | raw[1]) <= 0xD7F9:
+                    code = (raw[0] << 8) | raw[1]
+                    init = char_pinyin_initial(ch).lower()
+                    tokens.append(f"{init}{code:04x}")
+                else:
+                    tokens.append(f"~{ord(ch):05x}")
+            except UnicodeEncodeError:
+                tokens.append(f"~{ord(ch):05x}")
+    return (rank, "".join(tokens), (text or "").lower())
+
+
+def _extract_py_hint(raw: dict) -> str:
+    for key in ("quanPin", "pinyin", "pyInitial", "pinyinInitial", "remarkQuanPin", "remarkPyInitial"):
+        val = str(raw.get(key) or "").strip()
+        if val and _ALPHA_RE.match(val[0]):
+            return val
+    return ""
+
+
+def _extract_openim_company(raw: dict) -> str:
+    cls = raw.get("classification")
+    if isinstance(cls, dict):
+        oi = cls.get("openIm")
+        if isinstance(oi, dict):
+            for k in ("companyName", "corpName", "shortName", "descWording"):
+                v = str(oi.get(k) or "").strip()
+                if v:
+                    return v
+            wordings = oi.get("wordings")
+            if isinstance(wordings, list):
+                for w in wordings:
+                    if isinstance(w, dict):
+                        txt = str(w.get("text") or "").strip()
+                        if txt:
+                            return txt
+    for k in ("companyName", "corpName", "openImCompany"):
+        v = str(raw.get(k) or "").strip()
+        if v:
+            return v
+    return ""
+
+
+def _contact_display_name(raw: dict, cid: str) -> str:
+    return (
+        str(raw.get("remark") or "").strip()
+        or str(raw.get("displayName") or "").strip()
+        or str(raw.get("nickname") or "").strip()
+        or str(raw.get("alias") or "").strip()
+        or cid
+    )
+
+
+def _group_display_name(raw: dict, gid: str) -> str:
+    return (
+        str(raw.get("remark") or "").strip()
+        or str(raw.get("displayName") or "").strip()
+        or str(raw.get("name") or "").strip()
+        or gid
+    )
+
+
+def _extract_label_ids(raw: dict) -> list[int]:
+    out: list[int] = []
+    seen: set[int] = set()
+    for lb in raw.get("labels") or []:
+        lid = lb.get("id") if isinstance(lb, dict) else lb
+        if lid is None:
+            continue
+        try:
+            n = int(lid)
+        except (TypeError, ValueError):
+            continue
+        if n not in seen:
+            seen.add(n)
+            out.append(n)
+    return out
+
+
+class DirectoryWebMixin:
+    """WeChat Address Book (通讯录) Mini App routes mixed into `WebApp`."""
+
+    def directory_link(self, *, tab: str = "main") -> str:
+        """Mini App link (`?startapp=d_<tab>`) or signed browser URL for WeChat Address Book."""
+        eid = tab if tab in _DIR_TABS else "main"
+        me = getattr(self.bridge, "bot_me", None)
+        if self.app_name and me and me.username:
+            return f"https://t.me/{me.username}/{quote(self.app_name)}?startapp={DIRECTORY_PREFIX}{eid}"
+        sig = make_directory_sig(eid, self.bridge.cfg.telegram.bot_token)
+        return f"{self.base_url}/directory/{quote(eid)}?sig={sig}"
+
+    @staticmethod
+    def _resolve_directory_entry(eid: str) -> str | None:
+        return eid if eid in _DIR_TABS else None
+
+    def _directory_shell(self, eid: str, *, sig: str = "") -> web.Response:
+        nonce = secrets.token_urlsafe(12)
+        resolved = self._resolve_directory_entry(eid)
+        safe_eid = resolved or ""
+        cfg = json.dumps(
+            {
+                "base": self.prefix,
+                "eid": safe_eid,
+                "sig": sig,
+                "initialTab": safe_eid or "main",
+            },
+            ensure_ascii=False,
+        ).replace("<", "\\u003c").replace(">", "\\u003e")
+        body = DIRECTORY_HTML.replace("__NONCE__", nonce).replace("__CFG__", cfg)
+        return web.Response(
+            text=body,
+            content_type="text/html",
+            charset="utf-8",
+            headers={
+                "Cache-Control": "no-store",
+                "Referrer-Policy": "no-referrer",
+                "X-Content-Type-Options": "nosniff",
+                "Content-Security-Policy": (
+                    "default-src 'none'; "
+                    f"script-src 'nonce-{nonce}' 'self'; "
+                    "style-src 'unsafe-inline'; "
+                    "connect-src 'self'; "
+                    "img-src 'self' data: blob:; "
+                    "base-uri 'none'; "
+                    "form-action 'none'"
+                ),
+            },
+        )
+
+    async def _directory_page(self, request: web.Request) -> web.Response:
+        return self._directory_shell(request.match_info["eid"], sig=request.query.get("sig", ""))
+
+    def _authorize_directory(
+        self, eid: str, *, init_data: str = "", ticket: str = "", sig: str = "",
+    ) -> str:
+        if self._resolve_directory_entry(eid) is None:
+            return "通讯录链接无效或已过期"
+        bot_token = self.bridge.cfg.telegram.bot_token
+        if init_data:
+            uid = verify_init_data(init_data, bot_token)
+            if uid is None:
+                return "Telegram 身份校验失败，请从机器人消息重新打开"
+            if self.bridge.owner_id and uid != self.bridge.owner_id:
+                return "只有桥接账号本人可以查看或管理通讯录"
+            return ""
+        if ticket and verify_handoff_ticket(ticket, f"d:{eid}", bot_token):
+            return ""
+        if not self.app_name and sig and verify_directory_sig(sig, eid, bot_token):
+            return ""
+        return "请从 Telegram 机器人消息中的按钮打开通讯录"
+
+    def _note_directory_allowed_avatars(self, eid: str, uids: set[str]) -> None:
+        av = self._directory_allowed_avatars.get(eid)
+        if av is None:
+            while len(self._directory_allowed_avatars) >= 40:
+                self._directory_allowed_avatars.popitem(last=False)
+            av = set()
+            self._directory_allowed_avatars[eid] = av
+        else:
+            self._directory_allowed_avatars.move_to_end(eid)
+        for u in uids:
+            if u:
+                av.add(u)
+        if len(av) > 8000:
+            self._directory_allowed_avatars[eid] = set(list(av)[-5000:])
+
+    def _directory_avatar_url(self, eid: str, uid: str, ticket: str) -> str:
+        return f"{self.prefix}/directory/{quote(eid)}/avatar/{quote(uid, safe='')}?ticket={quote(ticket, safe='')}"
+
+    def _build_group_inapp_url(self, room: str) -> str:
+        url = self.group_link(room)
+        if "?startapp=" in url:
+            start_param = url.split("?startapp=", 1)[1]
+            return f"{self.prefix}/?tgWebAppStartParam={start_param}&back=1"
+        if url.startswith(self.base_url):
+            rel = url[len(self.base_url):]
+            sep = "&" if "?" in rel else "?"
+            return f"{self.prefix}{rel}{sep}back=1"
+        return ""
+
+    async def _build_requests_list(self, eid: str, ticket: str) -> tuple[list[dict], int]:
+        incoming_items: list[dict] = []
+        outgoing_items: list[dict] = []
+        pending_count = 0
+        try:
+            inc = await self.bridge.wx.contact_requests(direction="incoming", limit=50)
+            incoming_items = inc.get("items") or []
+            pending_count = max(
+                int(inc.get("pendingIncomingCount") or 0),
+                sum(1 for r in incoming_items if r.get("actionable") and r.get("state") != "contact"),
+            )
+        except WeChatError as e:
+            log.info("Directory failed to load incoming requests: %s", e.code)
+        try:
+            out = await self.bridge.wx.contact_requests(direction="outgoing", limit=30)
+            outgoing_items = out.get("items") or []
+        except WeChatError as e:
+            log.info("Directory failed to load outgoing requests: %s", e.code)
+
+        seen_rids: set[str] = set()
+        merged: list[dict] = []
+        allowed_uids: set[str] = set()
+
+        for raw in (*incoming_items, *outgoing_items):
+            if not isinstance(raw, dict):
+                continue
+            rid = str(raw.get("id") or "").strip()
+            if not rid or rid in seen_rids:
+                continue
+            seen_rids.add(rid)
+            peer = str(raw.get("peerId") or "").strip()
+            if peer:
+                allowed_uids.add(peer)
+            name = str(raw.get("displayName") or peer or "?").strip()
+            direction = str(raw.get("direction") or "incoming")
+            state = str(raw.get("state") or "")
+            actionable = bool(raw.get("actionable")) and direction == "incoming" and state != "contact"
+            msg = one_line(raw.get("message"), 160)
+            history_out: list[dict] = []
+            for h in (raw.get("history") or []):
+                if not isinstance(h, dict):
+                    continue
+                hm = one_line(h.get("message"), 120)
+                if hm and hm != msg:
+                    history_out.append({
+                        "direction": str(h.get("direction") or "incoming"),
+                        "message": hm,
+                        "messageRendered": replace_wx_emojis(hm),
+                        "when": ago(h.get("createdAt")),
+                        "ts": int(h.get("createdAt") or 0),
+                    })
+            history_out.sort(key=lambda x: x["ts"])
+            merged.append({
+                "id": rid,
+                "peerId": peer,
+                "name": name,
+                "nameRendered": replace_wx_emojis(name),
+                "direction": direction,
+                "state": state,
+                "actionable": actionable,
+                "version": str(raw.get("version") or ""),
+                "message": msg,
+                "messageRendered": replace_wx_emojis(msg),
+                "when": ago(raw.get("updatedAt")),
+                "updatedAt": int(raw.get("updatedAt") or 0),
+                "history": history_out[-4:],
+                "avatarUrl": self._directory_avatar_url(eid, peer, ticket) if peer else "",
+                "canOpenContact": bool(peer and state == "contact" and not is_group_id(peer)),
+            })
+
+        # Sort actionable incoming first, then newest updatedAt
+        merged.sort(key=lambda r: (0 if r["actionable"] else 1, -r["updatedAt"]))
+        if allowed_uids:
+            self._note_directory_allowed_avatars(eid, allowed_uids)
+        return merged, pending_count
+
+    async def _build_directory_state(self, eid: str, ticket: str) -> dict:
+        wx = self.bridge.wx
+        self_id = str(getattr(self.bridge, "_self_wxid", "") or "").strip()
+
+        # Run independent daemon reads concurrently so large address books stay snappy
+        async def _safe_friends() -> list[dict]:
+            return await wx.list_contacts(relation="friend", limit=200, max_pages=25)
+
+        async def _safe_groups() -> list[dict]:
+            try:
+                return await wx.list_groups(limit=200, max_pages=15)
+            except WeChatError as e:
+                log.info("Directory list_groups failed: %s", e.code)
+                return []
+
+        async def _safe_pending_requests() -> int:
+            try:
+                page = await wx.contact_requests(direction="incoming", actionable=True, limit=1)
+                items = page.get("items") or []
+                return max(int(page.get("pendingIncomingCount") or 0), len(items))
+            except WeChatError:
+                return 0
+
+        async def _safe_oa_search() -> list[dict]:
+            try:
+                return await wx.list_contacts(search="gh_", relation="all", limit=200, max_pages=5)
+            except WeChatError:
+                return []
+
+        async def _safe_wecom_search() -> list[dict]:
+            try:
+                return await wx.list_contacts(search="@openim", relation="all", limit=200, max_pages=5)
+            except WeChatError:
+                return []
+
+        async def _safe_threads() -> list[dict]:
+            try:
+                return await wx.list_threads(limit=200)
+            except WeChatError:
+                return []
+
+        (
+            raw_friends,
+            raw_groups,
+            pending_reqs,
+            labels_tuple,
+            raw_oa,
+            raw_wecom,
+            raw_threads,
+        ) = await asyncio.gather(
+            _safe_friends(),
+            _safe_groups(),
+            _safe_pending_requests(),
+            self._fetch_all_contact_labels(),
+            _safe_oa_search(),
+            _safe_wecom_search(),
+            _safe_threads(),
+        )
+        all_labels, labels_refresh_pending, labels_supported, _ = labels_tuple
+
+        allowed_uids: set[str] = set()
+        friends_out: list[dict] = []
+        wecom_map: dict[str, dict] = {}
+        oa_map: dict[str, dict] = {}
+        seen_friends: set[str] = set()
+        label_counts: dict[int, int] = {}
+
+        def _is_system(cid: str, raw: dict) -> bool:
+            cls = raw.get("classification") or {}
+            return (
+                not cid
+                or cid == self_id
+                or cid in _DIR_SYSTEM_IDS
+                or cid.endswith("@stranger")
+                or cls.get("category") == "system"
+            )
+
+        def _record_oa(raw: dict) -> None:
+            cid = str(raw.get("id") or raw.get("username") or "").strip()
+            if not cid or cid in oa_map or is_group_id(cid) or _is_system(cid, raw):
+                return
+            if not (_is_official_account(raw) or _is_official_account(cid)):
+                return
+            name = _contact_display_name(raw, cid)
+            py_hint = _extract_py_hint(raw)
+            allowed_uids.add(cid)
+            oa_map[cid] = {
+                "id": cid,
+                "name": name,
+                "nameRendered": replace_wx_emojis(name),
+                "alias": str(raw.get("alias") or "").strip(),
+                "letter": pinyin_initial(name, py_hint=py_hint),
+                "py": pinyin_initials(name, py_hint=py_hint),
+                "avatarUrl": self._directory_avatar_url(eid, cid, ticket),
+                "hasChat": self.bridge._dest_for_thread(cid) is not None,
+                "_sort": pinyin_sort_key(name, py_hint=py_hint),
+            }
+
+        def _record_wecom(raw: dict) -> None:
+            cid = str(raw.get("id") or raw.get("username") or "").strip()
+            if not cid or cid in wecom_map or is_group_id(cid) or not _is_openim(cid):
+                return
+            if cid == self_id or cid.endswith("@stranger"):
+                return
+            name = _contact_display_name(raw, cid)
+            py_hint = _extract_py_hint(raw)
+            company = _extract_openim_company(raw)
+            allowed_uids.add(cid)
+            wecom_map[cid] = {
+                "id": cid,
+                "name": name,
+                "nameRendered": replace_wx_emojis(name),
+                "nickname": str(raw.get("nickname") or "").strip(),
+                "remark": str(raw.get("remark") or "").strip(),
+                "company": company,
+                "letter": pinyin_initial(name, py_hint=py_hint),
+                "py": pinyin_initials(name, py_hint=py_hint),
+                "avatarUrl": self._directory_avatar_url(eid, cid, ticket),
+                "hasChat": self.bridge._dest_for_thread(cid) is not None,
+                "_sort": pinyin_sort_key(name, py_hint=py_hint),
+            }
+
+        for raw in raw_friends:
+            if not isinstance(raw, dict):
+                continue
+            cid = str(raw.get("id") or raw.get("username") or "").strip()
+            if not cid or is_group_id(cid) or _is_system(cid, raw):
+                continue
+            if _is_official_account(raw) or _is_official_account(cid):
+                _record_oa(raw)
+                continue
+            if _is_openim(cid):
+                _record_wecom(raw)
+                continue
+            if cid in seen_friends:
+                continue
+            seen_friends.add(cid)
+            allowed_uids.add(cid)
+            name = _contact_display_name(raw, cid)
+            py_hint = _extract_py_hint(raw)
+            privacy = raw.get("privacy") if isinstance(raw.get("privacy"), dict) else {}
+            chats_only = bool(privacy.get("chatsOnly"))
+            lids = _extract_label_ids(raw)
+            for lid in lids:
+                label_counts[lid] = label_counts.get(lid, 0) + 1
+            friends_out.append({
+                "id": cid,
+                "name": name,
+                "nameRendered": replace_wx_emojis(name),
+                "nickname": str(raw.get("nickname") or "").strip(),
+                "remark": str(raw.get("remark") or "").strip(),
+                "alias": str(raw.get("alias") or "").strip(),
+                "letter": pinyin_initial(name, py_hint=py_hint),
+                "py": pinyin_initials(name, py_hint=py_hint),
+                "chatsOnly": chats_only,
+                "labelIds": lids,
+                "avatarUrl": self._directory_avatar_url(eid, cid, ticket),
+                "hasChat": self.bridge._dest_for_thread(cid) is not None,
+                "_sort": pinyin_sort_key(name, py_hint=py_hint),
+            })
+
+        friends_out.sort(key=lambda item: item["_sort"])
+        for item in friends_out:
+            item.pop("_sort", None)
+
+        for raw in (*raw_oa, *raw_threads):
+            if isinstance(raw, dict) and raw.get("kind") != "group":
+                _record_oa(raw)
+        for raw in (*raw_wecom, *raw_threads):
+            if isinstance(raw, dict) and raw.get("kind") != "group":
+                _record_wecom(raw)
+
+        oa_out = sorted(oa_map.values(), key=lambda item: item["_sort"])
+        for item in oa_out:
+            item.pop("_sort", None)
+
+        wecom_out = sorted(wecom_map.values(), key=lambda item: item["_sort"])
+        for item in wecom_out:
+            item.pop("_sort", None)
+
+        groups_out: list[dict] = []
+        seen_groups: set[str] = set()
+        for raw in raw_groups:
+            if not isinstance(raw, dict):
+                continue
+            gid = str(raw.get("id") or raw.get("roomId") or "").strip()
+            if not gid or gid in seen_groups or not is_group_id(gid):
+                continue
+            if raw.get("isInGroup") is False:
+                continue
+            seen_groups.add(gid)
+            allowed_uids.add(gid)
+            name = _group_display_name(raw, gid)
+            py_hint = _extract_py_hint(raw)
+            mcount = raw.get("memberCount")
+            try:
+                member_count = int(mcount) if mcount is not None else None
+            except (TypeError, ValueError):
+                member_count = None
+            groups_out.append({
+                "id": gid,
+                "name": name,
+                "nameRendered": replace_wx_emojis(name),
+                "remark": str(raw.get("remark") or "").strip(),
+                "memberCount": member_count,
+                "savedToContacts": bool(raw.get("savedToContacts")),
+                "isWecom": is_wecom_group_id(gid),
+                "muted": bool(raw.get("muted")) if raw.get("muted") is not None else False,
+                "letter": pinyin_initial(name, py_hint=py_hint),
+                "py": pinyin_initials(name, py_hint=py_hint),
+                "avatarUrl": self._directory_avatar_url(eid, gid, ticket),
+                "hasChat": self.bridge._dest_for_thread(gid) is not None,
+                "_sort": (0 if raw.get("savedToContacts") else 1, pinyin_sort_key(name, py_hint=py_hint)),
+            })
+
+        groups_out.sort(key=lambda item: item["_sort"])
+        for item in groups_out:
+            item.pop("_sort", None)
+
+        labels_out = [
+            {
+                "id": lb["id"],
+                "name": lb["name"],
+                "sortOrder": lb["sortOrder"],
+                "count": label_counts.get(lb["id"], 0),
+            }
+            for lb in all_labels
+        ]
+
+        if allowed_uids:
+            self._note_directory_allowed_avatars(eid, allowed_uids)
+
+        chats_only_count = sum(1 for f in friends_out if f["chatsOnly"])
+        saved_groups_count = sum(1 for g in groups_out if g["savedToContacts"])
+
+        return {
+            "friends": friends_out,
+            "groups": groups_out,
+            "labels": labels_out,
+            "labelsSupported": labels_supported,
+            "labelsRefreshPending": labels_refresh_pending,
+            "officialAccounts": oa_out,
+            "wecom": wecom_out,
+            "counts": {
+                "friends": len(friends_out),
+                "pendingRequests": pending_reqs,
+                "chatsOnly": chats_only_count,
+                "groups": len(groups_out),
+                "savedGroups": saved_groups_count,
+                "labels": len(labels_out),
+                "oa": len(oa_out),
+                "wecom": len(wecom_out),
+            },
+        }
+
+    # ------------------------------------------------------------------ HTTP endpoints
+    async def _directory_avatar(self, request: web.Request) -> web.Response:
+        eid = request.match_info["eid"]
+        uid = request.match_info["uid"]
+        if self._resolve_directory_entry(eid) is None:
+            return web.Response(status=404, text="not found")
+        t = request.query.get("ticket", "")
+        if not verify_handoff_ticket(t, f"d:{eid}", self.bridge.cfg.telegram.bot_token):
+            return web.Response(status=403, text="forbidden")
+        allowed = self._directory_allowed_avatars.get(eid)
+        if not allowed or uid not in allowed:
+            return web.Response(status=403, text="forbidden")
+        got = await self._get_history_avatar(uid)
+        if got is None:
+            return web.Response(status=404, text="not found")
+        raw, content_type = got
+        return web.Response(
+            body=raw,
+            content_type=content_type,
+            headers={
+                "Cache-Control": "private, max-age=300",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
+
+    async def _directory_data(self, request: web.Request) -> web.Response:
+        eid = request.match_info["eid"]
+        resolved = self._resolve_directory_entry(eid)
+        if resolved is None:
+            return web.json_response({"error": "通讯录链接无效或已过期"}, status=404)
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        if not isinstance(body, dict):
+            body = {}
+
+        init_data = str(body.get("initData") or "")
+        ticket_in = str(body.get("ticket") or "")
+        sig_in = str(body.get("sig") or "")
+        err = self._authorize_directory(eid, init_data=init_data, ticket=ticket_in, sig=sig_in)
+        if err:
+            return web.json_response({"error": err}, status=403)
+
+        if not self.bridge.wx_ready:
+            return web.json_response({"error": "微信尚未登录，请先在机器人私聊完成登录"}, status=503)
+
+        ticket = make_handoff_ticket(f"d:{eid}", self.bridge.cfg.telegram.bot_token)
+        action = str(body.get("action") or "get").strip()
+
+        try:
+            if action == "get":
+                state = await self._build_directory_state(eid, ticket)
+                return web.json_response({"ticket": ticket, **state})
+
+            if action == "requests":
+                reqs, pending = await self._build_requests_list(eid, ticket)
+                return web.json_response({"ticket": ticket, "requests": reqs, "pendingRequests": pending})
+
+            if action == "accept_request":
+                rid = str(body.get("requestId") or "").strip()
+                mode = "chats_only" if body.get("chatsOnly") else "plain"
+                if not rid:
+                    return web.json_response({"error": "好友请求 ID 无效"}, status=400)
+                req = await self.bridge.wx.contact_request(rid)
+                if not req.get("actionable") or req.get("state") == "contact":
+                    reqs, pending = await self._build_requests_list(eid, ticket)
+                    return web.json_response({
+                        "ticket": ticket,
+                        "requests": reqs,
+                        "pendingRequests": pending,
+                        "message": "对方已经是你的微信好友或请求已处理",
+                    })
+                version = str(req.get("version") or "")
+                privacy = CHATS_ONLY if mode == "chats_only" else None
+                key = f"dir-fr-accept-{_digest(rid, version)}-{mode}"
+                op = await self.bridge.wx.accept_contact_request(rid, version, key, privacy)
+                if op.get("state") not in OP_OK:
+                    return web.json_response({"error": f"通过好友请求失败：{op_error(op)}"}, status=502)
+                reqs, pending = await self._build_requests_list(eid, ticket)
+                state = await self._build_directory_state(eid, ticket)
+                return web.json_response({
+                    "ticket": ticket,
+                    **state,
+                    "requests": reqs,
+                    "pendingRequests": pending,
+                    "message": "已通过好友请求（仅聊天）" if mode == "chats_only" else "已通过好友请求",
+                })
+
+            if action == "delete_request":
+                rid = str(body.get("requestId") or "").strip()
+                if not rid:
+                    return web.json_response({"error": "好友请求 ID 无效"}, status=400)
+                req = await self.bridge.wx.contact_request(rid)
+                version = str(req.get("version") or "")
+                key = f"dir-fr-del-{_digest(rid, version)}"
+                op = await self.bridge.wx.delete_contact_request(rid, version, key)
+                if op.get("state") not in OP_OK:
+                    return web.json_response({"error": f"删除记录失败：{op_error(op)}"}, status=502)
+                reqs, pending = await self._build_requests_list(eid, ticket)
+                return web.json_response({
+                    "ticket": ticket,
+                    "requests": reqs,
+                    "pendingRequests": pending,
+                    "message": "已删除本地好友请求记录",
+                })
+
+            if action == "discover":
+                query = str(body.get("query") or "").strip()
+                if not query:
+                    return web.json_response({"error": "请输入要搜索的微信号"}, status=400)
+                res = await self.bridge.wx.discover_contact(query)
+                req = res.get("request") if isinstance(res.get("request"), dict) else None
+                cid = str(res.get("contactId") or "").strip()
+                ref = str(res.get("recipientRef") or "").strip()
+                if cid:
+                    self._note_directory_allowed_avatars(eid, {cid})
+                peer_id = str((req or {}).get("peerId") or cid or "").strip()
+                if peer_id:
+                    self._note_directory_allowed_avatars(eid, {peer_id})
+                name = str(
+                    res.get("displayName")
+                    or (req or {}).get("displayName")
+                    or query
+                ).strip()
+                return web.json_response({
+                    "ticket": ticket,
+                    "result": {
+                        "query": query,
+                        "displayName": name,
+                        "displayNameRendered": replace_wx_emojis(name),
+                        "contactId": cid,
+                        "recipientRef": ref,
+                        "request": {
+                            "id": str(req.get("id") or ""),
+                            "direction": str(req.get("direction") or ""),
+                            "state": str(req.get("state") or ""),
+                            "actionable": bool(req.get("actionable")),
+                            "message": one_line(req.get("message"), 160),
+                            "when": ago(req.get("updatedAt")),
+                        } if req else None,
+                        "avatarUrl": self._directory_avatar_url(eid, peer_id, ticket) if peer_id else "",
+                    },
+                })
+
+            if action == "send_request":
+                ref = str(body.get("recipientRef") or "").strip()
+                greeting = str(body.get("greeting") or "").strip()
+                chats_only = bool(body.get("chatsOnly"))
+                if not ref:
+                    return web.json_response({"error": "搜索结果已过期，请重新搜索微信号"}, status=400)
+                if len(greeting) > 300:
+                    return web.json_response({"error": "验证消息过长（最多 300 字）"}, status=400)
+                mode = "chats_only" if chats_only else "plain"
+                key = f"dir-fr-send-{_digest(ref)}-{mode}"
+                op = await self.bridge.wx.send_contact_request(
+                    ref, greeting, key, CHATS_ONLY if chats_only else None,
+                )
+                if op.get("state") not in OP_OK:
+                    return web.json_response({"error": f"发送好友请求失败：{op_error(op)}"}, status=502)
+                reqs, pending = await self._build_requests_list(eid, ticket)
+                return web.json_response({
+                    "ticket": ticket,
+                    "requests": reqs,
+                    "pendingRequests": pending,
+                    "message": "已发送好友请求（仅聊天）" if chats_only else "已发送好友请求",
+                })
+
+            if action == "create_group":
+                raw_ids = body.get("members")
+                if not isinstance(raw_ids, list):
+                    return web.json_response({"error": "请选择至少 2 位微信好友"}, status=400)
+                self_id = str(getattr(self.bridge, "_self_wxid", "") or "").strip()
+                members: list[str] = []
+                seen: set[str] = set()
+                for item in raw_ids:
+                    u = str(item or "").strip()
+                    if not u or u in seen or u == self_id or is_group_id(u) or u in _DIR_SYSTEM_IDS:
+                        continue
+                    seen.add(u)
+                    members.append(u)
+                if len(members) < 2:
+                    return web.json_response({"error": "新建群聊至少需要选择 2 位微信好友"}, status=400)
+                if len(members) > PICK_MAX:
+                    return web.json_response({"error": f"单次最多选择 {PICK_MAX} 位好友"}, status=400)
+                name = " ".join(str(body.get("name") or "").split())
+                if name and len(name.encode("utf-8")) > NAME_MAX_BYTES:
+                    return web.json_response({"error": "群聊名称过长，请精简后再试"}, status=400)
+                key = f"dir-gp-create-{secrets.token_hex(8)}"
+                op = await self.bridge.wx.create_group(members, name or None, key)
+                status, detail = op_outcome(op)
+                if status != "ok":
+                    return web.json_response({"error": f"新建群聊失败：{detail}"}, status=502)
+                res_obj = op.get("result") if isinstance(op.get("result"), dict) else {}
+                new_room = str(res_obj.get("roomId") or res_obj.get("groupId") or res_obj.get("id") or "").strip()
+                state = await self._build_directory_state(eid, ticket)
+                group_url = self._build_group_inapp_url(new_room) if is_group_id(new_room) else ""
+                return web.json_response({
+                    "ticket": ticket,
+                    **state,
+                    "groupId": new_room,
+                    "groupPageUrl": group_url,
+                    "message": "已创建微信群聊",
+                })
+
+            if action == "label_create":
+                name, v_err = validate_label_name(str(body.get("name") or ""))
+                if v_err:
+                    return web.json_response({"error": v_err}, status=400)
+                op = await self.bridge.wx.create_contact_label(name)
+                if op.get("state") not in OP_OK:
+                    return web.json_response({"error": f"新建标签失败：{op_error(op)}"}, status=502)
+                res = op.get("result") if isinstance(op.get("result"), dict) else {}
+                created_id = res.get("id")
+                state = await self._build_directory_state(eid, ticket)
+                return web.json_response({
+                    "ticket": ticket,
+                    **state,
+                    "createdLabelId": int(created_id) if created_id is not None else None,
+                    "message": "标签已存在" if res.get("reused") else "已新建标签",
+                })
+
+            if action == "label_rename":
+                try:
+                    lid = int(body.get("id"))
+                except (TypeError, ValueError):
+                    return web.json_response({"error": "标签 ID 无效"}, status=400)
+                name, v_err = validate_label_name(str(body.get("name") or ""))
+                if v_err:
+                    return web.json_response({"error": v_err}, status=400)
+                op = await self.bridge.wx.rename_contact_label(lid, name)
+                if op.get("state") not in OP_OK:
+                    return web.json_response({"error": f"重命名标签失败：{op_error(op)}"}, status=502)
+                state = await self._build_directory_state(eid, ticket)
+                return web.json_response({"ticket": ticket, **state, "message": "已重命名标签"})
+
+            if action == "label_delete":
+                try:
+                    lid = int(body.get("id"))
+                except (TypeError, ValueError):
+                    return web.json_response({"error": "标签 ID 无效"}, status=400)
+                op = await self.bridge.wx.delete_contact_label(lid)
+                if op.get("state") not in OP_OK:
+                    return web.json_response({"error": f"删除标签失败：{op_error(op)}"}, status=502)
+                state = await self._build_directory_state(eid, ticket)
+                return web.json_response({"ticket": ticket, **state, "message": "已删除标签"})
+
+            if action == "label_refresh":
+                op = await self.bridge.wx.refresh_contact_labels()
+                if op.get("state") not in OP_OK:
+                    return web.json_response({"error": f"刷新标签失败：{op_error(op)}"}, status=502)
+                state = await self._build_directory_state(eid, ticket)
+                return web.json_response({"ticket": ticket, **state, "message": "已从微信刷新标签"})
+
+            if action == "label_set_members":
+                try:
+                    lid = int(body.get("labelId"))
+                except (TypeError, ValueError):
+                    return web.json_response({"error": "标签 ID 无效"}, status=400)
+                add_ids = [str(u).strip() for u in (body.get("addIds") or []) if str(u or "").strip()]
+                rm_ids = [str(u).strip() for u in (body.get("removeIds") or []) if str(u or "").strip()]
+                ops_list: list[tuple[str, bool]] = [(u, True) for u in dict.fromkeys(add_ids)] + [
+                    (u, False) for u in dict.fromkeys(rm_ids) if u not in set(add_ids)
+                ]
+                if not ops_list:
+                    state = await self._build_directory_state(eid, ticket)
+                    return web.json_response({"ticket": ticket, **state, "message": "成员没有变化"})
+                if len(ops_list) > _LABEL_BATCH_MAX:
+                    return web.json_response({"error": f"单次最多调整 {_LABEL_BATCH_MAX} 位好友的标签"}, status=400)
+
+                ok_cnt = 0
+                fail_cnt = 0
+                for uid, want_in in ops_list:
+                    if is_group_id(uid):
+                        fail_cnt += 1
+                        continue
+                    try:
+                        c = await self.bridge.wx.contact(uid)
+                        for attempt in range(2):
+                            ver = str(c.get("privacyVersion") or "")
+                            if not ver:
+                                fail_cnt += 1
+                                break
+                            cur = _extract_label_ids(c)
+                            if want_in and lid not in cur:
+                                desired = [*cur, lid]
+                            elif not want_in and lid in cur:
+                                desired = [x for x in cur if x != lid]
+                            else:
+                                ok_cnt += 1
+                                break
+                            try:
+                                op = await self.bridge.wx.set_contact_labels(
+                                    uid, desired, ver, f"dir-lb-{secrets.token_hex(6)}",
+                                )
+                                if op.get("state") in OP_OK:
+                                    ok_cnt += 1
+                                else:
+                                    fail_cnt += 1
+                                break
+                            except WeChatError as e:
+                                if e.code == "stale_contact_privacy" and attempt == 0:
+                                    c = await self.bridge.wx.contact(uid)
+                                    continue
+                                fail_cnt += 1
+                                break
+                    except WeChatError:
+                        fail_cnt += 1
+
+                state = await self._build_directory_state(eid, ticket)
+                msg = (
+                    f"已更新 {ok_cnt} 位好友的标签（{fail_cnt} 位未能修改）"
+                    if fail_cnt else f"已更新 {ok_cnt} 位好友的标签"
+                )
+                return web.json_response({"ticket": ticket, **state, "message": msg})
+
+            if action == "sync_contacts":
+                op = await self.bridge.wx.sync_contacts()
+                if op.get("state") not in OP_OK:
+                    return web.json_response({"error": f"同步通讯录失败：{op_error(op)}"}, status=502)
+                result = op.get("result") if isinstance(op.get("result"), dict) else {}
+                self.bridge._contact_name_cache.clear()
+                self.bridge.names.clear()
+                state = await self._build_directory_state(eid, ticket)
+                complete = bool(result.get("complete") or not result.get("resumeAvailable"))
+                msg = "已从微信同步通讯录" if complete else "已同步一批联系人，可再次点击刷新继续同步"
+                return web.json_response({"ticket": ticket, **state, "complete": complete, "message": msg})
+
+            if action == "open_contact":
+                uid = str(body.get("uid") or "").strip()
+                allowed = self._directory_allowed_avatars.get(eid) or set()
+                if not uid or is_group_id(uid):
+                    return web.json_response({"error": "联系人 ID 无效"}, status=400)
+                if uid == str(getattr(self.bridge, "_self_wxid", "") or "").strip():
+                    return web.json_response({"error": "不能查看自己的好友资料页"}, status=400)
+                if uid not in allowed:
+                    return web.json_response({"error": "无权打开该联系人"}, status=403)
+                page_url = self._build_contact_inapp_url(uid)
+                if not page_url:
+                    return web.json_response({"error": "暂时无法生成好友资料链接"}, status=500)
+                return web.json_response({"ticket": ticket, "pageUrl": page_url})
+
+            if action == "open_group":
+                room = str(body.get("room") or "").strip()
+                allowed = self._directory_allowed_avatars.get(eid) or set()
+                if not room or not is_group_id(room):
+                    return web.json_response({"error": "群聊 ID 无效"}, status=400)
+                if room not in allowed:
+                    return web.json_response({"error": "无权打开该群聊"}, status=403)
+                page_url = self._build_group_inapp_url(room)
+                if not page_url:
+                    return web.json_response({"error": "暂时无法生成群聊管理链接"}, status=500)
+                return web.json_response({"ticket": ticket, "pageUrl": page_url})
+
+            if action == "open_chat":
+                wx_id = str(body.get("wxId") or "").strip()
+                allowed = self._directory_allowed_avatars.get(eid) or set()
+                if not wx_id:
+                    return web.json_response({"error": "会话 ID 无效"}, status=400)
+                if wx_id not in allowed:
+                    return web.json_response({"error": "无权打开该会话"}, status=403)
+                existed = self.bridge._dest_for_thread(wx_id) is not None
+                if not existed:
+                    try:
+                        thread = await self.bridge.wx.thread(wx_id)
+                    except WeChatError:
+                        fallback_name = str(body.get("name") or "").strip() or wx_id
+                        thread = {
+                            "id": wx_id,
+                            "kind": "group" if is_group_id(wx_id) else "direct",
+                            "displayName": fallback_name,
+                        }
+                        if _is_official_account(wx_id):
+                            thread["classification"] = {"category": "business"}
+                    chat = await self.bridge.ensure_chat(thread)
+                    if chat is None:
+                        if getattr(self.bridge, "_needs_manual_group_bind", lambda _t: False)(thread):
+                            owner_id = self.bridge.owner_id
+                            title_hint = self.bridge._title(await self.bridge._named_thread(thread))
+                            if owner_id is not None:
+                                bind_text = (
+                                    f"➕ <b>为「{_esc(title_hint)}」绑定 Telegram 群</b>\n<code>{_esc(wx_id)}</code>\n\n"
+                                    "请点击下方按钮新建或选择一个 Telegram 群（选定后会自动改群名并同步微信头像）："
+                                )
+                                await self.bridge.bot.send_message(
+                                    owner_id,
+                                    bind_text,
+                                    parse_mode="html",
+                                    buttons=self.bridge._bind_group_buttons(wx_id, title_hint),
+                                )
+                                await self.bridge._prompt_request_chat(owner_id, wx_id, title_hint, thread)
+                            return web.json_response({
+                                "ticket": ticket,
+                                "needsBind": True,
+                                "message": "已把建群/绑群按钮发到机器人私聊，请返回私聊选择群组",
+                            })
+                        noun = self.bridge._thread_noun(wx_id, thread)
+                        return web.json_response({"error": f"暂时无法自动建立 Telegram {noun}"}, status=502)
+                jump = await self.bridge._chat_jump_url(wx_id)
+                noun = self.bridge._thread_noun(wx_id)
+                title = self.bridge._link_title(wx_id) or str(body.get("name") or wx_id)
+                return web.json_response({
+                    "ticket": ticket,
+                    "chatUrl": jump or "",
+                    "existed": existed,
+                    "title": title,
+                    "message": (
+                        f"已打开 {title}" if jump
+                        else f"已建立 Telegram {noun}「{title}」，请在 Telegram 聊天列表中打开"
+                    ),
+                })
+
+            return web.json_response({"error": f"不支持的操作：{action}"}, status=400)
+        except WeChatError as e:
+            status = 403 if e.status == 403 else (404 if e.status == 404 else 502)
+            msg = friendly(e.code) if e.code != _api_error(e) else _api_error(e)
+            return web.json_response({"error": msg}, status=status)
+
+
+DIRECTORY_HTML = load_text("directory.html")

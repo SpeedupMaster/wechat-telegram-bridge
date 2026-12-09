@@ -965,6 +965,7 @@
   var eid = CFG.eid || '';
   var sig = CFG.sig || '';
   var initialTab = CFG.initialTab || '';
+  var backToPrev = /(?:^|[?&])back=1(?:&|$)/.test(location.search);
 
   // Telegram Mini App initData & theme extraction
   var hp = {};
@@ -1258,6 +1259,10 @@
       render();
       return true;
     }
+    if (backToPrev && window.history.length > 1) {
+      window.history.back();
+      return true;
+    }
     return false;
   }
 
@@ -1287,7 +1292,8 @@
     var startX = 0, startY = 0, startAt = 0, lastDx = 0;
 
     function canSwipeBack() {
-      return !state.loading && !state.error && state.view !== 'main' && modalMask.hidden;
+      var hasTarget = state.view !== 'main' || (backToPrev && window.history.length > 1);
+      return !state.loading && !state.error && hasTarget && modalMask.hidden;
     }
     function resetStage() {
       tracking = false; locked = false; armed = false; lastDx = 0;
@@ -2686,7 +2692,8 @@
       state.view === 'members' || state.view === 'invite' || state.view === 'kick'
     );
     document.body.classList.toggle('view-sheet', isSheetView);
-    syncTgChrome(isSheetView, !state.loading && !state.error && state.view !== 'main');
+    var showNativeBack = !state.loading && !state.error && (state.view !== 'main' || backToPrev);
+    syncTgChrome(isSheetView, showNativeBack);
     mainEl.textContent = '';
 
     if (state.loading) {
