@@ -15,22 +15,41 @@
   html, body { margin: 0; min-height: 100%; background: var(--bg); color: var(--fg); }
   body { font: 16px/1.6 -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
          display: flex; align-items: center; justify-content: center; padding: 24px; }
-  .box { width: 100%; max-width: 420px; text-align: center; }
+  .box { width: 100%; max-width: 420px; text-align: center; opacity: 0; pointer-events: none;
+         transition: opacity .2s ease; }
+  .box.show { opacity: 1; pointer-events: auto; }
   .msg { color: var(--muted); margin: 0 0 20px; }
   .open, .retry { display: block; width: 100%; padding: 12px 16px; border-radius: 10px;
                   text-decoration: none; font-weight: 600; margin-top: 10px; }
   .open { background: #07c160; color: #fff; }
   .retry { background: var(--btn-sec); color: var(--fg); }
 </style>
-</head>
-<body>
-<div class="box">
-  <p class="msg">__REASON__</p>
-  __OPEN__
-  __RETRY__
-</div>
+<noscript><style>.box { opacity: 1 !important; pointer-events: auto !important; }</style></noscript>
 <script nonce="__NONCE__">
 (function () {
+  var hp = {};
+  try {
+    location.hash.slice(1).split('&').forEach(function (kv) {
+      var i = kv.indexOf('=');
+      if (i > 0) hp[decodeURIComponent(kv.slice(0, i))] = decodeURIComponent(kv.slice(i + 1));
+    });
+  } catch (e) {}
+  var theme = null;
+  try {
+    var rawTheme = hp.tgWebAppThemeParams || sessionStorage.getItem('tgWebAppThemeParams');
+    if (rawTheme) {
+      sessionStorage.setItem('tgWebAppThemeParams', rawTheme);
+      theme = JSON.parse(rawTheme);
+    }
+  } catch (e) {}
+  var root = document.documentElement;
+  function okColor(c) { return typeof c === 'string' && /^#[0-9a-fA-F]{6}$/.test(c); }
+  if (theme) {
+    if (okColor(theme.bg_color)) root.style.setProperty('--bg', theme.bg_color);
+    if (okColor(theme.text_color)) root.style.setProperty('--fg', theme.text_color);
+    if (okColor(theme.hint_color)) root.style.setProperty('--muted', theme.hint_color);
+    if (okColor(theme.secondary_bg_color)) root.style.setProperty('--btn-sec', theme.secondary_bg_color);
+  }
   function post(type, data) {
     try {
       if (window.TelegramWebviewProxy && window.TelegramWebviewProxy.postEvent) {
@@ -42,13 +61,32 @@
       }
     } catch (e) {}
   }
+  var bg = (theme && okColor(theme.bg_color)) ? theme.bg_color : (
+    window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? '#17181c' : '#ffffff'
+  );
+  post('web_app_set_header_color', {color: bg});
+  post('web_app_set_background_color', {color: bg});
   post('web_app_expand');
   post('web_app_ready');
   var target = __URL_JS__;
+  if (target && /^http:\/\/mp\.weixin\.qq\.com\//i.test(target)) {
+    target = 'https://' + target.slice(7);
+  }
   if (target && /^https?:\/\//i.test(target)) {
     window.location.replace(target);
   }
+  setTimeout(function () {
+    var box = document.getElementById('fallback');
+    if (box) box.classList.add('show');
+  }, 2500);
 })();
 </script>
+</head>
+<body>
+<div class="box" id="fallback">
+  <p class="msg">__REASON__</p>
+  __OPEN__
+  __RETRY__
+</div>
 </body>
 </html>
