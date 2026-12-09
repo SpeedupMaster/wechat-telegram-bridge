@@ -9,6 +9,7 @@ import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 from urllib.parse import urlencode
 
 import aiohttp
@@ -453,6 +454,9 @@ class MomentsMiniAppTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("web_app_setup_swipe_behavior", html_page)
             self.assertNotIn("backdrop-filter", html_page)
             self.assertIn("decoding = 'async'", html_page)
+            self.assertNotIn('id="videoModal"', html_page)
+            self.assertIn("startInlineVideo", html_page)
+            self.assertIn("webkit-playsinline", html_page)
             self.assertNotIn("刷新动态", html_page)
             self.assertNotIn("查看相册", html_page)
             self.assertIn("onMomentLike", html_page)
@@ -506,6 +510,17 @@ class MomentsMiniAppTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(r.status, 206)
             self.assertEqual(r.headers["Content-Range"], "bytes 0-9/21")
             self.assertEqual(await r.read(), b"0123456789")
+
+        # Video thumb falling back to video/mp4 extracts a JPEG poster frame when ffmpeg succeeds
+        vid_thumb_url = data["items"][1]["media"][0]["thumbUrl"]
+        with patch(
+            "bridge.webapp.moments.stickers.extract_video_meta_and_thumb",
+            return_value=(720, 1280, 12.0, b"\xff\xd8\xff\xe0POSTER"),
+        ):
+            async with self.http.get(f"http://127.0.0.1:{self.b.web_app.bound_port}{vid_thumb_url}") as r:
+                self.assertEqual(r.status, 200)
+                self.assertEqual(r.content_type, "image/jpeg")
+                self.assertEqual(await r.read(), b"\xff\xd8\xff\xe0POSTER")
 
         # 7) Unauthorized post ID rejected with 403
         async with self.http.get(f"{self.base}/moments/feed/media/99999999999999/0?ticket={ticket}") as r:

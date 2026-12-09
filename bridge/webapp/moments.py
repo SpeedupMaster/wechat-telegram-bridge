@@ -451,6 +451,11 @@ class MomentsWebMixin:
                     mime = "image/jpeg"
                 except Exception:
                     pass
+        elif mime.startswith("video/") and variant == "thumb":
+            meta = await stickers.run_in_media_executor(stickers.extract_video_meta_and_thumb, raw)
+            if meta and meta[3]:
+                raw = meta[3]
+                mime = "image/jpeg"
         elif not mime.startswith("video/"):
             mime = _sniff_web_image_mime(raw, mime)
 
