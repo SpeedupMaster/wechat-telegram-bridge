@@ -1,4 +1,4 @@
-"""WeChat Moments timeline, album, detail, and media viewing (agent-wechat >= 4.1.0)."""
+"""WeChat Moments Mini App entry commands, hiding without WEB_APP_URL, and Mini App server (agent-wechat >= 4.1.0)."""
 from __future__ import annotations
 
 import hashlib
@@ -13,17 +13,24 @@ from urllib.parse import urlencode
 
 import aiohttp
 import httpx
+from telethon import types
 
-from bridge.webapp import WebApp
 from bridge.config import BridgeConfig, Config, TelegramConfig, WeChatConfig
 from bridge.core import Bridge
 from bridge.moments import _format_location
-from tests.fakes import AVATAR, FakeBot, FakeDaemon, FakeUser, _CallbackEvent, tg_event
+from bridge.webapp import WebApp
+from tests.fakes import AVATAR, FakeBot, FakeDaemon, FakeUser, forum_event, tg_event
 
 BOB = "wxid_bob"
 ALICE = "wxid_alice"
 ALICE2 = "wxid_alice2"
+DUP1 = "wxid_dup1"
+DUP2 = "wxid_dup2"
 ROOM = "room@chatroom"
+
+
+def _btn_url(btn) -> str | None:
+    return getattr(btn, "url", None) or getattr(getattr(btn, "type", None), "url", None)
 
 
 class MomentsDaemon(FakeDaemon):
@@ -131,7 +138,7 @@ class MomentsDaemon(FakeDaemon):
         return super().handler(request)
 
 
-class MomentsTests(unittest.IsolatedAsyncioTestCase):
+class MomentsHiddenWithoutWebAppTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         cfg = Config(
@@ -165,64 +172,12 @@ class MomentsTests(unittest.IsolatedAsyncioTestCase):
             privacyVersion="v1",
         )
         self.b.store.link(BOB, -600, "小王")
-
-        self.daemon.add_contact(ALICE, "陈明", remark="陈明", relation="friend")
-        self.daemon.add_contact(ALICE2, "陈小敏", remark="陈小敏", relation="friend")
-
-        self.daemon.add_thread(ROOM, "读书群", kind="group")
-        self.b.store.link(ROOM, -602, "👥 读书群")
-
-        self.daemon.album_notices[BOB] = "朋友仅展示最近三天的朋友圈"
-        self.daemon.add_post(
-            "10000000000001", BOB,
-            author_name="Wang",
-            text="西湖散步真舒服[呲牙]",
-            kind="images",
-            location={"city": "杭州", "name": "西湖景区", "address": "杭州市西湖区", "latitude": 30.25, "longitude": 120.15},
-            media=[
-                {"index": 0, "kind": "image", "width": 1200, "height": 900, "durationSeconds": None},
-                {"index": 1, "kind": "image", "width": 1200, "height": 900, "durationSeconds": None},
-            ],
-            likes=[{"user": ALICE, "name": "Chen", "at": 1700000100}, {"user": "wxid_me", "name": "Me", "at": 1700000200}],
-            comments=[
-                {"id": "1", "user": ALICE, "name": "Chen", "text": "风景真好", "replyTo": None, "at": 1700000300,
-                 "imageCount": 0, "stickers": []},
-                {"id": "2", "user": BOB, "name": "Wang", "text": "下次一起", "replyTo": {"id": "1", "user": ALICE},
-                 "at": 1700000400, "imageCount": 1, "stickers": [{"md5": "abc", "width": 100, "height": 100}]},
-            ],
-            liked_by_me=True,
-        )
-        self.daemon.media_blobs[("10000000000001", 0)] = (b"\xff\xd8\xffFAKEJPG0", "image/jpeg")
-        self.daemon.media_blobs[("10000000000001", 1)] = (b"\xff\xd8\xffFAKEJPG1", "image/jpeg")
-
-        self.daemon.add_post(
-            "10000000000002", ALICE,
-            text="好文推荐",
-            kind="article",
-            share={"kind": "article", "title": "深入理解微信协议", "source": "技术周刊", "url": "https://mp.weixin.qq.com/s/demo"},
-        )
-        self.daemon.add_post(
-            "10000000000003", "wxid_me",
-            text="我的旅行视频",
-            kind="video",
-            media=[{"index": 0, "kind": "video", "width": 720, "height": 1280, "durationSeconds": 15.0}],
-        )
-        self.daemon.media_blobs[("10000000000003", 0)] = (b"\x00\x00\x00\x18ftypmp42FAKE", "video/mp4")
         self.msg_id = 80
 
     async def asyncTearDown(self):
         await self.b.close()
         self.b.store.db.close()
         self.tmp.cleanup()
-
-    @staticmethod
-    def labels(buttons) -> list[str]:
-        return [b.text for row in (buttons or []) for b in row]
-
-    async def send(self, text: str, chat: int):
-        self.msg_id += 1
-        await self.b.on_tg_message(tg_event(chat, self.msg_id, text))
-        return self.b.bot.sent[-1]
 
     async def private(self, text: str) -> tuple[str, dict]:
         box: list[tuple[str, dict]] = []
@@ -233,117 +188,63 @@ class MomentsTests(unittest.IsolatedAsyncioTestCase):
         await self.b.on_bot_command(SimpleNamespace(sender_id=999, raw_text=text, reply=reply))
         return box[-1]
 
-    async def click(self, buttons, label: str, *, chat_id: int | None = None, msg_id: int | None = None):
-        btn = next(b for row in buttons for b in row if label in b.text)
-        raw = btn.type.data if hasattr(btn, "type") else btn.data
-        cb = _CallbackEvent(999, raw, chat_id=chat_id, msg_id=msg_id)
-        await self.b.on_bot_callback(cb)
-        return cb
+    async def test_moments_hidden_from_menus_help_and_contact_card_without_web_app(self):
+        await self.b.sync_bot_commands()
+        scopes = {s: [c for c, _ in cmds] for s, cmds in self.b.bot.commands}
+        self.assertNotIn("moments", scopes[types.BotCommandScopeDefault])
+        self.assertNotIn("moments", scopes[types.BotCommandScopeUsers])
+        self.assertNotIn("moments", scopes[types.BotCommandScopeChats])
 
-    async def test_feed_pagination_refresh_and_author_lookup(self):
-        # Add extra posts so feed exceeds page size (6)
-        for i in range(4, 10):
-            self.daemon.add_post(f"1000000000000{i}", ALICE, text=f"日常动态 {i}")
+        help_txt, _ = await self.private("/help")
+        self.assertNotIn("/moments", help_txt)
 
-        txt, kw = await self.private("/pyq")
-        self.assertIn("微信朋友圈", txt)
-        self.assertIn("小王", txt)
-        self.assertIn("🖼 2图", txt)
-        self.assertIn("下一页 ➡️", self.labels(kw["buttons"]))
-        self.assertIn("👤 我的朋友圈", self.labels(kw["buttons"]))
+        await self.b.on_tg_message(tg_event(-600, 81, "/help"))
+        self.assertNotIn("/moments", self.b.bot.sent[-1].text)
 
-        # Next -> Prev pagination uses `before` cursor
-        cb_p2 = await self.click(kw["buttons"], "下一页")
-        self.assertIn("第 2 页", cb_p2.edits[-1][0])
-        self.assertTrue(self.daemon.calls[-1][2].get("before"))
-        cb_p1 = await self.click(cb_p2.edits[-1][1]["buttons"], "上一页")
-        self.assertIn("西湖散步真舒服😁", cb_p1.edits[-1][0])
+        # /contact card hides the Moments button when WEB_APP_URL is unset
+        await self.b.on_tg_message(tg_event(-600, 82, "/contact"))
+        card = self.b.bot.sent[-1]
+        labels = [b.text for row in card.kwargs["buttons"] for b in row]
+        self.assertNotIn("朋友圈", labels)
 
-        # Refresh button passes refresh=true
-        await self.click(kw["buttons"], "刷新")
-        self.assertEqual(self.daemon.calls[-1][2].get("refresh"), "true")
+        # Manual /moments or /pyq tells user WEB_APP_URL is required (and never fetches feed)
+        txt, kw = await self.private("/moments")
+        self.assertIn("WEB_APP_URL", txt)
+        self.assertNotIn("buttons", kw)
 
-        # `/moments me` opens own album
-        me_txt, _ = await self.private("/moments me")
-        self.assertIn("我的朋友圈", me_txt)
-        self.assertIn("我的旅行视频", me_txt)
+        await self.b.on_tg_message(tg_event(-600, 83, "/pyq"))
+        self.assertIn("WEB_APP_URL", self.b.bot.sent[-1].text)
+        self.assertEqual(self.daemon.calls, [])
 
-        # Single-match friend search opens album directly with notice
-        bob_txt, _ = await self.private("/moments 小王")
-        self.assertIn("小王的朋友圈", bob_txt)
-        self.assertIn("朋友仅展示最近三天的朋友圈", bob_txt)
+    async def test_moments_hidden_in_topics_mode_and_unbound_topic(self):
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        try:
+            cfg = Config(
+                WeChatConfig(token="secret-token"),
+                TelegramConfig(api_id=1, api_hash="x", bot_token="y"),
+                BridgeConfig(mode="topics", forum_chat=-1009000000001, create_interval_seconds=0, sync_avatar=False),
+                Path(tmp.name) / "config.toml",
+            )
+            b = Bridge(cfg, user_client=FakeUser(), bot_client=FakeBot())
+            b.bot_me = SimpleNamespace(id=777, username="mybot")
+            b.owner_id = 999
+            b.tg_ready.set()
+            await b.sync_bot_commands()
+            scopes = {s: [c for c, _ in cmds] for s, cmds in b.bot.commands}
+            self.assertNotIn("moments", scopes[types.BotCommandScopeUsers])
+            self.assertNotIn("moments", scopes[types.BotCommandScopeChats])
 
-        # Ambiguous friend search shows picker
-        amb_txt, amb_kw = await self.private("/moments 陈")
-        self.assertIn("找到 2 位", amb_txt)
-        cb_pick = await self.click(amb_kw["buttons"], "陈明")
-        self.assertIn("陈明的朋友圈", cb_pick.edits[-1][0])
+            # Unbound topic ignores /moments silently instead of asking to /link
+            sent_before = len(b.bot.sent)
+            await b.on_forum_message(forum_event(-1009000000001, 10, "/moments", topic=42))
+            self.assertEqual(len(b.bot.sent), sent_before)
 
-    async def test_detail_rendering_and_media_delivery_photos_and_video(self):
-        # Direct post ID lookup -> renders emoji, location, likes, comments with replyTo/image/sticker
-        txt, kw = await self.private("/moments 10000000000001")
-        self.assertIn("小王", txt)
-        self.assertIn("西湖散步真舒服😁", txt)
-        self.assertIn("📍 杭州 · 西湖景区 · 杭州市西湖区", txt)
-        self.assertIn("❤️ 陈明、我", txt)
-        self.assertIn("陈明</b>：风景真好", txt)
-        self.assertIn("小王</b> 回复 <b>陈明</b>：下次一起 [图片] [表情]", txt)
-        self.assertIn("🖼 查看全部图片（2 张）", self.labels(kw["buttons"]))
-
-        # Download & send both photos
-        sent_before = len(self.b.bot.sent)
-        await self.click(kw["buttons"], "查看全部图片", chat_id=999, msg_id=55)
-        new_msgs = self.b.bot.sent[sent_before:]
-        self.assertEqual(len(new_msgs), 2)
-        self.assertEqual(new_msgs[0].file.name, "moment-10000000000001-0.jpg")
-        self.assertEqual(new_msgs[0].file.read(), b"\xff\xd8\xffFAKEJPG0")
-        self.assertIn("1/2", new_msgs[0].kwargs["caption"])
-        self.assertIn("2/2", new_msgs[1].kwargs["caption"])
-
-        # Shared article detail has clickable URL button
-        art_txt, art_kw = await self.private("/moments 10000000000002")
-        self.assertIn("公众号文章", art_txt)
-        self.assertIn("深入理解微信协议", art_txt)
-        url_btn = art_kw["buttons"][0][0]
-        self.assertEqual(getattr(url_btn, "url", None) or getattr(url_btn.type, "url", None), "https://mp.weixin.qq.com/s/demo")
-
-        # Video post delivers mp4 with supports_streaming=True
-        vid_txt, vid_kw = await self.private("/moments 10000000000003")
-        self.assertIn("🎬 <b>视频动态</b>（0:15）", vid_txt)
-        sent_before_v = len(self.b.bot.sent)
-        await self.click(vid_kw["buttons"], "发送视频", chat_id=999, msg_id=56)
-        vmsg = self.b.bot.sent[-1]
-        self.assertEqual(len(self.b.bot.sent), sent_before_v + 1)
-        self.assertEqual(vmsg.file.name, "moment-10000000000003-0.mp4")
-        self.assertTrue(vmsg.kwargs.get("supports_streaming"))
-
-    async def test_bridged_chat_shortcut_contact_card_entry_and_errors(self):
-        # Group chat /moments refused cleanly
-        grp = await self.send("/moments", -602)
-        self.assertIn("微信群聊", grp.text)
-
-        # Direct chat /moments opens BOB's album
-        bob_album = await self.send("/moments", -600)
-        self.assertIn("小王的朋友圈", bob_album.text)
-
-        # /contact card 📸 朋友圈 button opens album with ↩️ 返回资料卡
-        card = await self.send("/contact", -600)
-        cb_mm = await self.click(card.kwargs["buttons"], "📸 朋友圈")
-        self.assertIn("小王的朋友圈", cb_mm.edits[-1][0])
-        self.assertIn("↩️ 返回资料卡", self.labels(cb_mm.edits[-1][1]["buttons"]))
-        cb_back = await self.click(cb_mm.edits[-1][1]["buttons"], "返回资料卡")
-        self.assertIn("微信好友", cb_back.edits[-1][0])
-
-        # Error translation on moments_rejected & media_error
-        self.daemon.http_error = (403, "moments_rejected")
-        err_txt, _ = await self.private("/moments")
-        self.assertIn("微信拒绝读取朋友圈", err_txt)
-
-        self.daemon.http_error = None
-        _, vid_kw = await self.private("/moments 10000000000003")
-        self.daemon.media_error = (502, "moments_media_download_failed")
-        cb_merr = await self.click(vid_kw["buttons"], "发送视频", chat_id=999, msg_id=60)
-        self.assertIn("朋友圈媒体下载失败", cb_merr.edits[-1][0])
+            await b.on_forum_message(forum_event(-1009000000001, 11, "/help", topic=42))
+            self.assertNotIn("/moments", b.bot.sent[-1].text)
+            await b.close()
+            b.store.db.close()
+        finally:
+            tmp.cleanup()
 
     def test_location_dedup(self):
         self.assertEqual(_format_location({"city": "上海", "name": "上海外滩", "address": "上海"}), "上海 · 上海外滩")
@@ -402,8 +303,15 @@ class MomentsMiniAppTests(unittest.IsolatedAsyncioTestCase):
             privacy={"chatsOnly": False, "hideMyPosts": False, "hideTheirPosts": False},
             privacyVersion="v1",
         )
+        self.daemon.add_contact(ALICE, "陈明", remark="陈明", relation="friend")
+        self.daemon.add_contact(ALICE2, "陈小敏", remark="陈小敏", relation="friend")
+        self.daemon.add_contact(DUP1, "张伟", remark="张伟", relation="friend")
+        self.daemon.add_contact(DUP2, "张伟", remark="张伟", relation="friend")
         self.daemon.add_contact("wxid_me", "淡淡定定有钱剩", nickname="淡淡定定有钱剩", relation="friend")
         self.b.store.link(BOB, -600, "小王")
+
+        self.daemon.add_thread(ROOM, "读书群", kind="group")
+        self.b.store.link(ROOM, -602, "👥 读书群")
 
         self.daemon.add_post(
             "10000000000001", BOB,
@@ -444,19 +352,94 @@ class MomentsMiniAppTests(unittest.IsolatedAsyncioTestCase):
         await self.b.on_bot_command(SimpleNamespace(sender_id=999, raw_text=text, reply=reply))
         return box[-1]
 
+    async def test_moments_commands_only_show_mini_app_buttons_and_register_menus(self):
+        # Menus and /help include /moments when WEB_APP_URL is configured
+        await self.b.sync_bot_commands()
+        scopes = {s: [c for c, _ in cmds] for s, cmds in self.b.bot.commands}
+        self.assertIn("moments", scopes[types.BotCommandScopeUsers])
+        self.assertIn("moments", scopes[types.BotCommandScopeChats])
+
+        help_txt, _ = await self.private("/help")
+        self.assertIn("/moments", help_txt)
+
+        # Bare /moments & /pyq: single "朋友圈" button, no text feed fetched
+        for cmd in ("/moments", "/pyq"):
+            txt, kw = await self.private(cmd)
+            self.assertNotIn("九宫格测试", txt)
+            self.assertEqual(len(kw["buttons"]), 1)
+            self.assertEqual(len(kw["buttons"][0]), 1)
+            btn = kw["buttons"][0][0]
+            self.assertEqual(btn.text, "朋友圈")
+            self.assertEqual(_btn_url(btn), "https://t.me/mybot/app?startapp=m_feed")
+        self.assertEqual(self.daemon.calls, [])
+
+        # /moments <friend>: single "<friend>的朋友圈" button
+        bob_txt, bob_kw = await self.private("/moments 小王")
+        self.assertIn("小王的朋友圈", bob_txt)
+        self.assertEqual(len(bob_kw["buttons"]), 1)
+        self.assertEqual(len(bob_kw["buttons"][0]), 1)
+        bob_btn = bob_kw["buttons"][0][0]
+        self.assertEqual(bob_btn.text, "小王的朋友圈")
+        self.assertEqual(_btn_url(bob_btn), f"https://t.me/mybot/app?startapp=m_a_{BOB}")
+
+        # /moments <wxid>: direct Mini App button
+        _, wxid_kw = await self.private(f"/moments {BOB}")
+        self.assertEqual(wxid_kw["buttons"][0][0].text, "小王的朋友圈")
+        self.assertEqual(_btn_url(wxid_kw["buttons"][0][0]), f"https://t.me/mybot/app?startapp=m_a_{BOB}")
+
+        # /moments <ambiguous>: direct Mini App URL buttons for each match
+        amb_txt, amb_kw = await self.private("/moments 陈")
+        self.assertIn("找到 2 位", amb_txt)
+        self.assertEqual([row[0].text for row in amb_kw["buttons"]], ["陈明的朋友圈", "陈小敏的朋友圈"])
+        self.assertEqual(
+            [_btn_url(row[0]) for row in amb_kw["buttons"]],
+            [f"https://t.me/mybot/app?startapp=m_a_{ALICE}", f"https://t.me/mybot/app?startapp=m_a_{ALICE2}"],
+        )
+
+        # Duplicate display names include wxid disambiguation in button labels
+        _, dup_kw = await self.private("/moments 张伟")
+        self.assertEqual(
+            [row[0].text for row in dup_kw["buttons"]],
+            [f"张伟 ({DUP1})的朋友圈", f"张伟 ({DUP2})的朋友圈"],
+        )
+
+        # /moments me -> own album button
+        _, me_kw = await self.private("/moments me")
+        self.assertEqual(me_kw["buttons"][0][0].text, "我的朋友圈")
+        self.assertEqual(_btn_url(me_kw["buttons"][0][0]), "https://t.me/mybot/app?startapp=m_a_wxid_me")
+
+        # /moments <post_id> -> single post Mini App button
+        _, post_kw = await self.private("/moments 10000000000001")
+        self.assertEqual(post_kw["buttons"][0][0].text, "查看朋友圈动态")
+        self.assertEqual(_btn_url(post_kw["buttons"][0][0]), "https://t.me/mybot/app?startapp=m_p_10000000000001")
+
+        # /moments not found
+        miss_txt, miss_kw = await self.private("/moments 不存在的好友")
+        self.assertIn("没有找到匹配", miss_txt)
+        self.assertNotIn("buttons", miss_kw)
+
+        # Direct bridged chat /moments -> single friend Mini App button; group chat refused
+        await self.b.on_tg_message(tg_event(-600, 11, "/moments"))
+        direct_msg = self.b.bot.sent[-1]
+        self.assertEqual(len(direct_msg.kwargs["buttons"]), 1)
+        self.assertEqual(direct_msg.kwargs["buttons"][0][0].text, "小王的朋友圈")
+        self.assertEqual(_btn_url(direct_msg.kwargs["buttons"][0][0]), f"https://t.me/mybot/app?startapp=m_a_{BOB}")
+
+        await self.b.on_tg_message(tg_event(-602, 12, "/moments"))
+        self.assertIn("微信群聊", self.b.bot.sent[-1].text)
+        self.assertEqual(self.daemon.calls, [])
+
     async def test_moments_mini_app_links_auth_data_avatar_and_range_media(self):
         # 1) /moments and /contact attach Mini App URL buttons
         _, kw = await self.private("/moments")
         btn0 = kw["buttons"][0][0]
-        self.assertIn("Mini App", btn0.text)
-        url = getattr(btn0, "url", None) or getattr(btn0.type, "url", None)
-        self.assertEqual(url, "https://t.me/mybot/app?startapp=m_feed")
+        self.assertEqual(btn0.text, "朋友圈")
+        self.assertEqual(_btn_url(btn0), "https://t.me/mybot/app?startapp=m_feed")
 
         await self.b.on_tg_message(tg_event(-600, 10, "/contact"))
         contact_card = self.b.bot.sent[-1]
-        mm_btn = next(b for row in contact_card.kwargs["buttons"] for b in row if "朋友圈" in b.text and "📸" in b.text)
-        mm_url = getattr(mm_btn, "url", None) or getattr(mm_btn.type, "url", None)
-        self.assertEqual(mm_url, f"https://t.me/mybot/app?startapp=m_a_{BOB}")
+        mm_btn = next(b for row in contact_card.kwargs["buttons"] for b in row if b.text == "朋友圈")
+        self.assertEqual(_btn_url(mm_btn), f"https://t.me/mybot/app?startapp=m_a_{BOB}")
 
         # 2) Shell page served via tgWebAppStartParam=m_feed & m_a_<wxid>
         async with self.http.get(f"{self.base}/?tgWebAppStartParam=m_feed") as r:

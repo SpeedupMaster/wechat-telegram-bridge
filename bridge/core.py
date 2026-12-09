@@ -89,6 +89,7 @@ from .formatting import (
     enrich_history_items_from_sources,
     format_chat_history_chunks,
     format_chat_history_compact,
+    format_help,
     format_wx_body,
     forum_setup_text,
     history_items_from_sources,
@@ -262,7 +263,6 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
         self._label_picks: dict[str, dict] = {}  # pick id -> /contact or /labels contact label editor
         self._fav_sessions: dict[str, dict] = {}  # sid -> /fav cursor pagination state
         self._fav_tag_picks: dict[str, dict] = {}  # pid -> /fav item tag editor
-        self._moment_sessions: dict[str, dict] = {}  # sid -> /moments cursor pagination state
         self._calls_retry_sleep: float = 300.0
         self._calls_client_id: str = ""
         self._calls_caps: dict = {}
@@ -332,6 +332,9 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
         """Register private and group `/` menus with Telegram."""
         private, group = ((TOPIC_PRIVATE_BOT_COMMANDS, TOPIC_GROUP_BOT_COMMANDS) if self.topics
                           else (PRIVATE_BOT_COMMANDS, GROUP_BOT_COMMANDS))
+        if self.web_app is None:
+            private = [item for item in private if item[0] != "moments"]
+            group = [item for item in group if item[0] != "moments"]
         scopes = [
             (types.BotCommandScopeDefault(), private),
             (types.BotCommandScopeUsers(), private),
@@ -3076,7 +3079,11 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
                 await self._handle_group_link(event, arg.strip())
                 return
             if cmd_name == "/help":
-                await self.bot.send_message(chat_id, TOPIC_GROUP_HELP if is_topic else GROUP_HELP, parse_mode="html",
+                help_body = format_help(
+                    TOPIC_GROUP_HELP if is_topic else GROUP_HELP,
+                    web_app=self.web_app is not None,
+                )
+                await self.bot.send_message(chat_id, help_body, parse_mode="html",
                                             reply_to=await self._bot_reply_id(chat_id, msg.id))
                 return
             if cmd_name in GROUP_COMMANDS:

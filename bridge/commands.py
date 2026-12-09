@@ -25,6 +25,7 @@ from .formatting import (
     _reply_target,
     _short,
     _topic_gone,
+    format_help,
 )
 from .groups import GROUP_COMMANDS
 from .wechat import APP, APP_GROUP_NOTE, SEND_OK, WeChatError, is_group_id, is_group_note_message
@@ -164,11 +165,15 @@ class CommandsMixin:
             else:
                 await self._handle_group_link(event, arg.strip())
         elif cmd_name == "/help":
-            await self._send_group_notice(event.chat_id, msg.id, TOPIC_GROUP_HELP)
+            await self._send_group_notice(
+                event.chat_id, msg.id, format_help(TOPIC_GROUP_HELP, web_app=self.web_app is not None),
+            )
         elif cmd_name in ("/wx", "/unlink", "/members", "/at", "/recall", "/rename", "/title", "/avatar",
                           "/contact", "/info", "/card", "/sharecard",
                           "/pat", "/jielong",
-                          "/call", "/remark", "/labels", "/moments", "/pyq", "/transfers", *GROUP_COMMANDS):
+                          "/call", "/remark", "/labels", "/transfers", *GROUP_COMMANDS) or (
+            self.web_app is not None and cmd_name in ("/moments", "/pyq")
+        ):
             await self._send_group_notice(event.chat_id, msg.id,
                                           "这个话题还没有绑定微信会话，发送 <code>/link</code> 绑定。")
 
@@ -637,9 +642,6 @@ class CommandsMixin:
         if str(action).startswith("fv_"):
             await self.on_favorite_ui(event, payload)
             return
-        if str(action).startswith("mm_"):
-            await self.on_moment_ui(event, payload)
-            return
         if str(action).startswith("gp_"):
             await self.on_group_ui(event, payload)
             return
@@ -850,7 +852,8 @@ class CommandsMixin:
         noun = "话题" if self.topics else "群"
         try:
             if cmd in ("/start", "/help"):
-                await event.reply(TOPIC_HELP if self.topics else HELP, parse_mode="html")
+                help_body = format_help(TOPIC_HELP if self.topics else HELP, web_app=self.web_app is not None)
+                await event.reply(help_body, parse_mode="html")
             elif cmd in ("/card", "/sharecard"):
                 await event.reply(
                     f"🪪 请在要发送名片的微信会话（对应 Telegram {noun}）内发送 <code>/card [关键词 | me]</code>。",
@@ -1030,7 +1033,7 @@ class CommandsMixin:
                     parse_mode="html", buttons=buttons)
             elif cmd == "/wxlogin":
                 await self.request_wechat_login(force_qr=(arg.lower() in ("qr", "scan")))
-            elif cmd in ("/find", "/open", "/requests", "/transfers", "/labels", "/fav", "/favorites", "/moments", "/pyq", "/add", "/newgroup", "/syncnames") and not self.wx_ready:
+            elif cmd in ("/find", "/open", "/requests", "/transfers", "/labels", "/fav", "/favorites", "/add", "/newgroup", "/syncnames") and not self.wx_ready:
                 await event.reply(
                     "🔐 微信尚未登录，请先在手机微信上确认登录或扫码登录，也可以点击下方按钮重新发起登录。",
                     buttons=self._wx_login_buttons())

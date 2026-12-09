@@ -1,22 +1,20 @@
-"""WeChat Moments browsing: timeline feed, per-contact album, post details, and media viewing (agent-wechat >= 4.1.0)."""
+"""WeChat Moments Mini App entry points and shared helpers (agent-wechat >= 4.1.0)."""
 from __future__ import annotations
 
-import io
 import logging
-import secrets
-from datetime import datetime
 
-from telethon import Button, errors
+from telethon import Button
 
-from .botapi import BotApiFileTooBigError
-from .contacts import ago
-from .formatting import MEDIA_REASONS, _esc, _fmt_wx_text, _format_duration, _short
-from .wechat import _CHINA_TZ, WeChatError, _ext, is_group_id
+from .formatting import MEDIA_REASONS, _esc, _short
+from .wechat import WeChatError, is_group_id
 
 log = logging.getLogger("moments")
 
-MOMENTS_PAGE_SIZE = 6
 _SELF_TOKENS = frozenset({"me", "self", "我", "自己"})
+_MOMENTS_NO_WEB_APP = (
+    "没有配置 Mini App 服务地址（<code>WEB_APP_URL</code>），无法在 Telegram 浏览微信朋友圈。"
+    "配置方法见 README「配置 Telegram Mini App 与网页服务」。"
+)
 
 MOMENT_ERRORS = {
     "forbidden": "daemon 令牌缺少读取朋友圈所需的 read 或 media 权限",
@@ -46,25 +44,6 @@ def _moment_api_error(e: WeChatError) -> str:
     return MOMENT_ERRORS.get(e.code) or MEDIA_REASONS.get(e.code) or e.code
 
 
-def _cb_msg_id(event) -> int | None:
-    mid = (
-        getattr(event, "message_id", None)
-        or getattr(event, "msg_id", None)
-        or getattr(getattr(event, "original_update", None), "msg_id", None)
-    )
-    return mid if isinstance(mid, int) else None
-
-
-def _fmt_moment_time(ts: object) -> str:
-    try:
-        val = int(ts)
-    except (TypeError, ValueError):
-        return ""
-    if val <= 0:
-        return ""
-    return datetime.fromtimestamp(val, tz=_CHINA_TZ).strftime("%Y-%m-%d %H:%M")
-
-
 def _format_location(loc: dict | None) -> str:
     if not isinstance(loc, dict):
         return ""
@@ -91,53 +70,8 @@ def _share_meta(share: dict | None) -> tuple[str, str, str]:
     return icon, label, url
 
 
-def _moment_summary_badge(post: dict) -> str:
-    """Compact media/share badge shown on each feed item line."""
-    media = [m for m in (post.get("media") or []) if isinstance(m, dict)]
-    share = post.get("share") if isinstance(post.get("share"), dict) else None
-    if media:
-        videos = sum(1 for m in media if m.get("kind") == "video")
-        if videos:
-            return "🎬 视频"
-        return f"🖼 {len(media)}图"
-    if share:
-        icon, label, _ = _share_meta(share)
-        return f"{icon} {label}"
-    return "💬 文字"
-
-
-def _moment_snippet(post: dict, limit: int = 36) -> str:
-    text = " ".join(str(post.get("text") or "").split())
-    if text:
-        return _short(text, limit)
-    share = post.get("share") if isinstance(post.get("share"), dict) else None
-    if share and (stitle := str(share.get("title") or "").strip()):
-        return _short(stitle, limit)
-    media = [m for m in (post.get("media") or []) if isinstance(m, dict)]
-    if media:
-        if any(m.get("kind") == "video" for m in media):
-            return "[视频]"
-        return f"[{len(media)} 张图片]"
-    return "[动态]"
-
-
 class MomentsMixin:
-    """WeChat Moments timeline & album browsing. Mixed into Bridge."""
-
-    def _new_moment_session(
-        self, *, author: str = "", author_label: str = "", from_contact: str = "",
-    ) -> str:
-        while len(self._moment_sessions) >= 40:
-            self._moment_sessions.pop(next(iter(self._moment_sessions)))
-        sid = secrets.token_hex(6)
-        self._moment_sessions[sid] = {
-            "author": author,
-            "author_label": author_label,
-            "from_contact": from_contact,
-            "cursors": [None],
-            "page": 0,
-        }
-        return sid
+    """WeChat Moments Mini App entry commands. Mixed into Bridge."""
 
     def _moments_web_url(self, *, author: str = "", moment_id: str = "") -> str | None:
         wa = getattr(self, "web_app", None)
@@ -156,304 +90,77 @@ class MomentsMixin:
                 return remark or nick
         return fb or uid_s or "未知用户"
 
-    # --- list & detail views ------------------------------------------------------
-    async def _render_moments_list(
-        self, sid: str, *, page: int | None = None, refresh: bool = False, note: str = "",
-    ) -> tuple[str, list]:
-        st = self._moment_sessions.get(sid)
-        if not st:
-            sid = self._new_moment_session()
-            st = self._moment_sessions[sid]
-
-        if page is not None:
-            st["page"] = max(0, min(int(page), len(st["cursors"]) - 1))
-        cur_page = int(st["page"])
-        before = st["cursors"][cur_page] if cur_page < len(st["cursors"]) else None
-        author = str(st.get("author") or "")
-        author_label = str(st.get("author_label") or "")
-        from_contact = str(st.get("from_contact") or "")
-
-        data = await self.wx.moments(
-            author=author or None,
-            before=before,
-            limit=MOMENTS_PAGE_SIZE,
-            refresh=refresh,
-        )
-        items: list[dict] = data.get("items") or []
-        nxt = data.get("next")
-        notice = str(data.get("notice") or "").strip()
-        if nxt:
-            if len(st["cursors"]) == cur_page + 1:
-                st["cursors"].append(nxt)
-            else:
-                st["cursors"][cur_page + 1] = nxt
-        else:
-            del st["cursors"][cur_page + 1:]
-
-        if author:
-            who = author_label or await self._moment_person_name(author)
-            st["author_label"] = who
-            header = f"📸 <b>{_esc(who)}的朋友圈</b>"
-        else:
-            header = "🌸 <b>微信朋友圈</b>"
-        if cur_page > 0:
-            header += f"（第 {cur_page + 1} 页）"
-
-        lines = [header]
-        buttons: list = []
-        if web_url := self._moments_web_url(author=author):
-            buttons.append([Button.url("📸 在 Mini App 浏览相册" if author else "🌸 在 Mini App 浏览朋友圈", web_url)])
-        if not items:
-            lines += ["", "暂无可展示的朋友圈动态。"]
-        else:
-            lines.append("")
-            for idx, post in enumerate(items, 1):
-                pid = str(post.get("id") or "")
-                pname = await self._moment_person_name(post.get("author"), post.get("authorName"))
-                when = ago(post.get("createdAt")) or _fmt_moment_time(post.get("createdAt"))
-                badge = _moment_summary_badge(post)
-                likes_n = len(post.get("likes") or [])
-                comments_n = len(post.get("comments") or [])
-                stats = []
-                if likes_n:
-                    stats.append(f"❤️ {likes_n}")
-                if comments_n:
-                    stats.append(f"💬 {comments_n}")
-                meta = " · ".join(x for x in (when, badge, *stats) if x)
-                snip = _moment_snippet(post, 42)
-                lines.append(f"{idx}. <b>{_esc(pname)}</b> · {meta}")
-                lines.append(f"   {_fmt_wx_text(snip)}")
-                if pid:
-                    btn_who = f"{_short(pname, 8)}：" if not author else ""
-                    buttons.append([Button.inline(
-                        f"{idx}. {btn_who}{_short(snip, 20)}",
-                        self._make_ui_token({"action": "mm_view", "mid": pid, "sid": sid}),
-                    )])
-
-        if notice:
-            lines += ["", f"<i>{_esc(notice)}</i>"]
-        if note:
-            lines += ["", note]
-
-        nav: list = []
-        if cur_page > 0:
-            nav.append(Button.inline("⬅️ 上一页", self._make_ui_token({"action": "mm_list", "sid": sid, "page": cur_page - 1})))
-        if nxt:
-            nav.append(Button.inline("下一页 ➡️", self._make_ui_token({"action": "mm_list", "sid": sid, "page": cur_page + 1})))
-        if nav:
-            buttons.append(nav)
-
-        ctrl = [Button.inline("🔄 刷新", self._make_ui_token({
-            "action": "mm_list", "sid": sid, "page": cur_page, "refresh": True,
-        }))]
-        if from_contact:
-            ctrl.append(Button.inline("↩️ 返回资料卡", self._make_ui_token({"action": "ct_refresh", "wx_id": from_contact})))
-        elif author:
-            ctrl.append(Button.inline("🌸 全部动态", self._make_ui_token({"action": "mm_feed"})))
-        elif self._self_wxid:
-            ctrl.append(Button.inline("👤 我的朋友圈", self._make_ui_token({"action": "mm_mine"})))
-        buttons.append(ctrl)
-        return "\n".join(lines), buttons
-
-    async def _render_moment_detail(
-        self, moment_id: str, *, sid: str = "", refresh: bool = False, note: str = "",
-    ) -> tuple[str, list]:
-        post = await self.wx.moment(moment_id, refresh=refresh)
-        pid = str(post.get("id") or moment_id)
-        author_id = str(post.get("author") or "")
-        author_name = await self._moment_person_name(author_id, post.get("authorName"))
-        when_abs = _fmt_moment_time(post.get("createdAt"))
-        when_rel = ago(post.get("createdAt"))
-        time_line = f"{when_abs}（{when_rel}）" if (when_abs and when_rel) else (when_abs or when_rel)
-
-        lines = [f"🌸 <b>{_esc(author_name)}</b>"]
-        if time_line:
-            lines.append(f"🕒 {time_line}")
-
-        text = str(post.get("text") or "").strip()
-        if text:
-            clipped = text if len(text) <= 1500 else text[:1500] + "…"
-            lines += ["", _fmt_wx_text(clipped)]
-
-        if loc_str := _format_location(post.get("location")):
-            lines += ["", f"📍 {_esc(loc_str)}"]
-
-        share_url = ""
-        share = post.get("share") if isinstance(post.get("share"), dict) else None
-        if share:
-            sicon, slabel, share_url = _share_meta(share)
-            stitle = str(share.get("title") or "").strip()
-            ssrc = str(share.get("source") or "").strip()
-            sline = f"{sicon} <b>{slabel}</b>" + (f"：{_fmt_wx_text(_short(stitle, 160))}" if stitle else "")
-            if ssrc:
-                sline += f"\n来源：{_esc(ssrc)}"
-            if share_url:
-                sline += f"\n<code>{_esc(_short(share_url, 160))}</code>"
-            lines += ["", sline]
-
-        media = [m for m in (post.get("media") or []) if isinstance(m, dict)]
-        has_video = any(m.get("kind") == "video" for m in media)
-        if media:
-            if has_video:
-                dur = next((m.get("durationSeconds") for m in media if m.get("durationSeconds")), None)
-                dur_str = f"（{_format_duration(int(round(float(dur))))}）" if dur else ""
-                lines += ["", f"🎬 <b>视频动态</b>{dur_str}"]
-            else:
-                lines += ["", f"🖼 <b>共 {len(media)} 张图片</b>"]
-
-        likes = [lk for lk in (post.get("likes") or []) if isinstance(lk, dict)]
-        if likes:
-            like_names = [await self._moment_person_name(lk.get("user"), lk.get("name")) for lk in likes[:15]]
-            tail = f" 等 {len(likes)} 人" if len(likes) > 15 else (f"（共 {len(likes)} 人）" if len(likes) > 3 else "")
-            lines += ["", f"❤️ {'、'.join(_esc(n) for n in like_names)}{tail}"]
-
-        comments = [cm for cm in (post.get("comments") or []) if isinstance(cm, dict)]
-        if comments:
-            lines += ["", f"💬 <b>评论（{len(comments)} 条）</b>"]
-            for cm in comments[:15]:
-                who = await self._moment_person_name(cm.get("user"), cm.get("name"))
-                reply_to = cm.get("replyTo") if isinstance(cm.get("replyTo"), dict) else None
-                if reply_to and reply_to.get("user"):
-                    target = await self._moment_person_name(reply_to.get("user"))
-                    head = f"<b>{_esc(who)}</b> 回复 <b>{_esc(target)}</b>"
-                else:
-                    head = f"<b>{_esc(who)}</b>"
-                body_parts: list[str] = []
-                if ctext := str(cm.get("text") or "").strip():
-                    body_parts.append(_fmt_wx_text(_short(ctext, 180)))
-                if img_n := int(cm.get("imageCount") or 0):
-                    body_parts.append(f"[图片×{img_n}]" if img_n > 1 else "[图片]")
-                if cm.get("stickers"):
-                    body_parts.append("[表情]")
-                body = " ".join(body_parts) or "…"
-                lines.append(f"• {head}：{body}")
-            if len(comments) > 15:
-                lines.append(f"（仅展示前 15 条，共 {len(comments)} 条）")
-
-        if note:
-            lines += ["", note]
-
-        buttons: list = []
-        if web_url := self._moments_web_url(moment_id=pid):
-            buttons.append([Button.url("🌸 在 Mini App 查看动态", web_url)])
-        if share_url:
-            buttons.append([Button.url("🔗 打开链接", share_url)])
-        if media:
-            media_label = "🎬 发送视频" if has_video else f"🖼 查看全部图片（{len(media)} 张）"
-            buttons.append([Button.inline(media_label, self._make_ui_token({
-                "action": "mm_media", "mid": pid, "sid": sid,
-            }))])
-
-        nav_row = [Button.inline("🔄 刷新", self._make_ui_token({
-            "action": "mm_view", "mid": pid, "sid": sid, "refresh": True,
-        }))]
-        if sid:
-            nav_row.append(Button.inline("⬅️ 返回列表", self._make_ui_token({"action": "mm_list", "sid": sid})))
-        else:
-            nav_row.append(Button.inline("🌸 朋友圈列表", self._make_ui_token({"action": "mm_feed"})))
-        buttons.append(nav_row)
-        return "\n".join(lines), buttons
-
-    async def _send_moment_media(self, chat_id: int, reply_to: int | None, moment_id: str) -> tuple[int, str]:
-        """Download and deliver a post's photos or video into `chat_id`. Returns `(sent_count, error_note)`."""
-        post = await self.wx.moment(moment_id)
-        media = [m for m in (post.get("media") or []) if isinstance(m, dict)]
-        if not media:
-            return 0, "这条动态没有图片或视频。"
-        author_name = await self._moment_person_name(post.get("author"), post.get("authorName"))
-        total = len(media)
-        sent = 0
-        errs: list[str] = []
-        max_bytes = getattr(self, "_wx_to_tg_max_media", 50 * 1024 * 1024)
-
-        for pos, item in enumerate(media, 1):
-            idx = int(item.get("index", pos - 1))
-            kind = str(item.get("kind") or "image")
-            try:
-                data, mime = await self.wx.moment_media(moment_id, idx, variant="full")
-            except WeChatError as e:
-                errs.append(f"第 {pos} 项：{_moment_api_error(e)}")
-                continue
-            if len(data) > max_bytes:
-                errs.append(f"第 {pos} 项超出传输大小限制")
-                continue
-            ext = _ext(mime)
-            if ext == ".bin":
-                ext = ".mp4" if kind == "video" else ".jpg"
-            buf = io.BytesIO(data)
-            buf.name = f"moment-{moment_id}-{idx}{ext}"
-            cap = f"🌸 <b>{_esc(author_name)}</b> 的朋友圈" + (f"（{pos}/{total}）" if total > 1 else "")
-            kw: dict = {
-                "caption": cap,
-                "parse_mode": "html",
-                "reply_to": reply_to,
-            }
-            if kind == "video" or mime.startswith("video/"):
-                kw["supports_streaming"] = True
-                if mime.startswith("video/"):
-                    kw["mime_type"] = mime
-            try:
-                await self.bot.send_file(chat_id, buf, **kw)
-                sent += 1
-            except BotApiFileTooBigError:
-                errs.append(f"第 {pos} 项超过 Bot API 上传大小限制")
-            except errors.RPCError:
-                buf2 = io.BytesIO(data)
-                buf2.name = buf.name
-                kw["force_document"] = True
-                kw.pop("supports_streaming", None)
-                try:
-                    await self.bot.send_file(chat_id, buf2, **kw)
-                    sent += 1
-                except Exception as e2:
-                    errs.append(f"第 {pos} 项发送失败：{type(e2).__name__}")
-        return sent, "；".join(errs)
-
     # --- commands -----------------------------------------------------------------
     async def cmd_moments(self, event, arg: str = "") -> None:
-        """Private `/moments [好友名 | wxid | me | 动态ID]` command (alias `/pyq`)."""
+        """Private `/moments [好友名 | wxid | me | 动态ID]` command (alias `/pyq`, Mini App only)."""
+        wa = getattr(self, "web_app", None)
+        if wa is None:
+            await event.reply(_MOMENTS_NO_WEB_APP, parse_mode="html")
+            return
+        if not self.wx_ready:
+            await event.reply(
+                "🔐 微信尚未登录，请先在手机微信上确认登录或扫码登录，也可以点击下方按钮重新发起登录。",
+                buttons=self._wx_login_buttons(),
+            )
+            return
+
         raw = (arg or "").strip()
         try:
             if not raw:
-                sid = self._new_moment_session()
-                text, buttons = await self._render_moments_list(sid)
-                await event.reply(text, parse_mode="html", buttons=buttons, link_preview=False)
+                await event.reply(
+                    "<b>朋友圈</b>",
+                    parse_mode="html",
+                    buttons=[[Button.url("朋友圈", wa.moments_link())]],
+                    link_preview=False,
+                )
                 return
 
             low = raw.lower()
             if low in ("help", "?", "帮助"):
                 await event.reply(
-                    "🌸 <b>微信朋友圈浏览说明</b>\n\n"
-                    "• <code>/moments</code> — 浏览朋友圈最新动态（别名 <code>/pyq</code>）\n"
-                    "• <code>/moments me</code> — 查看我自己的朋友圈相册\n"
-                    "• <code>/moments 好友名或微信号</code> — 查看指定好友的朋友圈相册\n"
-                    "• <code>/moments 动态ID</code> — 查看指定动态的完整内容、点赞与评论\n\n"
-                    "💡 在好友单聊中直接发送 <code>/moments</code> 或点 <code>/contact</code> 卡片上的「📸 朋友圈」也能直接查看 TA 的相册。",
+                    "<b>微信朋友圈（Mini App）</b>\n\n"
+                    "• <code>/moments</code> — 打开朋友圈（别名 <code>/pyq</code>）\n"
+                    "• <code>/moments 好友名或微信号</code> — 打开指定好友的朋友圈\n"
+                    "• <code>/moments me</code> — 打开我的朋友圈\n"
+                    "• <code>/moments 动态ID</code> — 打开指定朋友圈动态\n\n"
+                    "在好友单聊中直接发送 <code>/moments</code> 或点 <code>/contact</code> 卡片上的「朋友圈」也能直接打开 TA 的朋友圈。",
                     parse_mode="html",
                 )
                 return
 
             if raw.isdigit() and len(raw) >= 10:
-                text, buttons = await self._render_moment_detail(raw)
-                await event.reply(text, parse_mode="html", buttons=buttons, link_preview=False)
+                await event.reply(
+                    "<b>朋友圈动态</b>",
+                    parse_mode="html",
+                    buttons=[[Button.url("查看朋友圈动态", wa.moments_link(moment_id=raw))]],
+                    link_preview=False,
+                )
                 return
 
             if low in _SELF_TOKENS:
                 self_id = await self._resolve_self_wxid()
                 if not self_id:
-                    await event.reply("⚠️ 暂时还不知道你自己的微信号，发一条消息后再试 <code>/moments me</code>。", parse_mode="html")
+                    await event.reply(
+                        "⚠️ 暂时还不知道你自己的微信号，发一条消息后再试 <code>/moments me</code>。",
+                        parse_mode="html",
+                    )
                     return
-                sid = self._new_moment_session(author=self_id, author_label="我")
-                text, buttons = await self._render_moments_list(sid)
-                await event.reply(text, parse_mode="html", buttons=buttons, link_preview=False)
+                await event.reply(
+                    "<b>我的朋友圈</b>",
+                    parse_mode="html",
+                    buttons=[[Button.url("我的朋友圈", wa.moments_link(author=self_id))]],
+                    link_preview=False,
+                )
                 return
 
-            # Direct wxid / contact lookup
             if raw.startswith("wxid_"):
                 name = await self._moment_person_name(raw)
-                sid = self._new_moment_session(author=raw, author_label=name)
-                text, buttons = await self._render_moments_list(sid)
-                await event.reply(text, parse_mode="html", buttons=buttons, link_preview=False)
+                await event.reply(
+                    f"<b>{_esc(name)}的朋友圈</b>",
+                    parse_mode="html",
+                    buttons=[[Button.url(f"{_short(name, 26)}的朋友圈", wa.moments_link(author=raw))]],
+                    link_preview=False,
+                )
                 return
 
             cands = await self.wx.search_contacts(raw, limit=8, relation="friend")
@@ -461,135 +168,63 @@ class MomentsMixin:
             if not cands:
                 await event.reply(
                     f"没有找到匹配「<b>{_esc(raw)}</b>」的微信好友。\n\n"
-                    "💡 发送 <code>/moments</code> 浏览全部动态，或换个好友备注/昵称重试。",
+                    "发送 <code>/moments</code> 打开朋友圈，或换个好友备注/昵称重试。",
                     parse_mode="html",
                 )
                 return
             if len(cands) == 1:
                 cid = str(cands[0]["id"])
                 cname = cands[0].get("displayName") or cands[0].get("remark") or cands[0].get("nickname") or cid
-                sid = self._new_moment_session(author=cid, author_label=cname)
-                text, buttons = await self._render_moments_list(sid)
-                await event.reply(text, parse_mode="html", buttons=buttons, link_preview=False)
+                await event.reply(
+                    f"<b>{_esc(cname)}的朋友圈</b>",
+                    parse_mode="html",
+                    buttons=[[Button.url(f"{_short(cname, 26)}的朋友圈", wa.moments_link(author=cid))]],
+                    link_preview=False,
+                )
                 return
 
-            lines = [f"🔍 找到 {len(cands)} 位匹配「<b>{_esc(raw)}</b>」的好友，请选择要查看谁的朋友圈：", ""]
+            names = [
+                str(c.get("displayName") or c.get("remark") or c.get("nickname") or c["id"])
+                for c in cands
+            ]
+            dup_names = {n for n in names if names.count(n) > 1}
             buttons = []
-            for c in cands:
+            for c, cname in zip(cands, names, strict=True):
                 cid = str(c["id"])
-                cname = c.get("displayName") or c.get("remark") or c.get("nickname") or cid
-                lines.append(f"• <b>{_esc(cname)}</b> — <code>{_esc(cid)}</code>")
-                buttons.append([Button.inline(
-                    f"📸 {_short(cname, 22)}",
-                    self._make_ui_token({"action": "mm_album", "author": cid, "label": cname}),
-                )])
-            await event.reply("\n".join(lines), parse_mode="html", buttons=buttons, link_preview=False)
+                label = f"{_short(cname, 18)} ({_short(cid, 12)})" if cname in dup_names else _short(cname, 26)
+                buttons.append([Button.url(f"{label}的朋友圈", wa.moments_link(author=cid))])
+            await event.reply(
+                f"找到 {len(cands)} 位匹配「<b>{_esc(raw)}</b>」的好友：",
+                parse_mode="html",
+                buttons=buttons,
+                link_preview=False,
+            )
         except WeChatError as e:
             await event.reply(f"⚠️ 读取朋友圈失败：{_esc(_moment_api_error(e))}", parse_mode="html")
 
     async def cmd_chat_moments(self, chat_id: int, reply_to: int | None, wx_id: str) -> None:
-        """`/moments` (alias `/pyq`) inside a bridged chat: open that friend's Moments album."""
+        """`/moments` (alias `/pyq`) inside a bridged chat: open that friend's Moments Mini App."""
         async def say(text: str, buttons=None) -> None:
             await self.bot.send_message(
                 chat_id, text, parse_mode="html", buttons=buttons, reply_to=reply_to, link_preview=False,
             )
 
+        wa = getattr(self, "web_app", None)
+        if wa is None:
+            await say(_MOMENTS_NO_WEB_APP)
+            return
         if not self.wx_ready:
             await say("🔐 微信尚未登录，登录后再查看朋友圈。")
             return
         if is_group_id(wx_id):
-            await say("👥 这是微信群聊，没有群朋友圈。请私聊机器人发送 <code>/moments</code> 浏览朋友圈，或在好友单聊里使用。")
+            await say("👥 这是微信群聊，没有群朋友圈。请私聊机器人发送 <code>/moments</code> 打开朋友圈，或在好友单聊里使用。")
             return
         try:
             name = await self._moment_person_name(wx_id)
-            sid = self._new_moment_session(author=wx_id, author_label=name)
-            text, buttons = await self._render_moments_list(sid)
         except WeChatError as e:
             await say(f"⚠️ 读取朋友圈失败：{_esc(_moment_api_error(e))}")
             return
-        await say(text, buttons)
-
-    # --- UI callbacks (`mm_*`) ----------------------------------------------------
-    async def on_moment_ui(self, event, payload: dict) -> None:
-        if not self.wx_ready:
-            await event.answer("微信还没有登录，请先 /wxlogin", alert=True)
-            return
-        action = str(payload.get("action") or "")
-        handler = {
-            "mm_feed": self._ui_mm_feed,
-            "mm_mine": self._ui_mm_mine,
-            "mm_album": self._ui_mm_album,
-            "mm_list": self._ui_mm_list,
-            "mm_view": self._ui_mm_view,
-            "mm_media": self._ui_mm_media,
-        }.get(action)
-        if handler is None:
-            await event.answer()
-            return
-        try:
-            await handler(event, payload)
-        except WeChatError as e:
-            await self._edit_ui_msg(event, f"⚠️ 读取朋友圈失败：{_esc(_moment_api_error(e))}")
-            await event.answer("操作失败")
-        except Exception as e:
-            log.exception("Moments action %s failed", action)
-            await self._edit_ui_msg(event, f"⚠️ 读取朋友圈失败：{_esc(type(e).__name__)}")
-            await event.answer("操作失败")
-
-    async def _ui_mm_feed(self, event, _p: dict) -> None:
-        await event.answer()
-        sid = self._new_moment_session()
-        text, buttons = await self._render_moments_list(sid)
-        await self._edit_ui_msg(event, text, buttons)
-
-    async def _ui_mm_mine(self, event, _p: dict) -> None:
-        self_id = await self._resolve_self_wxid()
-        if not self_id:
-            await event.answer("暂时无法识别自己的微信号", alert=True)
-            return
-        await event.answer()
-        sid = self._new_moment_session(author=self_id, author_label="我")
-        text, buttons = await self._render_moments_list(sid)
-        await self._edit_ui_msg(event, text, buttons)
-
-    async def _ui_mm_album(self, event, p: dict) -> None:
-        await event.answer("正在读取朋友圈…")
-        author = str(p["author"])
-        label = str(p.get("label") or "") or await self._moment_person_name(author)
-        from_contact = str(p.get("from_contact") or "")
-        sid = self._new_moment_session(author=author, author_label=label, from_contact=from_contact)
-        text, buttons = await self._render_moments_list(sid)
-        await self._edit_ui_msg(event, text, buttons)
-
-    async def _ui_mm_list(self, event, p: dict) -> None:
-        refresh = bool(p.get("refresh"))
-        await event.answer("正在刷新…" if refresh else None)
-        sid = str(p.get("sid") or "")
-        page = p.get("page")
-        text, buttons = await self._render_moments_list(
-            sid, page=int(page) if page is not None else None, refresh=refresh,
+        await say(
+            f"<b>{_esc(name)}的朋友圈</b>",
+            [[Button.url(f"{_short(name, 26)}的朋友圈", wa.moments_link(author=wx_id))]],
         )
-        await self._edit_ui_msg(event, text, buttons)
-
-    async def _ui_mm_view(self, event, p: dict) -> None:
-        refresh = bool(p.get("refresh"))
-        await event.answer("正在刷新…" if refresh else None)
-        text, buttons = await self._render_moment_detail(
-            str(p["mid"]), sid=str(p.get("sid") or ""), refresh=refresh,
-        )
-        await self._edit_ui_msg(event, text, buttons)
-
-    async def _ui_mm_media(self, event, p: dict) -> None:
-        await event.answer("正在获取朋友圈媒体…")
-        mid = str(p["mid"])
-        sid = str(p.get("sid") or "")
-        chat_id = getattr(event, "chat_id", None) or self.owner_id
-        reply_to = _cb_msg_id(event)
-        if chat_id is None:
-            await self._edit_ui_msg(event, "⚠️ 无法确定发送目标，请重新打开动态。")
-            return
-        sent, err = await self._send_moment_media(int(chat_id), reply_to, mid)
-        if err:
-            note = f"⚠️ 已发送 {sent} 项；部分失败：{_esc(err)}" if sent else f"⚠️ 获取媒体失败：{_esc(err)}"
-            text, buttons = await self._render_moment_detail(mid, sid=sid, note=note)
-            await self._edit_ui_msg(event, text, buttons)
