@@ -180,6 +180,14 @@ def is_group_note_message(msg: dict | None) -> bool:
     return isinstance(summary, dict) and summary.get("kind") == "group_note"
 
 
+def is_transfer_message(msg: dict | None) -> bool:
+    """True when `msg` carries a structured WeChat Transfer summary (type 49, subtype 2000)."""
+    if not isinstance(msg, dict):
+        return False
+    summary = msg.get("summary")
+    return isinstance(summary, dict) and summary.get("kind") == "transfer"
+
+
 def can_forward_message(msg: dict | None) -> bool:
     """True when `agent-wechat >= 3.9.0` supports forwarding a stored message (`POST /forwards`)."""
     if not isinstance(msg, dict) or msg.get("recall"):
@@ -836,6 +844,29 @@ class WeChatClient:
         path = f"groups/{_id(room)}/members/refresh" if members else f"groups/{_id(room)}/refresh"
         op = await self._req("POST", self._a(path), timeout=_SEND_TIMEOUT)
         return await self._wait_operation(op, timeout)
+
+    # --- transfers (agent-wechat >= 4.1.0) ---------------------------------
+    async def pending_transfers(self, *, direction: str | None = None) -> list[dict]:
+        """List pending WeChat transfers still waiting for their receiver (read scope, newest first, up to 200)."""
+        params = {"direction": direction} if direction in ("sent", "received") else None
+        data = await self._req("GET", self._a("transfers"), params=params)
+        if not isinstance(data, dict):
+            return []
+        return [item for item in (data.get("items") or []) if isinstance(item, dict)]
+
+    async def accept_transfer(self, message_id: str) -> dict:
+        """Accept a received pending transfer (admin scope). Moves real money; checks status before and after."""
+        res = await self._req(
+            "POST", self._a(f"messages/{_id(message_id)}/transfer/accept"), timeout=_SEND_TIMEOUT,
+        )
+        return res if isinstance(res, dict) else {}
+
+    async def refuse_transfer(self, message_id: str) -> dict:
+        """Send back (refuse) a received pending transfer (admin scope). Checks status before and after."""
+        res = await self._req(
+            "POST", self._a(f"messages/{_id(message_id)}/transfer/refuse"), timeout=_SEND_TIMEOUT,
+        )
+        return res if isinstance(res, dict) else {}
 
     async def avatar(self, username: str) -> bytes | None:
         try:

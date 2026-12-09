@@ -656,6 +656,8 @@ class FakeDaemon:
             return httpx.Response(200, text=self.sse_body, headers={"content-type": "text/event-stream"})
         if rest[0] == "consumers":
             return httpx.Response(200, json={})
+        if rest == ["transfers"] and m == "GET":
+            return httpx.Response(200, json={"items": []})
         raise AssertionError(f"unexpected {m} {path}")
 
 
@@ -1163,6 +1165,8 @@ class LoginDaemon:
             return httpx.Response(200, content=b"\x89PNG-qr", headers={"content-type": "image/png"})
         if path == f"accounts/{ACC}/contact-requests" and m == "GET":
             return httpx.Response(200, json={"items": [], "pendingIncomingCount": 0})
+        if path == f"accounts/{ACC}/transfers" and m == "GET":
+            return httpx.Response(200, json={"items": []})
         raise AssertionError(f"unexpected {m} {path}")
 
 

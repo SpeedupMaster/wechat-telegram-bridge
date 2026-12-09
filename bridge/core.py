@@ -109,6 +109,7 @@ from .login import LoginMixin
 from .mem import maybe_trim_memory
 from .store import Store
 from .stt import CloudflareWhisperClient, STTError
+from .transfers import TransfersMixin
 from .wechat import (
     APP,
     APP_BIG_XML,
@@ -134,6 +135,7 @@ from .wechat import (
     is_group_note_message,
     is_pat_message,
     is_sticker_message,
+    is_transfer_message,
 )
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -183,7 +185,7 @@ def _tune_tg_session(client: TelegramClient | None) -> None:
             pass
 
 
-class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixin, LoginMixin):
+class Bridge(ContactsMixin, GroupsMixin, TransfersMixin, ForwardsMixin, CallsMixin, CommandsMixin, LoginMixin):
     def __init__(self, cfg: Config, *, user_client: object = _UNSET, bot_client: object = _UNSET):
         self.cfg = cfg
         self._init_login()
@@ -277,6 +279,7 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
             )
             if b.voice_stt_enabled else None)
         self._transcribing_voices: set[tuple[int, int]] = set()
+        self._transfer_busy: set[str] = set()
         self._ui_tokens: dict[str, dict] = {}
         self._delivering_wx_msgs: set[str] = set()
         self._self_sent_user_msgs: OrderedDict[tuple[int, int], float] = OrderedDict()
@@ -555,6 +558,15 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
             return
         if data.startswith(b"vtt:"):
             await self._on_voice_transcribe_callback(event, data[4:].decode("utf-8", errors="ignore"))
+            return
+        if data.startswith(b"txa:"):
+            await self._on_transfer_msg_callback(event, "accept", data[4:].decode("utf-8", errors="ignore"))
+            return
+        if data.startswith(b"txr:"):
+            await self._on_transfer_msg_callback(event, "refuse", data[4:].decode("utf-8", errors="ignore"))
+            return
+        if data.startswith(b"txnoop:"):
+            await event.answer("正在处理中，请稍候…")
             return
         if data.startswith(b"ui:"):
             await self._on_ui_callback(event, data[3:].decode("utf-8", errors="ignore"))
@@ -2257,6 +2269,8 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
                 card_buttons = await self._contact_card_buttons(msg) if is_contact_card else None
                 is_group_note = is_group_note_message(msg)
                 gn_buttons = self._group_note_buttons(msg) if is_group_note else None
+                is_transfer = is_transfer_message(msg)
+                tx_buttons = await self._transfer_buttons(msg) if is_transfer else None
                 is_channels = t == APP and msg.get("appMessageType") == APP_CHANNELS
                 is_chat_history = t == APP and msg.get("appMessageType") in (APP_FORWARDED, APP_BIG_XML)
                 parsed_hist = self._parse_chat_history(msg) if is_chat_history else None
@@ -2603,7 +2617,7 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
                     else:
                         parts = format_chat_history_chunks(parsed_hist, header=header, prefix=prefix)
                 else:
-                    buttons = card_buttons or gn_buttons
+                    buttons = card_buttons or gn_buttons or tx_buttons
                     text = header + prefix + self._body(msg) + channels_err_note
                     parts = _chunks(text)
                 try:
@@ -2615,7 +2629,7 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
                             link_preview=False,
                         ))
                 except errors.RPCError as e:
-                    if _dead_chat(e) or _topic_gone(e) or not ((is_link or is_contact_card or is_chat_history or is_group_note) and buttons):
+                    if _dead_chat(e) or _topic_gone(e) or not ((is_link or is_contact_card or is_chat_history or is_group_note or is_transfer) and buttons):
                         raise
                     out.clear()
                     if is_link:
@@ -2769,13 +2783,22 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
                 else format_chat_history_chunks(parsed_hist, header=header, prefix=prefix)
             )
             edit_buttons = hist_buttons
+            update_buttons = edit_buttons is not None
         else:
             parts = _chunks(header + prefix + self._body(msg))
-            edit_buttons = self._group_note_buttons(msg) if is_group_note_message(msg) else None
+            if is_group_note_message(msg):
+                edit_buttons = self._group_note_buttons(msg)
+                update_buttons = edit_buttons is not None
+            elif is_transfer_message(msg):
+                edit_buttons = await self._transfer_buttons(msg)
+                update_buttons = True  # explicitly clear stale buttons once settled
+            else:
+                edit_buttons = None
+                update_buttons = False
         for idx, (msg_id, part) in enumerate(zip(msg_ids, parts)):
             is_last_existing = idx == min(len(msg_ids), len(parts)) - 1 and len(parts) <= len(msg_ids)
             kw_edit = {"parse_mode": "html", "link_preview": False}
-            if edit_buttons is not None and is_last_existing:
+            if update_buttons and is_last_existing:
                 kw_edit["buttons"] = edit_buttons
             try:
                 edited = await self.bot.edit_message(chat_id, msg_id, part, **kw_edit)
@@ -3004,6 +3027,9 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
                 return
             if cmd_name == "/remark":
                 await self.cmd_remark(chat_id, await self._bot_reply_id(chat_id, msg.id), thread_id, arg)
+                return
+            if cmd_name == "/transfers":
+                await self.cmd_chat_transfers(chat_id, await self._bot_reply_id(chat_id, msg.id), thread_id, arg.strip())
                 return
             if cmd_name == "/avatar" and is_topic:
                 await self.bot.send_message(chat_id, "Telegram 话题不支持设置头像",

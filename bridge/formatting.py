@@ -205,6 +205,7 @@ HELP = (
     "• <code>/chats</code> [关键词] — 查看已连接的会话列表（别名 <code>/list</code>）\n"
     "• <code>/link</code> [关键词] — 点选或搜索绑定现有 Telegram 群与微信会话（无需查 ID）\n"
     "• <code>/requests</code> — 查看待处理的微信好友请求，一键通过\n"
+    "• <code>/transfers</code> [in | out] — 查看待处理的微信转账，支持二次确认收款或退还\n"
     "• <code>/add</code> 微信号 [验证消息] — 按微信号添加微信好友\n"
     "• <code>/newgroup</code> 关键词 关键词 [| 群名] — 勾选好友新建微信群\n"
     "• <code>/syncnames</code> — 从微信重新同步全部好友资料与备注（不改标题）\n"
@@ -219,6 +220,7 @@ HELP = (
     "• <code>/pat</code> [成员 | me] — 拍一拍好友或群成员（回复消息可直接拍发送者，也可点选成员）\n"
     "• <code>/jielong</code> 标题 | 第一条 — 发起微信群接龙（回复接龙发 <code>/jielong 内容</code> 或点「➕ 参与接龙」参与）\n"
     "• <code>/remark</code> 新备注 — 修改好友备注或群私有备注（<code>/remark -</code> 清除）\n"
+    "• <code>/transfers</code> [in | out | all] — 查看当前会话待处理的微信转账（收款/退还）\n"
     "• <code>/call</code> [成员] — 给好友打微信语音/视频电话；在微信群里勾选成员发起群语音/视频通话（需配置通话页面）\n"
     "• <code>/members</code> [关键词] — 列出微信群成员，点按复制 <code>@名字</code>（别名 <code>/at</code>）\n"
     "• <code>/group</code> — 微信群资料与管理：免打扰、保存到通讯录、群二维码、邀请/移出成员、清空公告、退群\n"
@@ -250,6 +252,7 @@ GROUP_HELP = (
     "• <code>/pat</code> [成员 | me] — 拍一拍好友或群成员（回复消息可直接拍发送者，也可点选成员）\n"
     "• <code>/jielong</code> 标题 | 第一条 — 发起微信群接龙（回复接龙发 <code>/jielong 内容</code> 或点「➕ 参与接龙」参与）\n"
     "• <code>/remark</code> 新备注 — 修改好友备注或群私有备注（<code>/remark -</code> 清除）\n"
+    "• <code>/transfers</code> [in | out | all] — 查看当前会话待处理的微信转账（收款/退还）\n"
     "• <code>/call</code> [成员] — 给好友打微信语音/视频电话；在微信群里勾选成员发起群语音/视频通话\n"
     "• <code>/members</code> [关键词] — 查看群成员并点按复制 <code>@名字</code>（别名 <code>/at</code>）\n"
     "• <code>/group</code> — 微信群资料与管理（免打扰、保存通讯录、群二维码、邀请/移出成员、清空公告、退群）\n"
@@ -277,6 +280,7 @@ TOPIC_HELP = (
     "• <code>/chats</code> [关键词] — 查看已连接的会话列表（别名 <code>/list</code>）\n"
     "• <code>/link</code> 微信ID TG群ID — 把指定微信会话直接绑定到独立群（也可直接在群/话题里发 <code>/link</code>）\n"
     "• <code>/requests</code> — 查看待处理的微信好友请求，一键通过\n"
+    "• <code>/transfers</code> [in | out] — 查看待处理的微信转账，支持二次确认收款或退还\n"
     "• <code>/add</code> 微信号 [验证消息] — 按微信号添加微信好友\n"
     "• <code>/newgroup</code> 关键词 关键词 [| 群名] — 勾选好友新建微信群\n"
     "• <code>/syncnames</code> — 从微信重新同步全部好友资料与备注（不改标题）\n"
@@ -293,6 +297,7 @@ TOPIC_HELP = (
     "• <code>/pat</code> [成员 | me] — 拍一拍好友或群成员（回复消息可直接拍发送者，也可点选成员）\n"
     "• <code>/jielong</code> 标题 | 第一条 — 发起微信群接龙（回复接龙发 <code>/jielong 内容</code> 或点「➕ 参与接龙」参与）\n"
     "• <code>/remark</code> 新备注 — 修改好友备注或群私有备注（<code>/remark -</code> 清除）\n"
+    "• <code>/transfers</code> [in | out | all] — 查看当前会话待处理的微信转账（收款/退还）\n"
     "• <code>/call</code> [成员] — 给好友打微信语音/视频电话；在微信群里勾选成员发起群语音/视频通话（需配置通话页面）\n"
     "• <code>/members</code> [关键词] — 列出微信群成员，点按复制 <code>@名字</code>（别名 <code>/at</code>）\n"
     "• <code>/group</code> — 微信群资料与管理：免打扰、保存到通讯录、群二维码、邀请/移出成员、清空公告、退群\n"
@@ -323,6 +328,7 @@ TOPIC_GROUP_HELP = (
     "• <code>/pat</code> [成员 | me] — 拍一拍好友或群成员（回复消息可直接拍发送者，也可点选成员）\n"
     "• <code>/jielong</code> 标题 | 第一条 — 发起微信群接龙（回复接龙发 <code>/jielong 内容</code> 或点「➕ 参与接龙」参与）\n"
     "• <code>/remark</code> 新备注 — 修改好友备注或群私有备注（<code>/remark -</code> 清除）\n"
+    "• <code>/transfers</code> [in | out | all] — 查看当前会话待处理的微信转账（收款/退还）\n"
     "• <code>/call</code> [成员] — 给好友打微信语音/视频电话；在微信群里勾选成员发起群语音/视频通话\n"
     "• <code>/members</code> [关键词] — 查看群成员并点按复制 <code>@名字</code>（别名 <code>/at</code>）\n"
     "• <code>/group</code> — 微信群资料与管理（免打扰、保存通讯录、群二维码、邀请/移出成员、清空公告、退群）\n"
@@ -358,6 +364,7 @@ PRIVATE_BOT_COMMANDS = [
     ("chats", "查看已连接的会话列表"),
     ("link", "选择绑定微信会话与TG群"),
     ("requests", "查看待处理的微信好友请求"),
+    ("transfers", "查看待处理的微信转账（收款/退还）"),
     ("add", "按微信号添加微信好友"),
     ("newgroup", "勾选好友新建微信群"),
     ("syncnames", "从微信重新同步好友备注"),
@@ -373,6 +380,7 @@ GROUP_BOT_COMMANDS = [
     ("pat", "拍一拍好友或群成员"),
     ("jielong", "发起或参与微信群接龙"),
     ("remark", "修改好友备注或群私有备注"),
+    ("transfers", "查看待处理的微信转账（收款/退还）"),
     ("call", "给好友打微信语音/视频电话或发起群通话"),
     ("members", "查看群成员（点按复制 @名字）"),
     ("group", "微信群资料与管理"),
@@ -401,6 +409,7 @@ TOPIC_PRIVATE_BOT_COMMANDS = [
     ("chats", "查看已连接的会话列表"),
     ("link", "绑定微信会话与独立TG群"),
     ("requests", "查看待处理的微信好友请求"),
+    ("transfers", "查看待处理的微信转账（收款/退还）"),
     ("add", "按微信号添加微信好友"),
     ("newgroup", "勾选好友新建微信群"),
     ("syncnames", "从微信重新同步好友备注"),
@@ -416,6 +425,7 @@ TOPIC_GROUP_BOT_COMMANDS = [
     ("pat", "拍一拍好友或群成员"),
     ("jielong", "发起或参与微信群接龙"),
     ("remark", "修改好友备注或群私有备注"),
+    ("transfers", "查看待处理的微信转账（收款/退还）"),
     ("call", "给好友打微信语音/视频电话或发起群通话"),
     ("members", "查看群成员（点按复制 @名字）"),
     ("group", "微信群资料与管理"),

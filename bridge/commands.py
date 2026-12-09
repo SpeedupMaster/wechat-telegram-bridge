@@ -168,7 +168,7 @@ class CommandsMixin:
         elif cmd_name in ("/wx", "/unlink", "/members", "/at", "/recall", "/rename", "/title", "/avatar",
                           "/contact", "/info", "/card", "/sharecard",
                           "/pat", "/jielong",
-                          "/call", "/remark", *GROUP_COMMANDS):
+                          "/call", "/remark", "/transfers", *GROUP_COMMANDS):
             await self._send_group_notice(event.chat_id, msg.id,
                                           "这个话题还没有绑定微信会话，发送 <code>/link</code> 绑定。")
 
@@ -634,6 +634,9 @@ class CommandsMixin:
         if str(action).startswith("gp_"):
             await self.on_group_ui(event, payload)
             return
+        if str(action).startswith("tx_"):
+            await self.on_transfer_ui(event, payload)
+            return
         if action == "cancel":
             self._link_wait = None
             await self._edit_ui_msg(event, "已取消操作。")
@@ -883,6 +886,12 @@ class CommandsMixin:
                             mode += f"\n好友请求：{pending} 条待处理（发 /requests 查看）"
                     except (WeChatError, ValueError, TypeError):
                         pass  # not readable right now
+                    try:
+                        pending_tx = await self.wx.pending_transfers(direction="received")
+                        if pending_tx:
+                            mode += f"\n待收转账：{len(pending_tx)} 笔待处理（发 /transfers 查看）"
+                    except (WeChatError, ValueError, TypeError):
+                        pass  # older daemon or not readable right now
                 await event.reply(f"运行 {up // 3600}h{up % 3600 // 60}m，已转发 {self.forwarded} 条，"
                                   f"已连接 {len(self._link_rows())} 个会话。\n"
                                   f"微信：{state}，账号 <code>{_esc(self.wx.account or '-')}</code>{mode}",
@@ -1012,12 +1021,14 @@ class CommandsMixin:
                     parse_mode="html", buttons=buttons)
             elif cmd == "/wxlogin":
                 await self.request_wechat_login(force_qr=(arg.lower() in ("qr", "scan")))
-            elif cmd in ("/find", "/open", "/requests", "/add", "/newgroup", "/syncnames") and not self.wx_ready:
+            elif cmd in ("/find", "/open", "/requests", "/transfers", "/add", "/newgroup", "/syncnames") and not self.wx_ready:
                 await event.reply(
                     "🔐 微信尚未登录，请先在手机微信上确认登录或扫码登录，也可以点击下方按钮重新发起登录。",
                     buttons=self._wx_login_buttons())
             elif cmd == "/requests":
                 await self.cmd_requests(event)
+            elif cmd == "/transfers":
+                await self.cmd_transfers(event, arg)
             elif cmd == "/add":
                 await self.cmd_add(event, arg)
             elif cmd == "/newgroup":
