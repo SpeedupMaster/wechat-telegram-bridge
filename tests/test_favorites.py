@@ -1,12 +1,17 @@
 """WeChat Favorites browsing, search, details, tag editing, and deletion (agent-wechat >= 4.1.0)."""
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from urllib.parse import parse_qs, urlencode, urlsplit
 
+import aiohttp
 import httpx
 
 from bridge.config import BridgeConfig, Config, TelegramConfig, WeChatConfig
@@ -389,6 +394,266 @@ class FavoritesTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(validate_fav_tag_name("a" * 29)[1])
         self.assertEqual(_fmt_bytes(512), "512 B")
         self.assertEqual(_fmt_bytes(2048), "2.0 KB")
+
+
+def _make_init_data(bot_token: str, user_id: int) -> str:
+    pairs = {
+        "auth_date": str(int(time.time())),
+        "user": json.dumps({"id": user_id, "first_name": "Owner"}, separators=(",", ":")),
+    }
+    check = "\n".join(f"{k}={v}" for k, v in sorted(pairs.items()))
+    secret = hmac.new(b"WebAppData", bot_token.encode(), hashlib.sha256).digest()
+    pairs["hash"] = hmac.new(secret, check.encode(), hashlib.sha256).hexdigest()
+    return urlencode(pairs)
+
+
+class FavoritesMiniAppTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.bot_token = "123456:FAV_TEST_TOKEN"
+        cfg = Config(
+            WeChatConfig(token="secret-token"),
+            TelegramConfig(api_id=1, api_hash="x", bot_token=self.bot_token),
+            BridgeConfig(
+                create_interval_seconds=0,
+                sync_avatar=False,
+                call_web_url="https://example.com/wxcall",
+                call_web_listen="127.0.0.1:0",
+                call_web_app="app",
+            ),
+            Path(self.tmp.name) / "config.toml",
+        )
+        self.daemon = FavDaemon()
+        self.b = Bridge(cfg, user_client=FakeUser(), bot_client=FakeBot())
+        self.b.wx.http = httpx.AsyncClient(
+            transport=httpx.MockTransport(self.daemon.handler),
+            base_url="http://mock/v1/",
+            headers={"Authorization": "Bearer secret-token"},
+        )
+        self.b.wx._read_retry_delays = ()
+        self.b.wx._poll_initial_delay = 0.0
+        self.b._bot_pair_wait = 0.0
+        self.b.bot_input = object()
+        self.b.bot_me = SimpleNamespace(id=777, username="mybot")
+        self.b.owner_id = 999
+        self.b.wx_ready = True
+        self.b.tg_ready.set()
+        self.b._self_wxid = "wxid_me"
+        await self.b.wx.resolve_account()
+
+        self.daemon.add_contact(BOB, "小王", remark="小王", relation="friend")
+        self.daemon.add_thread(ROOM, "读书群", kind="group")
+        self.b.store.link(ROOM, -602, "👥 读书群")
+
+        self.daemon.add_fav_tag(1, "工作", 2)
+        self.daemon.add_fav_tag(2, "稍后看", 1)
+
+        self.daemon.add_fav(
+            101, "link",
+            title="Rust 异步编程实战[呲牙]",
+            description="深入理解 Tokio[玫瑰]",
+            tags=[{"id": 1, "name": "工作"}],
+            source={"from": BOB, "chat": ROOM, "sourceId": None},
+            created_at=1_724_000_000,
+            updated_at=1_724_000_000,
+            link={"url": "https://example.com/rust", "title": "Rust 异步编程实战", "description": "深入理解 Tokio"},
+        )
+        self.daemon.add_fav(
+            104, "file",
+            title="行程单.pdf",
+            description="出行安排",
+            data_items=[
+                {"type": "file", "typeCode": 8, "title": "行程单.pdf", "description": None, "format": "pdf", "size": 2_500_000},
+            ],
+        )
+        self.daemon.add_fav(105, "image", title="风景照")
+        self.daemon.add_fav(106, "video", title="旅行片段")
+
+        await self.b.call_web.start()
+        self.base = f"http://127.0.0.1:{self.b.call_web.bound_port}/wxcall"
+        self.http = aiohttp.ClientSession()
+
+    async def asyncTearDown(self):
+        await self.http.close()
+        await self.b.call_web.stop()
+        await self.b.close()
+        self.b.store.db.close()
+        self.tmp.cleanup()
+
+    async def private(self, text: str) -> tuple[str, dict]:
+        box: list[tuple[str, dict]] = []
+
+        async def reply(msg, **kw):
+            box.append((msg, kw))
+
+        await self.b.on_bot_command(SimpleNamespace(sender_id=999, raw_text=text, reply=reply))
+        return box[-1]
+
+    @staticmethod
+    def btn_url(btn) -> str | None:
+        return getattr(btn, "url", None) or getattr(btn.type, "url", None)
+
+    async def test_favorites_mini_app_links_auth_and_rpc(self):
+        # 1) /fav, /fav 101, /fav 链接, /fav tags attach Mini App URL buttons
+        _, kw_list = await self.private("/fav")
+        self.assertIn("Mini App", kw_list["buttons"][0][0].text)
+        self.assertEqual(self.btn_url(kw_list["buttons"][0][0]), "https://t.me/mybot/app?startapp=f_list")
+
+        _, kw_detail = await self.private("/fav 101")
+        self.assertEqual(self.btn_url(kw_detail["buttons"][0][0]), "https://t.me/mybot/app?startapp=f_i_101")
+
+        _, kw_type = await self.private("/fav 链接")
+        self.assertEqual(self.btn_url(kw_type["buttons"][0][0]), "https://t.me/mybot/app?startapp=f_k_link")
+
+        _, kw_tags = await self.private("/fav tags")
+        self.assertEqual(self.btn_url(kw_tags["buttons"][0][0]), "https://t.me/mybot/app?startapp=f_list")
+
+        # 2) Shell page served via tgWebAppStartParam
+        async with self.http.get(f"{self.base}/?tgWebAppStartParam=f_list") as r:
+            self.assertEqual(r.status, 200)
+            html_list = await r.text()
+            self.assertIn("收藏", html_list)
+            self.assertIn('"eid": "list"', html_list)
+            self.assertIn("Content-Security-Policy", r.headers)
+
+        async with self.http.get(f"{self.base}/?tgWebAppStartParam=f_i_101") as r:
+            self.assertEqual(r.status, 200)
+            html_item = await r.text()
+            self.assertIn('"initialFavId": 101', html_item)
+
+        async with self.http.get(f"{self.base}/?tgWebAppStartParam=f_t_1") as r:
+            self.assertEqual(r.status, 200)
+            self.assertIn('"initialTag": 1', await r.text())
+
+        async with self.http.get(f"{self.base}/?tgWebAppStartParam=f_k_link") as r:
+            self.assertEqual(r.status, 200)
+            self.assertIn('"initialType": "link"', await r.text())
+
+        # 3) Missing or foreign initData rejected with 403
+        async with self.http.post(f"{self.base}/favorites/list/data", json={"action": "list"}) as r:
+            self.assertEqual(r.status, 403)
+        async with self.http.post(
+            f"{self.base}/favorites/list/data",
+            json={"action": "list", "initData": _make_init_data(self.bot_token, 111)},
+        ) as r:
+            self.assertEqual(r.status, 403)
+
+        # 4) Owner initData lists enriched items, usage, tags, and returns reusable ticket
+        good_init = _make_init_data(self.bot_token, 999)
+        async with self.http.post(
+            f"{self.base}/favorites/list/data",
+            json={"action": "list", "initData": good_init},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            data = await r.json()
+        ticket = data["ticket"]
+        self.assertTrue(ticket)
+        self.assertEqual(data["usage"]["text"], "128.0 MB / 2.00 GB")
+        self.assertEqual(len(data["tags"]), 2)
+        self.assertEqual(len(data["items"]), 4)
+        it101 = data["items"][0]
+        self.assertEqual(it101["title"], "Rust 异步编程实战😁")
+        self.assertEqual(it101["description"], "深入理解 Tokio🌹")
+        self.assertEqual(it101["sourceName"], "小王 · 群「读书群」")
+        self.assertRegex(it101["dateText"], r"^\d{4}年\d{1,2}月\d{1,2}日$")
+        it104 = next(x for x in data["items"] if x["id"] == 104)
+        self.assertEqual(it104["fileExt"], "pdf")
+
+        # 5) Virtual `media` category combines image + video + sight
+        async with self.http.post(
+            f"{self.base}/favorites/list/data",
+            json={"action": "list", "type": "media", "ticket": ticket},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            mdata = await r.json()
+        self.assertEqual([x["id"] for x in mdata["items"]], [105, 106])
+
+        # 6) Search & detail via ticket auth
+        async with self.http.post(
+            f"{self.base}/favorites/list/data",
+            json={"action": "search", "query": "Tokio", "ticket": ticket},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            sdata = await r.json()
+        self.assertEqual([x["id"] for x in sdata["items"]], [101])
+
+        async with self.http.post(
+            f"{self.base}/favorites/list/data",
+            json={"action": "detail", "favId": 101, "ticket": ticket},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            ddata = await r.json()
+        self.assertEqual(ddata["item"]["link"]["url"], "https://example.com/rust")
+        self.assertEqual(ddata["item"]["sourceName"], "小王 · 群「读书群」")
+
+        # 7) Edit tags (toggle existing ID + create new tag name + remove old ID)
+        async with self.http.post(
+            f"{self.base}/favorites/list/data",
+            json={"action": "edit_tags", "favId": 101, "addTags": [2, "精选"], "removeTags": [1], "ticket": ticket},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            edata = await r.json()
+        self.assertTrue(edata["ok"])
+        self.assertEqual({t["name"] for t in edata["item"]["tags"]}, {"稍后看", "精选"})
+        self.assertIn("精选", {t["name"] for t in edata["tags"]})
+
+        # 8) Rename tag, validation error, and delete tag
+        async with self.http.post(
+            f"{self.base}/favorites/list/data",
+            json={"action": "rename_tag", "tagId": 2, "name": "待精读", "ticket": ticket},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            rdata = await r.json()
+        self.assertTrue(rdata["ok"])
+        self.assertIn("待精读", {t["name"] for t in rdata["tags"]})
+
+        async with self.http.post(
+            f"{self.base}/favorites/list/data",
+            json={"action": "rename_tag", "tagId": 2, "name": "a" * 29, "ticket": ticket},
+        ) as r:
+            self.assertEqual(r.status, 400)
+
+        async with self.http.post(
+            f"{self.base}/favorites/list/data",
+            json={"action": "delete_tag", "tagId": 2, "ticket": ticket},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            dtdata = await r.json()
+        self.assertTrue(dtdata["ok"])
+        self.assertNotIn(2, {t["id"] for t in dtdata["tags"]})
+
+        # 9) Delete favorite item
+        async with self.http.post(
+            f"{self.base}/favorites/list/data",
+            json={"action": "delete_fav", "favId": 101, "ticket": ticket},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            deldata = await r.json()
+        self.assertTrue(deldata["ok"])
+        self.assertNotIn(101, self.daemon.fav_by_id)
+
+    async def test_favorites_plain_https_signed_url_mode(self):
+        self.b.call_web.app_name = ""
+        url = self.b.call_web.favorites_link()
+        self.assertTrue(url.startswith("https://example.com/wxcall/favorites/list?sig="))
+        sig = parse_qs(urlsplit(url).query)["sig"][0]
+
+        async with self.http.get(f"{self.base}/favorites/list?sig={sig}") as r:
+            self.assertEqual(r.status, 200)
+            self.assertIn("收藏", await r.text())
+
+        async with self.http.post(
+            f"{self.base}/favorites/list/data",
+            json={"action": "list", "sig": sig},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            self.assertEqual(len((await r.json())["items"]), 4)
+
+        async with self.http.post(
+            f"{self.base}/favorites/list/data",
+            json={"action": "list", "sig": "bad_sig"},
+        ) as r:
+            self.assertEqual(r.status, 403)
 
 
 if __name__ == "__main__":

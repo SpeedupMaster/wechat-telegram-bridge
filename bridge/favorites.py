@@ -171,6 +171,14 @@ def _parse_pipe_or_space_pair(rest: str) -> tuple[str, str]:
 class FavoritesMixin:
     """WeChat Favorites `/fav` browser, details, tag editor, and deletion. Mixed into Bridge."""
 
+    def _favorites_web_url(
+        self, *, fav_id: int | None = None, tag: int | None = None, fav_type: str = "",
+    ) -> str | None:
+        cw = getattr(self, "call_web", None)
+        if not cw:
+            return None
+        return cw.favorites_link(fav_id=fav_id, tag=tag, fav_type=fav_type)
+
     def _new_fav_session(
         self, *, tag: int | None = None, tag_name: str = "", fav_type: str | None = None,
     ) -> str:
@@ -270,6 +278,8 @@ class FavoritesMixin:
             lines.append(f"已用空间：{used_s} / {tot_s}")
 
         buttons: list = []
+        if web_url := self._favorites_web_url(tag=tag_id, fav_type=fav_type or ""):
+            buttons.append([Button.url("⭐ 在 Mini App 浏览收藏夹", web_url)])
         if not items:
             lines += ["", "当前条件下没有找到收藏条目。"]
             if cur_page == 0 and tag_id is None and not fav_type:
@@ -405,6 +415,8 @@ class FavoritesMixin:
             lines += ["", note]
 
         buttons: list = []
+        if web_url := self._favorites_web_url(fav_id=fid):
+            buttons.append([Button.url("⭐ 在 Mini App 查看详情", web_url)])
         if link_url:
             buttons.append([Button.url("🔗 打开链接", link_url)])
         buttons.append([
@@ -430,7 +442,11 @@ class FavoritesMixin:
                 Button.inline("⬅️ 返回列表", self._make_ui_token({"action": "fv_list", "sid": sid}))
                 if sid else Button.inline("📋 查看收藏", self._make_ui_token({"action": "fv_all"}))
             )
-            return "\n".join(lines), [[back]]
+            empty_btns: list = []
+            if web_url := self._favorites_web_url():
+                empty_btns.append([Button.url("⭐ 在 Mini App 浏览收藏夹", web_url)])
+            empty_btns.append([back])
+            return "\n".join(lines), empty_btns
 
         pages = max(1, (len(tags) + FAV_TAG_PAGE_SIZE - 1) // FAV_TAG_PAGE_SIZE)
         page = max(0, min(page, pages - 1))
@@ -438,6 +454,8 @@ class FavoritesMixin:
 
         lines = [f"🏷 <b>微信收藏标签</b>（共 {len(tags)} 个）", ""]
         buttons: list = []
+        if web_url := self._favorites_web_url():
+            buttons.append([Button.url("🏷 在 Mini App 管理收藏", web_url)])
         row: list = []
         for tg in chunk:
             tid = int(tg.get("id") or 0)

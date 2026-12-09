@@ -1,0 +1,1804 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<title>收藏</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #ededed;
+    --card: #ffffff;
+    --card-active: #f5f5f5;
+    --fg: #191919;
+    --muted: #b2b2b2;
+    --sub: #7f7f7f;
+    --wx-blue: #576b95;
+    --divider: rgba(0, 0, 0, 0.07);
+    --search-bg: #ffffff;
+    --chip-bg: rgba(87, 107, 149, 0.1);
+    --chip-active-bg: #576b95;
+    --chip-active-fg: #ffffff;
+    --accent: #07c160;
+    --danger: #fa5151;
+    --safe-top: env(safe-area-inset-top, 0px);
+    --safe-bottom: env(safe-area-inset-bottom, 0px);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #111111;
+      --card: #1c1c1e;
+      --card-active: #262629;
+      --fg: rgba(255, 255, 255, 0.9);
+      --muted: rgba(255, 255, 255, 0.36);
+      --sub: rgba(255, 255, 255, 0.52);
+      --wx-blue: #7d90a9;
+      --divider: rgba(255, 255, 255, 0.08);
+      --search-bg: #1c1c1e;
+      --chip-bg: rgba(125, 144, 169, 0.16);
+      --chip-active-bg: #7d90a9;
+      --chip-active-fg: #111111;
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #111111;
+    --card: #1c1c1e;
+    --card-active: #262629;
+    --fg: rgba(255, 255, 255, 0.9);
+    --muted: rgba(255, 255, 255, 0.36);
+    --sub: rgba(255, 255, 255, 0.52);
+    --wx-blue: #7d90a9;
+    --divider: rgba(255, 255, 255, 0.08);
+    --search-bg: #1c1c1e;
+    --chip-bg: rgba(125, 144, 169, 0.16);
+    --chip-active-bg: #7d90a9;
+    --chip-active-fg: #111111;
+  }
+
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: var(--bg);
+    color: var(--fg);
+  }
+  body {
+    font: 15.5px/1.46 -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB",
+          "Microsoft YaHei UI", "Microsoft YaHei", "Helvetica Neue", Arial, sans-serif;
+    -webkit-text-size-adjust: 100%;
+    -webkit-font-smoothing: antialiased;
+    overflow-wrap: break-word;
+    padding-bottom: calc(24px + var(--safe-bottom));
+  }
+
+  .app-shell {
+    max-width: 640px;
+    margin: 0 auto;
+    min-height: 100vh;
+    background: var(--bg);
+  }
+
+  /* Sticky WeChat Favorites topbar */
+  .topbar {
+    position: sticky;
+    top: 0;
+    z-index: 30;
+    height: calc(46px + var(--safe-top));
+    padding: var(--safe-top) 78px 0;
+    background: var(--bg);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .top-title {
+    font-size: 16.5px;
+    font-weight: 600;
+    color: var(--fg);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .top-btn {
+    position: absolute;
+    bottom: 5px;
+    width: 36px;
+    height: 36px;
+    border: 0;
+    background: transparent;
+    color: var(--fg);
+    border-radius: 8px;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .top-btn:active { background: rgba(128, 128, 128, 0.16); }
+  .top-btn.left { left: 8px; }
+  .top-btn.right1 { right: 8px; }
+  .top-btn.right2 { right: 44px; }
+  .top-btn[hidden] { display: none; }
+  .top-btn.spinning svg { animation: spin 0.75s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  /* Search box matching official WeChat Favorites screenshot */
+  .search-wrap {
+    padding: 4px 10px 8px;
+  }
+  .search-box {
+    background: var(--search-bg);
+    border-radius: 6px;
+    height: 36px;
+    padding: 0 10px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .search-ico {
+    color: var(--muted);
+    flex: 0 0 auto;
+    display: flex;
+    align-items: center;
+  }
+  .search-input {
+    flex: 1 1 auto;
+    min-width: 0;
+    border: 0;
+    outline: 0;
+    background: transparent;
+    color: var(--fg);
+    font-size: 15px;
+    line-height: 22px;
+  }
+  .search-input::placeholder { color: var(--muted); }
+  .search-clear {
+    border: 0;
+    background: rgba(128, 128, 128, 0.22);
+    color: var(--card);
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    font-size: 13px;
+    line-height: 1;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+  }
+  .search-clear[hidden] { display: none; }
+
+  /* WeChat-blue horizontal category strip (like "小程序  图片与视频" in screenshot) */
+  .cats {
+    display: flex;
+    align-items: center;
+    gap: 18px;
+    padding: 4px 14px 12px;
+    overflow-x: auto;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+  }
+  .cats::-webkit-scrollbar { display: none; }
+  .cat-btn {
+    flex: 0 0 auto;
+    border: 0;
+    background: transparent;
+    color: var(--wx-blue);
+    font-size: 14.5px;
+    font-weight: 400;
+    padding: 2px 0;
+    cursor: pointer;
+    position: relative;
+    white-space: nowrap;
+  }
+  .cat-btn.active {
+    font-weight: 600;
+  }
+  .cat-btn.active::after {
+    content: "";
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: -3px;
+    height: 2px;
+    border-radius: 2px;
+    background: var(--wx-blue);
+  }
+
+  /* Tag strip (shown when "标签" category or a tag filter is active) */
+  .tag-bar {
+    padding: 0 10px 10px;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 7px;
+  }
+  .tag-bar[hidden] { display: none; }
+  .tag-pill {
+    border: 0;
+    background: var(--card);
+    color: var(--wx-blue);
+    font-size: 13px;
+    padding: 5px 11px;
+    border-radius: 15px;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .tag-pill.active {
+    background: var(--chip-active-bg);
+    color: var(--chip-active-fg);
+    font-weight: 500;
+  }
+  .tag-pill-cnt {
+    opacity: 0.72;
+    font-size: 11.5px;
+  }
+
+  /* White rounded cards matching screenshot */
+  .list-wrap {
+    padding: 0 10px;
+  }
+  .fav-card {
+    background: var(--card);
+    border-radius: 8px;
+    padding: 15px 15px 12px;
+    margin-bottom: 8px;
+    cursor: pointer;
+    transition: background 0.12s ease;
+  }
+  .fav-card:active { background: var(--card-active); }
+  .fav-main {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+  }
+  .fav-text-col {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+  .fav-title {
+    font-size: 16px;
+    line-height: 1.44;
+    color: var(--fg);
+    font-weight: 400;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    word-break: break-word;
+  }
+  .fav-sub {
+    margin-top: 4px;
+    font-size: 13px;
+    line-height: 1.4;
+    color: var(--sub);
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+  .fav-thumb {
+    width: 54px;
+    height: 54px;
+    border-radius: 5px;
+    flex: 0 0 auto;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    font-size: 23px;
+    background: var(--chip-bg);
+    color: var(--wx-blue);
+    user-select: none;
+  }
+  .fav-thumb.file-badge {
+    color: #ffffff;
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 0.03em;
+  }
+  .fav-foot {
+    margin-top: 12px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .fav-foot-left {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+  .fav-foot-tag {
+    color: var(--wx-blue);
+    background: var(--chip-bg);
+    padding: 1px 6px;
+    border-radius: 3px;
+    font-size: 11px;
+    flex: 0 0 auto;
+  }
+  .fav-date {
+    flex: 0 0 auto;
+    white-space: nowrap;
+  }
+
+  /* Detail view */
+  .detail-wrap {
+    padding: 6px 10px 18px;
+  }
+  .detail-card {
+    background: var(--card);
+    border-radius: 8px;
+    padding: 16px 15px;
+  }
+  .detail-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 12.5px;
+    color: var(--muted);
+    padding-bottom: 10px;
+    border-bottom: 0.5px solid var(--divider);
+  }
+  .detail-type-pill {
+    color: var(--wx-blue);
+    font-weight: 500;
+  }
+  .detail-title {
+    margin-top: 12px;
+    font-size: 17.5px;
+    font-weight: 600;
+    line-height: 1.42;
+    color: var(--fg);
+  }
+  .detail-body {
+    margin-top: 10px;
+    font-size: 15.5px;
+    line-height: 1.56;
+    color: var(--fg);
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+  .detail-box {
+    margin-top: 12px;
+    padding: 10px 12px;
+    background: var(--bg);
+    border-radius: 6px;
+    font-size: 13.5px;
+    line-height: 1.5;
+  }
+  .detail-link-btn {
+    margin-top: 10px;
+    width: 100%;
+    border: 0;
+    background: var(--wx-blue);
+    color: #ffffff;
+    font-size: 14.5px;
+    font-weight: 500;
+    padding: 10px 14px;
+    border-radius: 6px;
+    cursor: pointer;
+  }
+  .detail-link-btn:active { opacity: 0.82; }
+  .detail-section-title {
+    margin-top: 14px;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--sub);
+  }
+  .attach-row {
+    margin-top: 8px;
+    padding: 9px 10px;
+    background: var(--bg);
+    border-radius: 6px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .attach-badge {
+    width: 36px;
+    height: 36px;
+    border-radius: 5px;
+    flex: 0 0 auto;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: #ffffff;
+    font-size: 11px;
+    font-weight: 700;
+  }
+  .attach-info { flex: 1 1 auto; min-width: 0; }
+  .attach-name {
+    font-size: 14px;
+    color: var(--fg);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .attach-meta { font-size: 12px; color: var(--muted); margin-top: 2px; }
+  .chat-item {
+    padding: 7px 0;
+    border-bottom: 0.5px solid var(--divider);
+    font-size: 14px;
+    line-height: 1.46;
+  }
+  .chat-item:last-child { border-bottom: 0; }
+  .chat-item-head {
+    display: flex;
+    justify-content: space-between;
+    font-size: 12px;
+    color: var(--sub);
+    margin-bottom: 2px;
+  }
+
+  .detail-tags-wrap {
+    margin-top: 14px;
+    padding-top: 12px;
+    border-top: 0.5px solid var(--divider);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 7px;
+  }
+  .dtag-chip {
+    background: var(--chip-bg);
+    color: var(--wx-blue);
+    font-size: 12.5px;
+    padding: 4px 10px;
+    border-radius: 14px;
+  }
+  .dtag-edit-btn {
+    border: 1px dashed var(--wx-blue);
+    background: transparent;
+    color: var(--wx-blue);
+    font-size: 12.5px;
+    padding: 3px 10px;
+    border-radius: 14px;
+    cursor: pointer;
+  }
+  .detail-actions {
+    margin-top: 12px;
+    display: flex;
+    gap: 10px;
+  }
+  .btn-danger {
+    flex: 1 1 auto;
+    border: 0;
+    background: var(--card);
+    color: var(--danger);
+    font-size: 14.5px;
+    font-weight: 500;
+    padding: 11px 14px;
+    border-radius: 8px;
+    cursor: pointer;
+  }
+  .btn-danger:active { background: var(--card-active); }
+
+  /* Tag management view */
+  .tag-mgr-card {
+    background: var(--card);
+    border-radius: 8px;
+    margin: 6px 10px;
+    overflow: hidden;
+  }
+  .tag-mgr-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 12px 14px;
+    border-bottom: 0.5px solid var(--divider);
+  }
+  .tag-mgr-row:last-child { border-bottom: 0; }
+  .tag-mgr-left {
+    flex: 1 1 auto;
+    min-width: 0;
+    cursor: pointer;
+  }
+  .tag-mgr-name {
+    font-size: 15.5px;
+    color: var(--fg);
+    font-weight: 500;
+  }
+  .tag-mgr-cnt {
+    font-size: 12px;
+    color: var(--muted);
+    margin-top: 2px;
+  }
+  .tag-mgr-btns {
+    display: flex;
+    gap: 6px;
+    flex: 0 0 auto;
+  }
+  .mini-btn {
+    border: 0;
+    background: var(--bg);
+    color: var(--wx-blue);
+    font-size: 12.5px;
+    padding: 5px 10px;
+    border-radius: 5px;
+    cursor: pointer;
+  }
+  .mini-btn.danger { color: var(--danger); }
+
+  /* Footer matching WeChat's centered "— · —" end marker */
+  .footer {
+    padding: 18px 16px 24px;
+    text-align: center;
+    color: var(--muted);
+    font-size: 12.5px;
+  }
+  .end-dot {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+    color: var(--muted);
+  }
+  .end-dot::before,
+  .end-dot::after {
+    content: "";
+    width: 34px;
+    height: 0.5px;
+    background: var(--divider);
+  }
+  .usage-line {
+    margin-top: 8px;
+    font-size: 11.5px;
+    color: var(--muted);
+  }
+  .load-more-btn {
+    border: 0;
+    background: var(--card);
+    color: var(--wx-blue);
+    font-size: 14px;
+    font-weight: 500;
+    padding: 9px 22px;
+    border-radius: 18px;
+    cursor: pointer;
+  }
+  .state-box {
+    padding: 46px 24px;
+    text-align: center;
+    color: var(--muted);
+    font-size: 14.5px;
+  }
+  .state-box.err { color: var(--danger); }
+  .retry-btn {
+    margin-top: 12px;
+    border: 0;
+    background: var(--accent);
+    color: #ffffff;
+    font-size: 14px;
+    padding: 8px 20px;
+    border-radius: 6px;
+    cursor: pointer;
+  }
+
+  /* Modal sheet for tag editing, rename & delete confirm */
+  .modal-mask {
+    position: fixed;
+    inset: 0;
+    z-index: 90;
+    background: rgba(0, 0, 0, 0.52);
+    display: flex;
+    align-items: flex-end;
+    justify-content: center;
+  }
+  .modal-mask[hidden] { display: none; }
+  .modal-sheet {
+    width: 100%;
+    max-width: 640px;
+    max-height: 82vh;
+    overflow-y: auto;
+    background: var(--card);
+    border-radius: 14px 14px 0 0;
+    padding: 16px 16px calc(18px + var(--safe-bottom));
+  }
+  .modal-title {
+    font-size: 16px;
+    font-weight: 600;
+    color: var(--fg);
+    margin-bottom: 12px;
+  }
+  .modal-input-row {
+    display: flex;
+    gap: 8px;
+    margin-bottom: 12px;
+  }
+  .modal-input {
+    flex: 1 1 auto;
+    border: 1px solid var(--divider);
+    background: var(--bg);
+    color: var(--fg);
+    border-radius: 6px;
+    padding: 8px 10px;
+    font-size: 14.5px;
+    outline: 0;
+  }
+  .modal-add-btn {
+    border: 0;
+    background: var(--wx-blue);
+    color: #ffffff;
+    border-radius: 6px;
+    padding: 0 14px;
+    font-size: 14px;
+    cursor: pointer;
+  }
+  .modal-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 14px;
+  }
+  .modal-chip {
+    border: 1px solid var(--divider);
+    background: var(--bg);
+    color: var(--fg);
+    font-size: 13.5px;
+    padding: 6px 12px;
+    border-radius: 16px;
+    cursor: pointer;
+  }
+  .modal-chip.selected {
+    border-color: var(--accent);
+    background: rgba(7, 193, 96, 0.14);
+    color: var(--accent);
+    font-weight: 500;
+  }
+  .modal-msg {
+    font-size: 14px;
+    color: var(--sub);
+    line-height: 1.5;
+    margin-bottom: 14px;
+  }
+  .modal-err {
+    font-size: 13px;
+    color: var(--danger);
+    margin-bottom: 10px;
+  }
+  .modal-err[hidden] { display: none; }
+  .modal-foot {
+    display: flex;
+    gap: 10px;
+  }
+  .modal-btn {
+    flex: 1 1 auto;
+    border: 0;
+    border-radius: 8px;
+    padding: 10px 14px;
+    font-size: 15px;
+    font-weight: 500;
+    cursor: pointer;
+  }
+  .modal-btn.cancel { background: var(--bg); color: var(--fg); }
+  .modal-btn.primary { background: var(--accent); color: #ffffff; }
+  .modal-btn.danger { background: var(--danger); color: #ffffff; }
+
+  .toast {
+    position: fixed;
+    left: 50%;
+    bottom: calc(36px + var(--safe-bottom));
+    transform: translateX(-50%);
+    z-index: 120;
+    background: rgba(30, 30, 30, 0.88);
+    color: #ffffff;
+    font-size: 13.5px;
+    padding: 8px 16px;
+    border-radius: 20px;
+    max-width: 86vw;
+    text-align: center;
+    pointer-events: none;
+  }
+  .toast[hidden] { display: none; }
+</style>
+</head>
+<body>
+<div class="app-shell">
+  <header class="topbar">
+    <button class="top-btn left" id="backBtn" type="button" aria-label="返回" hidden>
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
+    </button>
+    <div class="top-title" id="topTitle">收藏</div>
+    <button class="top-btn right2" id="tagsMgrBtn" type="button" aria-label="标签管理">
+      <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><line x1="7" y1="7" x2="7.01" y2="7"/></svg>
+    </button>
+    <button class="top-btn right1" id="refreshBtn" type="button" aria-label="刷新">
+      <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
+    </button>
+  </header>
+
+  <section id="listControls">
+    <div class="search-wrap">
+      <div class="search-box">
+        <span class="search-ico">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+        </span>
+        <input class="search-input" id="searchInput" type="search" placeholder="搜索">
+        <button class="search-clear" id="searchClear" type="button" aria-label="清除" hidden>×</button>
+      </div>
+    </div>
+    <nav class="cats" id="catsBar"></nav>
+    <div class="tag-bar" id="tagBar" hidden></div>
+  </section>
+
+  <main id="main"></main>
+  <div class="footer" id="footer"></div>
+</div>
+
+<div class="modal-mask" id="modalMask" hidden>
+  <div class="modal-sheet" id="modalSheet"></div>
+</div>
+<div class="toast" id="toast" hidden></div>
+
+<script nonce="__NONCE__">
+(function () {
+  var CFG = __CFG__;
+  var base = CFG.base || '';
+  var eid = CFG.eid || 'list';
+  var sig = CFG.sig || '';
+
+  // Telegram Mini App initData & theme extraction
+  var hp = {};
+  try {
+    location.hash.slice(1).split('&').forEach(function (kv) {
+      var i = kv.indexOf('=');
+      if (i > 0) hp[decodeURIComponent(kv.slice(0, i))] = decodeURIComponent(kv.slice(i + 1));
+    });
+  } catch (e) {}
+
+  var initData = hp.tgWebAppData || '';
+  try {
+    if (initData) sessionStorage.setItem('tgWebAppData', initData);
+    else initData = sessionStorage.getItem('tgWebAppData') || '';
+  } catch (e) {}
+
+  var inTg = !!(initData || hp.tgWebAppVersion);
+  var theme = null;
+  try {
+    var rawTheme = hp.tgWebAppThemeParams || sessionStorage.getItem('tgWebAppThemeParams');
+    if (rawTheme) {
+      sessionStorage.setItem('tgWebAppThemeParams', rawTheme);
+      theme = JSON.parse(rawTheme);
+    }
+  } catch (e) {}
+
+  var root = document.documentElement;
+  function okColor(c) { return typeof c === 'string' && /^#[0-9a-fA-F]{6}$/.test(c); }
+  function isDarkHex(c) {
+    if (!okColor(c)) return false;
+    var r = parseInt(c.slice(1, 3), 16), g = parseInt(c.slice(3, 5), 16), b = parseInt(c.slice(5, 7), 16);
+    return (r * 0.299 + g * 0.587 + b * 0.114) < 138;
+  }
+  var sysDark = !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+  var dark = (theme && okColor(theme.bg_color)) ? isDarkHex(theme.bg_color) : sysDark;
+  root.setAttribute('data-theme', dark ? 'dark' : 'light');
+
+  function postTg(type, data) {
+    try {
+      if (window.TelegramWebviewProxy && window.TelegramWebviewProxy.postEvent) {
+        window.TelegramWebviewProxy.postEvent(type, JSON.stringify(data || ''));
+      } else if (window.external && 'notify' in window.external) {
+        window.external.notify(JSON.stringify({eventType: type, eventData: data || ''}));
+      } else if (window.parent !== window) {
+        window.parent.postMessage(JSON.stringify({eventType: type, eventData: data || ''}), '*');
+      } else { return false; }
+      return true;
+    } catch (e) { return false; }
+  }
+  if (inTg) {
+    var bgHex = dark ? '#111111' : '#ededed';
+    postTg('web_app_set_header_color', {color: bgHex});
+    postTg('web_app_set_background_color', {color: bgHex});
+    postTg('web_app_expand');
+    postTg('web_app_ready');
+  }
+  function openExternalUrl(u) {
+    if (!u) return;
+    if (!(inTg && postTg('web_app_open_link', {url: u}))) window.open(u, '_blank', 'noopener');
+  }
+
+  var CATS = [
+    {id: '', label: '全部'},
+    {id: 'mini_program', label: '小程序'},
+    {id: 'media', label: '图片与视频'},
+    {id: 'link', label: '链接'},
+    {id: 'note', label: '笔记'},
+    {id: 'file', label: '文件'},
+    {id: 'chat_history', label: '聊天记录'},
+    {id: 'location', label: '位置'},
+    {id: 'tags', label: '标签'}
+  ];
+
+  var TYPE_ICONS = {
+    text: '💬', image: '🖼', voice: '🎤', video: '🎬', sight: '📹',
+    link: '🔗', location: '📍', music: '🎵', file: '📎',
+    chat_history: '📜', note: '📝', mini_program: '🧩', channels: '📺', other: '📦'
+  };
+
+  var topTitle = document.getElementById('topTitle');
+  var backBtn = document.getElementById('backBtn');
+  var tagsMgrBtn = document.getElementById('tagsMgrBtn');
+  var refreshBtn = document.getElementById('refreshBtn');
+  var listControls = document.getElementById('listControls');
+  var searchInput = document.getElementById('searchInput');
+  var searchClear = document.getElementById('searchClear');
+  var catsBar = document.getElementById('catsBar');
+  var tagBar = document.getElementById('tagBar');
+  var mainEl = document.getElementById('main');
+  var footerEl = document.getElementById('footer');
+  var modalMask = document.getElementById('modalMask');
+  var modalSheet = document.getElementById('modalSheet');
+  var toastEl = document.getElementById('toast');
+
+  var ticket = '';
+  var loading = false;
+  var toastTimer = null;
+  var searchTimer = null;
+
+  var state = {
+    view: CFG.initialFavId ? 'detail' : 'list', // 'list' | 'detail' | 'tag_mgr'
+    favId: CFG.initialFavId || null,
+    cat: CFG.initialTag != null ? 'tags' : (CFG.initialType || ''),
+    tagId: CFG.initialTag != null ? CFG.initialTag : null,
+    search: '',
+    items: [],
+    tags: [],
+    usage: null,
+    nextCursor: null,
+    detail: null,
+    hasLoaded: false,
+    savedScroll: 0
+  };
+
+  function showToast(msg) {
+    if (!msg) return;
+    toastEl.textContent = msg;
+    toastEl.hidden = false;
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { toastEl.hidden = true; }, 2200);
+  }
+
+  function closeModal() {
+    modalMask.hidden = true;
+    modalSheet.innerHTML = '';
+  }
+  modalMask.addEventListener('click', function (e) {
+    if (e.target === modalMask) closeModal();
+  });
+
+  function extColor(ext) {
+    var k = String(ext || '').toUpperCase().slice(0, 4);
+    var map = {
+      PDF: '#d94848', DOC: '#2b7de9', DOCX: '#2b7de9',
+      XLS: '#1d9a5b', XLSX: '#1d9a5b', CSV: '#1d9a5b',
+      PPT: '#e06b2c', PPTX: '#e06b2c',
+      ZIP: '#8b68c8', RAR: '#8b68c8', '7Z': '#8b68c8',
+      MP4: '#3b82f6', MP3: '#e6556f'
+    };
+    return map[k] || '#576b95';
+  }
+
+  async function apiCall(payload) {
+    var body = Object.assign({initData: initData, sig: sig, ticket: ticket}, payload || {});
+    var resp = await fetch(base + '/favorites/' + encodeURIComponent(eid) + '/data', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(body)
+    });
+    var data = null;
+    try { data = await resp.json(); } catch (e) {}
+    if (!resp.ok || !data || data.error) {
+      throw new Error((data && data.error) || ('请求失败（HTTP ' + resp.status + '）'));
+    }
+    if (data.ticket) ticket = data.ticket;
+    if (Array.isArray(data.tags)) state.tags = data.tags;
+    return data;
+  }
+
+  function renderCats() {
+    catsBar.innerHTML = '';
+    CATS.forEach(function (c) {
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'cat-btn' + (state.cat === c.id ? ' active' : '');
+      btn.textContent = c.label;
+      btn.addEventListener('click', function () {
+        state.search = '';
+        searchInput.value = '';
+        searchClear.hidden = true;
+        if (c.id === 'tags') {
+          state.cat = 'tags';
+          renderCats();
+          renderTagBar();
+          if (state.tagId != null) loadList({reset: true});
+          return;
+        }
+        state.cat = c.id;
+        state.tagId = null;
+        renderCats();
+        renderTagBar();
+        loadList({reset: true});
+      });
+      catsBar.appendChild(btn);
+    });
+  }
+
+  function renderTagBar() {
+    var show = state.cat === 'tags' || state.tagId != null;
+    tagBar.hidden = !show;
+    if (!show) return;
+    tagBar.innerHTML = '';
+    if (!state.tags.length) {
+      var empty = document.createElement('span');
+      empty.style.fontSize = '13px';
+      empty.style.color = 'var(--muted)';
+      empty.textContent = '暂无收藏标签';
+      tagBar.appendChild(empty);
+      return;
+    }
+    state.tags.forEach(function (tg) {
+      var pill = document.createElement('button');
+      pill.type = 'button';
+      pill.className = 'tag-pill' + (state.tagId === tg.id ? ' active' : '');
+      pill.appendChild(document.createTextNode(tg.name));
+      var cnt = document.createElement('span');
+      cnt.className = 'tag-pill-cnt';
+      cnt.textContent = String(tg.itemCount || 0);
+      pill.appendChild(cnt);
+      pill.addEventListener('click', function () {
+        if (state.tagId === tg.id) {
+          state.tagId = null;
+        } else {
+          state.tagId = tg.id;
+        }
+        renderTagBar();
+        loadList({reset: true});
+      });
+      tagBar.appendChild(pill);
+    });
+  }
+
+  function buildFavCard(item) {
+    var card = document.createElement('article');
+    card.className = 'fav-card';
+
+    var main = document.createElement('div');
+    main.className = 'fav-main';
+
+    var col = document.createElement('div');
+    col.className = 'fav-text-col';
+    var titleEl = document.createElement('div');
+    titleEl.className = 'fav-title';
+    titleEl.textContent = item.previewTitle || item.typeLabel || '收藏';
+    col.appendChild(titleEl);
+    if (item.previewSub && item.previewSub !== item.previewTitle) {
+      var subEl = document.createElement('div');
+      subEl.className = 'fav-sub';
+      subEl.textContent = item.previewSub;
+      col.appendChild(subEl);
+    }
+    main.appendChild(col);
+
+    // Pure text cards span full width (matching screenshot's bottom address card)
+    if (item.type !== 'text') {
+      var thumb = document.createElement('div');
+      thumb.className = 'fav-thumb';
+      if (item.type === 'file') {
+        thumb.classList.add('file-badge');
+        var ext = (item.fileExt || 'FILE').toUpperCase().slice(0, 4);
+        thumb.style.background = extColor(ext);
+        thumb.textContent = ext;
+      } else {
+        thumb.textContent = TYPE_ICONS[item.type] || '📦';
+      }
+      main.appendChild(thumb);
+    }
+    card.appendChild(main);
+
+    var foot = document.createElement('div');
+    foot.className = 'fav-foot';
+    var fleft = document.createElement('div');
+    fleft.className = 'fav-foot-left';
+    var metaBits = [];
+    if (item.type && item.type !== 'text') metaBits.push(item.typeLabel || '');
+    if (item.sourceName) metaBits.push(item.sourceName);
+    if (metaBits.length) {
+      var sp = document.createElement('span');
+      sp.textContent = metaBits.filter(Boolean).join(' · ');
+      fleft.appendChild(sp);
+    }
+    (item.tags || []).slice(0, 2).forEach(function (tg) {
+      if (!tg || !tg.name) return;
+      var tspan = document.createElement('span');
+      tspan.className = 'fav-foot-tag';
+      tspan.textContent = tg.name;
+      fleft.appendChild(tspan);
+    });
+    foot.appendChild(fleft);
+
+    var dateEl = document.createElement('span');
+    dateEl.className = 'fav-date';
+    dateEl.textContent = item.dateText || '';
+    foot.appendChild(dateEl);
+    card.appendChild(foot);
+
+    card.addEventListener('click', function () {
+      state.savedScroll = window.scrollY;
+      openDetail(item.id);
+    });
+    return card;
+  }
+
+  function renderHeader() {
+    var isList = state.view === 'list';
+    listControls.hidden = !isList;
+    backBtn.hidden = isList;
+    tagsMgrBtn.hidden = state.view === 'tag_mgr';
+    if (state.view === 'detail') {
+      topTitle.textContent = '收藏详情';
+    } else if (state.view === 'tag_mgr') {
+      topTitle.textContent = '管理标签';
+    } else {
+      topTitle.textContent = '收藏';
+    }
+  }
+
+  function renderFooter(errMsg) {
+    footerEl.innerHTML = '';
+    if (state.view !== 'list') return;
+    if (errMsg) {
+      var box = document.createElement('div');
+      box.className = 'state-box err';
+      box.textContent = errMsg;
+      var rbtn = document.createElement('button');
+      rbtn.type = 'button';
+      rbtn.className = 'retry-btn';
+      rbtn.textContent = '重试';
+      rbtn.addEventListener('click', function () { loadList({reset: state.items.length === 0}); });
+      box.appendChild(document.createElement('br'));
+      box.appendChild(rbtn);
+      footerEl.appendChild(box);
+      return;
+    }
+    if (loading) {
+      footerEl.textContent = '正在加载收藏…';
+      return;
+    }
+    if (state.hasLoaded && !state.items.length) {
+      var empty = document.createElement('div');
+      empty.className = 'state-box';
+      empty.textContent = state.search ? ('没有找到匹配「' + state.search + '」的收藏') : '当前分类下暂无收藏';
+      footerEl.appendChild(empty);
+      return;
+    }
+    if (state.nextCursor && !state.search) {
+      var more = document.createElement('button');
+      more.type = 'button';
+      more.className = 'load-more-btn';
+      more.textContent = '加载更多';
+      more.addEventListener('click', function () { loadList({reset: false}); });
+      footerEl.appendChild(more);
+    } else if (state.items.length) {
+      var dot = document.createElement('div');
+      dot.className = 'end-dot';
+      dot.textContent = '·';
+      footerEl.appendChild(dot);
+    }
+    if (state.usage && state.usage.text) {
+      var uline = document.createElement('div');
+      uline.className = 'usage-line';
+      uline.textContent = '已用空间 ' + state.usage.text;
+      footerEl.appendChild(uline);
+    }
+  }
+
+  function renderListView() {
+    renderHeader();
+    renderCats();
+    renderTagBar();
+    mainEl.innerHTML = '';
+    var wrap = document.createElement('div');
+    wrap.className = 'list-wrap';
+    state.items.forEach(function (it) { wrap.appendChild(buildFavCard(it)); });
+    mainEl.appendChild(wrap);
+    renderFooter('');
+  }
+
+  function renderDetailView() {
+    renderHeader();
+    footerEl.innerHTML = '';
+    mainEl.innerHTML = '';
+    var fav = state.detail;
+    if (!fav) {
+      var box = document.createElement('div');
+      box.className = 'state-box';
+      box.textContent = loading ? '正在读取详情…' : '未加载到收藏详情';
+      mainEl.appendChild(box);
+      return;
+    }
+
+    var wrap = document.createElement('div');
+    wrap.className = 'detail-wrap';
+    var card = document.createElement('div');
+    card.className = 'detail-card';
+
+    var head = document.createElement('div');
+    head.className = 'detail-head';
+    var leftH = document.createElement('span');
+    leftH.className = 'detail-type-pill';
+    leftH.textContent = (TYPE_ICONS[fav.type] || '📦') + ' ' + (fav.typeLabel || '收藏') + (fav.sourceName ? (' · ' + fav.sourceName) : '');
+    var rightH = document.createElement('span');
+    rightH.textContent = fav.fullDateText || fav.dateText || '';
+    head.appendChild(leftH);
+    head.appendChild(rightH);
+    card.appendChild(head);
+
+    if (fav.title) {
+      var dt = document.createElement('div');
+      dt.className = 'detail-title';
+      dt.textContent = fav.title;
+      card.appendChild(dt);
+    }
+    if (fav.description && fav.description !== fav.title) {
+      var db = document.createElement('div');
+      db.className = 'detail-body';
+      db.textContent = fav.description;
+      card.appendChild(db);
+    }
+
+    if (fav.link && (fav.link.url || fav.link.title)) {
+      var lbox = document.createElement('div');
+      lbox.className = 'detail-box';
+      if (fav.link.title && fav.link.title !== fav.title) {
+        var lt = document.createElement('div');
+        lt.style.fontWeight = '600';
+        lt.textContent = fav.link.title;
+        lbox.appendChild(lt);
+      }
+      if (fav.link.description && fav.link.description !== fav.description) {
+        var ld = document.createElement('div');
+        ld.style.color = 'var(--sub)';
+        ld.style.marginTop = '4px';
+        ld.textContent = fav.link.description;
+        lbox.appendChild(ld);
+      }
+      if (fav.link.url) {
+        var lu = document.createElement('div');
+        lu.style.color = 'var(--wx-blue)';
+        lu.style.fontSize = '12.5px';
+        lu.style.marginTop = '4px';
+        lu.style.wordBreak = 'break-all';
+        lu.textContent = fav.link.url;
+        lbox.appendChild(lu);
+        var lbtn = document.createElement('button');
+        lbtn.type = 'button';
+        lbtn.className = 'detail-link-btn';
+        lbtn.textContent = '🔗 打开链接';
+        lbtn.addEventListener('click', function () { openExternalUrl(fav.link.url); });
+        lbox.appendChild(lbtn);
+      }
+      card.appendChild(lbox);
+    }
+
+    if (fav.location && (fav.location.poiName || fav.location.label)) {
+      var locBox = document.createElement('div');
+      locBox.className = 'detail-box';
+      locBox.textContent = '📍 ' + [fav.location.poiName, fav.location.label].filter(Boolean).join(' — ');
+      if (fav.location.latitude != null && fav.location.longitude != null) {
+        var coords = document.createElement('div');
+        coords.style.fontSize = '12px';
+        coords.style.color = 'var(--muted)';
+        coords.style.marginTop = '4px';
+        coords.textContent = fav.location.latitude.toFixed(6) + ', ' + fav.location.longitude.toFixed(6);
+        locBox.appendChild(coords);
+      }
+      card.appendChild(locBox);
+    }
+
+    var ch = Array.isArray(fav.chatHistory) ? fav.chatHistory : [];
+    if (ch.length) {
+      var chTitle = document.createElement('div');
+      chTitle.className = 'detail-section-title';
+      chTitle.textContent = '聊天记录（共 ' + ch.length + ' 条）';
+      card.appendChild(chTitle);
+      var chBox = document.createElement('div');
+      chBox.className = 'detail-box';
+      ch.forEach(function (m) {
+        var row = document.createElement('div');
+        row.className = 'chat-item';
+        var rh = document.createElement('div');
+        rh.className = 'chat-item-head';
+        var who = document.createElement('span');
+        who.textContent = m.senderName || '成员';
+        var when = document.createElement('span');
+        when.textContent = m.timeText || '';
+        rh.appendChild(who);
+        rh.appendChild(when);
+        row.appendChild(rh);
+        var rb = document.createElement('div');
+        rb.textContent = m.description || ('[' + (m.typeLabel || '消息') + ']');
+        row.appendChild(rb);
+        chBox.appendChild(row);
+      });
+      card.appendChild(chBox);
+    }
+
+    var items = Array.isArray(fav.dataItems) ? fav.dataItems : [];
+    if (items.length && !ch.length) {
+      var aTitle = document.createElement('div');
+      aTitle.className = 'detail-section-title';
+      aTitle.textContent = '附件与条目（' + items.length + ' 项）';
+      card.appendChild(aTitle);
+      var hasNonText = false;
+      items.forEach(function (d) {
+        if (d.type !== 'text') hasNonText = true;
+        var arow = document.createElement('div');
+        arow.className = 'attach-row';
+        var badge = document.createElement('div');
+        badge.className = 'attach-badge';
+        var ext = (d.format || d.typeLabel || 'ITEM').toUpperCase().slice(0, 4);
+        badge.style.background = extColor(d.format || '');
+        badge.textContent = ext;
+        arow.appendChild(badge);
+        var ainfo = document.createElement('div');
+        ainfo.className = 'attach-info';
+        var aname = document.createElement('div');
+        aname.className = 'attach-name';
+        aname.textContent = d.title || d.description || d.typeLabel || '附件';
+        ainfo.appendChild(aname);
+        var ameta = document.createElement('div');
+        ameta.className = 'attach-meta';
+        ameta.textContent = [d.typeLabel, d.format ? d.format.toUpperCase() : '', d.sizeText].filter(Boolean).join(' · ');
+        ainfo.appendChild(ameta);
+        arow.appendChild(ainfo);
+        card.appendChild(arow);
+      });
+      if (hasNonText) {
+        var note = document.createElement('div');
+        note.style.marginTop = '8px';
+        note.style.fontSize = '12px';
+        note.style.color = 'var(--muted)';
+        note.textContent = '注：当前接口仅展示收藏附件元数据，暂不支持下载原图或原文件。';
+        card.appendChild(note);
+      }
+    }
+
+    if (fav.status === 'pending') {
+      var pend = document.createElement('div');
+      pend.style.marginTop = '10px';
+      pend.style.fontSize = '12.5px';
+      pend.style.color = 'var(--muted)';
+      pend.textContent = '⏳ 详细内容仍在后台从微信同步，稍后点右上角刷新即可查看。';
+      card.appendChild(pend);
+    }
+
+    // Tags section + edit button
+    var tw = document.createElement('div');
+    tw.className = 'detail-tags-wrap';
+    (fav.tags || []).forEach(function (tg) {
+      if (!tg || !tg.name) return;
+      var chip = document.createElement('span');
+      chip.className = 'dtag-chip';
+      chip.textContent = '# ' + tg.name;
+      tw.appendChild(chip);
+    });
+    var editTagBtn = document.createElement('button');
+    editTagBtn.type = 'button';
+    editTagBtn.className = 'dtag-edit-btn';
+    editTagBtn.textContent = '+ 编辑标签';
+    editTagBtn.addEventListener('click', function () { openEditTagsModal(fav); });
+    tw.appendChild(editTagBtn);
+    card.appendChild(tw);
+    wrap.appendChild(card);
+
+    var acts = document.createElement('div');
+    acts.className = 'detail-actions';
+    var delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.className = 'btn-danger';
+    delBtn.textContent = '🗑 删除这条收藏';
+    delBtn.addEventListener('click', function () { openDeleteFavModal(fav); });
+    acts.appendChild(delBtn);
+    wrap.appendChild(acts);
+
+    mainEl.appendChild(wrap);
+  }
+
+  function renderTagMgrView() {
+    renderHeader();
+    footerEl.innerHTML = '';
+    mainEl.innerHTML = '';
+    if (!state.tags.length) {
+      var box = document.createElement('div');
+      box.className = 'state-box';
+      box.textContent = '还没有任何收藏标签，打开任意收藏详情即可添加新标签。';
+      mainEl.appendChild(box);
+      return;
+    }
+    var card = document.createElement('div');
+    card.className = 'tag-mgr-card';
+    state.tags.forEach(function (tg) {
+      var row = document.createElement('div');
+      row.className = 'tag-mgr-row';
+      var left = document.createElement('div');
+      left.className = 'tag-mgr-left';
+      var nm = document.createElement('div');
+      nm.className = 'tag-mgr-name';
+      nm.textContent = tg.name;
+      var cnt = document.createElement('div');
+      cnt.className = 'tag-mgr-cnt';
+      cnt.textContent = (tg.itemCount || 0) + ' 条收藏';
+      left.appendChild(nm);
+      left.appendChild(cnt);
+      left.addEventListener('click', function () {
+        state.view = 'list';
+        state.cat = 'tags';
+        state.tagId = tg.id;
+        loadList({reset: true});
+      });
+      row.appendChild(left);
+
+      var btns = document.createElement('div');
+      btns.className = 'tag-mgr-btns';
+      var renBtn = document.createElement('button');
+      renBtn.type = 'button';
+      renBtn.className = 'mini-btn';
+      renBtn.textContent = '重命名';
+      renBtn.addEventListener('click', function () { openRenameTagModal(tg); });
+      var delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'mini-btn danger';
+      delBtn.textContent = '删除';
+      delBtn.addEventListener('click', function () { openDeleteTagModal(tg); });
+      btns.appendChild(renBtn);
+      btns.appendChild(delBtn);
+      row.appendChild(btns);
+      card.appendChild(row);
+    });
+    mainEl.appendChild(card);
+  }
+
+  // --- Modals (edit tags / rename tag / delete tag / delete fav) ---
+  function openEditTagsModal(fav) {
+    var existingById = {};
+    var selectedIds = {};
+    var initialIds = {};
+    var newNames = [];
+    (fav.tags || []).forEach(function (t) {
+      if (t && t.id != null) {
+        selectedIds[t.id] = true;
+        initialIds[t.id] = true;
+      }
+    });
+    state.tags.forEach(function (t) { existingById[t.id] = t; });
+
+    function draw() {
+      modalSheet.innerHTML = '';
+      var mt = document.createElement('div');
+      mt.className = 'modal-title';
+      mt.textContent = '编辑收藏标签';
+      modalSheet.appendChild(mt);
+
+      var irow = document.createElement('div');
+      irow.className = 'modal-input-row';
+      var inp = document.createElement('input');
+      inp.className = 'modal-input';
+      inp.type = 'text';
+      inp.maxLength = 28;
+      inp.placeholder = '输入新标签名（最多 28 字）';
+      var abtn = document.createElement('button');
+      abtn.type = 'button';
+      abtn.className = 'modal-add-btn';
+      abtn.textContent = '添加';
+      abtn.addEventListener('click', function () {
+        var val = (inp.value || '').trim();
+        if (!val) return;
+        var hit = state.tags.find(function (t) { return t.name === val; });
+        if (hit) {
+          selectedIds[hit.id] = true;
+        } else if (newNames.indexOf(val) < 0) {
+          newNames.push(val);
+        }
+        inp.value = '';
+        draw();
+      });
+      irow.appendChild(inp);
+      irow.appendChild(abtn);
+      modalSheet.appendChild(irow);
+
+      var errEl = document.createElement('div');
+      errEl.className = 'modal-err';
+      errEl.hidden = true;
+      modalSheet.appendChild(errEl);
+
+      var chips = document.createElement('div');
+      chips.className = 'modal-chips';
+      state.tags.forEach(function (tg) {
+        var ch = document.createElement('button');
+        ch.type = 'button';
+        ch.className = 'modal-chip' + (selectedIds[tg.id] ? ' selected' : '');
+        ch.textContent = (selectedIds[tg.id] ? '✓ ' : '') + tg.name;
+        ch.addEventListener('click', function () {
+          if (selectedIds[tg.id]) delete selectedIds[tg.id];
+          else selectedIds[tg.id] = true;
+          draw();
+        });
+        chips.appendChild(ch);
+      });
+      newNames.forEach(function (nm) {
+        var ch = document.createElement('button');
+        ch.type = 'button';
+        ch.className = 'modal-chip selected';
+        ch.textContent = '✓ ' + nm + '（新建）';
+        ch.addEventListener('click', function () {
+          newNames = newNames.filter(function (x) { return x !== nm; });
+          draw();
+        });
+        chips.appendChild(ch);
+      });
+      modalSheet.appendChild(chips);
+
+      var foot = document.createElement('div');
+      foot.className = 'modal-foot';
+      var cancel = document.createElement('button');
+      cancel.type = 'button';
+      cancel.className = 'modal-btn cancel';
+      cancel.textContent = '取消';
+      cancel.addEventListener('click', closeModal);
+      var save = document.createElement('button');
+      save.type = 'button';
+      save.className = 'modal-btn primary';
+      save.textContent = '保存';
+      save.addEventListener('click', async function () {
+        var addTags = [];
+        var removeTags = [];
+        Object.keys(selectedIds).forEach(function (k) {
+          var id = parseInt(k, 10);
+          if (!initialIds[id]) addTags.push(id);
+        });
+        newNames.forEach(function (nm) { addTags.push(nm); });
+        Object.keys(initialIds).forEach(function (k) {
+          var id = parseInt(k, 10);
+          if (!selectedIds[id]) removeTags.push(id);
+        });
+        if (!addTags.length && !removeTags.length) {
+          closeModal();
+          showToast('标签没有变化');
+          return;
+        }
+        save.disabled = true;
+        save.textContent = '保存中…';
+        try {
+          var res = await apiCall({
+            action: 'edit_tags',
+            favId: fav.id,
+            addTags: addTags,
+            removeTags: removeTags
+          });
+          if (res.item) state.detail = res.item;
+          closeModal();
+          renderDetailView();
+          showToast(res.message || '已保存标签');
+        } catch (e) {
+          errEl.textContent = e.message || '保存失败';
+          errEl.hidden = false;
+          save.disabled = false;
+          save.textContent = '保存';
+        }
+      });
+      foot.appendChild(cancel);
+      foot.appendChild(save);
+      modalSheet.appendChild(foot);
+    }
+
+    draw();
+    modalMask.hidden = false;
+  }
+
+  function openDeleteFavModal(fav) {
+    modalSheet.innerHTML = '';
+    var mt = document.createElement('div');
+    mt.className = 'modal-title';
+    mt.textContent = '删除这条收藏？';
+    var mm = document.createElement('div');
+    mm.className = 'modal-msg';
+    mm.textContent = '删除后会同步从微信收藏夹移除，无法恢复。';
+    var errEl = document.createElement('div');
+    errEl.className = 'modal-err';
+    errEl.hidden = true;
+    var foot = document.createElement('div');
+    foot.className = 'modal-foot';
+    var cancel = document.createElement('button');
+    cancel.type = 'button';
+    cancel.className = 'modal-btn cancel';
+    cancel.textContent = '取消';
+    cancel.addEventListener('click', closeModal);
+    var confirm = document.createElement('button');
+    confirm.type = 'button';
+    confirm.className = 'modal-btn danger';
+    confirm.textContent = '确认删除';
+    confirm.addEventListener('click', async function () {
+      confirm.disabled = true;
+      confirm.textContent = '删除中…';
+      try {
+        var res = await apiCall({action: 'delete_fav', favId: fav.id});
+        closeModal();
+        showToast(res.message || '已删除');
+        state.items = state.items.filter(function (x) { return x.id !== fav.id; });
+        state.detail = null;
+        state.view = 'list';
+        renderListView();
+      } catch (e) {
+        errEl.textContent = e.message || '删除失败';
+        errEl.hidden = false;
+        confirm.disabled = false;
+        confirm.textContent = '确认删除';
+      }
+    });
+    foot.appendChild(cancel);
+    foot.appendChild(confirm);
+    modalSheet.appendChild(mt);
+    modalSheet.appendChild(mm);
+    modalSheet.appendChild(errEl);
+    modalSheet.appendChild(foot);
+    modalMask.hidden = false;
+  }
+
+  function openRenameTagModal(tg) {
+    modalSheet.innerHTML = '';
+    var mt = document.createElement('div');
+    mt.className = 'modal-title';
+    mt.textContent = '重命名标签「' + tg.name + '」';
+    var irow = document.createElement('div');
+    irow.className = 'modal-input-row';
+    var inp = document.createElement('input');
+    inp.className = 'modal-input';
+    inp.type = 'text';
+    inp.maxLength = 28;
+    inp.value = tg.name;
+    irow.appendChild(inp);
+    var errEl = document.createElement('div');
+    errEl.className = 'modal-err';
+    errEl.hidden = true;
+    var foot = document.createElement('div');
+    foot.className = 'modal-foot';
+    var cancel = document.createElement('button');
+    cancel.type = 'button';
+    cancel.className = 'modal-btn cancel';
+    cancel.textContent = '取消';
+    cancel.addEventListener('click', closeModal);
+    var save = document.createElement('button');
+    save.type = 'button';
+    save.className = 'modal-btn primary';
+    save.textContent = '保存';
+    save.addEventListener('click', async function () {
+      var val = (inp.value || '').trim();
+      if (!val || val === tg.name) { closeModal(); return; }
+      save.disabled = true;
+      save.textContent = '保存中…';
+      try {
+        var res = await apiCall({action: 'rename_tag', tagId: tg.id, name: val});
+        closeModal();
+        renderTagMgrView();
+        showToast(res.message || '已重命名');
+      } catch (e) {
+        errEl.textContent = e.message || '重命名失败';
+        errEl.hidden = false;
+        save.disabled = false;
+        save.textContent = '保存';
+      }
+    });
+    foot.appendChild(cancel);
+    foot.appendChild(save);
+    modalSheet.appendChild(mt);
+    modalSheet.appendChild(irow);
+    modalSheet.appendChild(errEl);
+    modalSheet.appendChild(foot);
+    modalMask.hidden = false;
+    setTimeout(function () { inp.focus(); }, 60);
+  }
+
+  function openDeleteTagModal(tg) {
+    modalSheet.innerHTML = '';
+    var mt = document.createElement('div');
+    mt.className = 'modal-title';
+    mt.textContent = '删除标签「' + tg.name + '」？';
+    var mm = document.createElement('div');
+    mm.className = 'modal-msg';
+    mm.textContent = '该标签会从全部 ' + (tg.itemCount || 0) + ' 条收藏中移除，不会删除收藏内容本身。';
+    var errEl = document.createElement('div');
+    errEl.className = 'modal-err';
+    errEl.hidden = true;
+    var foot = document.createElement('div');
+    foot.className = 'modal-foot';
+    var cancel = document.createElement('button');
+    cancel.type = 'button';
+    cancel.className = 'modal-btn cancel';
+    cancel.textContent = '取消';
+    cancel.addEventListener('click', closeModal);
+    var del = document.createElement('button');
+    del.type = 'button';
+    del.className = 'modal-btn danger';
+    del.textContent = '确认删除';
+    del.addEventListener('click', async function () {
+      del.disabled = true;
+      del.textContent = '删除中…';
+      try {
+        var res = await apiCall({action: 'delete_tag', tagId: tg.id});
+        if (state.tagId === tg.id) state.tagId = null;
+        closeModal();
+        renderTagMgrView();
+        showToast(res.message || '已删除标签');
+      } catch (e) {
+        errEl.textContent = e.message || '删除失败';
+        errEl.hidden = false;
+        del.disabled = false;
+        del.textContent = '确认删除';
+      }
+    });
+    foot.appendChild(cancel);
+    foot.appendChild(del);
+    modalSheet.appendChild(mt);
+    modalSheet.appendChild(mm);
+    modalSheet.appendChild(errEl);
+    modalSheet.appendChild(foot);
+    modalMask.hidden = false;
+  }
+
+  // --- Data loaders ---
+  async function loadList(opts) {
+    if (loading) return;
+    loading = true;
+    refreshBtn.classList.add('spinning');
+    if (opts.reset) {
+      state.nextCursor = null;
+      if (!state.items.length) renderListView();
+    }
+    renderFooter('');
+    try {
+      var data;
+      if (state.search) {
+        data = await apiCall({action: 'search', query: state.search});
+        state.items = data.items || [];
+        state.nextCursor = null;
+      } else {
+        var req = {action: 'list', limit: 20};
+        if (!opts.reset && state.nextCursor) req.cursor = state.nextCursor;
+        if (state.tagId != null) req.tag = state.tagId;
+        else if (state.cat && state.cat !== 'tags') req.type = state.cat;
+        data = await apiCall(req);
+        if (data.usage) state.usage = data.usage;
+        var incoming = data.items || [];
+        if (opts.reset) {
+          state.items = incoming;
+        } else {
+          var seen = {};
+          state.items.forEach(function (x) { seen[x.id] = true; });
+          incoming.forEach(function (x) { if (!seen[x.id]) state.items.push(x); });
+        }
+        state.nextCursor = data.nextCursor || null;
+      }
+      state.hasLoaded = true;
+      renderListView();
+    } catch (e) {
+      renderListView();
+      renderFooter((e && e.message) || '读取收藏失败');
+    } finally {
+      loading = false;
+      refreshBtn.classList.remove('spinning');
+    }
+  }
+
+  async function openDetail(fid) {
+    state.view = 'detail';
+    state.favId = fid;
+    state.detail = null;
+    loading = true;
+    refreshBtn.classList.add('spinning');
+    window.scrollTo(0, 0);
+    renderDetailView();
+    try {
+      var data = await apiCall({action: 'detail', favId: fid});
+      state.detail = data.item || null;
+      renderDetailView();
+    } catch (e) {
+      mainEl.innerHTML = '';
+      var box = document.createElement('div');
+      box.className = 'state-box err';
+      box.textContent = (e && e.message) || '读取收藏详情失败';
+      mainEl.appendChild(box);
+    } finally {
+      loading = false;
+      refreshBtn.classList.remove('spinning');
+    }
+  }
+
+  async function openTagMgr() {
+    state.savedScroll = window.scrollY;
+    state.view = 'tag_mgr';
+    loading = true;
+    refreshBtn.classList.add('spinning');
+    renderHeader();
+    try {
+      await apiCall({action: 'tags'});
+    } catch (e) {
+      showToast(e.message || '读取标签失败');
+    } finally {
+      loading = false;
+      refreshBtn.classList.remove('spinning');
+    }
+    renderTagMgrView();
+  }
+
+  // --- Controls ---
+  backBtn.addEventListener('click', function () {
+    state.view = 'list';
+    state.favId = null;
+    if (!state.hasLoaded) {
+      loadList({reset: true});
+    } else {
+      renderListView();
+      window.scrollTo(0, state.savedScroll || 0);
+    }
+  });
+  tagsMgrBtn.addEventListener('click', function () { openTagMgr(); });
+  refreshBtn.addEventListener('click', function () {
+    if (loading) return;
+    if (state.view === 'detail' && state.favId != null) openDetail(state.favId);
+    else if (state.view === 'tag_mgr') openTagMgr();
+    else loadList({reset: true});
+  });
+
+  searchInput.addEventListener('input', function () {
+    var val = (searchInput.value || '').trim();
+    searchClear.hidden = !val;
+    if (searchTimer) clearTimeout(searchTimer);
+    searchTimer = setTimeout(function () {
+      if (state.search !== val) {
+        state.search = val;
+        loadList({reset: true});
+      }
+    }, 320);
+  });
+  searchInput.addEventListener('keydown', function (e) {
+    if (e.key === 'Enter') {
+      if (searchTimer) clearTimeout(searchTimer);
+      state.search = (searchInput.value || '').trim();
+      searchClear.hidden = !state.search;
+      loadList({reset: true});
+    }
+  });
+  searchClear.addEventListener('click', function () {
+    searchInput.value = '';
+    searchClear.hidden = true;
+    state.search = '';
+    loadList({reset: true});
+  });
+
+  if ('IntersectionObserver' in window) {
+    var io = new IntersectionObserver(function (entries) {
+      if (entries[0] && entries[0].isIntersecting && state.view === 'list' && state.nextCursor && !state.search && !loading) {
+        loadList({reset: false});
+      }
+    }, {rootMargin: '220px'});
+    io.observe(footerEl);
+  }
+
+  if (state.view === 'detail' && state.favId != null) {
+    openDetail(state.favId);
+  } else {
+    loadList({reset: true});
+  }
+})();
+</script>
+</body>
+</html>
