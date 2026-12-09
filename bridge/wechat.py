@@ -714,6 +714,42 @@ class WeChatClient:
                              headers={"Idempotency-Key": key}, timeout=_SEND_TIMEOUT)
         return await self._wait_operation(op)
 
+    async def set_contact_labels(self, username: str, label_ids: list[int], version: str, key: str) -> dict:
+        """Replace a contact's complete set of labels (`[]` clears all; agent-wechat >= 4.1.0)."""
+        op = await self._req("PATCH", self._a(f"contacts/{_id(username)}"),
+                             json={"expectedVersion": version, "labelIds": [int(i) for i in label_ids]},
+                             headers={"Idempotency-Key": key}, timeout=_SEND_TIMEOUT)
+        return await self._wait_operation(op)
+
+    async def contact_labels(self) -> dict:
+        """List saved contact labels `{"items": [...], "refreshPending": bool}` (agent-wechat >= 4.1.0)."""
+        data = await self._req("GET", self._a("contact-labels"))
+        if not isinstance(data, dict):
+            return {"items": [], "refreshPending": False}
+        items = [it for it in (data.get("items") or []) if isinstance(it, dict)]
+        return {"items": items, "refreshPending": bool(data.get("refreshPending"))}
+
+    async def refresh_contact_labels(self, *, timeout: float = 45) -> dict:
+        """Fetch the account's contact labels from WeChat and wait for the operation (agent-wechat >= 4.1.0)."""
+        op = await self._req("POST", self._a("contact-labels/refresh"), timeout=_SEND_TIMEOUT)
+        return await self._wait_operation(op, timeout)
+
+    async def create_contact_label(self, name: str) -> dict:
+        """Create a contact label, or return the existing label with the same name (agent-wechat >= 4.1.0)."""
+        op = await self._req("POST", self._a("contact-labels"), json={"name": name}, timeout=_SEND_TIMEOUT)
+        return await self._wait_operation(op)
+
+    async def rename_contact_label(self, label_id: int | str, name: str) -> dict:
+        """Rename a contact label by ID (agent-wechat >= 4.1.0)."""
+        op = await self._req("PATCH", self._a(f"contact-labels/{_id(str(label_id))}"),
+                             json={"name": name}, timeout=_SEND_TIMEOUT)
+        return await self._wait_operation(op)
+
+    async def delete_contact_label(self, label_id: int | str) -> dict:
+        """Delete a contact label by ID; removes it from all contacts (agent-wechat >= 4.1.0)."""
+        op = await self._req("DELETE", self._a(f"contact-labels/{_id(str(label_id))}"), timeout=_SEND_TIMEOUT)
+        return await self._wait_operation(op)
+
     async def sync_contacts(self, *, timeout: float = 180) -> dict:
         """One round of the full contact catalog sync (at most 10 pages or 2 minutes); its `result` says
         whether it is `complete` or can resume (`resumeAvailable`) with another call."""

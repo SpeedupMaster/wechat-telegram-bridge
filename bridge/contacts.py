@@ -477,7 +477,9 @@ class ContactsMixin:
         return "\n".join(lines), buttons
 
     # --- contact card (/contact in a bridged chat) -----------------------------------
-    async def contact_card(self, wx_id: str, *, note: str = "") -> tuple[str, list | None]:
+    async def contact_card(
+        self, wx_id: str, *, note: str = "", labels_override: list[dict] | None = None,
+    ) -> tuple[str, list | None]:
         if is_group_id(wx_id):
             return "👥 这是微信群聊，没有好友资料和朋友圈权限可设置。", None
         contact = await self.wx.contact(wx_id)
@@ -497,6 +499,24 @@ class ContactsMixin:
             lines.append(f"备注：{_esc(remark)}" + ("（正在与微信同步…）" if contact.get("remarkPending") else ""))
         elif contact.get("remarkPending"):
             lines.append("备注：正在与微信同步…")
+        raw_labels = contact.get("labels")
+        contact_labels = (
+            [lb for lb in raw_labels if isinstance(lb, dict) and lb.get("name")]
+            if isinstance(raw_labels, list) else []
+        )
+        shown_labels = labels_override if labels_override is not None else contact_labels
+        if shown_labels:
+            label_names = "、".join(_esc(lb.get("name")) for lb in shown_labels if lb.get("name"))
+            if label_names:
+                sync_suffix = (
+                    "（同步中…）"
+                    if (
+                        labels_override is not None
+                        and {lb.get("id") for lb in labels_override} != {lb.get("id") for lb in contact_labels}
+                    )
+                    else ""
+                )
+                lines.append(f"标签：{label_names}{sync_suffix}")
         privacy: dict | None = None
         version = ""
         why = ""
@@ -533,6 +553,8 @@ class ContactsMixin:
             lines += ["", f"<i>朋友圈权限暂时读不到：{_esc(why)}</i>"]
         if note:
             lines += ["", note]
+        if relation != "non_contact" and version:
+            buttons.append([Button.inline("🏷 编辑标签", self._make_ui_token({"action": "lb_open", "wx_id": wx_id}))])
         last = [Button.inline("🔄 刷新", self._make_ui_token({"action": "ct_refresh", "wx_id": wx_id, "live": True}))]
         if relation == "friend":
             last.append(Button.inline("🗑 删除好友", self._make_ui_token(

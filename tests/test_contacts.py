@@ -244,7 +244,7 @@ class ContactsTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("朋友圈不看 TA", card.text)
         self.assertEqual(self.labels(card.kwargs["buttons"]),
                          [["🔘 聊天、朋友圈等", "⚪ 仅聊天"], ["⬜ 不让 TA 看我", "✅ 不看 TA"],
-                          ["🔄 刷新", "🗑 删除好友"]])
+                          ["🏷 编辑标签"], ["🔄 刷新", "🗑 删除好友"]])
 
         # Pressing the option already chosen changes nothing
         calls = len(self.daemon.request_calls)
@@ -290,7 +290,7 @@ class ContactsTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("备注", card.text)
         # Chats-only: WeChat has no moments settings then, so neither does the card
         self.assertEqual(self.labels(card.kwargs["buttons"]),
-                         [["⚪ 聊天、朋友圈等", "🔘 仅聊天"], ["🔄 刷新", "🗑 删除好友"]])
+                         [["⚪ 聊天、朋友圈等", "🔘 仅聊天"], ["🏷 编辑标签"], ["🔄 刷新", "🗑 删除好友"]])
         self.assertIn("仅聊天（互相看不到朋友圈）", card.text)
         self.assertNotIn("权限暂时读不到", card.text)
 

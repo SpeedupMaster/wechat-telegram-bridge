@@ -105,6 +105,7 @@ from .forwards import (
     _normalize_fwd_text_hash,
 )
 from .groups import GROUP_COMMANDS, GroupsMixin
+from .labels import LabelsMixin
 from .login import LoginMixin
 from .mem import maybe_trim_memory
 from .store import Store
@@ -185,7 +186,7 @@ def _tune_tg_session(client: TelegramClient | None) -> None:
             pass
 
 
-class Bridge(ContactsMixin, GroupsMixin, TransfersMixin, ForwardsMixin, CallsMixin, CommandsMixin, LoginMixin):
+class Bridge(ContactsMixin, LabelsMixin, GroupsMixin, TransfersMixin, ForwardsMixin, CallsMixin, CommandsMixin, LoginMixin):
     def __init__(self, cfg: Config, *, user_client: object = _UNSET, bot_client: object = _UNSET):
         self.cfg = cfg
         self._init_login()
@@ -256,6 +257,7 @@ class Bridge(ContactsMixin, GroupsMixin, TransfersMixin, ForwardsMixin, CallsMix
         self._orphan_invite_results: dict[str, list[dict]] = {}  # call_id -> invitation results seen before the call
         self._self_wxid: str = self.store.get("self_wxid") or ""
         self._group_picks: dict[str, dict] = {}  # pick id -> /invite, /kick or /newgroup member picker
+        self._label_picks: dict[str, dict] = {}  # pick id -> /contact or /labels contact label editor
         self._calls_retry_sleep: float = 300.0
         self._calls_client_id: str = ""
         self._calls_caps: dict = {}
@@ -3027,6 +3029,9 @@ class Bridge(ContactsMixin, GroupsMixin, TransfersMixin, ForwardsMixin, CallsMix
                 return
             if cmd_name == "/remark":
                 await self.cmd_remark(chat_id, await self._bot_reply_id(chat_id, msg.id), thread_id, arg)
+                return
+            if cmd_name == "/labels":
+                await self.cmd_chat_labels(chat_id, await self._bot_reply_id(chat_id, msg.id), thread_id)
                 return
             if cmd_name == "/transfers":
                 await self.cmd_chat_transfers(chat_id, await self._bot_reply_id(chat_id, msg.id), thread_id, arg.strip())

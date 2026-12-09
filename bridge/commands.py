@@ -168,7 +168,7 @@ class CommandsMixin:
         elif cmd_name in ("/wx", "/unlink", "/members", "/at", "/recall", "/rename", "/title", "/avatar",
                           "/contact", "/info", "/card", "/sharecard",
                           "/pat", "/jielong",
-                          "/call", "/remark", "/transfers", *GROUP_COMMANDS):
+                          "/call", "/remark", "/labels", "/transfers", *GROUP_COMMANDS):
             await self._send_group_notice(event.chat_id, msg.id,
                                           "这个话题还没有绑定微信会话，发送 <code>/link</code> 绑定。")
 
@@ -631,6 +631,9 @@ class CommandsMixin:
         if str(action).startswith(("fr_", "add_", "ct_")):
             await self.on_contact_ui(event, payload)
             return
+        if str(action).startswith("lb_"):
+            await self.on_label_ui(event, payload)
+            return
         if str(action).startswith("gp_"):
             await self.on_group_ui(event, payload)
             return
@@ -1021,7 +1024,7 @@ class CommandsMixin:
                     parse_mode="html", buttons=buttons)
             elif cmd == "/wxlogin":
                 await self.request_wechat_login(force_qr=(arg.lower() in ("qr", "scan")))
-            elif cmd in ("/find", "/open", "/requests", "/transfers", "/add", "/newgroup", "/syncnames") and not self.wx_ready:
+            elif cmd in ("/find", "/open", "/requests", "/transfers", "/labels", "/add", "/newgroup", "/syncnames") and not self.wx_ready:
                 await event.reply(
                     "🔐 微信尚未登录，请先在手机微信上确认登录或扫码登录，也可以点击下方按钮重新发起登录。",
                     buttons=self._wx_login_buttons())
@@ -1029,6 +1032,8 @@ class CommandsMixin:
                 await self.cmd_requests(event)
             elif cmd == "/transfers":
                 await self.cmd_transfers(event, arg)
+            elif cmd == "/labels":
+                await self.cmd_labels(event, arg)
             elif cmd == "/add":
                 await self.cmd_add(event, arg)
             elif cmd == "/newgroup":
