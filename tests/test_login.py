@@ -1006,3 +1006,134 @@ class LoginTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any(cid == 7 and mid == keypad_id and kw.get("buttons") is None
                             for cid, mid, _, kw in self.b.bot.edited))
         self.assertTrue(self.b.tg_ready.is_set())
+
+    async def test_account_connection_renewed_keeps_online_without_noise(self):
+        self.b.tg_ready.set()
+        self.b.owner_id = 42
+        self.b.wx_ready = True
+        self.b.wx_state = "online"
+        self.daemon.accounts = [{"id": ACC, "alias": "me"}]
+        self.daemon.authenticated = True
+        self.daemon.connected = True
+        await self.b.wx.resolve_account()
+
+        await self.b.handle_event({
+            "cursor": "20",
+            "kind": "account.connection",
+            "data": {"state": "renewed", "source": "heartbeat", "serviceCode": -13},
+        })
+        self.assertEqual(self.b.wx_state, "online")
+        self.assertEqual(self.b.bot.sent, [])
+
+        # If bridge was temporarily disconnected / waiting for auto-relogin, renewed restores online cleanly
+        self.b.wx_state = "disconnected"
+        self.b._wx_auto_relogin_phase = "waiting"
+        self.b._wx_auto_relogin_cancel.clear()
+        await self.b.handle_event({
+            "cursor": "21",
+            "kind": "account.connection",
+            "data": {"state": "renewed", "source": "push", "serviceCode": -13},
+        })
+        self.assertEqual(self.b.wx_state, "online")
+        self.assertTrue(self.b._wx_auto_relogin_cancel.is_set())
+
+    async def test_account_connection_minus_100_skips_auto_relogin_and_deduplicates_monitor(self):
+        self.b.tg_ready.set()
+        self.b.owner_id = 42
+        self.b.wx_ready = True
+        self.b.wx_state = "online"
+        self.b.cfg.bridge.auto_relogin = True
+        self.b.cfg.bridge.auto_relogin_delay_min = 0.01
+        self.b.cfg.bridge.auto_relogin_delay_max = 0.01
+        self.daemon.accounts = [{"id": ACC, "alias": "me"}]
+        self.daemon.authenticated = False
+        await self.b.wx.resolve_account()
+
+        await self.b.handle_event({
+            "cursor": "30",
+            "kind": "account.connection",
+            "data": {
+                "state": "auth_required",
+                "source": "push",
+                "serviceCode": -13,
+                "authentication": "logged_out",
+                "renewal": {"outcome": "rejected", "serviceCode": -100},
+            },
+        })
+        self.assertEqual(self.b.wx_state, "signed_out")
+        self.assertIsNone(self.b._wx_auto_relogin_task)
+        self.assertEqual(self.daemon.login_strategies, [])
+        self.assertEqual(len(self.b.bot.sent), 1)
+        alert = self.b.bot.sent[0]
+        self.assertIn("-100", alert.text)
+        self.assertIn("另一台电脑", alert.text)
+        self.assertIn("不会自动重新登录", alert.text)
+        self.assertIn("重新登录", alert.kwargs["buttons"][0][0].text)
+
+        # Subsequent monitor poll sees wx_state == "signed_out" and does not double-notify
+        mon = asyncio.create_task(self.b.wechat_monitor(interval=0.01))
+        try:
+            await asyncio.sleep(0.04)
+        finally:
+            mon.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await mon
+        self.assertEqual(len(self.b.bot.sent), 1)
+
+    async def test_account_connection_non_takeover_renewal_failure_allows_auto_relogin(self):
+        self.b.tg_ready.set()
+        self.b.owner_id = 42
+        self.b.wx_ready = True
+        self.b.wx_state = "online"
+        self.b.cfg.bridge.auto_relogin = True
+        self.b.cfg.bridge.auto_relogin_delay_min = 0.01
+        self.b.cfg.bridge.auto_relogin_delay_max = 0.01
+        self.b.cfg.bridge.auto_relogin_timeout_seconds = 2.0
+        self.daemon.accounts = [{"id": ACC, "alias": "me"}]
+        self.daemon.authenticated = False
+        self.daemon.ops_by_strategy = {
+            "auto": [{"state": "succeeded", "result": {}}],
+        }
+        await self.b.wx.resolve_account()
+
+        await self.b.handle_event({
+            "cursor": "31",
+            "kind": "account.connection",
+            "data": {
+                "state": "auth_required",
+                "source": "heartbeat",
+                "serviceCode": -13,
+                "authentication": "logged_out",
+                "renewal": {"outcome": "failed", "serviceCode": None},
+            },
+        })
+        self.assertIsNotNone(self.b._wx_auto_relogin_task)
+        await self.b._wx_auto_relogin_task
+        self.assertEqual(self.b.wx_state, "online")
+        texts = [s.text for s in self.b.bot.sent if s.text]
+        self.assertTrue(any("会话自动续期失败" in t and "自动尝试重新登录一次" in t for t in texts))
+        self.assertTrue(any("已自动重新登录" in t for t in texts))
+
+    async def test_account_connection_stale_auth_required_replayed_while_online_is_ignored(self):
+        self.b.tg_ready.set()
+        self.b.owner_id = 42
+        self.b.wx_ready = True
+        self.b.wx_state = "online"
+        self.daemon.accounts = [{"id": ACC, "alias": "me"}]
+        self.daemon.authenticated = True
+        self.daemon.connected = True
+        await self.b.wx.resolve_account()
+
+        await self.b.handle_event({
+            "cursor": "32",
+            "kind": "account.connection",
+            "data": {
+                "state": "auth_required",
+                "source": "push",
+                "serviceCode": -13,
+                "authentication": "logged_out",
+                "renewal": {"outcome": "rejected", "serviceCode": -100},
+            },
+        })
+        self.assertEqual(self.b.wx_state, "online")
+        self.assertEqual(self.b.bot.sent, [])

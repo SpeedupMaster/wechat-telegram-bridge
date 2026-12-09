@@ -766,6 +766,8 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
                 await self.on_wx_profile_changed(data.get("contactId"))
             elif kind == "group.updated":
                 await self.on_wx_profile_changed(data.get("groupId"))
+            elif kind == "account.connection":
+                await self.on_wx_connection_event(data)
         except Exception:
             log.exception("Failed to handle %s event %s", kind, event.get("cursor"))
 
@@ -2337,8 +2339,9 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
                 sticker = None
                 wxgf_still_err: str | None = None
                 if is_sticker and isinstance(send_media, Media):
+                    raw_sticker = send_media.read()
                     sticker = await stickers.run_in_media_executor(
-                        stickers.from_wechat_sticker, send_media.read(), send_media.mime
+                        stickers.from_wechat_sticker, raw_sticker, send_media.mime
                     )
                     if sticker is None and send_media.mime == "image/x-wxgf":
                         # The original wxgf could not be decoded: use agent-wechat's still preview instead.
@@ -2355,6 +2358,11 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
                                 wxgf_still_err = "wxgf_decoder_unavailable"
                             else:
                                 wxgf_still_err = still
+                            if (
+                                wxgf_still_err == "wxgf_decoder_unavailable"
+                                and stickers.is_unsupported_wxgf(raw_sticker)
+                            ):
+                                wxgf_still_err = "wxgf_unsupported"
                             send_media = wxgf_still_err
                 elif not is_sticker and isinstance(send_media, Media) and send_media.mime == "image/x-wxgf":
                     ffmpeg = stickers.find_ffmpeg()
@@ -2379,6 +2387,9 @@ class Bridge(ContactsMixin, GroupsMixin, ForwardsMixin, CallsMixin, CommandsMixi
                             decoded = Media(jpg_bytes, "image/jpeg", f"{stem}.jpg")
                             extra_media.append(decoded)
                             send_media = decoded
+                        except stickers.WxgfUnsupportedError:
+                            log.info("Unsupported wxgf layout of WeChat message %s", msg["id"])
+                            send_media = "wxgf_unsupported"
                         except Exception as e:
                             log.info("Could not decode wxgf media of WeChat message %s: %s", msg["id"], e)
                             send_media = "wxgf_decode_failed"

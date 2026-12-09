@@ -186,49 +186,228 @@ def _resize_rgba(im: Image.Image, width: int, height: int) -> Image.Image:
     return rgba.convert("RGBa").resize((width, height), Image.LANCZOS).convert("RGBA")
 
 
-def _wxgf_partition(data: bytes) -> bytes:
-    """Largest HEVC partition of a WeChat "wxgf" (v2) image, as an Annex B stream.
+class WxgfUnsupportedError(ValueError):
+    """Valid WXGF header whose layout (grid tiling or VVC colour stream) is not decodable as a single HEVC stream."""
 
-    Same discovery as agent-wechat's wechat-media/src/wxgf.rs (after sjzar/chatlog): a header whose
-    length is byte 4, then partitions that are a u32-BE length followed by NAL units starting with a
-    VPS/SPS/PPS."""
-    if len(data) < 15 or not data.startswith(b"wxgf") or data[5:7] != b"\x00\x02" or not 15 <= data[4] < len(data):
-        raise ValueError("not a wxgf v2 image")
 
-    def start_code(i: int) -> int:
-        return 4 if data[i:i + 4] == b"\0\0\0\x01" else 3 if data[i:i + 3] == b"\0\0\x01" else 0
-
-    pos, best = data[4] + 4, None
-    while pos < len(data):
-        code = start_code(pos)
-        if not code:
-            pos += 1
-            continue
-        length = int.from_bytes(data[pos - 4:pos], "big")
-        end = pos + length
-        nal = data[pos + code:pos + code + 2]
-        parameter_set = len(nal) == 2 and not nal[0] & 0x80 and nal[1] & 7 and 32 <= (nal[0] >> 1) & 0x3F <= 34
-        if length < code + 2 or end > len(data) or not parameter_set:
-            pos += 1
-            continue
-        if best is None or length > best[1] - best[0]:
-            best = (pos, end)
-        pos = end
-    if not best:
-        raise ValueError("wxgf image has no HEVC partition")
-    return data[best[0]:best[1]]
+_WXGF_MAX_VERSION = 5
+_WXGF_MAX_DIMENSION = 4096
+_WXGF_MAX_DECODED_PIXELS = 16_777_216
+_WXGF_MAX_ATOMS = 256
+_WXGF_MAX_NAL_UNITS = 2048
+_HEVC_START_CODE_RE = re.compile(rb"\x00\x00\x00\x01|\x00\x00\x01")
 
 
 def _hevc_nal_header_ok(nal: bytes) -> bool:
     return len(nal) == 2 and not nal[0] & 0x80 and bool(nal[1] & 7) and (nal[0] >> 1) & 0x3F <= 40
 
 
-def _wxgf_all_partitions(data: bytes) -> list[bytes]:
-    """Every HEVC partition of a wxgf v2 image, in file order.
+def _hevc_starts_ok(stream: bytes) -> bool:
+    if not stream:
+        return False
+    code = 4 if stream[:4] == b"\x00\x00\x00\x01" else 3 if stream[:3] == b"\x00\x00\x01" else 0
+    return code != 0 and _hevc_nal_header_ok(stream[code:code + 2])
 
-    An animated wxgf stores each frame as its own partition, alternating between an alpha-mask stream
-    (HEVC Rext, gray) and the colour stream; only a stream's first frames carry VPS/SPS/PPS. The first
-    partition must open with a parameter set, so stray start codes in the header are not mistaken for one."""
+
+def _validate_hevc_stream(stream: bytes) -> bool:
+    """True when `stream` is a valid Annex-B HEVC picture stream carrying VPS, SPS, PPS and a slice."""
+    if not stream:
+        return False
+    matches = list(_HEVC_START_CODE_RE.finditer(stream))
+    if not matches or matches[0].start() != 0 or len(matches) > _WXGF_MAX_NAL_UNITS:
+        return False
+    vps = sps = pps = picture = False
+    for i, m in enumerate(matches):
+        start = m.end()
+        end = matches[i + 1].start() if i + 1 < len(matches) else len(stream)
+        if end - start < 2:
+            return False
+        b0, b1 = stream[start], stream[start + 1]
+        if (b0 & 0x80) != 0 or (b1 & 7) == 0:
+            return False
+        kind = (b0 >> 1) & 0x3F
+        if kind > 40:
+            return False
+        if kind <= 31:
+            picture = True
+        elif kind == 32:
+            vps = True
+        elif kind == 33:
+            sps = True
+        elif kind == 34:
+            pps = True
+    return vps and sps and pps and picture
+
+
+def _parse_wxgf_container(data: bytes) -> tuple[list[bytes], list[bytes]]:
+    """Parse a WXGF container (versions 0 to 5) into `(colour_frames, alpha_frames)`.
+
+    Follows official Linux WeChat / agent-wechat `wxgf_container.rs`:
+    - Header: `wxgf`, u8 header len, MSB-first bit fields (version 0..=5, width, height,
+      frame_count - 1, v2+ progressive flag, loop count, alpha/duration/disposal/palette flags).
+    - v0/v1: optional palette, then frame records without per-frame headers.
+    - v2..=5: tagged atom stream ending at a zero byte (grid tiling atoms 2/11 and VVC atom 9 with
+      nonzero mode raise `WxgfUnsupportedError`), then frame records with 5/9/13-byte headers.
+    - Each frame carries optional duration/disposal, optional i32-BE length-prefixed alpha payload,
+      and an i32-BE length-prefixed HEVC colour payload. Non-HEVC alpha payloads (e.g. JBIG) are
+      omitted so colour frames still decode cleanly.
+    """
+    if len(data) < 15 or not data.startswith(b"wxgf"):
+        raise ValueError("wxgf_invalid")
+    header_len = data[4]
+    if not 15 <= header_len < len(data):
+        raise ValueError("wxgf_invalid")
+
+    hdr = data[:header_len]
+    bit_pos = 5 * 8
+
+    def read_bits(count: int) -> int:
+        nonlocal bit_pos
+        if bit_pos + count > header_len * 8:
+            raise ValueError("wxgf_invalid")
+        val = 0
+        for _ in range(count):
+            val = (val << 1) | ((hdr[bit_pos >> 3] >> (7 - (bit_pos & 7))) & 1)
+            bit_pos += 1
+        return val
+
+    version = read_bits(16)
+    if version > _WXGF_MAX_VERSION:
+        raise ValueError("wxgf_invalid")
+    width = read_bits(16)
+    height = read_bits(16)
+    if (
+        width <= 0 or height <= 0
+        or width > _WXGF_MAX_DIMENSION or height > _WXGF_MAX_DIMENSION
+        or width * height > _WXGF_MAX_DECODED_PIXELS
+    ):
+        raise ValueError("image_decode_limit")
+    frame_count = read_bits(16) + 1
+    if version == 0:
+        progressive = False
+    elif version == 1:
+        progressive = True
+    else:
+        progressive = read_bits(8) >= 1
+    _loop_count = read_bits(16)
+    has_alpha = read_bits(1) == 1
+    if has_alpha:
+        _alpha_type = read_bits(7)
+    fixed_duration = read_bits(1) == 1
+    if fixed_duration:
+        _duration = read_bits(16)
+    fixed_disposal = read_bits(1) == 1
+    if fixed_disposal:
+        _disposal = read_bits(2)
+    palette_len = (3 << read_bits(4)) if read_bits(1) == 1 else 0
+
+    pos = header_len
+    n = len(data)
+
+    def take(count: int) -> bytes:
+        nonlocal pos
+        end = pos + count
+        if count < 0 or end > n:
+            raise ValueError("wxgf_invalid")
+        out = data[pos:end]
+        pos = end
+        return out
+
+    def read_u8() -> int:
+        return take(1)[0]
+
+    def read_u16() -> int:
+        return int.from_bytes(take(2), "big")
+
+    def read_i32_len() -> int:
+        v = int.from_bytes(take(4), "big", signed=True)
+        if v < 0:
+            raise ValueError("wxgf_invalid")
+        return v
+
+    def read_payload() -> bytes:
+        return take(read_i32_len())
+
+    if version >= 2:
+        unsupported = False
+        for _ in range(_WXGF_MAX_ATOMS):
+            if pos >= n:
+                raise ValueError("wxgf_invalid")
+            first = data[pos]
+            if first == 0:
+                break
+            pos += 1
+            atom_id = read_u16() if first == 0xFF else first
+            if read_u8() > _WXGF_MAX_VERSION:
+                raise ValueError("wxgf_invalid")
+            len_tag = read_u8()
+            if len_tag == 0:
+                atom_len = read_u16()
+            elif len_tag == 1:
+                atom_len = read_i32_len()
+            else:
+                atom_len = len_tag
+            payload = take(atom_len)
+            if atom_id in (2, 11):
+                unsupported = True
+            elif atom_id == 9 and payload and payload[0] != 0:
+                unsupported = True
+            elif atom_id == 7:
+                raise ValueError("wxgf_invalid")
+        else:
+            raise ValueError("wxgf_partition_limit")
+        if unsupported:
+            raise WxgfUnsupportedError("wxgf_unsupported")
+    elif palette_len:
+        take(palette_len)
+
+    colour: list[bytes] = []
+    alpha: list[bytes] = []
+    for _ in range(frame_count):
+        if version >= 2:
+            if read_u8() != 0 or read_u8() > _WXGF_MAX_VERSION or read_u8() > 3:
+                raise ValueError("wxgf_invalid")
+            size_sel = read_u16()
+            if size_sel == 0:
+                take(4)
+            elif size_sel == 1:
+                take(8)
+        if not fixed_duration:
+            take(2)
+        if not fixed_disposal:
+            take(1)
+        if has_alpha:
+            alpha.append(read_payload())
+        if version >= 2 and progressive:
+            take(1)
+        colour.append(read_payload())
+
+    if not colour or not colour[0]:
+        raise ValueError("wxgf_partition_missing")
+    if not _validate_hevc_stream(colour[0]):
+        raise ValueError("wxgf_invalid")
+    if alpha and not (
+        len(alpha) == len(colour)
+        and _validate_hevc_stream(alpha[0])
+        and all(_hevc_starts_ok(a) for a in alpha[1:])
+    ):
+        alpha = []
+    return colour, alpha
+
+
+def is_unsupported_wxgf(data: bytes) -> bool:
+    """True when `data` is a valid WXGF container using an unsupported layout (grid tiling or VVC)."""
+    try:
+        _parse_wxgf_container(data)
+    except WxgfUnsupportedError:
+        return True
+    except ValueError:
+        return False
+    return False
+
+
+def _wxgf_all_partitions(data: bytes) -> list[bytes]:
+    """Legacy fallback scanner for simplified v2 WXGF streams without per-frame container headers."""
     if len(data) < 15 or not data.startswith(b"wxgf") or data[5:7] != b"\x00\x02" or not 15 <= data[4] < len(data):
         raise ValueError("not a wxgf v2 image")
     parts: list[bytes] = []
@@ -252,6 +431,30 @@ def _wxgf_all_partitions(data: bytes) -> list[bytes]:
     if not parts:
         raise ValueError("wxgf image has no HEVC partition")
     return parts
+
+
+def _wxgf_legacy_v2_streams(data: bytes) -> tuple[list[bytes], list[bytes]]:
+    parts = _wxgf_all_partitions(data)
+    chroma = [_hevc_sps_chroma_format(p) for p in parts]
+    if not any(c == 0 for c in chroma):
+        return parts, []
+    if all(c is not None for c in chroma):
+        return [p for p, c in zip(parts, chroma) if c != 0], [p for p, c in zip(parts, chroma) if c == 0]
+    mask_parity = {i % 2 for i, c in enumerate(chroma) if c == 0}
+    colour_parity = {i % 2 for i, c in enumerate(chroma) if c is not None and c != 0}
+    if len(mask_parity) != 1 or mask_parity & colour_parity:
+        raise ValueError("wxgf mask and colour frames do not alternate")
+    mp = mask_parity.pop()
+    colour = [p for i, p in enumerate(parts) if i % 2 != mp]
+    if not colour:
+        raise ValueError("wxgf image has no colour frames")
+    return colour, [p for i, p in enumerate(parts) if i % 2 == mp]
+
+
+def _wxgf_partition(data: bytes) -> bytes:
+    """First frame's HEVC colour stream of a WeChat WXGF (v0..=v5) image, as Annex B bytes."""
+    colour, _ = _wxgf_streams(data)
+    return colour[0]
 
 
 def _hevc_sps_chroma_format(partition: bytes) -> int | None:
@@ -300,22 +503,15 @@ def _hevc_sps_chroma_format(partition: bytes) -> int | None:
 
 
 def _wxgf_streams(data: bytes) -> tuple[list[bytes], list[bytes]]:
-    """Split a wxgf into (colour partitions, alpha-mask partitions), one partition per frame."""
-    parts = _wxgf_all_partitions(data)
-    chroma = [_hevc_sps_chroma_format(p) for p in parts]
-    if not any(c == 0 for c in chroma):
-        return parts, []
-    if all(c is not None for c in chroma):
-        return [p for p, c in zip(parts, chroma) if c != 0], [p for p, c in zip(parts, chroma) if c == 0]
-    mask_parity = {i % 2 for i, c in enumerate(chroma) if c == 0}
-    colour_parity = {i % 2 for i, c in enumerate(chroma) if c is not None and c != 0}
-    if len(mask_parity) != 1 or mask_parity & colour_parity:
-        raise ValueError("wxgf mask and colour frames do not alternate")
-    mp = mask_parity.pop()
-    colour = [p for i, p in enumerate(parts) if i % 2 != mp]
-    if not colour:
-        raise ValueError("wxgf image has no colour frames")
-    return colour, [p for i, p in enumerate(parts) if i % 2 == mp]
+    """Split a WXGF (v0..=v5) into `(colour_partitions, alpha_mask_partitions)`, one per frame."""
+    try:
+        return _parse_wxgf_container(data)
+    except WxgfUnsupportedError:
+        raise
+    except ValueError:
+        if len(data) >= 15 and data.startswith(b"wxgf") and data[5:7] == b"\x00\x02":
+            return _wxgf_legacy_v2_streams(data)
+        raise
 
 
 _TBR_RE = re.compile(r"Video:.*?([\d.]+) tbr")
@@ -1535,6 +1731,9 @@ def from_wechat_sticker(data: bytes, mime: str) -> tuple[str, bytes, dict] | Non
                 return None
             try:
                 return wxgf_to_tg_sticker(data, ffmpeg)
+            except WxgfUnsupportedError:
+                log.info("Unsupported wxgf sticker layout (grid-tiled or VVC)")
+                return None
             except Exception as e:
                 log.info("Could not decode wxgf sticker animation (%s); sending its first frame", e)
             webp, w, h = wechat_image_to_tg_webp(wxgf_to_image(data, ffmpeg))

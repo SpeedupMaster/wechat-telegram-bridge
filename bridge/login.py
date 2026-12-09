@@ -90,6 +90,25 @@ def _format_login_failure(state: str, res: dict, *, silent: bool = False) -> tup
     return friendly, details
 
 
+def _describe_renewal(renewal: dict | None) -> tuple[bool, str]:
+    """Return `(taken_over, friendly_note)` from an agent-wechat v4.1.0+ `account.connection` renewal payload."""
+    if not isinstance(renewal, dict):
+        return False, ""
+    outcome = str(renewal.get("outcome") or "").strip().lower()
+    code = renewal.get("serviceCode")
+    if outcome == "rejected" and code == -100:
+        return True, "会话续期被拒 -100，通常是因为在另一台电脑登录了微信"
+    if outcome == "rejected" and code is not None:
+        return False, f"会话自动续期被微信拒绝（错误码 {code}）"
+    if outcome == "rejected":
+        return False, "会话自动续期被微信拒绝"
+    if outcome == "already_renewed":
+        return False, "续期后的会话仍被微信拒绝"
+    if outcome == "failed":
+        return False, "会话自动续期失败"
+    return False, ""
+
+
 class LoginMixin:
     """Mixed into Bridge. Expects self.user, self.bot, self.wx, self.store, self.cfg."""
 
@@ -1054,18 +1073,72 @@ class LoginMixin:
                 f"⚠️ 微信登录出错：{e}。点击下方按钮重新登录，也可以发送 /wxlogin 重试（/wxlogin qr 改用扫码）。",
                 buttons=self._wx_login_buttons(include_qr=True))
 
-    async def _on_wx_signed_out(self) -> None:
+    async def on_wx_connection_event(self, data: dict) -> None:
+        """Handle agent-wechat `account.connection` SSE events (v4.1.0+ `-13` session renewal & sign-out)."""
+        if not isinstance(data, dict):
+            return
+        state = str(data.get("state") or "").strip().lower()
+        if state == "renewed":
+            log.info(
+                "WeChat session renewed automatically by agent-wechat (source=%s, serviceCode=%s)",
+                data.get("source") or "unknown", data.get("serviceCode"),
+            )
+            if self.wx_state != "online" and not self.wx_login_lock.locked():
+                try:
+                    info = await self.wx.account_info()
+                except (httpx.HTTPError, WeChatError):
+                    return
+                if info.get("authenticated") and info.get("connection") == "online" and not self.wx_login_lock.locked():
+                    if self._wx_auto_relogin_phase == "waiting":
+                        self._cancel_auto_relogin()
+                    self._mark_wx_online()
+            return
+        if state == "auth_required":
+            if self.wx_login_lock.locked() or self.wx_state == "signed_out":
+                return
+            try:
+                info = await self.wx.account_info()
+            except (httpx.HTTPError, WeChatError) as e:
+                log.debug("Could not verify account_info on account.connection auth_required: %s", e)
+                return
+            if info.get("authenticated") or _is_wx_restoring(info):
+                log.debug("Ignoring stale account.connection auth_required event (account is currently online/restoring)")
+                return
+            if self.wx_login_lock.locked() or self.wx_state == "signed_out":
+                return
+            self.wx_state = "signed_out"
+            renewal = data.get("renewal") if isinstance(data.get("renewal"), dict) else None
+            await self._on_wx_signed_out(renewal=renewal)
+
+    async def _on_wx_signed_out(self, *, renewal: dict | None = None) -> None:
         """Handle transition into signed_out: optionally schedule a single delayed auto-relogin."""
         if self.wx_login_lock.locked():
             return
+        taken_over, renewal_note = _describe_renewal(renewal)
+        reason_part = f"（{renewal_note}）" if renewal_note else ""
+        if taken_over:
+            self._wx_auto_relogin_attempted = True
+            log.warning("WeChat session taken over by another client (renewal serviceCode=-100); skipping auto-relogin")
+            if self.cfg.bridge.auto_relogin:
+                msg = (
+                    f"⚠️ 微信已退出登录（{renewal_note}）。为避免把其他电脑端顶下线，本次不会自动重新登录；"
+                    "如需切回这里，请点击下方按钮或发送 /wxlogin 手动登录。"
+                )
+            else:
+                msg = (
+                    f"⚠️ 微信已退出登录（{renewal_note}）。如需切回这里，请点击下方按钮或发送 /wxlogin 重新登录。"
+                )
+            await self.notify(msg, buttons=self._wx_login_buttons(include_qr=True))
+            return
         if not self.cfg.bridge.auto_relogin:
+            cause = renewal_note or "可能在手机上移除了这台设备"
             await self.notify(
-                "⚠️ 微信已退出登录（可能在手机上移除了这台设备），点击下方按钮或发送 /wxlogin 重新登录。",
+                f"⚠️ 微信已退出登录（{cause}），点击下方按钮或发送 /wxlogin 重新登录。",
                 buttons=self._wx_login_buttons(include_qr=True))
             return
         if self._wx_auto_relogin_attempted:
             await self.notify(
-                "⚠️ 微信已退出登录。本次掉线已尝试过自动登录，请点击下方按钮或发送 /wxlogin 手动登录。",
+                f"⚠️ 微信已退出登录{reason_part}。本次掉线已尝试过自动登录，请点击下方按钮或发送 /wxlogin 手动登录。",
                 buttons=self._wx_login_buttons(include_qr=True))
             return
         rem = self._auto_relogin_cooldown_remaining()
@@ -1074,7 +1147,7 @@ class LoginMixin:
             cooldown = self.cfg.bridge.auto_relogin_cooldown_seconds
             log.info("Skipping auto-relogin due to cooldown (%.0fs remaining)", rem)
             await self.notify(
-                f"⚠️ 微信已退出登录。距离上次自动登录不足 {_fmt_zh_seconds(cooldown)}"
+                f"⚠️ 微信已退出登录{reason_part}。距离上次自动登录不足 {_fmt_zh_seconds(cooldown)}"
                 f"（冷却剩余约 {_fmt_zh_seconds(rem)}），为避免触发风控，本次不会自动登录。"
                 "请点击下方按钮或发送 /wxlogin 手动登录。",
                 buttons=self._wx_login_buttons(include_qr=True))
@@ -1087,7 +1160,7 @@ class LoginMixin:
         when = f"约 {_fmt_zh_seconds(delay)}后" if delay >= 1 else "稍后"
         log.info("WeChat signed out; scheduling one-shot auto-relogin in %.1fs", delay)
         await self.notify(
-            f"⚠️ 微信已退出登录，将在{when}自动尝试重新登录一次"
+            f"⚠️ 微信已退出登录{reason_part}，将在{when}自动尝试重新登录一次"
             "（需手机微信已开启「自动登录该设备」；失败则不再自动重试）。\n"
             "你也可以点击下方按钮立即手动登录，或取消本次自动登录。",
             buttons=self._wx_auto_relogin_buttons())
@@ -1323,6 +1396,8 @@ class LoginMixin:
                             continue
                         if info2.get("authenticated") or _is_wx_restoring(info2):
                             continue
+                    if self.wx_state == "signed_out":
+                        continue
                     self.wx_state = "signed_out"
                     await self._on_wx_signed_out()
             elif conn == "disconnected":

@@ -436,6 +436,40 @@ class StickerForwardingTests(BridgeTestMixin, unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(sent_err.file)
         self.assertEqual(sent_err.text, f"[图片，无法获取：{MEDIA_REASONS['wxgf_decode_failed']}]")
 
+        # 4) Grid-tiled / VVC WXGF image & sticker with no preview -> reports wxgf_unsupported
+        vvc_wxgf = (
+            b"wxgf" + bytes([19, 0, 2]) + (64).to_bytes(2, "big") + (64).to_bytes(2, "big")
+            + bytes(8) + bytes([9, 0, 1, 0, 0, 0, 1, 1, 0])  # atom id=9, ver=0, len_tag=1 -> len=1, mode=1 (VVC)
+        )
+        self.daemon.add_message("img_wxgf_vvc", "wxid_bob", None, type_=3)
+        self.daemon.media["img_wxgf_vvc"] = [{
+            "id": "asset-img_wxgf_vvc", "kind": "image", "state": "available",
+            "variant": "original", "actualVariant": "original",
+            "contentType": "image/x-wxgf", "byteLength": len(vvc_wxgf),
+            "filename": "vvc.wxgf", "preview": None,
+        }]
+        self.daemon.media_bytes["asset-img_wxgf_vvc"] = (vvc_wxgf, "image/x-wxgf")
+
+        self.daemon.add_message("st_wxgf_vvc", "wxid_bob", None, type_=47)
+        self.daemon.media["st_wxgf_vvc"] = [{
+            "id": "asset-st_wxgf_vvc", "kind": "sticker", "state": "available",
+            "variant": "original", "actualVariant": "original",
+            "contentType": "image/x-wxgf", "byteLength": len(vvc_wxgf),
+            "filename": "vvc.wxgf", "preview": None,
+        }]
+        self.daemon.media_bytes["asset-st_wxgf_vvc"] = (vvc_wxgf, "image/x-wxgf")
+
+        with mock.patch("bridge.stickers.find_ffmpeg", return_value="/usr/bin/ffmpeg"):
+            await self.event("img_wxgf_vvc", "wxid_bob")
+            sent_vvc_img = self.b.bot.sent[-1]
+            await self.event("st_wxgf_vvc", "wxid_bob")
+            sent_vvc_st = self.b.bot.sent[-1]
+
+        self.assertIsNone(sent_vvc_img.file)
+        self.assertEqual(sent_vvc_img.text, f"[图片，无法获取：{MEDIA_REASONS['wxgf_unsupported']}]")
+        self.assertIsNone(sent_vvc_st.file)
+        self.assertEqual(sent_vvc_st.text, f"[表情，无法获取：{MEDIA_REASONS['wxgf_unsupported']}]")
+
     async def test_download_link_thumbnail_rejects_previewless_wxgf_and_uses_preview(self):
         raw_wxgf = b"wxgf" + bytes([19, 0, 2]) + bytes(40)
         preview_png = _png(64, 64, (20, 200, 120))
@@ -964,6 +998,144 @@ class StickerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(mime, "image/png")
         with Image.open(io.BytesIO(raw)) as im:
             self.assertEqual((im.format, im.size), ("PNG", (32, 32)))
+
+    async def test_wxgf_container_versions_v0_to_v5_and_unsupported_layouts(self):
+        """WXGF parser reads official v0..v5 headers/atoms/frames, drops non-HEVC alpha, and rejects grid/VVC."""
+        def _hevc_frame(tag: bytes) -> bytes:
+            # Minimal valid Annex-B HEVC access unit: VPS (32), SPS (33), PPS (34), IDR_W_RADL slice (19)
+            return (
+                b"\x00\x00\x00\x01\x40\x01\x00"
+                b"\x00\x00\x00\x01\x42\x01\x00"
+                b"\x00\x00\x00\x01\x44\x01\x00"
+                b"\x00\x00\x00\x01\x26\x01\x80" + tag
+            )
+
+        def _hevc_slice(tag: bytes) -> bytes:
+            return b"\x00\x00\x01\x02\x01\x80" + tag
+
+        def _pack_bits(pairs: list[tuple[int, int]]) -> bytes:
+            acc = 0
+            nbits = 0
+            for val, width in pairs:
+                acc = (acc << width) | (val & ((1 << width) - 1))
+                nbits += width
+            pad = (-nbits) % 8
+            acc <<= pad
+            return acc.to_bytes((nbits + pad) // 8, "big")
+
+        def _build_wxgf(
+            version: int,
+            frames: list[tuple[bytes, bytes | None]],
+            *,
+            w: int = 128,
+            h: int = 96,
+            progressive: bool = False,
+            has_alpha: bool = False,
+            fixed_duration: bool = True,
+            fixed_disposal: bool = True,
+            palette_exp: int | None = None,
+            atoms: bytes = b"",
+            frame_size_sel: int = 2,
+        ) -> bytes:
+            bits: list[tuple[int, int]] = [
+                (version, 16), (w, 16), (h, 16), (len(frames) - 1, 16),
+            ]
+            if version >= 2:
+                bits.append((1 if progressive else 0, 8))
+            bits.append((0, 16))  # loop_count
+            bits.append((1 if has_alpha else 0, 1))
+            if has_alpha:
+                bits.append((1, 7))
+            bits.append((1 if fixed_duration else 0, 1))
+            if fixed_duration:
+                bits.append((100, 16))
+            bits.append((1 if fixed_disposal else 0, 1))
+            if fixed_disposal:
+                bits.append((0, 2))
+            if palette_exp is not None:
+                bits.extend([(1, 1), (palette_exp, 4)])
+            else:
+                bits.append((0, 1))
+            bit_bytes = _pack_bits(bits)
+            header_len = max(16, 5 + len(bit_bytes))
+            header = b"wxgf" + bytes([header_len]) + bit_bytes + bytes(header_len - 5 - len(bit_bytes))
+
+            body = bytearray()
+            if version >= 2:
+                body.extend(atoms)
+            elif palette_exp is not None:
+                body.extend(b"\xaa" * (3 << palette_exp))
+
+            for color, alpha in frames:
+                if version >= 2:
+                    body.extend(bytes([0, min(version, 5), 1]))
+                    body.extend(frame_size_sel.to_bytes(2, "big"))
+                    if frame_size_sel == 0:
+                        body.extend(bytes(4))
+                    elif frame_size_sel == 1:
+                        body.extend(bytes(8))
+                if not fixed_duration:
+                    body.extend((80).to_bytes(2, "big"))
+                if not fixed_disposal:
+                    body.extend(b"\x01")
+                if has_alpha:
+                    assert alpha is not None
+                    body.extend(len(alpha).to_bytes(4, "big") + alpha)
+                if version >= 2 and progressive:
+                    body.extend(b"\x00")
+                body.extend(len(color).to_bytes(4, "big") + color)
+            return header + bytes(body)
+
+        c0, c1 = _hevc_frame(b"C0"), _hevc_slice(b"C1")
+        # Make alpha intentionally LARGER than colour to verify _wxgf_partition picks colour[0], not largest!
+        a0, a1 = _hevc_frame(b"A0" + b"\xff" * 64), _hevc_slice(b"A1")
+
+        # 1) WXGF v0 with palette + HEVC alpha + 2 frames (most real Saved stickers)
+        v0 = _build_wxgf(0, [(c0, a0), (c1, a1)], has_alpha=True, palette_exp=2)
+        colour, mask = self.stickers._wxgf_streams(v0)
+        self.assertEqual(colour, [c0, c1])
+        self.assertEqual(mask, [a0, a1])
+        self.assertEqual(self.stickers._wxgf_partition(v0), c0)
+        self.assertFalse(self.stickers.is_unsupported_wxgf(v0))
+
+        # 2) WXGF v0 with non-HEVC (JBIG) alpha -> drops alpha cleanly, keeps all colour frames
+        v0_jbig = _build_wxgf(0, [(c0, b"JBIG_ALPHA_BYTES"), (c1, b"JBIG2")], has_alpha=True)
+        colour, mask = self.stickers._wxgf_streams(v0_jbig)
+        self.assertEqual(colour, [c0, c1])
+        self.assertEqual(mask, [])
+
+        # 3) WXGF v1 with variable duration & disposal
+        v1 = _build_wxgf(1, [(c0, None)], fixed_duration=False, fixed_disposal=False)
+        self.assertEqual(self.stickers._wxgf_streams(v1), ([c0], []))
+
+        # 4) WXGF v2 with benign atom (id=9 mode=0 = HEVC) + progressive + 9-byte frame header (size_sel=0)
+        benign_atoms = bytes([9, 0, 2, 0, 0])  # atom id=9, ver=0, len=2, payload=0x00,0x00
+        v2 = _build_wxgf(2, [(c0, a0), (c1, a1)], progressive=True, has_alpha=True,
+                         atoms=benign_atoms, frame_size_sel=0)
+        self.assertEqual(self.stickers._wxgf_streams(v2), ([c0, c1], [a0, a1]))
+
+        # 5) WXGF v5 with 13-byte frame header (size_sel=1)
+        v5 = _build_wxgf(5, [(c0, None)], frame_size_sel=1)
+        self.assertEqual(self.stickers._wxgf_streams(v5), ([c0], []))
+
+        # 6) Grid tiling atoms (id=2 and id=11) & VVC colour atom (id=9 mode!=0) -> WxgfUnsupportedError
+        for bad_atom in (bytes([2, 0, 2, 1, 1]), bytes([11, 0, 2, 1, 1]), bytes([9, 0, 2, 1, 0])):
+            unsupported_buf = _build_wxgf(2, [(c0, None)], atoms=bad_atom)
+            self.assertTrue(self.stickers.is_unsupported_wxgf(unsupported_buf))
+            with self.assertRaises(self.stickers.WxgfUnsupportedError):
+                self.stickers._wxgf_streams(unsupported_buf)
+            with self.assertRaises(self.stickers.WxgfUnsupportedError):
+                self.stickers._wxgf_partition(unsupported_buf)
+
+        # 7) Atom 7 and version > 5 are invalid (not unsupported)
+        bad_atom7 = _build_wxgf(2, [(c0, None)], atoms=bytes([7, 0, 2, 0, 0]))
+        self.assertFalse(self.stickers.is_unsupported_wxgf(bad_atom7))
+        with self.assertRaises(ValueError):
+            self.stickers._parse_wxgf_container(bad_atom7)
+
+        bad_ver6 = _build_wxgf(6, [(c0, None)])
+        with self.assertRaises(ValueError):
+            self.stickers._wxgf_streams(bad_ver6)
 
     async def test_picture_sent_as_file_becomes_original_wechat_image(self):
         """A picture sent as a Telegram document goes to WeChat as an original image, not a file."""

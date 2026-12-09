@@ -713,14 +713,17 @@ MEDIA_REASONS = {
     "channels_ticket_unreadable": "解析视频号凭证失败",
     "channels_page_unreadable": "解析视频号页面失败",
     "channels_detail_unreadable": "解析视频号详情失败",
-    # agent-wechat v3.8.0: WXGF & image validation/decode
+    # agent-wechat v3.8.0 / v4.1.0: WXGF & image validation/decode
     "wxgf_invalid": "WXGF 图像格式无效",
+    "wxgf_unsupported": "暂不支持该 WXGF 图像格式（网格平铺或 VVC 编码）",
+    "wxgf_key_picture_missing": "WXGF 图像缺少关键帧",
     "wxgf_partition_missing": "WXGF 图像缺少有效数据分区",
     "wxgf_partition_limit": "WXGF 图像分区数量超出限制",
     "wxgf_decode_failed": "WXGF 图像解码失败",
     "wxgf_decoder_unavailable": "WXGF 图像解码器不可用（需安装 ffmpeg）",
     "wxgf_decode_timeout": "WXGF 图像解码超时",
     "wxgf_preview_limit": "WXGF 预览图超出大小或尺寸限制",
+    "media_metadata_invalid": "媒体元数据无效，无法下载",
     "source_size_limit": "媒体源文件超出大小限制",
     "image_size_limit": "图片超出大小或尺寸限制",
     "image_decode_limit": "图片解码超出资源限制",

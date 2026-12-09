@@ -3504,11 +3504,16 @@ class CallWeb:
                                         media.close()
                                     media = None
                                     if mime_s == "image/x-wxgf" or raw_s.startswith(b"wxgf"):
+                                        wxgf_err = "wxgf_decoder_unavailable"
                                         if ffmpeg:
                                             try:
                                                 raw_s, mime_s = await stickers.run_in_media_executor(
                                                     stickers.wxgf_to_web_image, raw_s, ffmpeg,
                                                 )
+                                            except stickers.WxgfUnsupportedError:
+                                                log.info("History sticker unsupported wxgf layout (%s)", source_mid)
+                                                wxgf_err = "wxgf_unsupported"
+                                                raw_s = b""
                                             except Exception as e:
                                                 log.info("History sticker wxgf decode failed (%s): %s", source_mid, e)
                                                 raw_s = b""
@@ -3521,7 +3526,7 @@ class CallWeb:
                                                         orig_msg, max_bytes, raw_wxgf=False, preview_only=True,
                                                     )
                                             except Exception:
-                                                fb = "wxgf_decoder_unavailable"
+                                                fb = wxgf_err
                                             if isinstance(fb, Media):
                                                 try:
                                                     raw_s = fb.read()
@@ -3529,7 +3534,11 @@ class CallWeb:
                                                 finally:
                                                     fb.close()
                                             else:
-                                                media = fb if isinstance(fb, str) else "wxgf_decoder_unavailable"
+                                                media = (
+                                                    wxgf_err
+                                                    if fb == "wxgf_decoder_unavailable"
+                                                    else (fb if isinstance(fb, str) else wxgf_err)
+                                                )
                                     else:
                                         mime_s = _sniff_web_image_mime(raw_s, mime_s)
                                     if raw_s:
@@ -3669,8 +3678,21 @@ class CallWeb:
                         stickers.on_white(im).save(buf, "JPEG", quality=90)
                         return buf.getvalue()
 
-                    raw = await stickers.run_in_media_executor(_decode_wxgf)
-                    mime = "image/jpeg"
+                    try:
+                        raw = await stickers.run_in_media_executor(_decode_wxgf)
+                        mime = "image/jpeg"
+                    except stickers.WxgfUnsupportedError:
+                        return web.json_response(
+                            {"error": MEDIA_REASONS["wxgf_unsupported"], "code": "wxgf_unsupported"},
+                            status=404,
+                            headers={"Cache-Control": "no-store"},
+                        )
+                    except Exception:
+                        return web.json_response(
+                            {"error": MEDIA_REASONS["wxgf_decode_failed"], "code": "wxgf_decode_failed"},
+                            status=404,
+                            headers={"Cache-Control": "no-store"},
+                        )
                 else:
                     mime = _sniff_web_image_mime(raw, mime)
                 headers = {
