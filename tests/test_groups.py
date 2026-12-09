@@ -22,7 +22,8 @@ class GroupDaemon(FakeDaemon):
         self.groups: dict[str, dict] = {}
         self.mutations: list[tuple[str, str, dict | None, str | None]] = []  # (method, path, body, key)
         self.op: dict = {"state": "succeeded", "result": {"remoteOutcome": "accepted"}}
-        self.ops_by_key: dict[str, dict] = {}
+        self.ops_by_id: dict[str, dict | None] = {}
+        self.op_lookups: list[str] = []
         self.refreshed: list[str] = []
         self.mutation_error: tuple[int, str] | None = None
         self.members_error: tuple[int, str] | None = None
@@ -49,24 +50,37 @@ class GroupDaemon(FakeDaemon):
             if self.mutation_error:
                 st, code = self.mutation_error
                 return httpx.Response(st, json={"error": {"code": code}})
-            assert key, "group changes need an Idempotency-Key"
             body = json.loads(request.content) if request.content else None
+            repeatable = (
+                (rest[0] == "threads" and len(rest) == 3 and rest[2] == "notifications")
+                or (rest[0] == "groups" and len(rest) == 3 and rest[2] == "my-name" and m == "PUT")
+                or (rest[0] == "groups" and len(rest) == 3 and rest[2] == "announcement" and m == "DELETE")
+            )
+            if not repeatable:
+                assert key, "visible group changes need an Idempotency-Key"
             self.mutations.append((m, "/".join(rest), body, key))
             op = {"id": "gmop", "accountId": ACC, "kind": "group_mutation", **self.op}
-            self.ops_by_key[key] = op
+            self.ops_by_id["gmop"] = op
             if op["state"] == "succeeded" and rest[0] == "threads" and rest[1] in self.groups:
                 self.groups[rest[1]]["muted"] = body["muted"]
             if op["state"] == "succeeded" and rest[:3:2] == ["groups", "my-name"] and rest[1] in self.groups:
                 self.groups[rest[1]]["myDisplayName"] = body["displayName"] or None
             return httpx.Response(202, json={"id": "gmop", "state": "queued"})
-        if rest[:2] == ["operations", "gmop"]:
-            return httpx.Response(200, json={"id": "gmop", **self.op})
+        if rest[:1] == ["operations"] and len(rest) == 2 and m == "GET":
+            oid = rest[1]
+            self.op_lookups.append(oid)
+            if oid in self.ops_by_id:
+                op = self.ops_by_id[oid]
+                return httpx.Response(200, json=op) if op else httpx.Response(404, json={"error": {"code": "not_found"}})
+            if oid == "gmop":
+                return httpx.Response(200, json={"id": "gmop", **self.op})
+            return httpx.Response(404, json={"error": {"code": "not_found"}})
         if rest[0] == "groups" and rest[-1] == "refresh" and m == "POST":
             self.refreshed.append("/".join(rest))
+            self.ops_by_id["gmop"] = {"id": "gmop", **self.op}
             return httpx.Response(202, json={"id": "gmop", "state": "queued"})
         if rest[0] == "group-mutations":
-            op = self.ops_by_key.get(request.url.params.get("key"))
-            return httpx.Response(200, json=op) if op else httpx.Response(404, json={"error": {"code": "not_found"}})
+            raise AssertionError("removed in agent-wechat v4.1.0 (#1057): must not call /group-mutations/by-idempotency-key")
         if rest[0] == "groups" and len(rest) == 2 and m == "GET":
             g = self.groups.get(rest[1])
             return httpx.Response(200, json=g) if g else httpx.Response(404, json={"error": {"code": "not_found"}})
@@ -272,20 +286,75 @@ class GroupTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.b.store.chat_for_thread(ROOM))
         self.assertIn("解除了 Telegram 群绑定", cb.edits[-1][0])
 
-    async def test_unknown_outcome_can_be_checked_by_key(self):
-        self.daemon.groups[ROOM]["ownerId"] = "wxid_me"
-        card = await self.send("/group")
-        ask = await self.click(card.kwargs["buttons"], "清空群公告")
+    async def test_unknown_outcome_checked_via_operation_id(self):
+        self.assertFalse(hasattr(self.b.wx, "group_mutation_by_key"))
+        prompt = await self.send("/leave")
         self.daemon.op = {"state": "needs_review", "result": {"remoteOutcome": "unknown"}}
-        cb = await self.click(ask.edits[-1][1]["buttons"], "确认清空")
-        key = self.daemon.mutations[-1][3]
-        self.assertEqual(self.daemon.mutations[-1][:2], ("DELETE", f"groups/{ROOM}/announcement"))
+        cb = await self.click(prompt.kwargs["buttons"], "确认退出")
+        self.assertEqual(self.daemon.mutations[-1][:2], ("POST", f"groups/{ROOM}/leave"))
         self.assertIn("不要重复操作", cb.edits[-1][0])
 
-        self.daemon.ops_by_key[key] = {"id": "gmop", "state": "succeeded", "result": {"remoteOutcome": "accepted"}}
+        self.daemon.ops_by_id["gmop"] = {"id": "gmop", "state": "succeeded", "result": {"remoteOutcome": "accepted"}}
         check = await self.click(cb.edits[-1][1]["buttons"], "查看结果")
-        self.assertIn("清空群公告已完成", check.edits[-1][0])
+        self.assertIn("退出群聊已完成", check.edits[-1][0])
         self.assertEqual(len(self.daemon.mutations), 1)
+        self.assertIn("gmop", self.daemon.op_lookups)
+
+    async def test_check_operation_404_never_claims_unreceived(self):
+        self.daemon.op = {"state": "needs_review", "result": {"remoteOutcome": "unknown"}}
+        reply = await self.send("/groupname NewName")
+        self.assertIn("不要重复操作", reply.text)
+
+        self.daemon.ops_by_id["gmop"] = None
+        check = await self.click(reply.kwargs["buttons"], "查看结果")
+        self.assertIn("操作记录已过期或已清理", check.edits[-1][0])
+        self.assertNotIn("没有收到这个请求", check.edits[-1][0])
+        self.assertNotIn("可以重新操作", check.edits[-1][0])
+
+    async def test_repeatable_settings_lost_reply_reports_retryable_failure(self):
+        # agent-wechat >= 4.1.0 (#1057): lost reply on repeatable settings changes ends as
+        # failed + retryable: true + remoteOutcome: "unknown" instead of needs_review.
+        self.daemon.groups[ROOM]["ownerId"] = "wxid_me"
+        self.daemon.op = {
+            "state": "failed",
+            "result": {"remoteOutcome": "unknown", "retryable": True, "code": "operation_interrupted"},
+        }
+        card = await self.send("/group")
+        ask = await self.click(card.kwargs["buttons"], "清空群公告")
+        cb = await self.click(ask.edits[-1][1]["buttons"], "确认清空")
+        self.assertEqual(self.daemon.mutations[-1][:2], ("DELETE", f"groups/{ROOM}/announcement"))
+        self.assertIn("没有收到微信回执", cb.edits[-1][0])
+        self.assertIn("请稍后重试", cb.edits[-1][0])
+        self.assertNotIn("不要重复操作", cb.edits[-1][0])
+        # Card is re-rendered so the user can retry immediately.
+        self.assertIn("🧹 清空群公告", self.labels(cb.edits[-1][1]["buttons"]))
+
+        mute_reply = await self.send("/mute")
+        self.assertIn("没有收到微信回执", mute_reply.text)
+        self.assertIn("请稍后重试", mute_reply.text)
+        self.assertIsNone(mute_reply.kwargs.get("buttons"))
+
+    async def test_settings_methods_allow_omitting_idempotency_key(self):
+        await self.b.wx.set_thread_muted(ROOM, True)
+        await self.b.wx.set_my_group_name(ROOM, "小王")
+        await self.b.wx.clear_group_announcement(ROOM)
+        self.assertEqual([m[:3] for m in self.daemon.mutations], [
+            ("PUT", f"threads/{ROOM}/notifications", {"muted": True}),
+            ("PUT", f"groups/{ROOM}/my-name", {"displayName": "小王"}),
+            ("DELETE", f"groups/{ROOM}/announcement", None),
+        ])
+        self.assertEqual([m[3] for m in self.daemon.mutations], [None, None, None])
+
+    async def test_myname_check_invalidates_cached_names_when_completed(self):
+        self.b.names[(ROOM, "wxid_me")] = "OldMe"
+        self.daemon.op = {"state": "needs_review", "result": {"remoteOutcome": "unknown"}}
+        reply = await self.send("/myname NewMe")
+        self.assertIn((ROOM, "wxid_me"), self.b.names)
+
+        self.daemon.ops_by_id["gmop"] = {"id": "gmop", "state": "succeeded", "result": {"remoteOutcome": "accepted"}}
+        check = await self.click(reply.kwargs["buttons"], "查看结果")
+        self.assertIn("修改群昵称已完成", check.edits[-1][0])
+        self.assertNotIn((ROOM, "wxid_me"), self.b.names)
 
     async def test_new_group_from_private_chat(self):
         text, kw = await self.private("/newgroup carol car dave | 读书会")

@@ -1,7 +1,9 @@
 """Managing WeChat groups from Telegram: /group card, create, rename, members, my name, mute, announcement, leave.
 
-The daemon's group changes need an admin-scoped token and an Idempotency-Key; each returns an operation we wait on.
-A press of the same confirm button reuses its key, so a double tap or a retry never makes a second change.
+The daemon's group changes need an admin-scoped token; each returns an operation we wait on.
+Visible changes (create, rename, members, leave) require an Idempotency-Key so a double tap or a retry never makes a
+second change; repeatable settings changes (mute, my name, clear announcement) ignore any key on agent-wechat >= 4.1.0
+(we still send a fresh key for compatibility with <= 4.0.0).
 """
 from __future__ import annotations
 
@@ -33,7 +35,8 @@ GROUP_ERRORS = {
     "ordinary_thread_required": "只支持普通微信联系人或群",
     "thread_session_unavailable": "这个会话暂时不可用，请稍后再试",
     "group_mutation_unavailable": "当前 agent-wechat 版本不支持修改群",
-    "idempotency_key_conflict": "这个操作刚刚已经提交过，请点「查看结果」",
+    "idempotency_key_conflict": "这个操作刚刚已经提交过，请先确认结果后再试",
+    "idempotency_conflict": "幂等键冲突，请重新操作",
     "mutation_in_progress": "这个群还有一个修改在处理中，请稍后再试",
     "rejected": "微信拒绝了这个操作（可能没有权限）",
     "remote_rejected": "微信拒绝了这个操作（可能没有权限）",
@@ -117,6 +120,10 @@ def op_outcome(op: dict, names: dict[str, str] | None = None) -> tuple[str, str]
     if state not in OP_DONE:
         return "pending", "⏳ 微信还在处理，稍后点「查看结果」"
     err = op.get("error") if isinstance(op.get("error"), dict) else {}
+    if result.get("remoteOutcome") == "unknown" and result.get("retryable") is True:
+        # agent-wechat >= 4.1.0 reports a lost WeChat reply on repeatable settings changes
+        # (mute, my-name, clear-announcement, remark, save-to-contacts) as a retryable failure.
+        return "failed", "没有收到微信回执，结果不确定，请稍后重试"
     return "failed", group_error(result.get("code") or op.get("reason") or err.get("code") or state)
 
 
@@ -265,7 +272,7 @@ class GroupsMixin:
         if status == "ok":
             await say("🔕 已开启微信消息免打扰" if muted else "🔔 已关闭微信消息免打扰")
         else:
-            await self._say_outcome(say, status, detail, key, "设置免打扰")
+            await self._say_outcome(say, status, detail, str(op.get("id") or ""), "设置免打扰")
 
     async def _cmd_rename(self, say, room: str, arg: str) -> None:
         name = " ".join(arg.split())
@@ -287,7 +294,7 @@ class GroupsMixin:
         if status == "ok":
             await say(f"✅ 已把微信群名改为「{_esc(name)}」")
         else:
-            await self._say_outcome(say, status, detail, key, "修改群名")
+            await self._say_outcome(say, status, detail, str(op.get("id") or ""), "修改群名")
 
     async def _cmd_my_name(self, say, room: str, arg: str) -> None:
         name = " ".join(arg.split())
@@ -312,13 +319,22 @@ class GroupsMixin:
             self._forget_names(room)
             await say(f"✅ 已把我在本群的昵称改为「{_esc(target)}」" if target else "✅ 已清除我在本群的昵称")
         else:
-            await self._say_outcome(say, status, detail, key, what)
+            await self._say_outcome(say, status, detail, str(op.get("id") or ""), what, forget_room=room)
 
-    async def _say_outcome(self, say, status: str, detail: str, key: str, what: str) -> None:
-        buttons = None
-        if status in ("pending", "review"):
-            buttons = [[Button.inline("🔄 查看结果", self._make_ui_token({"action": "gp_check", "key": key,
-                                                                          "what": what}))]]
+    def _check_buttons(self, op_id: str, what: str, *, forget_room: str = "") -> list | None:
+        if not op_id:
+            return None
+        payload: dict = {"action": "gp_check", "op_id": op_id, "what": what}
+        if forget_room:
+            payload["forget_room"] = forget_room
+        return [[Button.inline("🔄 查看结果", self._make_ui_token(payload))]]
+
+    async def _say_outcome(self, say, status: str, detail: str, op_id: str, what: str,
+                           *, forget_room: str = "") -> None:
+        buttons = (
+            self._check_buttons(op_id, what, forget_room=forget_room)
+            if status in ("pending", "review") else None
+        )
         await say(f"⚠️ {what}：{_esc(detail)}" if status == "failed" else f"{what}：{_esc(detail)}", buttons)
 
     async def _leave_prompt(self, room: str, title: str = "") -> tuple[str, list]:
@@ -616,8 +632,7 @@ class GroupsMixin:
             return
         self._group_picks.pop(pick["id"], None)
         if status != "ok":
-            await self._edit_ui_msg(event, f"{verb}：{_esc(detail)}", [[Button.inline(
-                "🔄 查看结果", self._make_ui_token({"action": "gp_check", "key": key, "what": verb}))]])
+            await self._edit_ui_msg(event, f"{verb}：{_esc(detail)}", self._check_buttons(str(op.get("id") or ""), verb))
             return
         if kind == "create":
             result = op.get("result") if isinstance(op.get("result"), dict) else {}
@@ -650,11 +665,11 @@ class GroupsMixin:
 
     async def _ui_clear(self, event, p: dict) -> None:
         await event.answer("正在清空…")
-        op = await self.wx.clear_group_announcement(p["room"], p["key"])
+        op = await self.wx.clear_group_announcement(p["room"], p.get("key") or f"grp-clear-{secrets.token_hex(8)}")
         status, detail = op_outcome(op)
         if status in ("pending", "review"):
-            await self._edit_ui_msg(event, f"清空群公告：{_esc(detail)}", [[Button.inline(
-                "🔄 查看结果", self._make_ui_token({"action": "gp_check", "key": p["key"], "what": "清空群公告"}))]])
+            await self._edit_ui_msg(
+                event, f"清空群公告：{_esc(detail)}", self._check_buttons(str(op.get("id") or ""), "清空群公告"))
             return
         note = "🧹 已清空群公告" if status == "ok" else f"⚠️ 清空失败：{_esc(detail)}"
         text, buttons = await self.group_card(p["room"], note=note)
@@ -680,8 +695,8 @@ class GroupsMixin:
         elif status == "failed":
             await self._edit_ui_msg(event, f"⚠️ 退出失败：{_esc(detail)}")
         else:
-            await self._edit_ui_msg(event, f"退出群聊：{_esc(detail)}", [[Button.inline(
-                "🔄 查看结果", self._make_ui_token({"action": "gp_check", "key": p["key"], "what": "退出群聊"}))]])
+            await self._edit_ui_msg(
+                event, f"退出群聊：{_esc(detail)}", self._check_buttons(str(op.get("id") or ""), "退出群聊"))
 
     async def _ui_unlink(self, event, p: dict) -> None:
         await event.answer()
@@ -692,15 +707,21 @@ class GroupsMixin:
     async def _ui_check(self, event, p: dict) -> None:
         await event.answer("正在查询…")
         what = p.get("what") or "操作"
+        op_id = str(p.get("op_id") or "").strip()
+        if not op_id:
+            await self._edit_ui_msg(event, f"{_esc(what)}：无法查询该操作记录，请在手机微信上确认结果。")
+            return
         try:
-            op = await self.wx.group_mutation_by_key(p["key"])
+            op = await self.wx.operation(op_id)
         except WeChatError as e:
             if e.status == 404:
-                await self._edit_ui_msg(event, f"{_esc(what)}：daemon 没有收到这个请求，可以重新操作。")
+                await self._edit_ui_msg(event, f"{_esc(what)}：操作记录已过期或已清理，请在手机微信上确认结果。")
                 return
             raise
         status, detail = op_outcome(op)
         if status == "ok":
+            if room := p.get("forget_room"):
+                self._forget_names(room)
             await self._edit_ui_msg(event, f"✅ {_esc(what)}已完成" + (f"\n{detail}" if detail else ""))
             return
         buttons = None if status == "failed" else [[Button.inline("🔄 再次查看", self._make_ui_token(dict(p)))]]
