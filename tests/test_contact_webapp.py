@@ -48,6 +48,7 @@ class ContactMiniAppDaemon(LabelDaemon):
         self.stale_once: bool = False
         self.keep_remark_pending_until_refresh: bool = False
         self.refresh_calls: list[str] = []
+        self.discovery_fn = None
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         path = request.url.path.removeprefix("/v1/")
@@ -78,6 +79,10 @@ class ContactMiniAppDaemon(LabelDaemon):
             if c is not None:
                 c["privacyVersion"] = str(c.get("privacyVersion") or "v") + "_fresh"
             return httpx.Response(412, json={"error": {"code": "stale_contact_privacy"}})
+        if rest == ["search", "contacts"] and m == "POST" and self.discovery_fn is not None:
+            body = json.loads(request.content) if request.content else {}
+            self.request_calls.append((m, "/".join(rest), body, request.headers.get("idempotency-key")))
+            return self.discovery_fn(body)
         resp = super().handler(request)
         if (
             self.keep_remark_pending_until_refresh
@@ -783,3 +788,264 @@ class ContactMiniAppTests(unittest.IsolatedAsyncioTestCase):
         html_src = load_text("contact.html")
         for needle in ("发消息", "音视频通话", "open_chat", "start_call", "视频通话", "语音通话"):
             self.assertIn(needle, html_src)
+
+    async def test_add_group_member_friend_flags_discover_send_and_accept(self):
+        from bridge.web import load_text
+
+        owner_init = _make_init_data(self.bot_token, 999)
+
+        # 1) canAddFriend flags across non_contact regular/WeCom vs friend/self/OA/system/kefu
+        stranger = "wxid_grp_stranger"
+        wecom_stranger = "7881300077@openim"
+        kefu = "7881300088@kefu.openim"
+        oa_non = "gh_non_contact_oa"
+        sys_non = "filehelper"
+        self.daemon.add_contact(stranger, "群成员甲", nickname="群成员甲", relation="non_contact")
+        self.daemon.add_contact(wecom_stranger, "企微群友", nickname="企微群友", relation="non_contact")
+        self.daemon.add_contact(kefu, "客服", nickname="客服", relation="non_contact")
+        self.daemon.add_contact(oa_non, "未关注号", relation="non_contact", classification={"category": "business"})
+        self.daemon.add_contact(sys_non, "文件传输助手", relation="non_contact", classification={"category": "system"})
+        self.daemon.add_contact("wxid_me", "我自己", relation="non_contact")
+
+        async def _get_contact(uid: str) -> tuple[str, dict]:
+            eid = self.b.web_app.contact_link(uid).split("startapp=c_", 1)[1]
+            async with self.http.post(
+                f"{self.base}/contact/{eid}/data",
+                json={"initData": owner_init, "action": "get"},
+            ) as r:
+                self.assertEqual(r.status, 200)
+                return eid, await r.json()
+
+        self.assertFalse((await _get_contact(BOB))[1]["contact"]["canAddFriend"])
+        self.assertFalse((await _get_contact("wxid_me"))[1]["contact"]["canAddFriend"])
+        self.assertFalse((await _get_contact(oa_non))[1]["contact"]["canAddFriend"])
+        self.assertFalse((await _get_contact(sys_non))[1]["contact"]["canAddFriend"])
+        self.assertFalse((await _get_contact(kefu))[1]["contact"]["canAddFriend"])
+
+        _, st_data = await _get_contact(stranger)
+        self.assertTrue(st_data["contact"]["canAddFriend"])
+        wc_eid, wc_data = await _get_contact(wecom_stranger)
+        self.assertTrue(wc_data["contact"]["canAddFriend"])
+
+        # 2) Regular non-friend member: resolves missing alias via group_member(ROOM, stranger),
+        #    calls search/contacts WITHOUT groupId, then sends request with greeting & chatsOnly
+        self.daemon.group_members[ROOM] = [
+            {"id": stranger, "displayName": "群成员甲", "nickname": "群成员甲", "alias": "stranger_wx_alias"},
+        ]
+        self.b.web_app._remember_member_room(stranger, ROOM)
+        self.daemon.discovery = {
+            "source": "wechat",
+            "recipientRef": "ref_grp_1",
+            "contactId": None,
+            "request": None,
+        }
+        self.daemon.request_calls.clear()
+        async with self.http.post(
+            f"{self.base}/contact/u_{stranger}/data",
+            json={"ticket": st_data["ticket"], "action": "discover_add"},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            disc = await r.json()
+        self.assertTrue(disc["discovery"]["ok"])
+        self.assertEqual(disc["discovery"]["query"], "stranger_wx_alias")
+        self.assertEqual(disc["discovery"]["recipientRef"], "ref_grp_1")
+        self.assertFalse(disc["discovery"]["isWecom"])
+        self.assertEqual(
+            self.daemon.request_calls[-1][:3],
+            ("POST", "search/contacts", {"query": "stranger_wx_alias"}),
+        )
+
+        # Validation errors on send_friend_request
+        async with self.http.post(
+            f"{self.base}/contact/u_{stranger}/data",
+            json={"ticket": disc["ticket"], "action": "send_friend_request", "recipientRef": ""},
+        ) as r:
+            self.assertEqual(r.status, 400)
+        async with self.http.post(
+            f"{self.base}/contact/u_{stranger}/data",
+            json={
+                "ticket": disc["ticket"],
+                "action": "send_friend_request",
+                "recipientRef": "ref_grp_1",
+                "greeting": "x" * 301,
+            },
+        ) as r:
+            self.assertEqual(r.status, 400)
+
+        # Send with greeting + chatsOnly
+        self.daemon.contact_op = {"id": "ctop", "state": "succeeded", "result": {}}
+        async with self.http.post(
+            f"{self.base}/contact/u_{stranger}/data",
+            json={
+                "ticket": disc["ticket"],
+                "action": "send_friend_request",
+                "recipientRef": "ref_grp_1",
+                "greeting": "你好，我是读书群里的",
+                "chatsOnly": True,
+            },
+        ) as r:
+            self.assertEqual(r.status, 200)
+            sent = await r.json()
+        self.assertTrue(sent["ok"])
+        self.assertTrue(sent["requestSent"])
+        self.assertIn("仅聊天", sent["message"])
+        m, path, body, idem = self.daemon.request_calls[-1]
+        self.assertEqual((m, path), ("POST", "contact-requests"))
+        self.assertEqual(body["recipientRef"], "ref_grp_1")
+        self.assertEqual(body["message"], "你好，我是读书群里的")
+        self.assertTrue(body["privacy"]["chatsOnly"])
+        self.assertTrue(bool(idem))
+
+        # 3) Auto-discovery rejected -> 200 with discovery.ok=False + explanation; manual query succeeds
+        stranger2 = "wxid_no_alias_member"
+        self.daemon.add_contact(stranger2, "跟单A", nickname="跟单A", relation="non_contact")
+        _, st2_data = await _get_contact(stranger2)
+
+        def _disc_handler(body: dict) -> httpx.Response:
+            if body.get("query") == "manual_wechat_id":
+                return httpx.Response(200, json={
+                    "displayName": "manual_wechat_id",
+                    "source": "wechat",
+                    "recipientRef": "ref_manual_ok",
+                    "contactId": None,
+                    "request": None,
+                })
+            return httpx.Response(400, json={"error": {"code": "contact_discovery_rejected"}})
+
+        self.daemon.discovery_fn = _disc_handler
+        async with self.http.post(
+            f"{self.base}/contact/u_{stranger2}/data",
+            json={"ticket": st2_data["ticket"], "action": "discover_add"},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            rej = await r.json()
+        self.assertFalse(rej["discovery"]["ok"])
+        self.assertEqual(rej["discovery"]["errorCode"], "contact_discovery_rejected")
+        self.assertIn("agent-wechat", rej["discovery"]["error"])
+
+        async with self.http.post(
+            f"{self.base}/contact/u_{stranger2}/data",
+            json={"ticket": rej["ticket"], "action": "discover_add", "query": "manual_wechat_id"},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            man = await r.json()
+        self.assertTrue(man["discovery"]["ok"])
+        self.assertTrue(man["discovery"]["manual"])
+        self.assertEqual(man["discovery"]["recipientRef"], "ref_manual_ok")
+        self.daemon.discovery_fn = None
+
+        # 4) WeCom (@openim) group member: passes @chatroom (never @im.chatroom), blocks chatsOnly,
+        #    and refreshes contact state when wecomOutcome="added"
+        self.b.web_app._remember_member_room(wecom_stranger, ROOM)
+        self.b.web_app._remember_member_room(wecom_stranger, "88@im.chatroom")
+        self.daemon.discovery = {
+            "source": "wecom",
+            "recipientRef": "ref_wc_1",
+            "contactId": None,
+            "request": None,
+        }
+        self.daemon.request_calls.clear()
+        async with self.http.post(
+            f"{self.base}/contact/{wc_eid}/data",
+            json={"ticket": wc_data["ticket"], "action": "discover_add"},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            wc_disc = await r.json()
+        self.assertTrue(wc_disc["discovery"]["ok"])
+        self.assertTrue(wc_disc["discovery"]["isWecom"])
+        self.assertEqual(
+            self.daemon.request_calls[-1][:3],
+            ("POST", "search/contacts", {"query": wecom_stranger, "groupId": ROOM}),
+        )
+
+        # Blocks chatsOnly for WeCom
+        async with self.http.post(
+            f"{self.base}/contact/{wc_eid}/data",
+            json={
+                "ticket": wc_disc["ticket"],
+                "action": "send_friend_request",
+                "recipientRef": "ref_wc_1",
+                "greeting": "你好",
+                "chatsOnly": True,
+                "isWecom": True,
+            },
+        ) as r:
+            self.assertEqual(r.status, 400)
+            self.assertIn("企业微信", (await r.json())["error"])
+
+        # wecomOutcome="added" refreshes contact state
+        self.daemon.contacts[wecom_stranger]["relation"] = "friend"
+        self.daemon.contact_op = {
+            "id": "ctop",
+            "state": "succeeded",
+            "result": {"wecomOutcome": "added", "contactId": wecom_stranger},
+        }
+        async with self.http.post(
+            f"{self.base}/contact/{wc_eid}/data",
+            json={
+                "ticket": wc_disc["ticket"],
+                "action": "send_friend_request",
+                "recipientRef": "ref_wc_1",
+                "greeting": "你好",
+                "isWecom": True,
+            },
+        ) as r:
+            self.assertEqual(r.status, 200)
+            wc_added = await r.json()
+        self.assertEqual(wc_added["wecomOutcome"], "added")
+        self.assertEqual(wc_added["contact"]["relation"], "friend")
+        self.assertFalse(wc_added["contact"]["canAddFriend"])
+
+        # 5) Incoming actionable friend request discovered -> accept_friend_request works & rejects WeCom chatsOnly
+        stranger3 = "wxid_incoming_req"
+        self.daemon.add_contact(stranger3, "老同学", nickname="老同学", relation="non_contact")
+        self.daemon.add_request(
+            "req_in_1", stranger3, "老同学", "群里看到你啦",
+            direction="incoming", actionable=True, version="v3",
+        )
+        _, st3_data = await _get_contact(stranger3)
+        self.daemon.discovery = {
+            "source": "wechat",
+            "recipientRef": None,
+            "contactId": None,
+            "request": self.daemon.requests["req_in_1"],
+        }
+        async with self.http.post(
+            f"{self.base}/contact/u_{stranger3}/data",
+            json={"ticket": st3_data["ticket"], "action": "discover_add"},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            in_disc = await r.json()
+        self.assertTrue(in_disc["discovery"]["request"]["actionable"])
+        self.assertEqual(in_disc["discovery"]["request"]["id"], "req_in_1")
+
+        self.daemon.contacts[stranger3]["relation"] = "friend"
+        self.daemon.contact_op = {"id": "ctop", "state": "succeeded", "result": {}}
+        async with self.http.post(
+            f"{self.base}/contact/u_{stranger3}/data",
+            json={"ticket": in_disc["ticket"], "action": "accept_friend_request", "requestId": "req_in_1", "chatsOnly": True},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            acc = await r.json()
+        self.assertTrue(acc["ok"])
+        self.assertIn("仅聊天", acc["message"])
+        self.assertEqual(acc["contact"]["relation"], "friend")
+        self.assertFalse(acc["contact"]["canAddFriend"])
+
+        # WeCom incoming request blocks chatsOnly
+        self.daemon.add_request(
+            "req_wc_in", "7881300066@openim", "企微申请", "你好",
+            direction="incoming", actionable=True, version="v1",
+        )
+        async with self.http.post(
+            f"{self.base}/contact/u_{stranger3}/data",
+            json={"ticket": acc["ticket"], "action": "accept_friend_request", "requestId": "req_wc_in", "chatsOnly": True},
+        ) as r:
+            self.assertEqual(r.status, 400)
+            self.assertIn("企业微信", (await r.json())["error"])
+
+        # 6) HTML smoke check (and confirm no backdrop-filter regression)
+        html_src = load_text("contact.html")
+        for needle in ("添加到通讯录", "discover_add", "send_friend_request", "accept_friend_request"):
+            self.assertIn(needle, html_src)
+        self.assertNotIn("backdrop-filter", html_src)

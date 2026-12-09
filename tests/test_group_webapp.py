@@ -474,3 +474,53 @@ class GroupMiniAppTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(r.status, 200)
             refreshed = await r.json()
         self.assertEqual(refreshed["group"]["name"], "更新后的群名")
+
+    async def test_group_remembers_member_rooms_without_polluting_invite_candidates(self):
+        owner_init = _make_init_data(self.bot_token, 999)
+        wecom_member = "7881300099@openim"
+        self.daemon.group_members[ROOM].append(
+            {"id": wecom_member, "displayName": "群内企微", "nickname": "群内企微"},
+        )
+
+        # Loading group state remembers real members' rooms
+        async with self.http.post(f"{self.base}/group/r_42/data", json={"initData": owner_init}) as r:
+            self.assertEqual(r.status, 200)
+            data = await r.json()
+        ticket = data["ticket"]
+        self.assertIn(ROOM, self.b.web_app._member_rooms.get(ALICE, ()))
+        self.assertIn(ROOM, self.b.web_app._member_rooms.get(wecom_member, ()))
+        self.assertIn(ROOM, self.b.web_app._openim_rooms.get(wecom_member, ()))
+
+        # invite_candidates (BOB, CAROL are NOT in ROOM) must NOT pollute _member_rooms
+        async with self.http.post(
+            f"{self.base}/group/r_42/data",
+            json={"ticket": ticket, "action": "invite_candidates", "query": ""},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            ic = await r.json()
+        self.assertTrue(any(c["id"] == BOB for c in ic["candidates"]))
+        self.assertNotIn(ROOM, self.b.web_app._member_rooms.get(BOB, ()))
+        self.assertNotIn(ROOM, self.b.web_app._member_rooms.get(CAROL, ()))
+
+        # open_contact promotes ROOM to front while preserving exact pageUrl shape
+        self.b.web_app._remember_member_room(ALICE, "99@chatroom")
+        self.assertEqual(self.b.web_app._member_rooms[ALICE][0], "99@chatroom")
+        async with self.http.post(
+            f"{self.base}/group/r_42/data",
+            json={"ticket": ticket, "action": "open_contact", "uid": ALICE},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            oc = await r.json()
+        self.assertEqual(oc["pageUrl"], f"/wxcall/?tgWebAppStartParam=c_u_{ALICE}&back=1")
+        self.assertEqual(self.b.web_app._member_rooms[ALICE][0], ROOM)
+
+        async with self.http.post(
+            f"{self.base}/group/r_42/data",
+            json={"ticket": ticket, "action": "open_contact", "uid": wecom_member},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            oc_wc = await r.json()
+        self.assertIn("tgWebAppStartParam=c_x_", oc_wc["pageUrl"])
+        self.assertIn("&back=1", oc_wc["pageUrl"])
+        self.assertEqual(self.b.web_app._member_rooms[wecom_member][0], ROOM)
+        self.assertEqual(self.b.web_app._openim_rooms[wecom_member][0], ROOM)

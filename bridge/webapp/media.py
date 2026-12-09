@@ -78,6 +78,16 @@ class WebAvatarMixin:
         while len(self._openim_rooms) > 256:
             self._openim_rooms.popitem(last=False)
 
+    def _remember_member_room(self, uid: str, room_id: str) -> None:
+        if not uid or not is_group_id(room_id):
+            return
+        cur = [r for r in self._member_rooms.get(uid, ()) if r != room_id]
+        cur.insert(0, room_id)
+        self._member_rooms[uid] = cur[:4]
+        self._member_rooms.move_to_end(uid)
+        while len(self._member_rooms) > 512:
+            self._member_rooms.popitem(last=False)
+
     async def _discover_openim_rooms(self, uid: str, *, exclude: set[str] | None = None) -> list[str]:
         """Find group chats (`@im.chatroom` / `@chatroom`) that contain OpenIM member `uid`."""
         skip = set(exclude or ())

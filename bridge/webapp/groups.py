@@ -325,6 +325,8 @@ class GroupsWebMixin:
 
         if seen_uids:
             self._note_group_allowed_avatars(eid, seen_uids, room)
+            for u in seen_uids:
+                self._remember_member_room(u, room)
 
         owner_name = ""
         if owner_id:
@@ -777,6 +779,9 @@ class GroupsWebMixin:
                 allowed = self._group_allowed_avatars.get(eid)
                 if allowed is None or uid not in allowed:
                     return web.json_response({"error": "该用户不在当前群成员列表中"}, status=403, headers={"Cache-Control": "no-store"})
+                self._remember_member_room(uid, room)
+                if uid.endswith("@openim"):
+                    self._remember_openim_room(uid, room)
                 page_url = self._build_contact_inapp_url(uid)
                 self._spawn(self.prewarm_contact(uid, with_avatar=True))
                 return web.json_response(

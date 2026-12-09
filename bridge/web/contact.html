@@ -1050,8 +1050,40 @@
     cursor: pointer;
   }
   .modal-btn.cancel { background: var(--chip-bg); color: var(--fg); }
+  .modal-btn.primary { background: var(--accent); color: #ffffff; }
   .modal-btn.danger { background: var(--danger); color: #ffffff; }
   .modal-btn:disabled { opacity: 0.5; cursor: default; }
+  .modal-label {
+    font-size: 12.5px;
+    color: var(--sub);
+    margin: 2px 2px 6px;
+  }
+  .modal-notice {
+    background: var(--input-bg);
+    border-radius: 10px;
+    padding: 11px 13px;
+    font-size: 13.5px;
+    line-height: 1.55;
+    color: var(--sub);
+    margin-bottom: 12px;
+  }
+  .modal-switch-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 8px 2px 6px;
+    margin-bottom: 4px;
+  }
+  .modal-switch-title {
+    font-size: 15px;
+    color: var(--fg);
+  }
+  .modal-switch-sub {
+    font-size: 12px;
+    color: var(--sub);
+    margin-top: 2px;
+  }
 
   /* Avatar lightbox */
   .lightbox {
@@ -1308,6 +1340,8 @@
     busyPrivacy: false,
     busyChatSettings: false,
     busyAction: false,
+    busyAddDiscover: false,
+    friendRequestSent: false,
     busySaveLabels: false,
     busyRefresh: false,
     contact: null,
@@ -1487,6 +1521,7 @@
     opts = opts || {};
     if (data.contact) {
       state.contact = data.contact;
+      if (data.contact.relation === 'friend') state.friendRequestSent = false;
       writeCachedContact(data);
     }
     if (Array.isArray(data.allLabels)) state.allLabels = data.allLabels;
@@ -2259,6 +2294,363 @@
     }
   }
 
+  async function startAddFriend() {
+    var c = state.contact;
+    if (!c || !c.canAddFriend || state.busyAddDiscover) return;
+    haptic('light');
+    state.busyAddDiscover = true;
+    render();
+    try {
+      var res = await apiCall({action: 'discover_add'});
+      if (res.alreadyFriend) {
+        if (res.contact) applyServerState(res, {syncDraft: true});
+        render();
+        showToast(res.message || '对方已经是你的好友了');
+        return;
+      }
+      if (res.discovery) {
+        openAddFriendModal(res.discovery);
+      }
+    } catch (e) {
+      showToast(e.message || '查找联系人失败');
+    } finally {
+      state.busyAddDiscover = false;
+      render();
+    }
+  }
+
+  function openAddFriendModal(disc) {
+    modalSheet.textContent = '';
+
+    var handle = document.createElement('div');
+    handle.className = 'sheet-handle';
+    modalSheet.appendChild(handle);
+
+    var isWecom = !!(disc && (disc.isWecom || disc.source === 'wecom' || (disc.request && disc.request.isWecom)));
+    var incomingReq = disc && disc.ok && disc.request && disc.request.direction === 'incoming' && disc.request.actionable
+      ? disc.request
+      : null;
+
+    // Case 1: Peer already sent an actionable incoming friend request
+    if (incomingReq) {
+      var hdrIn = document.createElement('div');
+      hdrIn.className = 'sheet-hdr';
+      var cancelIn = document.createElement('button');
+      cancelIn.className = 'sheet-cancel';
+      cancelIn.type = 'button';
+      cancelIn.textContent = '取消';
+      cancelIn.addEventListener('click', closeModal);
+      var titleIn = document.createElement('div');
+      titleIn.className = 'sheet-title';
+      titleIn.textContent = '通过好友验证';
+      var spacerIn = document.createElement('div');
+      spacerIn.style.minWidth = '48px';
+      hdrIn.appendChild(cancelIn);
+      hdrIn.appendChild(titleIn);
+      hdrIn.appendChild(spacerIn);
+      modalSheet.appendChild(hdrIn);
+
+      var descIn = document.createElement('div');
+      descIn.className = 'modal-notice';
+      descIn.textContent = '对方已向你发送过好友申请'
+        + (incomingReq.message ? ('：「' + incomingReq.message + '」') : '')
+        + '，可直接通过。';
+      modalSheet.appendChild(descIn);
+
+      var errIn = document.createElement('div');
+      errIn.className = 'modal-err';
+      errIn.hidden = true;
+      modalSheet.appendChild(errIn);
+
+      var btnsIn = document.createElement('div');
+      btnsIn.className = 'modal-btns';
+
+      var acceptBtn = document.createElement('button');
+      acceptBtn.className = 'modal-btn primary';
+      acceptBtn.type = 'button';
+      acceptBtn.textContent = '通过请求';
+
+      var chatsOnlyBtn = null;
+      if (!isWecom) {
+        chatsOnlyBtn = document.createElement('button');
+        chatsOnlyBtn.className = 'modal-btn cancel';
+        chatsOnlyBtn.type = 'button';
+        chatsOnlyBtn.textContent = '仅聊天通过';
+      }
+
+      async function doAccept(chatsOnly) {
+        acceptBtn.disabled = true;
+        if (chatsOnlyBtn) chatsOnlyBtn.disabled = true;
+        cancelIn.disabled = true;
+        errIn.hidden = true;
+        try {
+          var res = await apiCall({
+            action: 'accept_friend_request',
+            requestId: incomingReq.id,
+            chatsOnly: !!chatsOnly
+          });
+          applyServerState(res, {syncDraft: true});
+          closeModal();
+          render();
+          showToast(res.message || '已通过好友请求');
+        } catch (e) {
+          errIn.textContent = e.message || '通过好友请求失败';
+          errIn.hidden = false;
+          acceptBtn.disabled = false;
+          if (chatsOnlyBtn) chatsOnlyBtn.disabled = false;
+          cancelIn.disabled = false;
+        }
+      }
+
+      acceptBtn.addEventListener('click', function () { doAccept(false); });
+      btnsIn.appendChild(acceptBtn);
+      if (chatsOnlyBtn) {
+        chatsOnlyBtn.addEventListener('click', function () { doAccept(true); });
+        btnsIn.appendChild(chatsOnlyBtn);
+      }
+      modalSheet.appendChild(btnsIn);
+      setModalVisible(true);
+      return;
+    }
+
+    // Case 2: Valid recipientRef available -> Send friend request form
+    if (disc && disc.ok && disc.recipientRef) {
+      var hdr = document.createElement('div');
+      hdr.className = 'sheet-hdr';
+      var cancelBtn = document.createElement('button');
+      cancelBtn.className = 'sheet-cancel';
+      cancelBtn.type = 'button';
+      cancelBtn.textContent = '取消';
+      cancelBtn.addEventListener('click', closeModal);
+
+      var title = document.createElement('div');
+      title.className = 'sheet-title';
+      title.textContent = isWecom ? '添加企业微信联系人' : '申请添加朋友';
+
+      var sendBtn = document.createElement('button');
+      sendBtn.className = 'nav-done-btn';
+      sendBtn.type = 'button';
+      sendBtn.textContent = isWecom ? '添加' : '发送';
+
+      hdr.appendChild(cancelBtn);
+      hdr.appendChild(title);
+      hdr.appendChild(sendBtn);
+      modalSheet.appendChild(hdr);
+
+      if (disc.manual && disc.query) {
+        var whoHint = document.createElement('div');
+        whoHint.className = 'modal-notice';
+        whoHint.textContent = '已找到微信号：' + disc.query;
+        modalSheet.appendChild(whoHint);
+      }
+      if (disc.request && disc.request.state === 'request_sent') {
+        var sentHint = document.createElement('p');
+        sentHint.className = 'modal-hint';
+        sentHint.textContent = '之前已发过好友请求，对方尚未通过，可再次发送验证。';
+        modalSheet.appendChild(sentHint);
+      }
+
+      var lbl = document.createElement('div');
+      lbl.className = 'modal-label';
+      lbl.textContent = '验证消息（选填）';
+      modalSheet.appendChild(lbl);
+
+      var field = document.createElement('div');
+      field.className = 'modal-field';
+      var inp = document.createElement('input');
+      inp.className = 'modal-input';
+      inp.type = 'text';
+      inp.placeholder = '例如：你好，我是群里的…';
+      inp.maxLength = 300;
+      field.appendChild(inp);
+      modalSheet.appendChild(field);
+
+      var chatsOnlyVal = false;
+      if (!isWecom) {
+        var swRow = document.createElement('div');
+        swRow.className = 'modal-switch-row';
+        var swText = document.createElement('div');
+        var swT = document.createElement('div');
+        swT.className = 'modal-switch-title';
+        swT.textContent = '仅聊天';
+        var swS = document.createElement('div');
+        swS.className = 'modal-switch-sub';
+        swS.textContent = '通过后互相看不到朋友圈与状态';
+        swText.appendChild(swT);
+        swText.appendChild(swS);
+
+        var sw = document.createElement('button');
+        sw.className = 'wx-switch';
+        sw.type = 'button';
+        sw.setAttribute('role', 'switch');
+        sw.setAttribute('aria-label', '仅聊天');
+        sw.setAttribute('aria-checked', 'false');
+        sw.addEventListener('click', function () {
+          chatsOnlyVal = !chatsOnlyVal;
+          sw.setAttribute('aria-checked', chatsOnlyVal ? 'true' : 'false');
+          haptic('light');
+        });
+        swRow.appendChild(swText);
+        swRow.appendChild(sw);
+        modalSheet.appendChild(swRow);
+      }
+
+      var errEl = document.createElement('div');
+      errEl.className = 'modal-err';
+      errEl.hidden = true;
+      modalSheet.appendChild(errEl);
+
+      async function submitFriendReq() {
+        var greeting = inp.value.trim();
+        if (greeting.length > 300) {
+          errEl.textContent = '验证消息过长（最多 300 字）';
+          errEl.hidden = false;
+          return;
+        }
+        sendBtn.disabled = true;
+        cancelBtn.disabled = true;
+        sendBtn.textContent = isWecom ? '添加中' : '发送中';
+        errEl.hidden = true;
+        try {
+          var res = await apiCall({
+            action: 'send_friend_request',
+            recipientRef: disc.recipientRef,
+            greeting: greeting,
+            chatsOnly: chatsOnlyVal,
+            isWecom: isWecom,
+            source: disc.source || '',
+            manual: !!disc.manual
+          });
+          if (res.wecomOutcome === 'added' && res.contact) {
+            applyServerState(res, {syncDraft: true});
+          } else {
+            state.friendRequestSent = true;
+          }
+          closeModal();
+          render();
+          showToast(res.message || '已发送好友请求');
+        } catch (e) {
+          errEl.textContent = e.message || '发送好友请求失败';
+          errEl.hidden = false;
+          sendBtn.disabled = false;
+          cancelBtn.disabled = false;
+          sendBtn.textContent = isWecom ? '添加' : '发送';
+        }
+      }
+
+      sendBtn.addEventListener('click', submitFriendReq);
+      inp.addEventListener('keydown', function (ev) {
+        if (ev.key === 'Enter') { ev.preventDefault(); submitFriendReq(); }
+      });
+
+      setModalVisible(true);
+      setTimeout(function () { inp.focus(); }, 40);
+      return;
+    }
+
+    // Case 3 & 4: Discovery rejected, empty recipientRef, or manual lookup matched a different existing friend
+    var hdrM = document.createElement('div');
+    hdrM.className = 'sheet-hdr';
+    var cancelM = document.createElement('button');
+    cancelM.className = 'sheet-cancel';
+    cancelM.type = 'button';
+    cancelM.textContent = '取消';
+    cancelM.addEventListener('click', closeModal);
+
+    var titleM = document.createElement('div');
+    titleM.className = 'sheet-title';
+    titleM.textContent = '添加到通讯录';
+
+    var searchBtn = document.createElement('button');
+    searchBtn.className = 'nav-done-btn';
+    searchBtn.type = 'button';
+    searchBtn.textContent = '搜索';
+    searchBtn.disabled = true;
+
+    hdrM.appendChild(cancelM);
+    hdrM.appendChild(titleM);
+    hdrM.appendChild(searchBtn);
+    modalSheet.appendChild(hdrM);
+
+    var notice = document.createElement('div');
+    notice.className = 'modal-notice';
+    if (disc && disc.ok && disc.contactId) {
+      notice.textContent = '「' + (disc.displayNameRendered || disc.displayName || disc.query) + '」已经是你的好友了。';
+    } else if (disc && !disc.ok && disc.error) {
+      notice.textContent = disc.error;
+    } else {
+      notice.textContent = '找到了该用户，但微信未返回添加凭证（对方可能关闭了「通过微信号添加我」）。如知道对方其他微信号，可在下方手动输入搜索。';
+    }
+    modalSheet.appendChild(notice);
+
+    var lblM = document.createElement('div');
+    lblM.className = 'modal-label';
+    lblM.textContent = '手动搜索微信号';
+    modalSheet.appendChild(lblM);
+
+    var fieldM = document.createElement('div');
+    fieldM.className = 'modal-field';
+    var inpM = document.createElement('input');
+    inpM.className = 'modal-input';
+    inpM.type = 'text';
+    inpM.placeholder = '输入对方准确的微信号';
+    inpM.maxLength = 120;
+    if (disc && disc.manual && disc.query) {
+      inpM.value = disc.query;
+      searchBtn.disabled = false;
+    }
+    inpM.addEventListener('input', function () {
+      searchBtn.disabled = !inpM.value.trim();
+    });
+    fieldM.appendChild(inpM);
+    modalSheet.appendChild(fieldM);
+
+    var errM = document.createElement('div');
+    errM.className = 'modal-err';
+    errM.hidden = true;
+    modalSheet.appendChild(errM);
+
+    async function submitManualSearch() {
+      var q = inpM.value.trim();
+      if (!q) {
+        errM.textContent = '请输入对方微信号';
+        errM.hidden = false;
+        return;
+      }
+      searchBtn.disabled = true;
+      cancelM.disabled = true;
+      searchBtn.textContent = '搜索中';
+      errM.hidden = true;
+      try {
+        var res = await apiCall({action: 'discover_add', query: q});
+        if (res.alreadyFriend) {
+          if (res.contact) applyServerState(res, {syncDraft: true});
+          closeModal();
+          render();
+          showToast(res.message || '对方已经是你的好友了');
+          return;
+        }
+        if (res.discovery) {
+          openAddFriendModal(res.discovery);
+        }
+      } catch (e) {
+        errM.textContent = e.message || '搜索失败';
+        errM.hidden = false;
+        searchBtn.disabled = !inpM.value.trim();
+        cancelM.disabled = false;
+        searchBtn.textContent = '搜索';
+      }
+    }
+
+    searchBtn.addEventListener('click', submitManualSearch);
+    inpM.addEventListener('keydown', function (ev) {
+      if (ev.key === 'Enter') { ev.preventDefault(); submitManualSearch(); }
+    });
+
+    setModalVisible(true);
+    setTimeout(function () { inpM.focus(); }, 40);
+  }
+
   function openCallSheet() {
     var c = state.contact;
     if (!c || !c.canCall || state.busyAction) return;
@@ -2855,21 +3247,44 @@
         grpAct.appendChild(msgCell);
       }
 
-      if (c.canCall) {
-        var callCell = document.createElement('button');
-        callCell.className = 'cell tap cell-action';
-        callCell.type = 'button';
-        callCell.appendChild(makeSvg(
-          19, 19,
-          '<polygon points="23 7 16 12 23 17 23 7"/><rect x="1" y="5" width="15" height="14" rx="2" ry="2"/>'
-        ));
-        callCell.appendChild(document.createTextNode('音视频通话'));
-        callCell.addEventListener('click', openCallSheet);
-        grpAct.appendChild(callCell);
-      }
+    if (c.canCall) {
+      var callCell = document.createElement('button');
+      callCell.className = 'cell tap cell-action';
+      callCell.type = 'button';
+      callCell.appendChild(makeSvg(
+        19, 19,
+        '<polygon points="23 7 16 12 23 17 23 7"/><rect x="1" y="5" width="15" height="14" rx="2" ry="2"/>'
+      ));
+      callCell.appendChild(document.createTextNode('音视频通话'));
+      callCell.addEventListener('click', openCallSheet);
+      grpAct.appendChild(callCell);
+    }
 
-      secAct.appendChild(grpAct);
-      wrap.appendChild(secAct);
+    secAct.appendChild(grpAct);
+    wrap.appendChild(secAct);
+    }
+
+    // 4e. Non-contact primary action: 添加到通讯录
+    if (c.canAddFriend) {
+      var secAdd = document.createElement('section');
+      secAdd.className = 'section';
+      var grpAdd = document.createElement('div');
+      grpAdd.className = 'card-group';
+      var addCell = document.createElement('button');
+      addCell.className = 'cell tap cell-action' + (state.busyAddDiscover ? ' disabled' : '');
+      addCell.type = 'button';
+      addCell.disabled = state.busyAddDiscover;
+      addCell.textContent = state.busyAddDiscover ? '正在查找…' : '添加到通讯录';
+      addCell.addEventListener('click', startAddFriend);
+      grpAdd.appendChild(addCell);
+      secAdd.appendChild(grpAdd);
+      if (state.friendRequestSent) {
+        var addFt = document.createElement('div');
+        addFt.className = 'section-ft';
+        addFt.textContent = '已发送好友申请，等待对方通过。';
+        secAdd.appendChild(addFt);
+      }
+      wrap.appendChild(secAdd);
     }
 
     // 5. Remove contact card

@@ -12,14 +12,18 @@ from urllib.parse import quote
 from aiohttp import web
 
 from ..contacts import (
+    _CARD_SYSTEM_IDS,
     CHATS_ONLY,
     PRIVACY_FIELDS,
+    _digest,
     _esc,
+    ago,
     extract_wecom_profile,
     format_contact_added_at,
     format_contact_region,
     format_contact_source,
     friendly,
+    one_line,
     op_error,
 )
 from ..emojis import replace_wx_emojis
@@ -410,6 +414,20 @@ class ContactsWebMixin:
         self_id = str(getattr(self.bridge, "_self_wxid", "") or "").strip()
         is_self = bool(self_id and wx_id == self_id)
         is_wecom = _is_openim(wx_id)
+        cls_cat = (
+            (contact.get("classification") or {}).get("category")
+            if isinstance(contact.get("classification"), dict)
+            else ""
+        )
+        can_add_friend = bool(
+            relation == "non_contact"
+            and not is_self
+            and not is_group_id(wx_id)
+            and wx_id not in _CARD_SYSTEM_IDS
+            and not wx_id.endswith("@kefu.openim")
+            and not (_is_official_account(contact) or _is_official_account(wx_id))
+            and cls_cat != "system"
+        )
         can_chat_settings = bool(relation != "non_contact" and not is_self)
         can_message = bool(relation != "non_contact" and not is_self)
         can_call = bool(
@@ -458,6 +476,7 @@ class ContactsWebMixin:
                 "canMessage": can_message,
                 "canCall": can_call,
                 "canVideoCall": bool(can_call and (can_video_now or not can_voice_now)),
+                "canAddFriend": can_add_friend,
                 "privacy": privacy_out,
                 "privacyVersion": version,
                 "privacyUnavailable": privacy_why,
@@ -475,6 +494,26 @@ class ContactsWebMixin:
             "labelsRefreshPending": labels_refresh_pending,
             "labelsError": labels_error,
         }
+
+    def _known_rooms_for_member(self, wx_id: str, *, explicit_group_id: str = "") -> list[str]:
+        rooms: list[str] = []
+        seen: set[str] = set()
+
+        def _add(rid: str | None) -> None:
+            r = str(rid or "").strip()
+            if r and is_group_id(r) and r not in seen:
+                seen.add(r)
+                rooms.append(r)
+
+        _add(explicit_group_id)
+        for r in self._member_rooms.get(wx_id, ()):
+            _add(r)
+        for r in self._openim_rooms.get(wx_id, ()):
+            _add(r)
+        for tid, uid in list(getattr(self.bridge, "names", {}).keys()):
+            if uid == wx_id:
+                _add(tid)
+        return rooms
 
     async def _follow_remark_rename(self, wx_id: str, remark: str | None) -> None:
         try:
@@ -983,6 +1022,328 @@ class ContactsWebMixin:
                         "callType": call_type,
                         "pageUrl": page_url,
                         "callUrl": self.link(call_token),
+                    },
+                    headers={"Cache-Control": "no-store"},
+                )
+
+            if action == "discover_add":
+                manual_query = str(payload.get("query") or "").strip()
+                explicit_gid = str(payload.get("groupId") or "").strip()
+                self_id = str(getattr(self.bridge, "_self_wxid", "") or "").strip()
+                contact: dict = {}
+                if not manual_query:
+                    contact = await self._get_contact_cached(wx_id, force=True)
+                    cls_cat = (
+                        (contact.get("classification") or {}).get("category")
+                        if isinstance(contact.get("classification"), dict)
+                        else ""
+                    )
+                    if (
+                        (self_id and wx_id == self_id)
+                        or is_group_id(wx_id)
+                        or wx_id in _CARD_SYSTEM_IDS
+                        or wx_id.endswith("@kefu.openim")
+                        or _is_official_account(contact)
+                        or _is_official_account(wx_id)
+                        or cls_cat == "system"
+                    ):
+                        return web.json_response(
+                            {"error": "暂不支持添加该联系人"},
+                            status=400,
+                            headers={"Cache-Control": "no-store"},
+                        )
+                    if contact.get("relation") == "friend":
+                        state = await self._build_contact_state(wx_id, eid, ticket, contact=contact)
+                        return web.json_response(
+                            {
+                                "ticket": ticket,
+                                "alreadyFriend": True,
+                                "message": "对方已经是你的好友了",
+                                **state,
+                            },
+                            headers={"Cache-Control": "no-store"},
+                        )
+
+                rooms = self._known_rooms_for_member(wx_id, explicit_group_id=explicit_gid)
+                chatrooms = [r for r in rooms if r.endswith("@chatroom")]
+                chatroom_id = chatrooms[0] if chatrooms else None
+
+                res: dict | None = None
+                used_query = manual_query or wx_id
+                try:
+                    if manual_query:
+                        if _is_openim(manual_query):
+                            res = await self.bridge._discover_contact_with_context(
+                                manual_query,
+                                group_id=chatroom_id if manual_query == wx_id else None,
+                            )
+                        else:
+                            res = await self.bridge.wx.discover_contact(manual_query)
+                    elif _is_openim(wx_id):
+                        used_query = wx_id
+                        if chatroom_id is not None:
+                            last_err: WeChatError | None = None
+                            for rid in chatrooms[:3]:
+                                try:
+                                    res = await self.bridge._discover_contact_with_context(wx_id, group_id=rid)
+                                    last_err = None
+                                    break
+                                except WeChatError as e:
+                                    if e.code not in ("contact_discovery_rejected", "wecom_context_required"):
+                                        raise
+                                    last_err = e
+                            if res is None and last_err is not None:
+                                raise last_err
+                        else:
+                            res = await self.bridge._discover_contact_with_context(wx_id)
+                    else:
+                        alias = str(contact.get("alias") or "").strip()
+                        if not alias and rooms:
+                            for rid in rooms[:2]:
+                                try:
+                                    mem = await self.bridge.wx.group_member(rid, wx_id)
+                                except WeChatError:
+                                    mem = None
+                                if isinstance(mem, dict):
+                                    m_alias = str(mem.get("alias") or "").strip()
+                                    if m_alias:
+                                        alias = m_alias
+                                        break
+                        candidates = [alias, wx_id] if (alias and alias != wx_id) else [wx_id]
+                        best_res: dict | None = None
+                        best_query = candidates[0]
+                        last_disc_err: WeChatError | None = None
+                        for idx, cand in enumerate(candidates):
+                            used_query = cand
+                            try:
+                                cur_res = await self.bridge.wx.discover_contact(cand)
+                            except WeChatError as e:
+                                if e.code == "contact_discovery_rejected" and idx + 1 < len(candidates):
+                                    last_disc_err = e
+                                    continue
+                                if best_res is not None and e.code == "contact_discovery_rejected":
+                                    break
+                                raise
+                            if best_res is None:
+                                best_res = cur_res
+                                best_query = cand
+                            c_req = cur_res.get("request") if isinstance(cur_res.get("request"), dict) else None
+                            has_actionable = bool(
+                                cur_res.get("recipientRef")
+                                or cur_res.get("contactId")
+                                or (c_req and c_req.get("direction") == "incoming" and c_req.get("actionable"))
+                            )
+                            if has_actionable:
+                                best_res = cur_res
+                                best_query = cand
+                                break
+                        if best_res is not None:
+                            res = best_res
+                            used_query = best_query
+                        elif last_disc_err is not None:
+                            raise last_disc_err
+                except WeChatError as e:
+                    if e.code in (
+                        "contact_discovery_rejected",
+                        "wecom_context_required",
+                        "invalid_contact_input",
+                        "ordinary_group_required",
+                    ):
+                        if e.code == "contact_discovery_rejected" and not manual_query and not _is_openim(used_query):
+                            helpful_msg = (
+                                "微信拒绝了自动查找（对方可能未设置可搜索微信号或关闭了「通过微信号添加我」，"
+                                "且当前 agent-wechat 暂不支持直接通过普通群聊来源添加好友）。"
+                                "如知道对方微信号，可在下方手动输入搜索。"
+                            )
+                        elif e.code == "wecom_context_required":
+                            helpful_msg = (
+                                "查找该企业微信成员需要普通群聊（@chatroom）上下文，"
+                                "请从对应群聊的成员列表重新进入后再试。"
+                            )
+                        else:
+                            helpful_msg = friendly(e.code)
+                        return web.json_response(
+                            {
+                                "ticket": ticket,
+                                "discovery": {
+                                    "ok": False,
+                                    "query": used_query,
+                                    "manual": bool(manual_query),
+                                    "isWecom": _is_openim(used_query),
+                                    "errorCode": e.code,
+                                    "error": helpful_msg,
+                                },
+                            },
+                            headers={"Cache-Control": "no-store"},
+                        )
+                    raise
+
+                res = res or {}
+                req = res.get("request") if isinstance(res.get("request"), dict) else None
+                cid = str(res.get("contactId") or "").strip()
+                ref = str(res.get("recipientRef") or "").strip()
+                peer_id = str((req or {}).get("peerId") or cid or "").strip()
+                d_name = str(
+                    res.get("displayName")
+                    or (req or {}).get("displayName")
+                    or used_query
+                ).strip()
+                source = str(
+                    res.get("source")
+                    or ("wecom" if (_is_openim(used_query) or _is_openim(cid) or _is_openim(peer_id)) else "wechat")
+                ).strip() or "wechat"
+                res_is_wecom = source == "wecom"
+                disc_out = {
+                    "ok": True,
+                    "query": used_query,
+                    "manual": bool(manual_query),
+                    "displayName": d_name,
+                    "displayNameRendered": replace_wx_emojis(d_name),
+                    "contactId": cid,
+                    "recipientRef": ref,
+                    "source": source,
+                    "isWecom": res_is_wecom,
+                    "request": {
+                        "id": str(req.get("id") or ""),
+                        "peerId": str(req.get("peerId") or ""),
+                        "isWecom": _is_openim(str(req.get("peerId") or "")),
+                        "direction": str(req.get("direction") or ""),
+                        "state": str(req.get("state") or ""),
+                        "actionable": bool(req.get("actionable")),
+                        "message": one_line(req.get("message"), 160),
+                        "when": ago(req.get("updatedAt")),
+                    } if req else None,
+                }
+                resp_disc: dict = {"ticket": ticket, "discovery": disc_out}
+                if cid and (not manual_query or cid == wx_id):
+                    self.invalidate_contact(wx_id)
+                    state = await self._build_contact_state(wx_id, eid, ticket, force_contact=True)
+                    resp_disc.update({
+                        "alreadyFriend": True,
+                        "message": "对方已经是你的好友了",
+                        **state,
+                    })
+                return web.json_response(resp_disc, headers={"Cache-Control": "no-store"})
+
+            if action == "send_friend_request":
+                ref = str(payload.get("recipientRef") or "").strip()
+                greeting = str(payload.get("greeting") or "").strip()
+                chats_only = bool(payload.get("chatsOnly"))
+                manual = bool(payload.get("manual"))
+                is_wecom = (
+                    bool(payload.get("isWecom"))
+                    or str(payload.get("source") or "").strip() == "wecom"
+                    or (not manual and _is_openim(wx_id))
+                )
+                if not ref:
+                    return web.json_response(
+                        {"error": "搜索结果已过期，请重新查找"},
+                        status=400,
+                        headers={"Cache-Control": "no-store"},
+                    )
+                if chats_only and is_wecom:
+                    return web.json_response(
+                        {"error": friendly("wecom_privacy_unsupported")},
+                        status=400,
+                        headers={"Cache-Control": "no-store"},
+                    )
+                if len(greeting) > 300:
+                    return web.json_response(
+                        {"error": "验证消息过长（最多 300 字）"},
+                        status=400,
+                        headers={"Cache-Control": "no-store"},
+                    )
+                mode = "chats_only" if chats_only else "plain"
+                key = f"ct-fr-send-{_digest(ref)}-{mode}"
+                op = await self.bridge.wx.send_contact_request(
+                    ref, greeting, key, CHATS_ONLY if chats_only else None,
+                )
+                if op.get("state") not in OP_OK:
+                    return web.json_response(
+                        {"error": f"发送好友请求失败：{op_error(op)}"},
+                        status=400,
+                        headers={"Cache-Control": "no-store"},
+                    )
+                self.invalidate_directory()
+                result = op.get("result") if isinstance(op.get("result"), dict) else {}
+                wecom_outcome = str(result.get("wecomOutcome") or "").strip()
+                if wecom_outcome == "added":
+                    self.bridge._forget_names(wx_id)
+                    self.invalidate_contact(wx_id)
+                    state = await self._build_contact_state(wx_id, eid, ticket, force_contact=True)
+                    return web.json_response(
+                        {
+                            "ticket": ticket,
+                            "ok": True,
+                            "wecomOutcome": "added",
+                            "addedContactId": str(result.get("contactId") or result.get("peerId") or "").strip(),
+                            "message": "已直接添加为企业微信联系人",
+                            **state,
+                        },
+                        headers={"Cache-Control": "no-store"},
+                    )
+                resp_send: dict = {
+                    "ticket": ticket,
+                    "ok": True,
+                    "requestSent": True,
+                    "message": "已发送好友请求（仅聊天）" if chats_only else "已发送好友请求",
+                }
+                if wecom_outcome:
+                    resp_send["wecomOutcome"] = wecom_outcome
+                return web.json_response(resp_send, headers={"Cache-Control": "no-store"})
+
+            if action == "accept_friend_request":
+                rid = str(payload.get("requestId") or "").strip()
+                chats_only = bool(payload.get("chatsOnly"))
+                if not rid:
+                    return web.json_response(
+                        {"error": "好友请求 ID 无效"},
+                        status=400,
+                        headers={"Cache-Control": "no-store"},
+                    )
+                req = await self.bridge.wx.contact_request(rid)
+                if not req.get("actionable") or req.get("state") == "contact":
+                    self.invalidate_contact(wx_id)
+                    self.invalidate_directory()
+                    state = await self._build_contact_state(wx_id, eid, ticket, force_contact=True)
+                    return web.json_response(
+                        {
+                            "ticket": ticket,
+                            "ok": True,
+                            "message": "对方已经是你的微信好友或请求已处理",
+                            **state,
+                        },
+                        headers={"Cache-Control": "no-store"},
+                    )
+                peer = str(req.get("peerId") or "").strip()
+                if chats_only and _is_openim(peer):
+                    return web.json_response(
+                        {"error": friendly("wecom_privacy_unsupported")},
+                        status=400,
+                        headers={"Cache-Control": "no-store"},
+                    )
+                version = str(req.get("version") or "")
+                mode = "chats_only" if chats_only else "plain"
+                key = f"ct-fr-accept-{_digest(rid, version)}-{mode}"
+                op = await self.bridge.wx.accept_contact_request(
+                    rid, version, key, CHATS_ONLY if chats_only else None,
+                )
+                if op.get("state") not in OP_OK:
+                    return web.json_response(
+                        {"error": f"通过好友请求失败：{op_error(op)}"},
+                        status=400,
+                        headers={"Cache-Control": "no-store"},
+                    )
+                self.bridge._forget_names(wx_id)
+                self.invalidate_contact(wx_id)
+                self.invalidate_directory()
+                state = await self._build_contact_state(wx_id, eid, ticket, force_contact=True)
+                return web.json_response(
+                    {
+                        "ticket": ticket,
+                        "ok": True,
+                        "message": "已通过好友请求（仅聊天）" if chats_only else "已通过好友请求",
+                        **state,
                     },
                     headers={"Cache-Control": "no-store"},
                 )

@@ -90,6 +90,7 @@ class WebApp(
         self._avatar_cache: OrderedDict[str, tuple[bytes, str, float]] = OrderedDict()
         self._avatar_fetches: dict[str, asyncio.Task] = {}
         self._openim_rooms: OrderedDict[str, list[str]] = OrderedDict()
+        self._member_rooms: OrderedDict[str, list[str]] = OrderedDict()
         self._moments_entries: OrderedDict[str, tuple[str, str]] = OrderedDict()
         self._moments_allowed_avatars: OrderedDict[str, set[str]] = OrderedDict()
         self._moments_allowed_posts: OrderedDict[str, set[str]] = OrderedDict()
