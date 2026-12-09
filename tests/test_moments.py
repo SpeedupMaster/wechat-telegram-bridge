@@ -205,7 +205,7 @@ class MomentsHiddenWithoutWebAppTests(unittest.IsolatedAsyncioTestCase):
         await self.b.on_tg_message(tg_event(-600, 82, "/contact"))
         card = self.b.bot.sent[-1]
         labels = [b.text for row in card.kwargs["buttons"] for b in row]
-        self.assertNotIn("朋友圈", labels)
+        self.assertNotIn("📸 朋友圈", labels)
 
         # Manual /moments or /pyq tells user WEB_APP_URL is required (and never fetches feed)
         txt, kw = await self.private("/moments")
@@ -438,7 +438,7 @@ class MomentsMiniAppTests(unittest.IsolatedAsyncioTestCase):
 
         await self.b.on_tg_message(tg_event(-600, 10, "/contact"))
         contact_card = self.b.bot.sent[-1]
-        mm_btn = next(b for row in contact_card.kwargs["buttons"] for b in row if b.text == "朋友圈")
+        mm_btn = next(b for row in contact_card.kwargs["buttons"] for b in row if b.text == "📸 朋友圈")
         self.assertEqual(_btn_url(mm_btn), f"https://t.me/mybot/app?startapp=m_a_{BOB}")
 
         # 2) Shell page served via tgWebAppStartParam=m_feed & m_a_<wxid>
@@ -447,6 +447,16 @@ class MomentsMiniAppTests(unittest.IsolatedAsyncioTestCase):
             html_page = await r.text()
             self.assertIn("朋友圈", html_page)
             self.assertIn('"eid": "feed"', html_page)
+            self.assertNotIn('id="refreshBtn"', html_page)
+            self.assertIn('id="ptrIndicator"', html_page)
+            self.assertIn('id="navSentinel"', html_page)
+            self.assertIn("web_app_setup_swipe_behavior", html_page)
+            self.assertNotIn("backdrop-filter", html_page)
+            self.assertIn("decoding = 'async'", html_page)
+            self.assertNotIn("刷新动态", html_page)
+            self.assertNotIn("查看相册", html_page)
+            self.assertIn("onMomentLike", html_page)
+            self.assertIn("onMomentComment", html_page)
 
         async with self.http.get(f"{self.base}/?tgWebAppStartParam=m_a_{BOB}") as r:
             self.assertEqual(r.status, 200)

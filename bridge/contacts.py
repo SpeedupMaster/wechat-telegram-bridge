@@ -557,7 +557,7 @@ class ContactsMixin:
         if relation != "non_contact" and version:
             extra_row.append(Button.inline("🏷 编辑标签", self._make_ui_token({"action": "lb_open", "wx_id": wx_id})))
         if relation != "non_contact" and (wa := getattr(self, "web_app", None)) is not None:
-            extra_row.append(Button.url("朋友圈", wa.moments_link(author=wx_id)))
+            extra_row.append(Button.url("📸 朋友圈", wa.moments_link(author=wx_id)))
         if extra_row:
             buttons.append(extra_row)
         last = [Button.inline("🔄 刷新", self._make_ui_token({"action": "ct_refresh", "wx_id": wx_id, "live": True}))]

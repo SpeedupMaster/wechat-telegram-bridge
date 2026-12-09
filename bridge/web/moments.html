@@ -13,7 +13,7 @@
     --wx-blue: #576b95;
     --time: #b2b2b2;
     --divider: #ededed;
-    --nav-bg: rgba(237, 237, 237, 0.94);
+    --nav-bg: #ededed;
     --nav-border: rgba(0, 0, 0, 0.08);
     --card-bg: #f7f7f7;
     --card-active: #ececec;
@@ -37,7 +37,7 @@
       --wx-blue: #7d90a9;
       --time: rgba(255, 255, 255, 0.36);
       --divider: rgba(255, 255, 255, 0.08);
-      --nav-bg: rgba(17, 17, 17, 0.94);
+      --nav-bg: #111111;
       --nav-border: rgba(255, 255, 255, 0.08);
       --card-bg: #1f1f1f;
       --card-active: #2a2a2a;
@@ -58,7 +58,7 @@
     --wx-blue: #7d90a9;
     --time: rgba(255, 255, 255, 0.36);
     --divider: rgba(255, 255, 255, 0.08);
-    --nav-bg: rgba(17, 17, 17, 0.94);
+    --nav-bg: #111111;
     --nav-border: rgba(255, 255, 255, 0.08);
     --card-bg: #1f1f1f;
     --card-active: #2a2a2a;
@@ -79,6 +79,7 @@
     padding: 0;
     background: var(--bg);
     color: var(--fg);
+    overscroll-behavior-y: contain;
   }
   body {
     font: 15.5px/1.48 -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB",
@@ -97,12 +98,13 @@
     position: relative;
   }
 
-  /* Fixed WeChat Moments navigation bar (transparent over cover -> #EDEDED on scroll) */
+  /* Fixed WeChat Moments navigation bar (transparent over cover -> solid #EDEDED/#111111 on scroll) */
   .navbar {
     position: fixed;
     top: 0;
-    left: 50%;
-    transform: translateX(-50%);
+    left: 0;
+    right: 0;
+    margin: 0 auto;
     width: 100%;
     max-width: 640px;
     z-index: 30;
@@ -118,8 +120,14 @@
   .navbar.solid {
     background: var(--nav-bg);
     border-bottom-color: var(--nav-border);
-    -webkit-backdrop-filter: saturate(180%) blur(18px);
-    backdrop-filter: saturate(180%) blur(18px);
+  }
+  .nav-sentinel {
+    position: absolute;
+    top: 175px;
+    left: 0;
+    width: 1px;
+    height: 1px;
+    pointer-events: none;
   }
   .nav-title {
     font-size: 16.5px;
@@ -156,10 +164,44 @@
   }
   .nav-btn:active { background: rgba(128, 128, 128, 0.18); }
   .nav-btn.left { left: 8px; }
-  .nav-btn.right { right: 8px; }
   .nav-btn[hidden] { display: none; }
-  .nav-btn.spinning svg { animation: spin 0.75s linear infinite; }
   @keyframes spin { to { transform: rotate(360deg); } }
+
+  /* Pull-to-refresh floating indicator & damped content wrapper */
+  .ptr-indicator {
+    position: fixed;
+    top: calc(var(--safe-top) + 10px);
+    left: 50%;
+    z-index: 35;
+    width: 34px;
+    height: 34px;
+    margin-left: -17px;
+    border-radius: 50%;
+    background: var(--bg);
+    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.2);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    pointer-events: none;
+    opacity: 0;
+    transform: translate3d(0, -48px, 0) scale(0.85);
+  }
+  .ptr-indicator.snap {
+    transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease;
+  }
+  .ptr-indicator svg {
+    width: 19px;
+    height: 19px;
+    display: block;
+    color: var(--accent);
+    transform-origin: center;
+  }
+  .ptr-indicator.refreshing svg {
+    animation: spin 0.72s linear infinite;
+  }
+  .ptr-content.snap {
+    transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+  }
 
   /* Cover banner matching WeChat Moments screenshot 1 */
   .cover {
@@ -235,6 +277,7 @@
     gap: 10px;
     padding: 14px 16px 14px 14px;
     border-bottom: 0.5px solid var(--divider);
+    contain: layout style;
   }
   .post-avatar {
     width: 42px;
@@ -550,18 +593,53 @@
     border: 0;
     background: transparent;
     color: inherit;
-    font-size: 13px;
-    padding: 8px 13px;
+    font-size: 13.5px;
+    min-width: 84px;
+    height: 38px;
+    padding: 0 14px;
     cursor: pointer;
     display: inline-flex;
     align-items: center;
-    gap: 5px;
+    justify-content: center;
+    gap: 6px;
   }
   .pop-act:active { background: rgba(255, 255, 255, 0.12); }
+  .pop-ico {
+    width: 16px;
+    height: 16px;
+    flex: 0 0 auto;
+    display: block;
+  }
+  .pop-ico.liked {
+    color: #fa5151;
+  }
   .pop-div {
     width: 0.5px;
-    height: 16px;
+    height: 20px;
     background: var(--pop-div);
+  }
+
+  /* Lightweight toast notice */
+  .toast {
+    position: fixed;
+    left: 50%;
+    bottom: calc(56px + var(--safe-bottom));
+    z-index: 120;
+    transform: translate(-50%, 8px);
+    padding: 9px 18px;
+    border-radius: 6px;
+    background: rgba(32, 32, 32, 0.88);
+    color: #ffffff;
+    font-size: 13.5px;
+    line-height: 1.35;
+    white-space: nowrap;
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity 0.18s ease, transform 0.18s ease;
+  }
+  .toast.show {
+    opacity: 1;
+    transform: translate(-50%, 0);
   }
 
   /* Likes & comments light-gray bubble matching screenshot 2 */
@@ -762,20 +840,24 @@
       <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
     </button>
     <div class="nav-title" id="navTitle">朋友圈</div>
-    <button class="nav-btn right" id="refreshBtn" type="button" aria-label="刷新">
-      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
-    </button>
   </header>
 
-  <section class="cover" id="cover">
-    <div class="cover-profile">
-      <div class="cover-name" id="coverName">朋友圈</div>
-      <div class="cover-avatar" id="coverAvatar"></div>
-    </div>
-  </section>
+  <div class="ptr-indicator" id="ptrIndicator" aria-hidden="true">
+    <svg id="ptrIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
+  </div>
 
-  <main class="feed" id="feed"></main>
-  <div class="footer" id="footer"></div>
+  <div class="ptr-content" id="ptrContent">
+    <section class="cover" id="cover">
+      <div class="nav-sentinel" id="navSentinel" aria-hidden="true"></div>
+      <div class="cover-profile">
+        <div class="cover-name" id="coverName">朋友圈</div>
+        <div class="cover-avatar" id="coverAvatar"></div>
+      </div>
+    </section>
+
+    <main class="feed" id="feed"></main>
+    <div class="footer" id="footer"></div>
+  </div>
 </div>
 
 <div class="lightbox" id="lightbox" hidden>
@@ -797,6 +879,8 @@
   <video id="videoPlayer" controls playsinline preload="metadata"></video>
   <div class="video-msg" id="videoMsg" hidden></div>
 </div>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
 
 <script nonce="__NONCE__">
 (function () {
@@ -858,6 +942,7 @@
     var bgColor = dark ? '#111111' : '#ffffff';
     postTg('web_app_set_header_color', {color: hdrColor});
     postTg('web_app_set_background_color', {color: bgColor});
+    postTg('web_app_setup_swipe_behavior', {allow_vertical_swipe: false});
     postTg('web_app_expand');
     postTg('web_app_ready');
   }
@@ -870,8 +955,11 @@
   var navbar = document.getElementById('navbar');
   var navTitle = document.getElementById('navTitle');
   var backBtn = document.getElementById('backBtn');
-  var refreshBtn = document.getElementById('refreshBtn');
+  var ptrIndicator = document.getElementById('ptrIndicator');
+  var ptrIcon = document.getElementById('ptrIcon');
+  var ptrContent = document.getElementById('ptrContent');
   var coverEl = document.getElementById('cover');
+  var navSentinel = document.getElementById('navSentinel');
   var coverName = document.getElementById('coverName');
   var coverAvatar = document.getElementById('coverAvatar');
   var feedEl = document.getElementById('feed');
@@ -891,6 +979,19 @@
   var videoPlayer = document.getElementById('videoPlayer');
   var videoMsg = document.getElementById('videoMsg');
   var videoClose = document.getElementById('videoClose');
+  var toastEl = document.getElementById('toast');
+  var toastTimer = null;
+
+  function showToast(msg) {
+    if (!toastEl || !msg) return;
+    toastEl.textContent = msg;
+    toastEl.classList.add('show');
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () {
+      toastEl.classList.remove('show');
+      toastTimer = null;
+    }, 1600);
+  }
 
   var ticket = '';
   var openPop = null;
@@ -915,15 +1016,43 @@
   }
   document.addEventListener('click', function () { closePop(); });
 
-  // Sticky navbar scroll transition (screenshot 1 -> screenshot 2)
-  function updateNavbar() {
-    var solid = state.mode === 'single' || window.scrollY > 175;
+  // Sticky navbar scroll transition: deduped state + IntersectionObserver (zero scroll-time IPC/JS on iOS)
+  var lastNavSolid = null;
+  var lastHeaderColor = dark ? '#111111' : '#323b46';
+  function setNavbarSolid(solid) {
+    solid = !!solid;
+    if (solid === lastNavSolid) return;
+    lastNavSolid = solid;
     navbar.classList.toggle('solid', solid);
     if (inTg) {
-      postTg('web_app_set_header_color', {color: solid ? (dark ? '#111111' : '#ededed') : (dark ? '#111111' : '#323b46')});
+      var color = solid ? (dark ? '#111111' : '#ededed') : (dark ? '#111111' : '#323b46');
+      if (color !== lastHeaderColor) {
+        lastHeaderColor = color;
+        postTg('web_app_set_header_color', {color: color});
+      }
     }
   }
-  window.addEventListener('scroll', updateNavbar, {passive: true});
+  function updateNavbar() {
+    setNavbarSolid(state.mode === 'single' || scrollTopNow() > 175);
+  }
+  if ('IntersectionObserver' in window && navSentinel) {
+    var navIo = new IntersectionObserver(function (entries) {
+      if (state.mode === 'single') { setNavbarSolid(true); return; }
+      var entry = entries[0];
+      if (!entry) return;
+      setNavbarSolid(!entry.isIntersecting && entry.boundingClientRect.top < 0);
+    }, {threshold: 0});
+    navIo.observe(navSentinel);
+  } else {
+    var navRaf = 0;
+    window.addEventListener('scroll', function () {
+      if (navRaf) return;
+      navRaf = requestAnimationFrame(function () {
+        navRaf = 0;
+        updateNavbar();
+      });
+    }, {passive: true});
+  }
 
   // Lightbox with swipe support
   function showLbItem(idx) {
@@ -1015,6 +1144,8 @@
     if (url) {
       var img = document.createElement('img');
       img.loading = 'lazy';
+      img.decoding = 'async';
+      img.draggable = false;
       img.alt = name || '';
       img.src = url;
       img.onerror = function () {
@@ -1027,19 +1158,43 @@
     }
   }
 
-  function makeHeartSvg() {
+  function makeHeartSvg(cls, filled) {
     var ns = 'http://www.w3.org/2000/svg';
     var svg = document.createElementNS(ns, 'svg');
-    svg.setAttribute('class', 'heart-ico');
+    svg.setAttribute('class', (cls || 'heart-ico') + (filled ? ' liked' : ''));
     svg.setAttribute('viewBox', '0 0 24 24');
-    svg.setAttribute('fill', 'none');
+    svg.setAttribute('fill', filled ? 'currentColor' : 'none');
     svg.setAttribute('stroke', 'currentColor');
-    svg.setAttribute('stroke-width', '1.8');
+    svg.setAttribute('stroke-width', '1.7');
     svg.setAttribute('stroke-linecap', 'round');
     svg.setAttribute('stroke-linejoin', 'round');
     var p = document.createElementNS(ns, 'path');
     p.setAttribute('d', 'M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z');
     svg.appendChild(p);
+    return svg;
+  }
+
+  function makeCommentSvg(cls) {
+    var ns = 'http://www.w3.org/2000/svg';
+    var svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('class', cls || 'pop-ico');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', 'currentColor');
+    svg.setAttribute('stroke-width', '1.7');
+    svg.setAttribute('stroke-linecap', 'round');
+    svg.setAttribute('stroke-linejoin', 'round');
+    var p = document.createElementNS(ns, 'path');
+    p.setAttribute('d', 'M4.5 5.5a1.8 1.8 0 0 1 1.8-1.8h11.4a1.8 1.8 0 0 1 1.8 1.8v9.8a1.8 1.8 0 0 1-1.8 1.8h-7.2l-3.1 2.7a.4.4 0 0 1-.66-.3V17.1H6.3a1.8 1.8 0 0 1-1.8-1.8V5.5z');
+    svg.appendChild(p);
+    var l1 = document.createElementNS(ns, 'line');
+    l1.setAttribute('x1', '8.5'); l1.setAttribute('y1', '8.8');
+    l1.setAttribute('x2', '15.5'); l1.setAttribute('y2', '8.8');
+    svg.appendChild(l1);
+    var l2 = document.createElementNS(ns, 'line');
+    l2.setAttribute('x1', '8.5'); l2.setAttribute('y1', '12.2');
+    l2.setAttribute('x2', '13.3'); l2.setAttribute('y2', '12.2');
+    svg.appendChild(l2);
     return svg;
   }
 
@@ -1116,6 +1271,7 @@
       state.hasLoaded = true;
       renderAll();
       window.scrollTo(0, prev.scrollY || 0);
+      updateNavbar();
       return;
     }
     if (state.mode !== 'feed') {
@@ -1130,10 +1286,198 @@
     }
   });
 
-  refreshBtn.addEventListener('click', function () {
-    if (loading) return;
-    loadPage({reset: true, refresh: true});
+  // Pull-to-refresh (mobile touch + desktop mouse drag at top of page)
+  var PTR_MAX = 96;
+  var PTR_THRESHOLD = 54;
+  var ptrTracking = false;
+  var ptrPulling = false;
+  var ptrRefreshing = false;
+  var ptrStartX = 0;
+  var ptrStartY = 0;
+  var ptrDist = 0;
+  var ptrHapticFired = false;
+  var ptrMouseMode = false;
+  var ptrTouchBound = false;
+  var ptrSuppressClickUntil = 0;
+  var ptrSnapTimer = null;
+
+  function scrollTopNow() {
+    return window.scrollY || document.documentElement.scrollTop || document.body.scrollTop || 0;
+  }
+
+  function dampenPull(raw) {
+    return PTR_MAX * (1 - Math.exp(-Math.max(0, raw) / 180));
+  }
+
+  function setPtrVisual(dist, snap) {
+    if (ptrSnapTimer) { clearTimeout(ptrSnapTimer); ptrSnapTimer = null; }
+    ptrIndicator.classList.toggle('snap', !!snap);
+    ptrContent.classList.toggle('snap', !!snap);
+    if (dist <= 0) {
+      ptrIndicator.style.opacity = '0';
+      ptrIndicator.style.transform = 'translate3d(0, -48px, 0) scale(0.85)';
+      ptrIcon.style.transform = '';
+      ptrContent.style.transform = '';
+      if (snap) {
+        ptrSnapTimer = setTimeout(function () {
+          ptrSnapTimer = null;
+          ptrIndicator.classList.remove('snap');
+          ptrContent.classList.remove('snap');
+        }, 260);
+      }
+      return;
+    }
+    var ratio = Math.min(1, dist / PTR_THRESHOLD);
+    var indY = -48 + Math.min(92, dist * 1.65);
+    var scale = dist >= PTR_THRESHOLD ? 1.06 : (0.85 + ratio * 0.15);
+    ptrIndicator.style.opacity = String(Math.min(1, ratio * 1.25));
+    ptrIndicator.style.transform = 'translate3d(0, ' + indY.toFixed(1) + 'px, 0) scale(' + scale.toFixed(2) + ')';
+    ptrIcon.style.transform = 'rotate(' + (dist * 5).toFixed(0) + 'deg)';
+    ptrContent.style.transform = 'translate3d(0, ' + (dist * 0.52).toFixed(1) + 'px, 0)';
+  }
+
+  function startPtrRefresh() {
+    ptrRefreshing = true;
+    ptrIndicator.classList.add('snap', 'refreshing');
+    ptrContent.classList.add('snap');
+    ptrIndicator.style.opacity = '1';
+    ptrIndicator.style.transform = 'translate3d(0, 44px, 0) scale(1)';
+    ptrIcon.style.transform = '';
+    ptrContent.style.transform = '';
+    loadPage({reset: true, refresh: true, fromPull: true});
+  }
+
+  function finishPtrRefresh() {
+    if (!ptrRefreshing) return;
+    ptrRefreshing = false;
+    ptrIndicator.classList.remove('refreshing');
+    setPtrVisual(0, true);
+  }
+
+  function canStartPull(target, isMouse) {
+    if (loading || ptrRefreshing) return false;
+    if (!lb.hidden || !videoModal.hidden) return false;
+    if (scrollTopNow() > 0) return false;
+    if (target && target.closest && target.closest('button, a, input, video, .dots-pop')) return false;
+    if (isMouse && target && target.closest &&
+        target.closest('.post-text, .comment-row, .likes-row, .share-card, .post-subline')) {
+      return false;
+    }
+    return true;
+  }
+
+  function onDocTouchMove(e) {
+    if (!ptrTracking || ptrMouseMode || !e.touches || e.touches.length !== 1) return;
+    updatePull(e.touches[0].clientX, e.touches[0].clientY, e);
+  }
+
+  function attachTouchMove() {
+    if (!ptrTouchBound) {
+      ptrTouchBound = true;
+      document.addEventListener('touchmove', onDocTouchMove, {passive: false});
+    }
+  }
+
+  function detachTouchMove() {
+    if (ptrTouchBound) {
+      ptrTouchBound = false;
+      document.removeEventListener('touchmove', onDocTouchMove, false);
+    }
+  }
+
+  function updatePull(clientX, clientY, ev) {
+    if (!ptrTracking) return;
+    var dx = clientX - ptrStartX;
+    var dy = clientY - ptrStartY;
+    if (!ptrPulling) {
+      if (scrollTopNow() > 0 || dy < 0 || Math.abs(dx) > Math.abs(dy)) {
+        ptrTracking = false;
+        detachTouchMove();
+        return;
+      }
+      if (dy <= 8) return;
+      ptrPulling = true;
+      ptrHapticFired = false;
+      closePop();
+    }
+    if (ev && ev.cancelable) ev.preventDefault();
+    ptrDist = dampenPull(dy - 8);
+    if (ptrDist >= PTR_THRESHOLD && !ptrHapticFired) {
+      ptrHapticFired = true;
+      if (inTg) postTg('web_app_trigger_haptic_feedback', {type: 'impact', impact_style: 'light'});
+    } else if (ptrDist < PTR_THRESHOLD * 0.85) {
+      ptrHapticFired = false;
+    }
+    setPtrVisual(ptrDist, false);
+  }
+
+  function endPull() {
+    detachTouchMove();
+    if (!ptrTracking) return;
+    var wasPulling = ptrPulling;
+    var dist = ptrDist;
+    ptrTracking = false;
+    ptrPulling = false;
+    ptrMouseMode = false;
+    ptrDist = 0;
+    if (!wasPulling) return;
+    ptrSuppressClickUntil = Date.now() + 300;
+    if (dist >= PTR_THRESHOLD) {
+      startPtrRefresh();
+    } else {
+      setPtrVisual(0, true);
+    }
+  }
+
+  // Only attach non-passive touchmove when a gesture actually begins at scrollY === 0,
+  // so normal scrolling stays 100% on iOS WKWebView's asynchronous compositor thread.
+  document.addEventListener('touchstart', function (e) {
+    if (!e.touches || e.touches.length !== 1) return;
+    if (!canStartPull(e.target, false)) return;
+    ptrTracking = true;
+    ptrPulling = false;
+    ptrMouseMode = false;
+    ptrDist = 0;
+    ptrStartX = e.touches[0].clientX;
+    ptrStartY = e.touches[0].clientY;
+    attachTouchMove();
+  }, {passive: true});
+
+  document.addEventListener('touchend', function () {
+    if (!ptrMouseMode) endPull();
+  }, {passive: true});
+
+  document.addEventListener('touchcancel', function () {
+    if (!ptrMouseMode) endPull();
+  }, {passive: true});
+
+  document.addEventListener('mousedown', function (e) {
+    if (e.button !== 0) return;
+    if (!canStartPull(e.target, true)) return;
+    ptrTracking = true;
+    ptrPulling = false;
+    ptrMouseMode = true;
+    ptrDist = 0;
+    ptrStartX = e.clientX;
+    ptrStartY = e.clientY;
   });
+
+  window.addEventListener('mousemove', function (e) {
+    if (!ptrTracking || !ptrMouseMode) return;
+    if ((e.buttons & 1) === 0) { endPull(); return; }
+    updatePull(e.clientX, e.clientY, e);
+  });
+
+  window.addEventListener('mouseup', function () {
+    if (ptrMouseMode) endPull();
+  });
+
+  document.addEventListener('click', function (e) {
+    if (Date.now() < ptrSuppressClickUntil) {
+      e.stopPropagation();
+      e.preventDefault();
+    }
+  }, true);
 
   coverAvatar.addEventListener('click', function () {
     if (state.mode === 'feed' && state.profile && state.profile.id) {
@@ -1141,23 +1485,31 @@
     }
   });
 
-  async function refreshSinglePost(postId, postNode) {
+  function onMomentLike(post) {
     closePop();
-    try {
-      var data = await apiFetch({momentId: postId, refresh: true});
-      if (data && data.post) {
-        for (var i = 0; i < state.posts.length; i++) {
-          if (state.posts[i].id === postId) {
-            state.posts[i] = data.post;
-            break;
-          }
-        }
-        var freshNode = buildPostNode(data.post);
-        if (postNode && postNode.parentNode) {
-          postNode.parentNode.replaceChild(freshNode, postNode);
-        }
-      }
-    } catch (e) {}
+    showToast(post && post.likedByMe ? '取消点赞功能即将支持' : '点赞功能即将支持');
+  }
+
+  function onMomentComment(_post) {
+    closePop();
+    showToast('评论功能即将支持');
+  }
+
+  function fitMediaBox(w, h, maxW, maxH, minW, minH) {
+    var nw = Number(w), nh = Number(h);
+    if (!nw || !nh || !isFinite(nw) || !isFinite(nh) || nw <= 0 || nh <= 0) return null;
+    var scale = Math.min(maxW / nw, maxH / nh, 1);
+    var rw = Math.round(nw * scale);
+    var rh = Math.round(nh * scale);
+    if (rw < minW) {
+      rh = Math.min(maxH, Math.round(rh * (minW / Math.max(1, rw))));
+      rw = minW;
+    }
+    if (rh < minH) {
+      rw = Math.min(maxW, Math.round(rw * (minH / Math.max(1, rh))));
+      rh = minH;
+    }
+    return {w: rw, h: rh};
   }
 
   function buildPostNode(post) {
@@ -1219,7 +1571,13 @@
       vcard.className = 'video-card';
       var vimg = document.createElement('img');
       vimg.loading = 'lazy';
+      vimg.decoding = 'async';
       vimg.alt = '视频封面';
+      var vbox = fitMediaBox(vm.width, vm.height, 196, 260, 120, 140);
+      if (vbox) {
+        vimg.style.width = vbox.w + 'px';
+        vimg.style.height = vbox.h + 'px';
+      }
       vimg.src = vm.thumbUrl || vm.fullUrl;
       vimg.onerror = function () { vimg.style.opacity = '0'; };
       vcard.appendChild(vimg);
@@ -1244,7 +1602,13 @@
       sbox.className = 'media-single';
       var simg = document.createElement('img');
       simg.loading = 'lazy';
+      simg.decoding = 'async';
       simg.alt = '图片';
+      var sboxSize = fitMediaBox(p0.width, p0.height, 215, 245, 84, 84);
+      if (sboxSize) {
+        simg.style.width = sboxSize.w + 'px';
+        simg.style.height = sboxSize.h + 'px';
+      }
       simg.src = p0.thumbUrl || p0.fullUrl;
       simg.onerror = function () {
         if (p0.fullUrl && simg.src !== p0.fullUrl) { simg.src = p0.fullUrl; return; }
@@ -1268,6 +1632,7 @@
         cell.className = 'media-cell';
         var img = document.createElement('img');
         img.loading = 'lazy';
+        img.decoding = 'async';
         img.alt = '图片 ' + (idx + 1);
         img.src = ph.thumbUrl || ph.fullUrl;
         img.onerror = function () {
@@ -1344,31 +1709,31 @@
     pop.className = 'dots-pop';
     pop.hidden = true;
 
-    var actRefresh = document.createElement('button');
-    actRefresh.type = 'button';
-    actRefresh.className = 'pop-act';
-    actRefresh.textContent = '↻ 刷新动态';
-    actRefresh.addEventListener('click', function (e) {
+    var actLike = document.createElement('button');
+    actLike.type = 'button';
+    actLike.className = 'pop-act';
+    actLike.appendChild(makeHeartSvg('pop-ico', !!post.likedByMe));
+    actLike.appendChild(document.createTextNode(post.likedByMe ? '取消' : '赞'));
+    actLike.addEventListener('click', function (e) {
       e.stopPropagation();
-      refreshSinglePost(post.id, art);
+      onMomentLike(post);
     });
-    pop.appendChild(actRefresh);
+    pop.appendChild(actLike);
 
-    if (post.author && !(state.mode === 'album' && state.author === post.author)) {
-      var pdiv = document.createElement('div');
-      pdiv.className = 'pop-div';
-      pop.appendChild(pdiv);
-      var actAlbum = document.createElement('button');
-      actAlbum.type = 'button';
-      actAlbum.className = 'pop-act';
-      actAlbum.textContent = '查看相册';
-      actAlbum.addEventListener('click', function (e) {
-        e.stopPropagation();
-        closePop();
-        openAuthorAlbum(post.author, post.authorName);
-      });
-      pop.appendChild(actAlbum);
-    }
+    var pdiv = document.createElement('div');
+    pdiv.className = 'pop-div';
+    pop.appendChild(pdiv);
+
+    var actComment = document.createElement('button');
+    actComment.type = 'button';
+    actComment.className = 'pop-act';
+    actComment.appendChild(makeCommentSvg('pop-ico'));
+    actComment.appendChild(document.createTextNode('评论'));
+    actComment.addEventListener('click', function (e) {
+      e.stopPropagation();
+      onMomentComment(post);
+    });
+    pop.appendChild(actComment);
 
     var dots = document.createElement('button');
     dots.type = 'button';
@@ -1501,7 +1866,7 @@
       return;
     }
     if (loading) {
-      footerEl.textContent = '正在加载朋友圈…';
+      if (!ptrRefreshing) footerEl.textContent = '正在加载朋友圈…';
       return;
     }
     if (state.hasLoaded && !state.posts.length) {
@@ -1545,7 +1910,6 @@
   async function loadPage(opts) {
     if (loading) return;
     loading = true;
-    refreshBtn.classList.add('spinning');
     if (opts.reset) {
       renderHeader();
       if (!state.posts.length) feedEl.innerHTML = '';
@@ -1595,7 +1959,7 @@
       renderFooter(e && e.message ? e.message : '读取朋友圈失败');
     } finally {
       loading = false;
-      refreshBtn.classList.remove('spinning');
+      finishPtrRefresh();
       if (!footerEl.querySelector('.err')) renderFooter('');
     }
   }

@@ -123,7 +123,7 @@ class MomentsMixin:
                     "• <code>/moments 好友名或微信号</code> — 打开指定好友的朋友圈\n"
                     "• <code>/moments me</code> — 打开我的朋友圈\n"
                     "• <code>/moments 动态ID</code> — 打开指定朋友圈动态\n\n"
-                    "在好友单聊中直接发送 <code>/moments</code> 或点 <code>/contact</code> 卡片上的「朋友圈」也能直接打开 TA 的朋友圈。",
+                    "在好友单聊中直接发送 <code>/moments</code> 或点 <code>/contact</code> 卡片上的「📸 朋友圈」也能直接打开 TA 的朋友圈。",
                     parse_mode="html",
                 )
                 return
