@@ -170,6 +170,11 @@ class ContactsMixin:
         if not wx_id:
             return False
         self._forget_names(wx_id)
+        if (wa := getattr(self, "web_app", None)) is not None:
+            if is_group_id(wx_id):
+                wa.invalidate_group(wx_id)
+            else:
+                wa.invalidate_contact(wx_id)
         if not self.cfg.bridge.auto_rename:
             return False
         if not asked and not is_group_id(wx_id) and (
@@ -215,7 +220,9 @@ class ContactsMixin:
         arg = arg.strip()
         if not arg and (wa := getattr(self, "web_app", None)) is not None:
             if is_group_id(wx_id):
+                wa.maybe_prewarm_group(wx_id)
                 return await say(_CONTACT_OPEN_PROMPT, [[Button.url("群聊管理", wa.group_link(wx_id))]])
+            wa.maybe_prewarm_contact(wx_id)
             return await say(_CONTACT_OPEN_PROMPT, [[Button.url("好友资料", wa.contact_link(wx_id))]])
         if is_group_id(wx_id):
             await self._cmd_group_remark(say, wx_id, arg)
@@ -397,6 +404,7 @@ class ContactsMixin:
 
     async def cmd_requests(self, event) -> None:
         if (wa := getattr(self, "web_app", None)) is not None:
+            wa.maybe_prewarm_directory()
             await event.reply(
                 _CONTACT_OPEN_PROMPT,
                 parse_mode="html",
@@ -447,6 +455,7 @@ class ContactsMixin:
         greeting = greeting.strip()
         if not query:
             if (wa := getattr(self, "web_app", None)) is not None:
+                wa.maybe_prewarm_directory()
                 await event.reply(
                     _CONTACT_OPEN_PROMPT,
                     parse_mode="html",
@@ -526,6 +535,7 @@ class ContactsMixin:
             "add": "add", "添加": "add", "加好友": "add",
         }
         tab = tab_aliases.get(raw, "main")
+        wa.maybe_prewarm_directory()
         await event.reply(
             _CONTACT_OPEN_PROMPT,
             parse_mode="html",
@@ -548,6 +558,7 @@ class ContactsMixin:
             await say("👥 这是微信群聊，没有好友资料和朋友圈权限可设置。")
             return
         if (wa := getattr(self, "web_app", None)) is not None:
+            wa.maybe_prewarm_contact(wx_id)
             await say(_CONTACT_OPEN_PROMPT, [[Button.url("好友资料", wa.contact_link(wx_id))]])
             return
         try:

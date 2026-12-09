@@ -528,6 +528,8 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
                 await self.web_app.start()
             except OSError as e:
                 log.error("Could not start the Web App server on %s: %s", self.cfg.bridge.web_app_listen, e)
+            else:
+                self.web_app.start_background_cache()
         await asyncio.gather(*tasks)
 
     async def on_bot_private(self, event) -> None:
@@ -794,12 +796,20 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
             elif kind == "message.recalled":
                 await self.on_wx_recall(data)
             elif kind == "friend_request.updated":
+                if self.web_app is not None:
+                    self.web_app.invalidate_directory()
                 await self.on_friend_request_event(data)
             elif kind == "contacts.updated":
+                if self.web_app is not None:
+                    self.web_app.invalidate_contact(data.get("contactId"))
                 await self.on_wx_profile_changed(data.get("contactId"))
             elif kind == "group.updated":
+                if self.web_app is not None:
+                    self.web_app.invalidate_group(data.get("groupId"))
                 await self.on_wx_profile_changed(data.get("groupId"))
             elif kind == "account.connection":
+                if self.web_app is not None and data.get("state") == "connected":
+                    self.web_app.maybe_prewarm_directory()
                 await self.on_wx_connection_event(data)
         except Exception:
             log.exception("Failed to handle %s event %s", kind, event.get("cursor"))

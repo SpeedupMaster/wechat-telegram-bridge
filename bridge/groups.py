@@ -159,38 +159,45 @@ class GroupsMixin:
             wa = getattr(self, "web_app", None)
             if cmd in ("/group", "/groupinfo"):
                 if wa is not None:
+                    wa.maybe_prewarm_group(thread_id)
                     await say(_GROUP_OPEN_PROMPT, [[Button.url("群聊管理", wa.group_link(thread_id))]])
                 else:
                     text, buttons = await self.group_card(thread_id)
                     await say(text, buttons)
             elif cmd == "/groupname":
                 if not arg.strip() and wa is not None:
+                    wa.maybe_prewarm_group(thread_id)
                     await say(_GROUP_OPEN_PROMPT, [[Button.url("群聊管理", wa.group_link(thread_id))]])
                 else:
                     await self._cmd_rename(say, thread_id, arg)
             elif cmd == "/myname":
                 if not arg.strip() and wa is not None:
+                    wa.maybe_prewarm_group(thread_id)
                     await say(_GROUP_OPEN_PROMPT, [[Button.url("群聊管理", wa.group_link(thread_id))]])
                 else:
                     await self._cmd_my_name(say, thread_id, arg)
             elif cmd == "/announce":
                 if not arg.strip() and wa is not None:
+                    wa.maybe_prewarm_group(thread_id)
                     await say(_GROUP_OPEN_PROMPT, [[Button.url("群公告", wa.group_link(thread_id, tab="announcement"))]])
                 else:
                     await self._cmd_announce(say, thread_id, arg)
             elif cmd == "/groupqr":
                 if wa is not None:
+                    wa.maybe_prewarm_group(thread_id)
                     await say(_GROUP_OPEN_PROMPT, [[Button.url("群二维码", wa.group_link(thread_id, tab="qr"))]])
                 else:
                     await self._send_group_qr(chat_id, reply_to, thread_id)
             elif cmd == "/invite":
                 if not arg.strip() and wa is not None:
+                    wa.maybe_prewarm_group(thread_id)
                     await say(_GROUP_OPEN_PROMPT, [[Button.url("邀请成员", wa.group_link(thread_id, tab="invite"))]])
                 else:
                     text, buttons = await self._start_pick("invite", thread_id, arg)
                     await say(text, buttons)
             elif cmd == "/kick":
                 if not arg.strip() and wa is not None:
+                    wa.maybe_prewarm_group(thread_id)
                     await say(_GROUP_OPEN_PROMPT, [[Button.url("移出成员", wa.group_link(thread_id, tab="kick"))]])
                 else:
                     text, buttons = await self._start_pick("kick", thread_id, arg)
@@ -204,6 +211,7 @@ class GroupsMixin:
     async def cmd_new_group(self, event, arg: str) -> None:
         """Private /newgroup 关键词 [关键词…] [| 群名]."""
         if not (arg or "").strip() and (wa := getattr(self, "web_app", None)) is not None:
+            wa.maybe_prewarm_directory()
             await event.reply(
                 _GROUP_OPEN_PROMPT,
                 parse_mode="html",

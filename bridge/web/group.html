@@ -265,6 +265,9 @@
   .main-wrap {
     padding: calc(10px + var(--safe-top)) 12px 0;
   }
+  .subbar + .main-wrap {
+    padding-top: 10px;
+  }
   .notice-banner {
     margin-bottom: 10px;
     padding: 10px 14px;
@@ -1009,6 +1012,8 @@
         window.TelegramWebviewProxy.postEvent(type, JSON.stringify(data || ''));
       } else if (window.external && 'notify' in window.external) {
         window.external.notify(JSON.stringify({eventType: type, eventData: data || ''}));
+      } else if (window.chrome && window.chrome.webview && window.chrome.webview.postMessage) {
+        window.chrome.webview.postMessage(JSON.stringify({eventType: type, eventData: data || ''}));
       } else if (window.parent !== window) {
         window.parent.postMessage(JSON.stringify({eventType: type, eventData: data || ''}), '*');
       } else { return false; }
@@ -1020,22 +1025,80 @@
   }
 
   var lastChromeColor = '';
-  function syncTgChrome(isSheetView, showNativeBack) {
+  var lastBackVisible = null;
+  function syncTgChrome(isSheetView, showNativeBack, force) {
     if (!inTg) return;
     var color = isSheetView ? (dark ? '#1c1c1e' : '#ffffff') : (dark ? '#0d0d0f' : '#f2f2f4');
-    if (color !== lastChromeColor) {
+    if (force || color !== lastChromeColor) {
       lastChromeColor = color;
       postTg('web_app_set_header_color', {color: color});
       postTg('web_app_set_background_color', {color: color});
     }
-    postTg('web_app_setup_back_button', {is_visible: !!showNativeBack});
+    var vis = !!showNativeBack;
+    if (force || vis !== lastBackVisible) {
+      lastBackVisible = vis;
+      postTg('web_app_setup_back_button', {is_visible: vis});
+    }
   }
 
   if (inTg) {
-    syncTgChrome(false, false);
+    syncTgChrome(false, backToPrev, true);
     postTg('web_app_setup_swipe_behavior', {allow_vertical_swipe: false});
     postTg('web_app_expand');
     postTg('web_app_ready');
+  }
+
+  var BACK_STACK_KEY = 'wxMiniAppBackStack';
+  function pushCrossPageBack() {
+    try {
+      var arr = JSON.parse(sessionStorage.getItem(BACK_STACK_KEY) || '[]');
+      if (!Array.isArray(arr)) arr = [];
+      arr.push(location.href);
+      if (arr.length > 10) arr = arr.slice(-10);
+      sessionStorage.setItem(BACK_STACK_KEY, JSON.stringify(arr));
+    } catch (e) {}
+  }
+  function navigateBackPrev() {
+    var prevUrl = '';
+    try {
+      var arr = JSON.parse(sessionStorage.getItem(BACK_STACK_KEY) || '[]');
+      if (Array.isArray(arr) && arr.length) {
+        prevUrl = arr.pop() || '';
+        sessionStorage.setItem(BACK_STACK_KEY, JSON.stringify(arr));
+      }
+    } catch (e) {}
+    if (window.history.length > 1) {
+      window.history.back();
+      return true;
+    }
+    if (prevUrl) {
+      window.location.replace(prevUrl);
+      return true;
+    }
+    return false;
+  }
+
+  var GROUP_CACHE_KEY = 'wxGroupCache:' + eid;
+  var GROUP_CACHE_TTL_MS = 300000;
+  function readCachedGroup() {
+    if (!eid) return null;
+    try {
+      var raw = sessionStorage.getItem(GROUP_CACHE_KEY);
+      if (!raw) return null;
+      var obj = JSON.parse(raw);
+      if (!obj || !obj.data || !obj.data.group) return null;
+      if ((Date.now() - (obj.ts || 0)) > GROUP_CACHE_TTL_MS) return null;
+      return obj.data;
+    } catch (e) { return null; }
+  }
+  function writeCachedGroup(data) {
+    if (!eid || !data || !data.group) return;
+    try {
+      sessionStorage.setItem(GROUP_CACHE_KEY, JSON.stringify({
+        ts: Date.now(),
+        data: {group: data.group, members: Array.isArray(data.members) ? data.members : []}
+      }));
+    } catch (e) {}
   }
 
   var viewStage = document.getElementById('viewStage');
@@ -1200,6 +1263,7 @@
   function applyServerState(data) {
     if (data.group) state.group = data.group;
     if (Array.isArray(data.members)) state.members = data.members;
+    if (data.group) writeCachedGroup(data);
   }
 
   function setModalVisible(open) {
@@ -1247,42 +1311,71 @@
 
   function goBack() {
     if (!modalMask.hidden) { closeModal(); return true; }
-    if (state.view === 'announcement' && state.annEditing) {
+    if (!state.loading && !state.error && state.view === 'announcement' && state.annEditing) {
       state.annEditing = false;
       render();
       return true;
     }
-    if (state.view !== 'main') {
+    if (!state.loading && !state.error && state.view !== 'main') {
       state.view = 'main';
       state.annEditing = false;
       window.scrollTo(0, 0);
       render();
       return true;
     }
-    if (backToPrev && window.history.length > 1) {
-      window.history.back();
-      return true;
+    if (backToPrev) {
+      return navigateBackPrev();
     }
     return false;
   }
 
-  // Telegram native BackButton integration
-  window.Telegram = window.Telegram || {};
-  window.Telegram.WebView = window.Telegram.WebView || {};
-  var prevTgReceive = window.Telegram.WebView.receiveEvent;
-  window.Telegram.WebView.receiveEvent = function (eventType, eventData) {
-    if (eventType === 'back_button_pressed') goBack();
-    if (typeof prevTgReceive === 'function') prevTgReceive(eventType, eventData);
-  };
-  window.addEventListener('message', function (ev) {
-    try {
-      var d = typeof ev.data === 'string' ? JSON.parse(ev.data) : ev.data;
-      if (d && d.eventType === 'back_button_pressed') goBack();
-    } catch (e) {}
+  // Telegram native BackButton integration across iOS WKWebView, Desktop WebView2/Qt, Android & Telegram Web
+  (function bindTgBackButton(handler) {
+    var lastAt = 0;
+    function fire() {
+      var now = Date.now();
+      if (now - lastAt < 160) return;
+      lastAt = now;
+      handler();
+    }
+    window.Telegram = window.Telegram || {};
+    window.Telegram.WebView = window.Telegram.WebView || {};
+    var prevWv = window.Telegram.WebView.receiveEvent;
+    window.Telegram.WebView.receiveEvent = function (eventType, eventData) {
+      if (eventType === 'back_button_pressed') fire();
+      if (typeof prevWv === 'function') prevWv(eventType, eventData);
+    };
+    window.TelegramGameProxy = window.TelegramGameProxy || {};
+    var prevProxy = window.TelegramGameProxy.receiveEvent;
+    window.TelegramGameProxy.receiveEvent = function (eventType, eventData) {
+      if (eventType === 'back_button_pressed') fire();
+      if (typeof prevProxy === 'function') prevProxy(eventType, eventData);
+    };
+    var prevGlobal = window.TelegramGameProxy_receiveEvent;
+    window.TelegramGameProxy_receiveEvent = function (eventType, eventData) {
+      if (eventType === 'back_button_pressed') fire();
+      if (typeof prevGlobal === 'function') prevGlobal(eventType, eventData);
+    };
+    window.addEventListener('message', function (ev) {
+      try {
+        var d = typeof ev.data === 'string' ? JSON.parse(ev.data) : ev.data;
+        if (d && d.eventType === 'back_button_pressed') fire();
+      } catch (e) {}
+    });
+    if (window.Telegram.WebApp && window.Telegram.WebApp.onEvent) {
+      try { window.Telegram.WebApp.onEvent('backButtonClicked', fire); } catch (e) {}
+    }
+  })(goBack);
+
+  window.addEventListener('pageshow', function (ev) {
+    if (ev.persisted) {
+      var isSheet = !state.loading && !state.error && (
+        state.view === 'members' || state.view === 'invite' || state.view === 'kick'
+      );
+      var showBack = backToPrev || (!state.loading && !state.error && state.view !== 'main');
+      syncTgChrome(isSheet, showBack, true);
+    }
   });
-  if (window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.onEvent) {
-    try { window.Telegram.WebApp.onEvent('backButtonClicked', goBack); } catch (e) {}
-  }
 
   // Left-edge swipe-back gesture on all sub-views
   (function setupEdgeSwipeBack() {
@@ -1292,8 +1385,8 @@
     var startX = 0, startY = 0, startAt = 0, lastDx = 0;
 
     function canSwipeBack() {
-      var hasTarget = state.view !== 'main' || (backToPrev && window.history.length > 1);
-      return !state.loading && !state.error && hasTarget && modalMask.hidden;
+      var hasTarget = backToPrev || (!state.loading && !state.error && state.view !== 'main');
+      return hasTarget && modalMask.hidden;
     }
     function resetStage() {
       tracking = false; locked = false; armed = false; lastDx = 0;
@@ -1519,6 +1612,7 @@
     try {
       var res = await apiCall({action: 'open_contact', uid: member.id});
       if (res.pageUrl) {
+        pushCrossPageBack();
         location.href = res.pageUrl + (inTg ? location.hash : '');
       }
     } catch (e) {
@@ -2692,11 +2786,12 @@
       state.view === 'members' || state.view === 'invite' || state.view === 'kick'
     );
     document.body.classList.toggle('view-sheet', isSheetView);
-    var showNativeBack = !state.loading && !state.error && (state.view !== 'main' || backToPrev);
+    var showNativeBack = backToPrev || (!state.loading && !state.error && state.view !== 'main');
     syncTgChrome(isSheetView, showNativeBack);
     mainEl.textContent = '';
 
     if (state.loading) {
+      if (backToPrev) mainEl.appendChild(makeSubbar('群聊信息', null, true));
       var box = document.createElement('div');
       box.className = 'state-box';
       var sp = document.createElement('div');
@@ -2708,6 +2803,7 @@
     }
 
     if (state.error || !state.group) {
+      if (backToPrev) mainEl.appendChild(makeSubbar('群聊信息', null, true));
       var ebox = document.createElement('div');
       ebox.className = 'state-box';
       ebox.textContent = state.error || '无法读取群聊资料';
@@ -2727,31 +2823,57 @@
     else if (state.view === 'kick') mainEl.appendChild(renderKickView());
     else if (state.view === 'qr') mainEl.appendChild(renderQrView());
     else if (state.view === 'announcement') mainEl.appendChild(renderAnnouncementView());
-    else mainEl.appendChild(renderMainView());
+    else {
+      if (backToPrev) mainEl.appendChild(makeSubbar('群聊信息', null, true));
+      mainEl.appendChild(renderMainView());
+    }
   }
 
   async function loadInitial() {
-    state.loading = true;
-    state.error = '';
-    render();
-    try {
-      var res = await apiCall({action: 'get'});
-      applyServerState(res);
+    var hadCache = false;
+    var cached = readCachedGroup();
+    if (cached) {
+      hadCache = true;
+      applyServerState(cached);
       if (initialTab === 'members' && state.members.length) state.view = 'members';
       else if (initialTab === 'qr' && state.group && state.group.canShowQr) state.view = 'qr';
       else if (initialTab === 'announcement') state.view = 'announcement';
-      else if (initialTab === 'invite' && state.group && state.group.canInvite) {
-        state.loading = false;
-        openInviteView();
-        return;
-      } else if (initialTab === 'kick' && state.group && state.group.canKick) state.view = 'kick';
+      else if (initialTab === 'kick' && state.group && state.group.canKick) state.view = 'kick';
       else state.view = 'main';
       state.loading = false;
+      state.error = '';
       render();
-    } catch (e) {
+    } else {
+      state.loading = true;
+      state.error = '';
+      render();
+    }
+    try {
+      var res = await apiCall({action: 'get'});
+      applyServerState(res);
+      if (!hadCache) {
+        if (initialTab === 'members' && state.members.length) state.view = 'members';
+        else if (initialTab === 'qr' && state.group && state.group.canShowQr) state.view = 'qr';
+        else if (initialTab === 'announcement') state.view = 'announcement';
+        else if (initialTab === 'invite' && state.group && state.group.canInvite) {
+          state.loading = false;
+          openInviteView();
+          return;
+        } else if (initialTab === 'kick' && state.group && state.group.canKick) state.view = 'kick';
+        else state.view = 'main';
+      } else if (initialTab === 'invite' && state.group && state.group.canInvite && state.view === 'main') {
+        openInviteView();
+        return;
+      }
       state.loading = false;
-      state.error = e.message || '加载群聊资料失败';
-      render();
+      state.error = '';
+      if (!hadCache || (modalMask.hidden && !state.annEditing)) render();
+    } catch (e) {
+      if (!hadCache) {
+        state.loading = false;
+        state.error = e.message || '加载群聊资料失败';
+        render();
+      }
     }
   }
 

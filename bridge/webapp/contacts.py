@@ -1,10 +1,12 @@
 """WeChat Contact Profile & Label Editor Mini App routes and RPC."""
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
 import secrets
+import time
 from urllib.parse import quote
 
 from aiohttp import web
@@ -27,6 +29,13 @@ log = logging.getLogger(__name__)
 
 _CONTACT_ENTRY_RE = re.compile(r"^[A-Za-z0-9_-]{1,60}$")
 _CONTACT_ID_SAFE_RE = re.compile(r"^[A-Za-z0-9_-]{1,54}$")
+
+_CONTACT_CACHE_MAX = 1000
+_CONTACT_CACHE_TTL = 300.0
+_CONTACT_CACHE_SOFT_TTL = 60.0
+_LABELS_CACHE_TTL = 300.0
+_LABELS_CACHE_SOFT_TTL = 60.0
+_LABELS_PENDING_TTL = 5.0
 
 _RELATION_LABELS = {
     "friend": "微信好友",
@@ -170,24 +179,134 @@ class ContactsWebMixin:
             return url, f"{self.prefix}{rel}{sep}back=1"
         return url, ""
 
-    async def _fetch_all_contact_labels(self) -> tuple[list[dict], bool, bool, str]:
-        """Return `(sorted_labels, refresh_pending, supported, error_text)`."""
+    def _seed_contact_cache(self, wx_id: str, contact: dict, *, only_complete: bool = False) -> None:
+        """Store a contact record in the in-memory LRU cache."""
+        uid = str(wx_id or "").strip()
+        if not uid or not isinstance(contact, dict) or is_group_id(uid):
+            return
+        if only_complete:
+            # Directory list items are only seeded when they carry privacy metadata so profile editing stays accurate
+            has_meta = bool(
+                contact.get("privacyVersion")
+                or contact.get("privacyUnavailable")
+                or contact.get("relation") == "non_contact"
+            )
+            if not has_meta:
+                return
+        self._contact_cache[uid] = (dict(contact), time.monotonic())
+        self._contact_cache.move_to_end(uid)
+        while len(self._contact_cache) > _CONTACT_CACHE_MAX:
+            self._contact_cache.popitem(last=False)
+
+    async def _refresh_contact_bg(self, wx_id: str) -> None:
         try:
-            data = await self.bridge.wx.contact_labels()
-        except WeChatError as e:
-            if e.status == 404:
-                return [], False, False, ""
-            return [], False, True, friendly(e.code)
-        raw_items = _sort_labels(data.get("items") or [])
-        items = [
-            {
-                "id": int(lb["id"]),
-                "name": str(lb.get("name") or f"#{lb['id']}"),
-                "sortOrder": int(lb.get("sortOrder") or 0),
-            }
-            for lb in raw_items
-        ]
-        return items, bool(data.get("refreshPending")), True, ""
+            await self._get_contact_cached(wx_id, force=True)
+        except Exception:
+            log.debug("Background contact refresh failed for %s", wx_id, exc_info=True)
+
+    async def _get_contact_cached(self, wx_id: str, *, force: bool = False) -> dict:
+        """Read a contact profile using TTL cache, stale-while-revalidate, and singleflight coalescing."""
+        now = time.monotonic()
+        if not force:
+            cached = self._contact_cache.get(wx_id)
+            if cached is not None:
+                data, ts = cached
+                age = now - ts
+                if age < _CONTACT_CACHE_TTL:
+                    self._contact_cache.move_to_end(wx_id)
+                    if age >= _CONTACT_CACHE_SOFT_TTL and wx_id not in self._contact_inflight:
+                        self._spawn(self._refresh_contact_bg(wx_id))
+                    return dict(data)
+
+        task = None if force else self._contact_inflight.get(wx_id)
+        if task is None:
+            async def _fetch() -> dict:
+                c = await self.bridge.wx.contact(wx_id)
+                self._seed_contact_cache(wx_id, c)
+                return c
+
+            task = asyncio.create_task(_fetch())
+            self._contact_inflight[wx_id] = task
+
+            def _cleanup(t: asyncio.Task, k: str = wx_id) -> None:
+                if self._contact_inflight.get(k) is t:
+                    self._contact_inflight.pop(k, None)
+                if not t.cancelled():
+                    t.exception()
+
+            task.add_done_callback(_cleanup)
+        return dict(await asyncio.shield(task))
+
+    async def _refresh_labels_bg(self) -> None:
+        try:
+            await self._fetch_all_contact_labels(force=True)
+        except Exception:
+            log.debug("Background labels refresh failed", exc_info=True)
+
+    async def _fetch_all_contact_labels(self, *, force: bool = False) -> tuple[list[dict], bool, bool, str]:
+        """Return `(sorted_labels, refresh_pending, supported, error_text)` with TTL caching & singleflight."""
+        now = time.monotonic()
+        if not force and self._labels_cache is not None:
+            val, ts = self._labels_cache
+            items_c, pending_c, supported_c, err_c = val
+            ttl = _LABELS_PENDING_TTL if pending_c else _LABELS_CACHE_TTL
+            age = now - ts
+            if age < ttl:
+                if not pending_c and age >= _LABELS_CACHE_SOFT_TTL and self._labels_inflight is None:
+                    self._spawn(self._refresh_labels_bg())
+                return [dict(lb) for lb in items_c], pending_c, supported_c, err_c
+
+        task = None if force else self._labels_inflight
+        if task is None:
+            async def _fetch() -> tuple[list[dict], bool, bool, str]:
+                try:
+                    data = await self.bridge.wx.contact_labels()
+                except WeChatError as e:
+                    if e.status == 404:
+                        res: tuple[list[dict], bool, bool, str] = ([], False, False, "")
+                        self._labels_cache = (res, time.monotonic())
+                        return res
+                    return [], False, True, friendly(e.code)
+                raw_items = _sort_labels(data.get("items") or [])
+                items = [
+                    {
+                        "id": int(lb["id"]),
+                        "name": str(lb.get("name") or f"#{lb['id']}"),
+                        "sortOrder": int(lb.get("sortOrder") or 0),
+                    }
+                    for lb in raw_items
+                ]
+                res = (items, bool(data.get("refreshPending")), True, "")
+                self._labels_cache = (res, time.monotonic())
+                return res
+
+            task = asyncio.create_task(_fetch())
+            self._labels_inflight = task
+
+            def _cleanup(t: asyncio.Task) -> None:
+                if self._labels_inflight is t:
+                    self._labels_inflight = None
+                if not t.cancelled():
+                    t.exception()
+
+            task.add_done_callback(_cleanup)
+        items_r, pending_r, supported_r, err_r = await asyncio.shield(task)
+        return [dict(lb) for lb in items_r], pending_r, supported_r, err_r
+
+    async def prewarm_contact(self, wx_id: str, *, with_avatar: bool = False) -> None:
+        """Warm contact profile, labels, and optionally avatar into RAM without blocking callers."""
+        uid = str(wx_id or "").strip()
+        if not uid or is_group_id(uid) or not getattr(self.bridge, "wx_ready", False):
+            return
+        coros = [self._get_contact_cached(uid), self._fetch_all_contact_labels()]
+        if with_avatar:
+            coros.append(self._get_history_avatar(uid))
+        await asyncio.gather(*coros, return_exceptions=True)
+
+    def maybe_prewarm_contact(self, wx_id: str) -> None:
+        """Trigger background contact prewarm when live background caching is enabled."""
+        if self._bg_prewarm_enabled and getattr(self.bridge, "wx_ready", False) and wx_id and not is_group_id(wx_id):
+            self._spawn(self.prewarm_contact(wx_id, with_avatar=True))
 
     async def _build_contact_state(
         self,
@@ -198,12 +317,17 @@ class ContactsWebMixin:
         contact: dict | None = None,
         labels_override: list[dict] | None = None,
         remark_override: tuple[bool, str | None] = (False, None),
+        force_contact: bool = False,
+        force_labels: bool = False,
     ) -> dict:
         if contact is None:
-            contact = await self.bridge.wx.contact(wx_id)
-        all_labels, labels_refresh_pending, labels_supported, labels_error = (
-            await self._fetch_all_contact_labels()
-        )
+            contact, labels_tuple = await asyncio.gather(
+                self._get_contact_cached(wx_id, force=force_contact),
+                self._fetch_all_contact_labels(force=force_labels),
+            )
+        else:
+            labels_tuple = await self._fetch_all_contact_labels(force=force_labels)
+        all_labels, labels_refresh_pending, labels_supported, labels_error = labels_tuple
 
         nickname = str(contact.get("nickname") or "")
         raw_remark = str(contact.get("remark") or "")
@@ -302,8 +426,11 @@ class ContactsWebMixin:
                 cur = await self.bridge.wx.contact(wx_id)
                 if cur.get("remarkPending") or (cur.get("remark") or None) != remark:
                     await self.bridge.wx.refresh_contact(wx_id)
+                    cur = await self.bridge.wx.contact(wx_id)
+                self._seed_contact_cache(wx_id, cur)
+                self.invalidate_directory()
             except WeChatError:
-                pass
+                self.invalidate_contact(wx_id)
             self.bridge._forget_names(wx_id)
             await self.bridge.on_wx_profile_changed(wx_id, asked=True)
         except Exception:
@@ -386,9 +513,10 @@ class ContactsWebMixin:
                         headers={"Cache-Control": "no-store"},
                     )
                 self.bridge._forget_names(wx_id)
+                self.invalidate_contact(wx_id)
                 self._spawn(self._follow_remark_rename(wx_id, remark))
                 state = await self._build_contact_state(
-                    wx_id, eid, ticket, remark_override=(True, remark),
+                    wx_id, eid, ticket, remark_override=(True, remark), force_contact=True,
                 )
                 msg = "已保存备注" if remark else "已清除备注"
                 return web.json_response(
@@ -451,7 +579,8 @@ class ContactsWebMixin:
                         status=400,
                         headers={"Cache-Control": "no-store"},
                     )
-                state = await self._build_contact_state(wx_id, eid, ticket)
+                self.invalidate_contact(wx_id)
+                state = await self._build_contact_state(wx_id, eid, ticket, force_contact=True)
                 return web.json_response(
                     {"ticket": ticket, "ok": True, "message": "已更新朋友权限", **state},
                     headers={"Cache-Control": "no-store"},
@@ -511,10 +640,13 @@ class ContactsWebMixin:
                         headers={"Cache-Control": "no-store"},
                     )
 
+                self.invalidate_contact(wx_id)
                 all_labels, _, _, _ = await self._fetch_all_contact_labels()
                 by_id = {lb["id"]: lb["name"] for lb in all_labels}
                 saved_labels = [{"id": lid, "name": by_id.get(lid, f"#{lid}")} for lid in label_ids]
-                state = await self._build_contact_state(wx_id, eid, ticket, labels_override=saved_labels)
+                state = await self._build_contact_state(
+                    wx_id, eid, ticket, labels_override=saved_labels, force_contact=True,
+                )
                 msg = "已更新好友标签" if saved_labels else "已清空好友标签"
                 return web.json_response(
                     {"ticket": ticket, "ok": True, "message": msg, **state},
@@ -526,7 +658,8 @@ class ContactsWebMixin:
                 notice = ""
                 if op.get("state") not in OP_OK:
                     notice = f"刷新未完成：{op_error(op)}"
-                state = await self._build_contact_state(wx_id, eid, ticket)
+                self.invalidate_labels()
+                state = await self._build_contact_state(wx_id, eid, ticket, force_labels=True)
                 return web.json_response(
                     {
                         "ticket": ticket,
@@ -552,7 +685,8 @@ class ContactsWebMixin:
                 created_id = res.get("id")
                 created_name = str(res.get("name") or name)
                 reused = bool(res.get("reused"))
-                state = await self._build_contact_state(wx_id, eid, ticket)
+                self.invalidate_labels()
+                state = await self._build_contact_state(wx_id, eid, ticket, force_labels=True)
                 if created_id is None:
                     hit = next((lb for lb in state["allLabels"] if lb["name"] == created_name), None)
                     created_id = hit["id"] if hit else None
@@ -585,7 +719,9 @@ class ContactsWebMixin:
                         status=400,
                         headers={"Cache-Control": "no-store"},
                     )
-                state = await self._build_contact_state(wx_id, eid, ticket)
+                self.invalidate_labels()
+                self.invalidate_contact(None)
+                state = await self._build_contact_state(wx_id, eid, ticket, force_contact=True, force_labels=True)
                 return web.json_response(
                     {"ticket": ticket, "ok": True, "message": f"已重命名为「{new_name}」", **state},
                     headers={"Cache-Control": "no-store"},
@@ -602,7 +738,9 @@ class ContactsWebMixin:
                         status=400,
                         headers={"Cache-Control": "no-store"},
                     )
-                state = await self._build_contact_state(wx_id, eid, ticket)
+                self.invalidate_labels()
+                self.invalidate_contact(None)
+                state = await self._build_contact_state(wx_id, eid, ticket, force_contact=True, force_labels=True)
                 return web.json_response(
                     {"ticket": ticket, "ok": True, "message": "已删除标签", **state},
                     headers={"Cache-Control": "no-store"},
@@ -618,7 +756,8 @@ class ContactsWebMixin:
                         headers={"Cache-Control": "no-store"},
                     )
                 self.bridge._forget_names(wx_id)
-                state = await self._build_contact_state(wx_id, eid, ticket)
+                self.invalidate_contact(wx_id)
+                state = await self._build_contact_state(wx_id, eid, ticket, force_contact=True)
                 return web.json_response(
                     {"ticket": ticket, "ok": True, "message": "已删除微信好友", **state},
                     headers={"Cache-Control": "no-store"},
@@ -636,15 +775,23 @@ class ContactsWebMixin:
                 except WeChatError as e:
                     notice = f"向微信刷新失败：{friendly(e.code)}"
                 self.bridge._forget_names(wx_id)
-            contact_obj = await self.bridge.wx.contact(wx_id)
-            if want_reconcile and not want_refresh and contact_obj.get("remarkPending"):
-                try:
-                    await self.bridge.wx.refresh_contact(wx_id)
-                    self.bridge._forget_names(wx_id)
-                    contact_obj = await self.bridge.wx.contact(wx_id)
-                except WeChatError:
-                    pass
-            state = await self._build_contact_state(wx_id, eid, ticket, contact=contact_obj)
+                self.invalidate_contact(wx_id)
+                self.invalidate_labels()
+            if want_reconcile and not want_refresh:
+                contact_obj = await self._get_contact_cached(wx_id, force=True)
+                if contact_obj.get("remarkPending"):
+                    try:
+                        await self.bridge.wx.refresh_contact(wx_id)
+                        self.bridge._forget_names(wx_id)
+                        self.invalidate_contact(wx_id)
+                        contact_obj = await self._get_contact_cached(wx_id, force=True)
+                    except WeChatError:
+                        pass
+                state = await self._build_contact_state(wx_id, eid, ticket, contact=contact_obj)
+            else:
+                state = await self._build_contact_state(
+                    wx_id, eid, ticket, force_contact=want_refresh, force_labels=want_refresh,
+                )
             resp: dict = {"ticket": ticket, **state}
             if notice:
                 resp["notice"] = notice

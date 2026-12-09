@@ -331,6 +331,7 @@ class LabelsMixin:
         raw = (arg or "").strip()
         if not raw:
             if (wa := getattr(self, "web_app", None)) is not None:
+                wa.maybe_prewarm_directory()
                 await event.reply(
                     _CONTACT_OPEN_PROMPT,
                     parse_mode="html",
@@ -473,6 +474,7 @@ class LabelsMixin:
             await say("👥 微信群不支持联系人标签。请私聊机器人发送 <code>/labels</code> 管理全部标签，或在好友单聊里使用。")
             return
         if (wa := getattr(self, "web_app", None)) is not None:
+            wa.maybe_prewarm_contact(wx_id)
             await say(_CONTACT_OPEN_PROMPT, [[Button.url("编辑标签", wa.contact_link(wx_id, tab="labels"))]])
             return
         try:

@@ -97,6 +97,17 @@ class WebApp(
         self._group_entries: OrderedDict[str, tuple[str, str]] = OrderedDict()
         self._group_allowed_avatars: OrderedDict[str, set[str]] = OrderedDict()
         self._directory_allowed_avatars: OrderedDict[str, set[str]] = OrderedDict()
+        # In-memory TTL caches & singleflight tasks for instant Mini App loading
+        self._bg_prewarm_enabled: bool = False
+        self._bg_cache_task: asyncio.Task | None = None
+        self._contact_cache: OrderedDict[str, tuple[dict, float]] = OrderedDict()
+        self._contact_inflight: dict[str, asyncio.Task] = {}
+        self._labels_cache: tuple[tuple[list[dict], bool, bool, str], float] | None = None
+        self._labels_inflight: asyncio.Task | None = None
+        self._directory_cache: tuple[dict, float] | None = None
+        self._directory_inflight: asyncio.Task | None = None
+        self._group_cache: OrderedDict[str, tuple[tuple[dict, list[dict], bool], float]] = OrderedDict()
+        self._group_inflight: dict[str, asyncio.Task] = {}
 
     # ------------------------------------------------------------------ HTTP lifecycle & routing
     def make_app(self) -> web.Application:
@@ -144,10 +155,31 @@ class WebApp(
         log.info("Web App server listening on %s:%s (public URL %s)", self.host, self.port, self.base_url)
 
     async def stop(self) -> None:
+        self._bg_prewarm_enabled = False
         for sess in list(self.sessions.values()):
             await sess.close()
-        for task in [*self._tasks, *self._article_fetches.values(), *self._avatar_fetches.values()]:
+        pending: list[asyncio.Task] = [
+            *self._tasks,
+            *self._article_fetches.values(),
+            *self._avatar_fetches.values(),
+            *self._contact_inflight.values(),
+            *self._group_inflight.values(),
+        ]
+        if self._bg_cache_task is not None:
+            pending.append(self._bg_cache_task)
+            self._bg_cache_task = None
+        if self._labels_inflight is not None:
+            pending.append(self._labels_inflight)
+            self._labels_inflight = None
+        if self._directory_inflight is not None:
+            pending.append(self._directory_inflight)
+            self._directory_inflight = None
+        for task in pending:
             task.cancel()
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
+        self._contact_inflight.clear()
+        self._group_inflight.clear()
         await self.article_fetcher.close()
         for conns in list(self.clients.values()):
             for ws in list(conns):
@@ -155,6 +187,56 @@ class WebApp(
         if self._runner is not None:
             await self._runner.cleanup()
             self._runner = None
+
+    # ------------------------------------------------------------------ background cache & invalidation
+    def start_background_cache(self, *, interval: float = 300.0) -> None:
+        """Enable command-triggered prewarming and periodic background directory caching."""
+        self._bg_prewarm_enabled = True
+        if self._bg_cache_task is not None and not self._bg_cache_task.done():
+            return
+        self._bg_cache_task = asyncio.create_task(self._background_cache_loop(max(30.0, float(interval))))
+
+    async def _background_cache_loop(self, interval: float) -> None:
+        try:
+            await asyncio.sleep(0.5)
+            while True:
+                if getattr(self.bridge, "wx_ready", False):
+                    try:
+                        await self.prewarm_directory(force=False)
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception:
+                        log.debug("Background directory cache warm-up failed", exc_info=True)
+                await asyncio.sleep(interval)
+        except asyncio.CancelledError:
+            return
+
+    def invalidate_contact(self, wx_id: str | None = None) -> None:
+        if wx_id:
+            self._contact_cache.pop(wx_id, None)
+        else:
+            self._contact_cache.clear()
+        self._directory_cache = None
+
+    def invalidate_labels(self) -> None:
+        self._labels_cache = None
+        self._directory_cache = None
+
+    def invalidate_group(self, room: str | None = None) -> None:
+        if room:
+            self._group_cache.pop(room, None)
+        else:
+            self._group_cache.clear()
+        self._directory_cache = None
+
+    def invalidate_directory(self) -> None:
+        self._directory_cache = None
+
+    def invalidate_all_caches(self) -> None:
+        self._contact_cache.clear()
+        self._labels_cache = None
+        self._directory_cache = None
+        self._group_cache.clear()
 
     async def _health(self, request: web.Request) -> web.Response:
         return web.Response(text="ok")
@@ -180,4 +262,12 @@ class WebApp(
     def _spawn(self, coro) -> None:
         task = asyncio.create_task(coro)
         self._tasks.add(task)
-        task.add_done_callback(self._tasks.discard)
+
+        def _done(t: asyncio.Task) -> None:
+            self._tasks.discard(t)
+            if not t.cancelled():
+                exc = t.exception()
+                if exc is not None:
+                    log.debug("WebApp background task failed: %s", exc)
+
+        task.add_done_callback(_done)

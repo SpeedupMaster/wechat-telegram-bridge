@@ -1,10 +1,12 @@
 """WeChat Group Info & Management Mini App routes, live QR/avatar proxy, and RPC."""
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
 import secrets
+import time
 from urllib.parse import quote
 
 from aiohttp import web
@@ -38,6 +40,9 @@ log = logging.getLogger(__name__)
 
 _GROUP_ENTRY_RE = re.compile(r"^[A-Za-z0-9_-]{1,60}$")
 _GROUP_STEM_SAFE_RE = re.compile(r"^[A-Za-z0-9_-]{1,52}$")
+_GROUP_CACHE_MAX = 120
+_GROUP_CACHE_TTL = 180.0
+_GROUP_CACHE_SOFT_TTL = 45.0
 
 
 def _plain_outcome_notes(op: dict, names: dict[str, str] | None = None) -> tuple[str, str]:
@@ -185,6 +190,76 @@ class GroupsWebMixin:
             return f"{self.prefix}{rel}{sep}back=1"
         return ""
 
+    async def _refresh_group_bg(self, room: str) -> None:
+        try:
+            await self._get_group_cached(room, force=True)
+        except Exception:
+            log.debug("Background group refresh failed for %s", room, exc_info=True)
+
+    async def _get_group_cached(self, room: str, *, force: bool = False) -> tuple[dict, list[dict], bool]:
+        """Read `(group_dict, members_raw, members_unavailable)` concurrently with TTL cache & singleflight."""
+        now = time.monotonic()
+        if not force:
+            cached = self._group_cache.get(room)
+            if cached is not None:
+                val, ts = cached
+                age = now - ts
+                if age < _GROUP_CACHE_TTL:
+                    self._group_cache.move_to_end(room)
+                    if age >= _GROUP_CACHE_SOFT_TTL and room not in self._group_inflight:
+                        self._spawn(self._refresh_group_bg(room))
+                    g_c, m_c, unavail_c = val
+                    return dict(g_c), [dict(m) if isinstance(m, dict) else m for m in m_c], unavail_c
+
+        task = None if force else self._group_inflight.get(room)
+        if task is None:
+            async def _fetch() -> tuple[dict, list[dict], bool]:
+                async def _safe_members() -> tuple[list[dict], bool]:
+                    try:
+                        return await self.bridge.wx.group_members(room), False
+                    except WeChatError as e:
+                        log.info("Group Mini App could not list members of %s: %s", room, e.code)
+                        return [], True
+
+                g_obj, (m_raw, unavail) = await asyncio.gather(
+                    self.bridge.wx.group(room),
+                    _safe_members(),
+                )
+                entry = (dict(g_obj), list(m_raw), unavail)
+                self._group_cache[room] = (entry, time.monotonic())
+                self._group_cache.move_to_end(room)
+                while len(self._group_cache) > _GROUP_CACHE_MAX:
+                    self._group_cache.popitem(last=False)
+                return entry
+
+            task = asyncio.create_task(_fetch())
+            self._group_inflight[room] = task
+
+            def _cleanup(t: asyncio.Task, k: str = room) -> None:
+                if self._group_inflight.get(k) is t:
+                    self._group_inflight.pop(k, None)
+                if not t.cancelled():
+                    t.exception()
+
+            task.add_done_callback(_cleanup)
+        g_r, m_r, unavail_r = await asyncio.shield(task)
+        return dict(g_r), [dict(m) if isinstance(m, dict) else m for m in m_r], unavail_r
+
+    async def prewarm_group(self, room: str) -> None:
+        """Warm group info and member list into RAM without blocking callers."""
+        rid = str(room or "").strip()
+        if not rid or not is_group_id(rid) or not getattr(self.bridge, "wx_ready", False):
+            return
+        try:
+            await self._get_group_cached(rid)
+        except Exception:
+            log.debug("Group prewarm failed for %s", rid, exc_info=True)
+
+    def maybe_prewarm_group(self, room: str) -> None:
+        """Trigger background group prewarm when live background caching is enabled."""
+        if self._bg_prewarm_enabled and getattr(self.bridge, "wx_ready", False) and room and is_group_id(room):
+            self._spawn(self.prewarm_group(room))
+
     async def _build_group_state(
         self,
         room: str,
@@ -192,15 +267,9 @@ class GroupsWebMixin:
         ticket: str,
         *,
         fresh_names: bool = False,
+        force: bool = False,
     ) -> dict:
-        g = await self.bridge.wx.group(room)
-        members_raw: list[dict] = []
-        members_unavailable = False
-        try:
-            members_raw = await self.bridge.wx.group_members(room)
-        except WeChatError as e:
-            log.info("Group Mini App could not list members of %s: %s", room, e.code)
-            members_unavailable = True
+        g, members_raw, members_unavailable = await self._get_group_cached(room, force=force)
 
         self_id = str(getattr(self.bridge, "_self_wxid", "") or "").strip()
         owner_id = str(g.get("ownerId") or "").strip()
@@ -357,8 +426,9 @@ class GroupsWebMixin:
                         headers={"Cache-Control": "no-store"},
                     )
                 self.bridge._forget_names(room)
+                self.invalidate_group(room)
                 self._spawn(self._follow_group_title_change(room))
-                state = await self._build_group_state(room, eid, ticket)
+                state = await self._build_group_state(room, eid, ticket, force=True)
                 return web.json_response(
                     {"ticket": ticket, "ok": True, "message": "已修改群聊名称", **state},
                     headers={"Cache-Control": "no-store"},
@@ -387,8 +457,9 @@ class GroupsWebMixin:
                         headers={"Cache-Control": "no-store"},
                     )
                 self.bridge._forget_names(room)
+                self.invalidate_group(room)
                 self._spawn(self._follow_group_title_change(room))
-                state = await self._build_group_state(room, eid, ticket)
+                state = await self._build_group_state(room, eid, ticket, force=True)
                 msg = "已保存群备注" if target else "已清除群备注"
                 return web.json_response(
                     {"ticket": ticket, "ok": True, "message": msg, **state},
@@ -412,7 +483,8 @@ class GroupsWebMixin:
                         headers={"Cache-Control": "no-store"},
                     )
                 self.bridge._forget_names(room)
-                state = await self._build_group_state(room, eid, ticket)
+                self.invalidate_group(room)
+                state = await self._build_group_state(room, eid, ticket, force=True)
                 msg = "已更新我在本群的昵称" if target else "已清除我在本群的昵称"
                 return web.json_response(
                     {"ticket": ticket, "ok": True, "message": msg, **state},
@@ -429,7 +501,8 @@ class GroupsWebMixin:
                         status=400,
                         headers={"Cache-Control": "no-store"},
                     )
-                state = await self._build_group_state(room, eid, ticket)
+                self.invalidate_group(room)
+                state = await self._build_group_state(room, eid, ticket, force=True)
                 msg = "已开启消息免打扰" if muted else "已关闭消息免打扰"
                 return web.json_response(
                     {"ticket": ticket, "ok": True, "message": msg, **state},
@@ -446,7 +519,8 @@ class GroupsWebMixin:
                         status=400,
                         headers={"Cache-Control": "no-store"},
                     )
-                state = await self._build_group_state(room, eid, ticket)
+                self.invalidate_group(room)
+                state = await self._build_group_state(room, eid, ticket, force=True)
                 msg = "已保存到通讯录" if saved else "已从通讯录移除"
                 return web.json_response(
                     {"ticket": ticket, "ok": True, "message": msg, **state},
@@ -474,7 +548,8 @@ class GroupsWebMixin:
                         status=400,
                         headers={"Cache-Control": "no-store"},
                     )
-                state = await self._build_group_state(room, eid, ticket)
+                self.invalidate_group(room)
+                state = await self._build_group_state(room, eid, ticket, force=True)
                 return web.json_response(
                     {"ticket": ticket, "ok": True, "message": "已发布群公告", **state},
                     headers={"Cache-Control": "no-store"},
@@ -492,7 +567,8 @@ class GroupsWebMixin:
                         status=400,
                         headers={"Cache-Control": "no-store"},
                     )
-                state = await self._build_group_state(room, eid, ticket)
+                self.invalidate_group(room)
+                state = await self._build_group_state(room, eid, ticket, force=True)
                 return web.json_response(
                     {"ticket": ticket, "ok": True, "message": "已清空群公告", **state},
                     headers={"Cache-Control": "no-store"},
@@ -597,7 +673,8 @@ class GroupsWebMixin:
                         status=400,
                         headers={"Cache-Control": "no-store"},
                     )
-                state = await self._build_group_state(room, eid, ticket)
+                self.invalidate_group(room)
+                state = await self._build_group_state(room, eid, ticket, force=True)
                 resp: dict = {"ticket": ticket, "ok": True, "message": f"已邀请 {len(chosen)} 位好友", **state}
                 if detail:
                     resp["notice"] = detail
@@ -635,7 +712,8 @@ class GroupsWebMixin:
                         headers={"Cache-Control": "no-store"},
                     )
                 self.bridge._forget_names(room)
-                state = await self._build_group_state(room, eid, ticket)
+                self.invalidate_group(room)
+                state = await self._build_group_state(room, eid, ticket, force=True)
                 resp = {"ticket": ticket, "ok": True, "message": f"已移出 {len(chosen)} 位成员", **state}
                 if detail:
                     resp["notice"] = detail
@@ -651,7 +729,8 @@ class GroupsWebMixin:
                         headers={"Cache-Control": "no-store"},
                     )
                 self.bridge._forget_names(room)
-                state = await self._build_group_state(room, eid, ticket)
+                self.invalidate_group(room)
+                state = await self._build_group_state(room, eid, ticket, force=True)
                 return web.json_response(
                     {"ticket": ticket, "ok": True, "message": "已退出群聊", **state},
                     headers={"Cache-Control": "no-store"},
@@ -666,6 +745,7 @@ class GroupsWebMixin:
                 if allowed is None or uid not in allowed:
                     return web.json_response({"error": "该用户不在当前群成员列表中"}, status=403, headers={"Cache-Control": "no-store"})
                 page_url = self._build_contact_inapp_url(uid)
+                self._spawn(self.prewarm_contact(uid, with_avatar=True))
                 return web.json_response(
                     {"ticket": ticket, "pageUrl": page_url},
                     headers={"Cache-Control": "no-store"},
@@ -685,7 +765,8 @@ class GroupsWebMixin:
                     if status != "ok":
                         notes.append(f"刷新{what}未完成：{detail}")
                 self.bridge._forget_names(room)
-            state = await self._build_group_state(room, eid, ticket, fresh_names=want_refresh)
+                self.invalidate_group(room)
+            state = await self._build_group_state(room, eid, ticket, fresh_names=want_refresh, force=want_refresh)
             resp = {"ticket": ticket, **state}
             if notes:
                 resp["notice"] = "；".join(notes)

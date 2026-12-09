@@ -6,6 +6,7 @@ import json
 import logging
 import re
 import secrets
+import time
 from urllib.parse import quote
 
 from aiohttp import web
@@ -32,6 +33,8 @@ _DIR_TABS = frozenset({"main", "requests", "chats_only", "groups", "new_group", 
 _DIR_SYSTEM_IDS = frozenset(_CARD_SYSTEM_IDS | _SYSTEM_IDS | {"weixin", "qmessage", "tmessage"})
 _ALPHA_RE = re.compile(r"[A-Za-z]")
 _LABEL_BATCH_MAX = 50
+_DIRECTORY_CACHE_TTL = 300.0
+_DIRECTORY_CACHE_SOFT_TTL = 60.0
 
 # GB2312 Level-1 Hanzi pinyin boundaries (3,755 most common simplified characters, strictly pinyin-ordered).
 _GBK_PINYIN_BOUNDS: tuple[tuple[int, str], ...] = (
@@ -424,260 +427,332 @@ class DirectoryWebMixin:
             self._note_directory_allowed_avatars(eid, allowed_uids)
         return merged, pending_count
 
-    async def _build_directory_state(self, eid: str, ticket: str) -> dict:
-        wx = self.bridge.wx
-        self_id = str(getattr(self.bridge, "_self_wxid", "") or "").strip()
+    async def _refresh_directory_bg(self) -> None:
+        try:
+            await self._fetch_directory_raw(force=True)
+        except Exception:
+            log.debug("Background directory refresh failed", exc_info=True)
 
-        # Run independent daemon reads concurrently so large address books stay snappy
-        async def _safe_friends() -> list[dict]:
-            return await wx.list_contacts(relation="friend", limit=200, max_pages=25)
+    async def prewarm_directory(self, *, force: bool = False) -> None:
+        """Warm the full WeChat Address Book snapshot (and complete friend contacts) into RAM."""
+        if not getattr(self.bridge, "wx_ready", False):
+            return
+        try:
+            await self._fetch_directory_raw(force=force)
+        except Exception:
+            log.debug("Directory prewarm failed", exc_info=True)
 
-        async def _safe_groups() -> list[dict]:
-            try:
-                return await wx.list_groups(limit=200, max_pages=15)
-            except WeChatError as e:
-                log.info("Directory list_groups failed: %s", e.code)
-                return []
+    def maybe_prewarm_directory(self) -> None:
+        """Trigger background directory prewarm when live background caching is enabled."""
+        if self._bg_prewarm_enabled and getattr(self.bridge, "wx_ready", False):
+            self._spawn(self.prewarm_directory(force=False))
 
-        async def _safe_pending_requests() -> int:
-            try:
-                page = await wx.contact_requests(direction="incoming", actionable=True, limit=1)
-                items = page.get("items") or []
-                return max(int(page.get("pendingIncomingCount") or 0), len(items))
-            except WeChatError:
-                return 0
+    async def _fetch_directory_raw(self, *, force: bool = False) -> dict:
+        """Fetch & sort the ticket-independent directory snapshot with TTL cache, SWR & singleflight."""
+        now = time.monotonic()
+        if not force and self._directory_cache is not None:
+            snap, ts = self._directory_cache
+            age = now - ts
+            if age < _DIRECTORY_CACHE_TTL:
+                if age >= _DIRECTORY_CACHE_SOFT_TTL and self._directory_inflight is None:
+                    self._spawn(self._refresh_directory_bg())
+                return snap
 
-        async def _safe_oa_search() -> list[dict]:
-            try:
-                return await wx.list_contacts(search="gh_", relation="all", limit=200, max_pages=5)
-            except WeChatError:
-                return []
+        task = None if force else self._directory_inflight
+        if task is None:
+            async def _fetch() -> dict:
+                wx = self.bridge.wx
+                self_id = str(getattr(self.bridge, "_self_wxid", "") or "").strip()
 
-        async def _safe_wecom_search() -> list[dict]:
-            try:
-                return await wx.list_contacts(search="@openim", relation="all", limit=200, max_pages=5)
-            except WeChatError:
-                return []
+                async def _safe_friends() -> list[dict]:
+                    return await wx.list_contacts(relation="friend", limit=200, max_pages=25)
 
-        async def _safe_threads() -> list[dict]:
-            try:
-                return await wx.list_threads(limit=200)
-            except WeChatError:
-                return []
+                async def _safe_groups() -> list[dict]:
+                    try:
+                        return await wx.list_groups(limit=200, max_pages=15)
+                    except WeChatError as e:
+                        log.info("Directory list_groups failed: %s", e.code)
+                        return []
 
-        (
-            raw_friends,
-            raw_groups,
-            pending_reqs,
-            labels_tuple,
-            raw_oa,
-            raw_wecom,
-            raw_threads,
-        ) = await asyncio.gather(
-            _safe_friends(),
-            _safe_groups(),
-            _safe_pending_requests(),
-            self._fetch_all_contact_labels(),
-            _safe_oa_search(),
-            _safe_wecom_search(),
-            _safe_threads(),
-        )
-        all_labels, labels_refresh_pending, labels_supported, _ = labels_tuple
+                async def _safe_pending_requests() -> int:
+                    try:
+                        page = await wx.contact_requests(direction="incoming", actionable=True, limit=1)
+                        items = page.get("items") or []
+                        return max(int(page.get("pendingIncomingCount") or 0), len(items))
+                    except WeChatError:
+                        return 0
 
-        allowed_uids: set[str] = set()
-        friends_out: list[dict] = []
-        wecom_map: dict[str, dict] = {}
-        oa_map: dict[str, dict] = {}
-        seen_friends: set[str] = set()
-        label_counts: dict[int, int] = {}
+                async def _safe_oa_search() -> list[dict]:
+                    try:
+                        return await wx.list_contacts(search="gh_", relation="all", limit=200, max_pages=5)
+                    except WeChatError:
+                        return []
 
-        def _is_system(cid: str, raw: dict) -> bool:
-            cls = raw.get("classification") or {}
-            return (
-                not cid
-                or cid == self_id
-                or cid in _DIR_SYSTEM_IDS
-                or cid.endswith("@stranger")
-                or cls.get("category") == "system"
-            )
+                async def _safe_wecom_search() -> list[dict]:
+                    try:
+                        return await wx.list_contacts(search="@openim", relation="all", limit=200, max_pages=5)
+                    except WeChatError:
+                        return []
 
-        def _record_oa(raw: dict) -> None:
-            cid = str(raw.get("id") or raw.get("username") or "").strip()
-            if not cid or cid in oa_map or is_group_id(cid) or _is_system(cid, raw):
-                return
-            if not (_is_official_account(raw) or _is_official_account(cid)):
-                return
-            name = _contact_display_name(raw, cid)
-            py_hint = _extract_py_hint(raw)
-            allowed_uids.add(cid)
-            oa_map[cid] = {
-                "id": cid,
-                "name": name,
-                "nameRendered": replace_wx_emojis(name),
-                "alias": str(raw.get("alias") or "").strip(),
-                "letter": pinyin_initial(name, py_hint=py_hint),
-                "py": pinyin_initials(name, py_hint=py_hint),
-                "avatarUrl": self._directory_avatar_url(eid, cid, ticket),
-                "hasChat": self.bridge._dest_for_thread(cid) is not None,
-                "_sort": pinyin_sort_key(name, py_hint=py_hint),
-            }
+                async def _safe_threads() -> list[dict]:
+                    try:
+                        return await wx.list_threads(limit=200)
+                    except WeChatError:
+                        return []
 
-        def _record_wecom(raw: dict) -> None:
-            cid = str(raw.get("id") or raw.get("username") or "").strip()
-            if not cid or cid in wecom_map or is_group_id(cid) or not _is_openim(cid):
-                return
-            if cid == self_id or cid.endswith("@stranger"):
-                return
-            name = _contact_display_name(raw, cid)
-            py_hint = _extract_py_hint(raw)
-            company = _extract_openim_company(raw)
-            allowed_uids.add(cid)
-            wecom_map[cid] = {
-                "id": cid,
-                "name": name,
-                "nameRendered": replace_wx_emojis(name),
-                "nickname": str(raw.get("nickname") or "").strip(),
-                "remark": str(raw.get("remark") or "").strip(),
-                "company": company,
-                "letter": pinyin_initial(name, py_hint=py_hint),
-                "py": pinyin_initials(name, py_hint=py_hint),
-                "avatarUrl": self._directory_avatar_url(eid, cid, ticket),
-                "hasChat": self.bridge._dest_for_thread(cid) is not None,
-                "_sort": pinyin_sort_key(name, py_hint=py_hint),
-            }
+                (
+                    raw_friends,
+                    raw_groups,
+                    pending_reqs,
+                    labels_tuple,
+                    raw_oa,
+                    raw_wecom,
+                    raw_threads,
+                ) = await asyncio.gather(
+                    _safe_friends(),
+                    _safe_groups(),
+                    _safe_pending_requests(),
+                    self._fetch_all_contact_labels(force=force),
+                    _safe_oa_search(),
+                    _safe_wecom_search(),
+                    _safe_threads(),
+                )
+                all_labels, labels_refresh_pending, labels_supported, _ = labels_tuple
 
-        for raw in raw_friends:
-            if not isinstance(raw, dict):
-                continue
-            cid = str(raw.get("id") or raw.get("username") or "").strip()
-            if not cid or is_group_id(cid) or _is_system(cid, raw):
-                continue
-            if _is_official_account(raw) or _is_official_account(cid):
-                _record_oa(raw)
-                continue
-            if _is_openim(cid):
-                _record_wecom(raw)
-                continue
-            if cid in seen_friends:
-                continue
-            seen_friends.add(cid)
-            allowed_uids.add(cid)
-            name = _contact_display_name(raw, cid)
-            py_hint = _extract_py_hint(raw)
-            privacy = raw.get("privacy") if isinstance(raw.get("privacy"), dict) else {}
-            chats_only = bool(privacy.get("chatsOnly"))
-            lids = _extract_label_ids(raw)
-            for lid in lids:
-                label_counts[lid] = label_counts.get(lid, 0) + 1
-            friends_out.append({
-                "id": cid,
-                "name": name,
-                "nameRendered": replace_wx_emojis(name),
-                "nickname": str(raw.get("nickname") or "").strip(),
-                "remark": str(raw.get("remark") or "").strip(),
-                "alias": str(raw.get("alias") or "").strip(),
-                "letter": pinyin_initial(name, py_hint=py_hint),
-                "py": pinyin_initials(name, py_hint=py_hint),
-                "chatsOnly": chats_only,
-                "labelIds": lids,
-                "avatarUrl": self._directory_avatar_url(eid, cid, ticket),
-                "hasChat": self.bridge._dest_for_thread(cid) is not None,
-                "_sort": pinyin_sort_key(name, py_hint=py_hint),
-            })
+                allowed_uids: set[str] = set()
+                friends_out: list[dict] = []
+                wecom_map: dict[str, dict] = {}
+                oa_map: dict[str, dict] = {}
+                seen_friends: set[str] = set()
+                label_counts: dict[int, int] = {}
 
-        friends_out.sort(key=lambda item: item["_sort"])
-        for item in friends_out:
-            item.pop("_sort", None)
+                def _is_system(cid: str, raw: dict) -> bool:
+                    cls = raw.get("classification") or {}
+                    return (
+                        not cid
+                        or cid == self_id
+                        or cid in _DIR_SYSTEM_IDS
+                        or cid.endswith("@stranger")
+                        or cls.get("category") == "system"
+                    )
 
-        for raw in (*raw_oa, *raw_threads):
-            if isinstance(raw, dict) and raw.get("kind") != "group":
-                _record_oa(raw)
-        for raw in (*raw_wecom, *raw_threads):
-            if isinstance(raw, dict) and raw.get("kind") != "group":
-                _record_wecom(raw)
+                def _record_oa(raw: dict) -> None:
+                    cid = str(raw.get("id") or raw.get("username") or "").strip()
+                    if not cid or cid in oa_map or is_group_id(cid) or _is_system(cid, raw):
+                        return
+                    if not (_is_official_account(raw) or _is_official_account(cid)):
+                        return
+                    name = _contact_display_name(raw, cid)
+                    py_hint = _extract_py_hint(raw)
+                    allowed_uids.add(cid)
+                    oa_map[cid] = {
+                        "id": cid,
+                        "name": name,
+                        "nameRendered": replace_wx_emojis(name),
+                        "alias": str(raw.get("alias") or "").strip(),
+                        "letter": pinyin_initial(name, py_hint=py_hint),
+                        "py": pinyin_initials(name, py_hint=py_hint),
+                        "_sort": pinyin_sort_key(name, py_hint=py_hint),
+                    }
 
-        oa_out = sorted(oa_map.values(), key=lambda item: item["_sort"])
-        for item in oa_out:
-            item.pop("_sort", None)
+                def _record_wecom(raw: dict) -> None:
+                    cid = str(raw.get("id") or raw.get("username") or "").strip()
+                    if not cid or cid in wecom_map or is_group_id(cid) or not _is_openim(cid):
+                        return
+                    if cid == self_id or cid.endswith("@stranger"):
+                        return
+                    name = _contact_display_name(raw, cid)
+                    py_hint = _extract_py_hint(raw)
+                    company = _extract_openim_company(raw)
+                    allowed_uids.add(cid)
+                    self._seed_contact_cache(cid, raw, only_complete=True)
+                    wecom_map[cid] = {
+                        "id": cid,
+                        "name": name,
+                        "nameRendered": replace_wx_emojis(name),
+                        "nickname": str(raw.get("nickname") or "").strip(),
+                        "remark": str(raw.get("remark") or "").strip(),
+                        "company": company,
+                        "letter": pinyin_initial(name, py_hint=py_hint),
+                        "py": pinyin_initials(name, py_hint=py_hint),
+                        "_sort": pinyin_sort_key(name, py_hint=py_hint),
+                    }
 
-        wecom_out = sorted(wecom_map.values(), key=lambda item: item["_sort"])
-        for item in wecom_out:
-            item.pop("_sort", None)
+                for raw in raw_friends:
+                    if not isinstance(raw, dict):
+                        continue
+                    cid = str(raw.get("id") or raw.get("username") or "").strip()
+                    if not cid or is_group_id(cid) or _is_system(cid, raw):
+                        continue
+                    if _is_official_account(raw) or _is_official_account(cid):
+                        _record_oa(raw)
+                        continue
+                    if _is_openim(cid):
+                        _record_wecom(raw)
+                        continue
+                    if cid in seen_friends:
+                        continue
+                    seen_friends.add(cid)
+                    allowed_uids.add(cid)
+                    self._seed_contact_cache(cid, raw, only_complete=True)
+                    name = _contact_display_name(raw, cid)
+                    py_hint = _extract_py_hint(raw)
+                    privacy = raw.get("privacy") if isinstance(raw.get("privacy"), dict) else {}
+                    chats_only = bool(privacy.get("chatsOnly"))
+                    lids = _extract_label_ids(raw)
+                    for lid in lids:
+                        label_counts[lid] = label_counts.get(lid, 0) + 1
+                    friends_out.append({
+                        "id": cid,
+                        "name": name,
+                        "nameRendered": replace_wx_emojis(name),
+                        "nickname": str(raw.get("nickname") or "").strip(),
+                        "remark": str(raw.get("remark") or "").strip(),
+                        "alias": str(raw.get("alias") or "").strip(),
+                        "letter": pinyin_initial(name, py_hint=py_hint),
+                        "py": pinyin_initials(name, py_hint=py_hint),
+                        "chatsOnly": chats_only,
+                        "labelIds": lids,
+                        "_sort": pinyin_sort_key(name, py_hint=py_hint),
+                    })
 
-        groups_out: list[dict] = []
-        seen_groups: set[str] = set()
-        for raw in raw_groups:
-            if not isinstance(raw, dict):
-                continue
-            gid = str(raw.get("id") or raw.get("roomId") or "").strip()
-            if not gid or gid in seen_groups or not is_group_id(gid):
-                continue
-            if raw.get("isInGroup") is False:
-                continue
-            seen_groups.add(gid)
-            allowed_uids.add(gid)
-            name = _group_display_name(raw, gid)
-            py_hint = _extract_py_hint(raw)
-            mcount = raw.get("memberCount")
-            try:
-                member_count = int(mcount) if mcount is not None else None
-            except (TypeError, ValueError):
-                member_count = None
-            groups_out.append({
-                "id": gid,
-                "name": name,
-                "nameRendered": replace_wx_emojis(name),
-                "remark": str(raw.get("remark") or "").strip(),
-                "memberCount": member_count,
-                "savedToContacts": bool(raw.get("savedToContacts")),
-                "isWecom": is_wecom_group_id(gid),
-                "muted": bool(raw.get("muted")) if raw.get("muted") is not None else False,
-                "letter": pinyin_initial(name, py_hint=py_hint),
-                "py": pinyin_initials(name, py_hint=py_hint),
-                "avatarUrl": self._directory_avatar_url(eid, gid, ticket),
-                "hasChat": self.bridge._dest_for_thread(gid) is not None,
-                "_sort": (0 if raw.get("savedToContacts") else 1, pinyin_sort_key(name, py_hint=py_hint)),
-            })
+                friends_out.sort(key=lambda item: item["_sort"])
+                for item in friends_out:
+                    item.pop("_sort", None)
 
-        groups_out.sort(key=lambda item: item["_sort"])
-        for item in groups_out:
-            item.pop("_sort", None)
+                for raw in (*raw_oa, *raw_threads):
+                    if isinstance(raw, dict) and raw.get("kind") != "group":
+                        _record_oa(raw)
+                for raw in (*raw_wecom, *raw_threads):
+                    if isinstance(raw, dict) and raw.get("kind") != "group":
+                        _record_wecom(raw)
 
-        labels_out = [
-            {
-                "id": lb["id"],
-                "name": lb["name"],
-                "sortOrder": lb["sortOrder"],
-                "count": label_counts.get(lb["id"], 0),
-            }
-            for lb in all_labels
-        ]
+                oa_out = sorted(oa_map.values(), key=lambda item: item["_sort"])
+                for item in oa_out:
+                    item.pop("_sort", None)
 
-        if allowed_uids:
-            self._note_directory_allowed_avatars(eid, allowed_uids)
+                wecom_out = sorted(wecom_map.values(), key=lambda item: item["_sort"])
+                for item in wecom_out:
+                    item.pop("_sort", None)
 
-        chats_only_count = sum(1 for f in friends_out if f["chatsOnly"])
-        saved_groups_count = sum(1 for g in groups_out if g["savedToContacts"])
+                groups_out: list[dict] = []
+                seen_groups: set[str] = set()
+                for raw in raw_groups:
+                    if not isinstance(raw, dict):
+                        continue
+                    gid = str(raw.get("id") or raw.get("roomId") or "").strip()
+                    if not gid or gid in seen_groups or not is_group_id(gid):
+                        continue
+                    if raw.get("isInGroup") is False:
+                        continue
+                    seen_groups.add(gid)
+                    allowed_uids.add(gid)
+                    name = _group_display_name(raw, gid)
+                    py_hint = _extract_py_hint(raw)
+                    mcount = raw.get("memberCount")
+                    try:
+                        member_count = int(mcount) if mcount is not None else None
+                    except (TypeError, ValueError):
+                        member_count = None
+                    groups_out.append({
+                        "id": gid,
+                        "name": name,
+                        "nameRendered": replace_wx_emojis(name),
+                        "remark": str(raw.get("remark") or "").strip(),
+                        "memberCount": member_count,
+                        "savedToContacts": bool(raw.get("savedToContacts")),
+                        "isWecom": is_wecom_group_id(gid),
+                        "muted": bool(raw.get("muted")) if raw.get("muted") is not None else False,
+                        "letter": pinyin_initial(name, py_hint=py_hint),
+                        "py": pinyin_initials(name, py_hint=py_hint),
+                        "_sort": (0 if raw.get("savedToContacts") else 1, pinyin_sort_key(name, py_hint=py_hint)),
+                    })
+
+                groups_out.sort(key=lambda item: item["_sort"])
+                for item in groups_out:
+                    item.pop("_sort", None)
+
+                labels_out = [
+                    {
+                        "id": lb["id"],
+                        "name": lb["name"],
+                        "sortOrder": lb["sortOrder"],
+                        "count": label_counts.get(lb["id"], 0),
+                    }
+                    for lb in all_labels
+                ]
+
+                chats_only_count = sum(1 for f in friends_out if f["chatsOnly"])
+                saved_groups_count = sum(1 for g in groups_out if g["savedToContacts"])
+
+                snap_out = {
+                    "friends": friends_out,
+                    "groups": groups_out,
+                    "labels": labels_out,
+                    "labelsSupported": labels_supported,
+                    "labelsRefreshPending": labels_refresh_pending,
+                    "officialAccounts": oa_out,
+                    "wecom": wecom_out,
+                    "counts": {
+                        "friends": len(friends_out),
+                        "pendingRequests": pending_reqs,
+                        "chatsOnly": chats_only_count,
+                        "groups": len(groups_out),
+                        "savedGroups": saved_groups_count,
+                        "labels": len(labels_out),
+                        "oa": len(oa_out),
+                        "wecom": len(wecom_out),
+                    },
+                    "allowedUids": frozenset(allowed_uids),
+                }
+                self._directory_cache = (snap_out, time.monotonic())
+                return snap_out
+
+            task = asyncio.create_task(_fetch())
+            self._directory_inflight = task
+
+            def _cleanup(t: asyncio.Task) -> None:
+                if self._directory_inflight is t:
+                    self._directory_inflight = None
+                if not t.cancelled():
+                    t.exception()
+
+            task.add_done_callback(_cleanup)
+        return await asyncio.shield(task)
+
+    def _materialize_directory_state(self, snap: dict, eid: str, ticket: str) -> dict:
+        """Stamp fresh per-request ticket avatar URLs and live `hasChat` flags onto a cached snapshot."""
+        allowed = snap.get("allowedUids")
+        if allowed:
+            self._note_directory_allowed_avatars(eid, set(allowed))
+        dest_for = self.bridge._dest_for_thread
+        t_q = quote(ticket, safe="")
+        av_prefix = f"{self.prefix}/directory/{quote(eid)}/avatar/"
+
+        def _stamp(items: list[dict]) -> list[dict]:
+            out: list[dict] = []
+            for it in items:
+                cid = it["id"]
+                row = dict(it)
+                row["avatarUrl"] = f"{av_prefix}{quote(cid, safe='')}?ticket={t_q}"
+                row["hasChat"] = dest_for(cid) is not None
+                out.append(row)
+            return out
 
         return {
-            "friends": friends_out,
-            "groups": groups_out,
-            "labels": labels_out,
-            "labelsSupported": labels_supported,
-            "labelsRefreshPending": labels_refresh_pending,
-            "officialAccounts": oa_out,
-            "wecom": wecom_out,
-            "counts": {
-                "friends": len(friends_out),
-                "pendingRequests": pending_reqs,
-                "chatsOnly": chats_only_count,
-                "groups": len(groups_out),
-                "savedGroups": saved_groups_count,
-                "labels": len(labels_out),
-                "oa": len(oa_out),
-                "wecom": len(wecom_out),
-            },
+            "friends": _stamp(snap["friends"]),
+            "groups": _stamp(snap["groups"]),
+            "labels": [dict(lb) for lb in snap["labels"]],
+            "labelsSupported": snap["labelsSupported"],
+            "labelsRefreshPending": snap["labelsRefreshPending"],
+            "officialAccounts": _stamp(snap["officialAccounts"]),
+            "wecom": _stamp(snap["wecom"]),
+            "counts": dict(snap["counts"]),
         }
+
+    async def _build_directory_state(self, eid: str, ticket: str, *, force: bool = False) -> dict:
+        snap = await self._fetch_directory_raw(force=force)
+        return self._materialize_directory_state(snap, eid, ticket)
 
     # ------------------------------------------------------------------ HTTP endpoints
     async def _directory_avatar(self, request: web.Request) -> web.Response:
@@ -731,7 +806,7 @@ class DirectoryWebMixin:
 
         try:
             if action == "get":
-                state = await self._build_directory_state(eid, ticket)
+                state = await self._build_directory_state(eid, ticket, force=bool(body.get("refresh")))
                 return web.json_response({"ticket": ticket, **state})
 
             if action == "requests":
@@ -758,8 +833,9 @@ class DirectoryWebMixin:
                 op = await self.bridge.wx.accept_contact_request(rid, version, key, privacy)
                 if op.get("state") not in OP_OK:
                     return web.json_response({"error": f"通过好友请求失败：{op_error(op)}"}, status=502)
+                self.invalidate_directory()
                 reqs, pending = await self._build_requests_list(eid, ticket)
-                state = await self._build_directory_state(eid, ticket)
+                state = await self._build_directory_state(eid, ticket, force=True)
                 return web.json_response({
                     "ticket": ticket,
                     **state,
@@ -778,6 +854,7 @@ class DirectoryWebMixin:
                 op = await self.bridge.wx.delete_contact_request(rid, version, key)
                 if op.get("state") not in OP_OK:
                     return web.json_response({"error": f"删除记录失败：{op_error(op)}"}, status=502)
+                self.invalidate_directory()
                 reqs, pending = await self._build_requests_list(eid, ticket)
                 return web.json_response({
                     "ticket": ticket,
@@ -839,6 +916,7 @@ class DirectoryWebMixin:
                 )
                 if op.get("state") not in OP_OK:
                     return web.json_response({"error": f"发送好友请求失败：{op_error(op)}"}, status=502)
+                self.invalidate_directory()
                 reqs, pending = await self._build_requests_list(eid, ticket)
                 return web.json_response({
                     "ticket": ticket,
@@ -874,7 +952,8 @@ class DirectoryWebMixin:
                     return web.json_response({"error": f"新建群聊失败：{detail}"}, status=502)
                 res_obj = op.get("result") if isinstance(op.get("result"), dict) else {}
                 new_room = str(res_obj.get("roomId") or res_obj.get("groupId") or res_obj.get("id") or "").strip()
-                state = await self._build_directory_state(eid, ticket)
+                self.invalidate_directory()
+                state = await self._build_directory_state(eid, ticket, force=True)
                 group_url = self._build_group_inapp_url(new_room) if is_group_id(new_room) else ""
                 return web.json_response({
                     "ticket": ticket,
@@ -893,7 +972,8 @@ class DirectoryWebMixin:
                     return web.json_response({"error": f"新建标签失败：{op_error(op)}"}, status=502)
                 res = op.get("result") if isinstance(op.get("result"), dict) else {}
                 created_id = res.get("id")
-                state = await self._build_directory_state(eid, ticket)
+                self.invalidate_labels()
+                state = await self._build_directory_state(eid, ticket, force=True)
                 return web.json_response({
                     "ticket": ticket,
                     **state,
@@ -912,7 +992,9 @@ class DirectoryWebMixin:
                 op = await self.bridge.wx.rename_contact_label(lid, name)
                 if op.get("state") not in OP_OK:
                     return web.json_response({"error": f"重命名标签失败：{op_error(op)}"}, status=502)
-                state = await self._build_directory_state(eid, ticket)
+                self.invalidate_labels()
+                self.invalidate_contact(None)
+                state = await self._build_directory_state(eid, ticket, force=True)
                 return web.json_response({"ticket": ticket, **state, "message": "已重命名标签"})
 
             if action == "label_delete":
@@ -923,14 +1005,17 @@ class DirectoryWebMixin:
                 op = await self.bridge.wx.delete_contact_label(lid)
                 if op.get("state") not in OP_OK:
                     return web.json_response({"error": f"删除标签失败：{op_error(op)}"}, status=502)
-                state = await self._build_directory_state(eid, ticket)
+                self.invalidate_labels()
+                self.invalidate_contact(None)
+                state = await self._build_directory_state(eid, ticket, force=True)
                 return web.json_response({"ticket": ticket, **state, "message": "已删除标签"})
 
             if action == "label_refresh":
                 op = await self.bridge.wx.refresh_contact_labels()
                 if op.get("state") not in OP_OK:
                     return web.json_response({"error": f"刷新标签失败：{op_error(op)}"}, status=502)
-                state = await self._build_directory_state(eid, ticket)
+                self.invalidate_labels()
+                state = await self._build_directory_state(eid, ticket, force=True)
                 return web.json_response({"ticket": ticket, **state, "message": "已从微信刷新标签"})
 
             if action == "label_set_members":
@@ -988,7 +1073,10 @@ class DirectoryWebMixin:
                     except WeChatError:
                         fail_cnt += 1
 
-                state = await self._build_directory_state(eid, ticket)
+                for uid, _ in ops_list:
+                    self.invalidate_contact(uid)
+                self.invalidate_directory()
+                state = await self._build_directory_state(eid, ticket, force=True)
                 msg = (
                     f"已更新 {ok_cnt} 位好友的标签（{fail_cnt} 位未能修改）"
                     if fail_cnt else f"已更新 {ok_cnt} 位好友的标签"
@@ -1002,7 +1090,8 @@ class DirectoryWebMixin:
                 result = op.get("result") if isinstance(op.get("result"), dict) else {}
                 self.bridge._contact_name_cache.clear()
                 self.bridge.names.clear()
-                state = await self._build_directory_state(eid, ticket)
+                self.invalidate_all_caches()
+                state = await self._build_directory_state(eid, ticket, force=True)
                 complete = bool(result.get("complete") or not result.get("resumeAvailable"))
                 msg = "已从微信同步通讯录" if complete else "已同步一批联系人，可再次点击刷新继续同步"
                 return web.json_response({"ticket": ticket, **state, "complete": complete, "message": msg})
@@ -1019,6 +1108,7 @@ class DirectoryWebMixin:
                 page_url = self._build_contact_inapp_url(uid)
                 if not page_url:
                     return web.json_response({"error": "暂时无法生成好友资料链接"}, status=500)
+                self._spawn(self.prewarm_contact(uid, with_avatar=True))
                 return web.json_response({"ticket": ticket, "pageUrl": page_url})
 
             if action == "open_group":
@@ -1031,6 +1121,7 @@ class DirectoryWebMixin:
                 page_url = self._build_group_inapp_url(room)
                 if not page_url:
                     return web.json_response({"error": "暂时无法生成群聊管理链接"}, status=500)
+                self._spawn(self.prewarm_group(room))
                 return web.json_response({"ticket": ticket, "pageUrl": page_url})
 
             if action == "open_chat":

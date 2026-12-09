@@ -61,8 +61,10 @@ class DirectoryDaemon(GroupDaemon):
         ]
         self.next_label_id = 10
         self.created_groups: list[dict] = []
+        self.http_calls: list[tuple[str, str]] = []
 
     def handler(self, request: httpx.Request) -> httpx.Response:
+        self.http_calls.append((request.method, request.url.path))
         path = request.url.path.removeprefix("/v1/")
         rest = path.split("/")[2:]
         m = request.method
@@ -597,6 +599,61 @@ class DirectoryMiniAppTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("免打扰", self.b.bot.sent[-1].text)
         await self.b.on_tg_message(tg_event(-902, 31, "/myname 研发小李"))
         self.assertIn("研发小李", self.b.bot.sent[-1].text)
+
+    async def test_directory_cache_contact_seeding_sse_invalidation_and_back_receivers(self):
+        from bridge.web import load_text
+
+        # All Mini App HTML templates wire TelegramGameProxy.receiveEvent & TelegramGameProxy_receiveEvent
+        for page in ("contact.html", "group.html", "directory.html", "moments.html", "history.html", "favorites.html"):
+            src = load_text(page)
+            self.assertIn("TelegramGameProxy.receiveEvent", src, page)
+            self.assertIn("TelegramGameProxy_receiveEvent", src, page)
+            self.assertIn("web_app_setup_back_button", src, page)
+        self.assertIn("wxDirCache:", load_text("directory.html"))
+
+        # 1) Background prewarm fills directory cache, labels cache, and seeds complete friend contacts
+        await self.b.web_app.prewarm_directory()
+        self.assertIsNotNone(self.b.web_app._directory_cache)
+        self.assertIn(FRIEND_L, self.b.web_app._contact_cache)
+        self.assertIn(FRIEND_A, self.b.web_app._contact_cache)
+
+        # 2) Opening Directory & Contact Profile hits RAM cache with zero daemon calls
+        owner_init = _make_init_data(self.bot_token, 999)
+        self.daemon.http_calls.clear()
+        async with self.http.post(f"{self.base}/directory/main/data", json={"initData": owner_init}) as r:
+            self.assertEqual(r.status, 200)
+            d1 = await r.json()
+        self.assertEqual(d1["counts"]["friends"], 5)
+        self.assertEqual(self.daemon.http_calls, [])
+
+        async with self.http.post(f"{self.base}/contact/u_{FRIEND_L}/data", json={"initData": owner_init}) as r:
+            self.assertEqual(r.status, 200)
+            c1 = await r.json()
+        self.assertEqual(c1["contact"]["displayName"], "林梅")
+        self.assertEqual(self.daemon.http_calls, [])
+
+        # 3) SSE contacts.updated invalidates both contact & directory caches so updates appear immediately
+        self.daemon.contacts[FRIEND_L]["remark"] = "林主管"
+        self.daemon.contacts[FRIEND_L]["displayName"] = "林主管"
+        await self.b.handle_event({"kind": "contacts.updated", "data": {"contactId": FRIEND_L}})
+        self.assertIsNone(self.b.web_app._directory_cache)
+        self.assertNotIn(FRIEND_L, self.b.web_app._contact_cache)
+
+        async with self.http.post(f"{self.base}/contact/u_{FRIEND_L}/data", json={"initData": owner_init}) as r:
+            self.assertEqual(r.status, 200)
+            c2 = await r.json()
+        self.assertEqual(c2["contact"]["displayName"], "林主管")
+
+        # 4) SSE friend_request.updated invalidates directory cache
+        await self.b.web_app.prewarm_directory()
+        self.assertIsNotNone(self.b.web_app._directory_cache)
+        await self.b.handle_event({"kind": "friend_request.updated", "data": {}})
+        self.assertIsNone(self.b.web_app._directory_cache)
+
+        # 5) start_background_cache runs cleanly and stops with zero ResourceWarning
+        self.b.web_app.start_background_cache(interval=60.0)
+        self.assertTrue(self.b.web_app._bg_prewarm_enabled)
+        self.assertIsNotNone(self.b.web_app._bg_cache_task)
 
 
 if __name__ == "__main__":

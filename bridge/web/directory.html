@@ -1029,6 +1029,8 @@
         window.TelegramWebviewProxy.postEvent(type, JSON.stringify(data || ''));
       } else if (window.external && 'notify' in window.external) {
         window.external.notify(JSON.stringify({eventType: type, eventData: data || ''}));
+      } else if (window.chrome && window.chrome.webview && window.chrome.webview.postMessage) {
+        window.chrome.webview.postMessage(JSON.stringify({eventType: type, eventData: data || ''}));
       } else if (window.parent !== window) {
         window.parent.postMessage(JSON.stringify({eventType: type, eventData: data || ''}), '*');
       } else { return false; }
@@ -1042,22 +1044,69 @@
   }
 
   var lastChromeColor = '';
-  function syncTgChrome(isSheetView, showNativeBack) {
+  var lastBackVisible = null;
+  function syncTgChrome(isSheetView, showNativeBack, force) {
     if (!inTg) return;
     var color = isSheetView ? (dark ? '#1c1c1e' : '#ffffff') : (dark ? '#111113' : '#ededed');
-    if (color !== lastChromeColor) {
+    if (force || color !== lastChromeColor) {
       lastChromeColor = color;
       postTg('web_app_set_header_color', {color: color});
       postTg('web_app_set_background_color', {color: color});
     }
-    postTg('web_app_setup_back_button', {is_visible: !!showNativeBack});
+    var vis = !!showNativeBack;
+    if (force || vis !== lastBackVisible) {
+      lastBackVisible = vis;
+      postTg('web_app_setup_back_button', {is_visible: vis});
+    }
   }
 
   if (inTg) {
-    syncTgChrome(false, false);
+    syncTgChrome(false, false, true);
     postTg('web_app_setup_swipe_behavior', {allow_vertical_swipe: false});
     postTg('web_app_expand');
     postTg('web_app_ready');
+  }
+
+  var BACK_STACK_KEY = 'wxMiniAppBackStack';
+  function pushCrossPageBack() {
+    try {
+      var arr = JSON.parse(sessionStorage.getItem(BACK_STACK_KEY) || '[]');
+      if (!Array.isArray(arr)) arr = [];
+      arr.push(location.href);
+      if (arr.length > 10) arr = arr.slice(-10);
+      sessionStorage.setItem(BACK_STACK_KEY, JSON.stringify(arr));
+    } catch (e) {}
+  }
+
+  var DIR_CACHE_KEY = 'wxDirCache:' + eid;
+  var DIR_CACHE_TTL_MS = 600000;
+  function readCachedDir() {
+    try {
+      var raw = sessionStorage.getItem(DIR_CACHE_KEY);
+      if (!raw) return null;
+      var obj = JSON.parse(raw);
+      if (!obj || !obj.data || !Array.isArray(obj.data.friends)) return null;
+      if ((Date.now() - (obj.ts || 0)) > DIR_CACHE_TTL_MS) return null;
+      return obj.data;
+    } catch (e) { return null; }
+  }
+  function writeCachedDir(data) {
+    if (!data || !Array.isArray(data.friends)) return;
+    try {
+      sessionStorage.setItem(DIR_CACHE_KEY, JSON.stringify({
+        ts: Date.now(),
+        data: {
+          friends: data.friends,
+          groups: data.groups || [],
+          labels: data.labels || [],
+          labelsSupported: !!data.labelsSupported,
+          labelsRefreshPending: !!data.labelsRefreshPending,
+          officialAccounts: data.officialAccounts || [],
+          wecom: data.wecom || [],
+          counts: data.counts || {}
+        }
+      }));
+    } catch (e) {}
   }
 
   var viewStage = document.getElementById('viewStage');
@@ -1246,6 +1295,7 @@
     if (typeof data.pendingRequests === 'number') {
       state.counts.pendingRequests = data.pendingRequests;
     }
+    if (Array.isArray(data.friends)) writeCachedDir(data);
   }
 
   function saveReturnState() {
@@ -1287,7 +1337,8 @@
       var res = await apiCall({action: 'open_contact', uid: uid});
       if (res.pageUrl) {
         saveReturnState();
-        window.location.href = res.pageUrl;
+        pushCrossPageBack();
+        window.location.href = res.pageUrl + (inTg ? location.hash : '');
       }
     } catch (e) {
       showToast(e.message || '暂时无法打开好友资料');
@@ -1304,7 +1355,8 @@
       var res = await apiCall({action: 'open_group', room: room});
       if (res.pageUrl) {
         saveReturnState();
-        window.location.href = res.pageUrl;
+        pushCrossPageBack();
+        window.location.href = res.pageUrl + (inTg ? location.hash : '');
       }
     } catch (e) {
       showToast(e.message || '暂时无法打开群聊管理');
@@ -1503,22 +1555,43 @@
     return false;
   }
 
-  window.Telegram = window.Telegram || {};
-  window.Telegram.WebView = window.Telegram.WebView || {};
-  var prevTgReceive = window.Telegram.WebView.receiveEvent;
-  window.Telegram.WebView.receiveEvent = function (eventType, eventData) {
-    if (eventType === 'back_button_pressed') goBack();
-    if (typeof prevTgReceive === 'function') prevTgReceive(eventType, eventData);
-  };
-  window.addEventListener('message', function (ev) {
-    try {
-      var d = typeof ev.data === 'string' ? JSON.parse(ev.data) : ev.data;
-      if (d && d.eventType === 'back_button_pressed') goBack();
-    } catch (e) {}
-  });
-  if (window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.onEvent) {
-    try { window.Telegram.WebApp.onEvent('backButtonClicked', goBack); } catch (e) {}
-  }
+  // Telegram native BackButton integration across iOS WKWebView, Desktop WebView2/Qt, Android & Telegram Web
+  (function bindTgBackButton(handler) {
+    var lastAt = 0;
+    function fire() {
+      var now = Date.now();
+      if (now - lastAt < 160) return;
+      lastAt = now;
+      handler();
+    }
+    window.Telegram = window.Telegram || {};
+    window.Telegram.WebView = window.Telegram.WebView || {};
+    var prevWv = window.Telegram.WebView.receiveEvent;
+    window.Telegram.WebView.receiveEvent = function (eventType, eventData) {
+      if (eventType === 'back_button_pressed') fire();
+      if (typeof prevWv === 'function') prevWv(eventType, eventData);
+    };
+    window.TelegramGameProxy = window.TelegramGameProxy || {};
+    var prevProxy = window.TelegramGameProxy.receiveEvent;
+    window.TelegramGameProxy.receiveEvent = function (eventType, eventData) {
+      if (eventType === 'back_button_pressed') fire();
+      if (typeof prevProxy === 'function') prevProxy(eventType, eventData);
+    };
+    var prevGlobal = window.TelegramGameProxy_receiveEvent;
+    window.TelegramGameProxy_receiveEvent = function (eventType, eventData) {
+      if (eventType === 'back_button_pressed') fire();
+      if (typeof prevGlobal === 'function') prevGlobal(eventType, eventData);
+    };
+    window.addEventListener('message', function (ev) {
+      try {
+        var d = typeof ev.data === 'string' ? JSON.parse(ev.data) : ev.data;
+        if (d && d.eventType === 'back_button_pressed') fire();
+      } catch (e) {}
+    });
+    if (window.Telegram.WebApp && window.Telegram.WebApp.onEvent) {
+      try { window.Telegram.WebApp.onEvent('backButtonClicked', fire); } catch (e) {}
+    }
+  })(goBack);
 
   // Left-edge swipe-back gesture
   (function setupEdgeSwipeBack() {
@@ -1582,22 +1655,46 @@
 
   // Actions
   async function loadDirectory(silent) {
-    if (!silent) { state.loading = true; state.error = ''; render(); }
+    var hadCache = false;
+    if (!silent) {
+      var cached = readCachedDir();
+      if (cached) {
+        hadCache = true;
+        applyDirState(cached);
+        state.loading = false;
+        state.error = '';
+        render();
+        if (pendingScrollY !== null) {
+          var sy0 = pendingScrollY;
+          pendingScrollY = null;
+          setTimeout(function () { window.scrollTo(0, sy0); }, 10);
+        }
+      } else {
+        state.loading = true;
+        state.error = '';
+        render();
+      }
+    }
     try {
       var data = await apiCall({action: 'get'});
+      var keepY = (silent || hadCache) ? (window.scrollY || 0) : null;
       applyDirState(data);
       state.loading = false;
       state.error = '';
-      render();
+      if (!hadCache || modalMask.hidden) render();
       if (pendingScrollY !== null) {
         var sy = pendingScrollY;
         pendingScrollY = null;
         setTimeout(function () { window.scrollTo(0, sy); }, 20);
+      } else if (keepY !== null && keepY > 0) {
+        window.scrollTo(0, keepY);
       }
     } catch (e) {
-      state.loading = false;
-      state.error = e.message || '加载通讯录失败';
-      render();
+      if (!silent && !hadCache) {
+        state.loading = false;
+        state.error = e.message || '加载通讯录失败';
+        render();
+      }
     }
   }
 
@@ -1743,7 +1840,8 @@
         state.view = 'groups';
         state.groupTab = 'all';
         saveReturnState();
-        window.location.href = data.groupPageUrl;
+        pushCrossPageBack();
+        window.location.href = data.groupPageUrl + (inTg ? location.hash : '');
         return;
       }
       state.view = 'groups';
@@ -3175,7 +3273,13 @@
   }
 
   window.addEventListener('pageshow', function (ev) {
-    if (ev.persisted && !state.loading) loadDirectory(true);
+    if (ev.persisted) {
+      var sheetViews = {chats_only: 1, groups: 1, new_group: 1, labels: 1, label_detail: 1, label_members: 1, oa: 1, wecom: 1};
+      var isSheet = !state.loading && !state.error && !!sheetViews[state.view];
+      var showBack = !state.loading && !state.error && state.view !== 'main';
+      syncTgChrome(isSheet, showBack, true);
+      if (!state.loading) loadDirectory(true);
+    }
   });
 
   if (state.view === 'requests') {

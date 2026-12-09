@@ -445,3 +445,41 @@ class ContactMiniAppTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(BOB, self.daemon.refresh_calls)
         self.assertEqual(rec["contact"]["remark"], "测试备注")
         self.assertFalse(rec["contact"]["remarkPending"])
+
+    async def test_contact_cache_command_prewarm_and_back_button_receivers(self):
+        import asyncio
+
+        owner_init = _make_init_data(self.bot_token, 999)
+        # 1) HTML shell includes all Telegram Desktop/iOS/Android/Web BackButton receivers & SWR cache
+        async with self.http.get(f"{self.base}/?tgWebAppStartParam=c_u_{BOB}&back=1") as r:
+            self.assertEqual(r.status, 200)
+            html_page = await r.text()
+            self.assertIn("TelegramGameProxy.receiveEvent", html_page)
+            self.assertIn("TelegramGameProxy_receiveEvent", html_page)
+            self.assertIn("syncTgChrome(false, backToPrev, true)", html_page)
+            self.assertIn("wxMiniAppBackStack", html_page)
+            self.assertIn("wxContactCache:", html_page)
+
+        # 2) Command-triggered prewarm when live background caching is enabled
+        self.b.web_app._bg_prewarm_enabled = True
+        self.daemon.calls.clear()
+        await self.b.on_tg_message(tg_event(-600, 30, "/info"))
+        await asyncio.sleep(0.05)
+        self.assertIn(BOB, self.b.web_app._contact_cache)
+        self.assertIsNotNone(self.b.web_app._labels_cache)
+
+        # Opening Contact Mini App now hits RAM cache with zero additional daemon calls
+        self.daemon.calls.clear()
+        async with self.http.post(f"{self.base}/contact/u_{BOB}/data", json={"initData": owner_init}) as r:
+            self.assertEqual(r.status, 200)
+            data = await r.json()
+        self.assertEqual(data["contact"]["id"], BOB)
+        self.assertEqual(self.daemon.calls, [])
+
+        # Repeated read also hits cache; explicit refresh bypasses cache
+        async with self.http.post(
+            f"{self.base}/contact/u_{BOB}/data",
+            json={"ticket": data["ticket"], "action": "get", "refresh": True},
+        ) as r:
+            self.assertEqual(r.status, 200)
+        self.assertIn(BOB, self.daemon.refresh_calls)

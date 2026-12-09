@@ -46,7 +46,12 @@ def _make_init_data(bot_token: str, user_id: int) -> str:
 
 
 class GroupWebDaemon(GroupDaemon):
+    def __init__(self):
+        super().__init__()
+        self.http_calls: list[tuple[str, str]] = []
+
     def handler(self, request: httpx.Request) -> httpx.Response:
+        self.http_calls.append((request.method, request.url.path))
         path = request.url.path.removeprefix("/v1/")
         rest = path.split("/")[2:]
         m = request.method
@@ -401,3 +406,42 @@ class GroupMiniAppTests(unittest.IsolatedAsyncioTestCase):
             lv = await r.json()
         self.assertFalse(lv["group"]["isInGroup"])
         self.assertFalse(lv["group"]["canLeave"])
+
+    async def test_group_cache_prewarm_and_back_button_receivers(self):
+        owner_init = _make_init_data(self.bot_token, 999)
+        async with self.http.get(f"{self.base}/?tgWebAppStartParam=g_r_42&back=1") as r:
+            self.assertEqual(r.status, 200)
+            html_page = await r.text()
+            self.assertIn("TelegramGameProxy.receiveEvent", html_page)
+            self.assertIn("TelegramGameProxy_receiveEvent", html_page)
+            self.assertIn("syncTgChrome(false, backToPrev, true)", html_page)
+            self.assertIn("wxGroupCache:", html_page)
+
+        # First load populates RAM cache; second load hits cache without extra daemon calls
+        async with self.http.post(f"{self.base}/group/r_42/data", json={"initData": owner_init}) as r:
+            self.assertEqual(r.status, 200)
+            first = await r.json()
+        self.assertIn(ROOM, self.b.web_app._group_cache)
+
+        self.daemon.http_calls.clear()
+        async with self.http.post(
+            f"{self.base}/group/r_42/data",
+            json={"ticket": first["ticket"], "action": "get"},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            second = await r.json()
+        self.assertEqual(second["group"]["name"], "项目讨论群")
+        self.assertEqual(self.daemon.http_calls, [])
+
+        # group.updated SSE event invalidates cached group state
+        self.daemon.groups[ROOM]["name"] = "更新后的群名"
+        self.daemon.groups[ROOM]["displayName"] = "更新后的群名"
+        await self.b.handle_event({"kind": "group.updated", "data": {"groupId": ROOM}})
+        self.assertNotIn(ROOM, self.b.web_app._group_cache)
+        async with self.http.post(
+            f"{self.base}/group/r_42/data",
+            json={"ticket": second["ticket"], "action": "get"},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            refreshed = await r.json()
+        self.assertEqual(refreshed["group"]["name"], "更新后的群名")

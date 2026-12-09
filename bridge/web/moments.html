@@ -972,6 +972,8 @@
         window.TelegramWebviewProxy.postEvent(type, JSON.stringify(data || ''));
       } else if (window.external && 'notify' in window.external) {
         window.external.notify(JSON.stringify({eventType: type, eventData: data || ''}));
+      } else if (window.chrome && window.chrome.webview && window.chrome.webview.postMessage) {
+        window.chrome.webview.postMessage(JSON.stringify({eventType: type, eventData: data || ''}));
       } else if (window.parent !== window) {
         window.parent.postMessage(JSON.stringify({eventType: type, eventData: data || ''}), '*');
       } else { return false; }
@@ -1037,6 +1039,9 @@
   try {
     backToPrev = new URLSearchParams(location.search).get('back') === '1';
   } catch (e) {}
+  if (inTg && backToPrev) {
+    postTg('web_app_setup_back_button', {is_visible: true});
+  }
   var navStack = []; // saved views when drilling into a friend's album
   var state = {
     mode: CFG.initialMomentId ? 'single' : (CFG.initialAuthor ? 'album' : 'feed'),
@@ -1380,9 +1385,23 @@
       updateNavbar();
       return;
     }
-    if (backToPrev && window.history.length > 1) {
-      window.history.back();
-      return;
+    if (backToPrev) {
+      var prevUrl = '';
+      try {
+        var arr = JSON.parse(sessionStorage.getItem('wxMiniAppBackStack') || '[]');
+        if (Array.isArray(arr) && arr.length) {
+          prevUrl = arr.pop() || '';
+          sessionStorage.setItem('wxMiniAppBackStack', JSON.stringify(arr));
+        }
+      } catch (e) {}
+      if (window.history.length > 1) {
+        window.history.back();
+        return;
+      }
+      if (prevUrl) {
+        window.location.replace(prevUrl);
+        return;
+      }
     }
     if (state.mode !== 'feed') {
       state.mode = 'feed';
@@ -1397,19 +1416,42 @@
   }
   backBtn.addEventListener('click', handleMomentsBack);
 
-  window.Telegram = window.Telegram || {};
-  window.Telegram.WebView = window.Telegram.WebView || {};
-  var prevMomentsReceive = window.Telegram.WebView.receiveEvent;
-  window.Telegram.WebView.receiveEvent = function (eventType, eventData) {
-    if (eventType === 'back_button_pressed' && !backBtn.hidden) handleMomentsBack();
-    if (typeof prevMomentsReceive === 'function') prevMomentsReceive(eventType, eventData);
-  };
-  window.addEventListener('message', function (ev) {
-    try {
-      var d = typeof ev.data === 'string' ? JSON.parse(ev.data) : ev.data;
-      if (d && d.eventType === 'back_button_pressed' && !backBtn.hidden) handleMomentsBack();
-    } catch (e) {}
-  });
+  (function bindTgBackButton(handler) {
+    var lastAt = 0;
+    function fire() {
+      var now = Date.now();
+      if (now - lastAt < 160) return;
+      lastAt = now;
+      if (!backBtn.hidden || backToPrev) handler();
+    }
+    window.Telegram = window.Telegram || {};
+    window.Telegram.WebView = window.Telegram.WebView || {};
+    var prevWv = window.Telegram.WebView.receiveEvent;
+    window.Telegram.WebView.receiveEvent = function (eventType, eventData) {
+      if (eventType === 'back_button_pressed') fire();
+      if (typeof prevWv === 'function') prevWv(eventType, eventData);
+    };
+    window.TelegramGameProxy = window.TelegramGameProxy || {};
+    var prevProxy = window.TelegramGameProxy.receiveEvent;
+    window.TelegramGameProxy.receiveEvent = function (eventType, eventData) {
+      if (eventType === 'back_button_pressed') fire();
+      if (typeof prevProxy === 'function') prevProxy(eventType, eventData);
+    };
+    var prevGlobal = window.TelegramGameProxy_receiveEvent;
+    window.TelegramGameProxy_receiveEvent = function (eventType, eventData) {
+      if (eventType === 'back_button_pressed') fire();
+      if (typeof prevGlobal === 'function') prevGlobal(eventType, eventData);
+    };
+    window.addEventListener('message', function (ev) {
+      try {
+        var d = typeof ev.data === 'string' ? JSON.parse(ev.data) : ev.data;
+        if (d && d.eventType === 'back_button_pressed') fire();
+      } catch (e) {}
+    });
+    if (window.Telegram.WebApp && window.Telegram.WebApp.onEvent) {
+      try { window.Telegram.WebApp.onEvent('backButtonClicked', fire); } catch (e) {}
+    }
+  })(handleMomentsBack);
 
   // Left-edge swipe-back gesture on album / single / contact-linked views
   (function setupMomentsEdgeSwipe() {
@@ -2027,7 +2069,7 @@
     var isSingle = state.mode === 'single';
     coverEl.hidden = isSingle;
     feedEl.style.paddingTop = isSingle ? 'calc(46px + var(--safe-top))' : '0';
-    var canBack = navStack.length > 0 || state.mode !== 'feed';
+    var canBack = navStack.length > 0 || state.mode !== 'feed' || backToPrev;
     backBtn.hidden = !canBack;
     if (inTg) postTg('web_app_setup_back_button', {is_visible: canBack});
     if (state.mode === 'album') {

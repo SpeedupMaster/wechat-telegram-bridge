@@ -788,6 +788,8 @@
         window.TelegramWebviewProxy.postEvent(type, JSON.stringify(data || ''));
       } else if (window.external && 'notify' in window.external) {
         window.external.notify(JSON.stringify({eventType: type, eventData: data || ''}));
+      } else if (window.chrome && window.chrome.webview && window.chrome.webview.postMessage) {
+        window.chrome.webview.postMessage(JSON.stringify({eventType: type, eventData: data || ''}));
       } else if (window.parent !== window) {
         window.parent.postMessage(JSON.stringify({eventType: type, eventData: data || ''}), '*');
       } else { return false; }
@@ -1042,6 +1044,7 @@
     var isList = state.view === 'list';
     listControls.hidden = !isList;
     backBtn.hidden = isList;
+    if (inTg) postTg('web_app_setup_back_button', {is_visible: !isList});
     tagsMgrBtn.hidden = state.view === 'tag_mgr';
     if (state.view === 'detail') {
       topTitle.textContent = '收藏详情';
@@ -1740,7 +1743,12 @@
   }
 
   // --- Controls ---
-  backBtn.addEventListener('click', function () {
+  function handleFavBack() {
+    if (!modalMask.hidden) {
+      closeModal();
+      return;
+    }
+    if (state.view === 'list') return;
     state.view = 'list';
     state.favId = null;
     if (!state.hasLoaded) {
@@ -1749,7 +1757,44 @@
       renderListView();
       window.scrollTo(0, state.savedScroll || 0);
     }
-  });
+  }
+  backBtn.addEventListener('click', handleFavBack);
+  (function bindTgBackButton(handler) {
+    var lastAt = 0;
+    function fire() {
+      var now = Date.now();
+      if (now - lastAt < 160) return;
+      lastAt = now;
+      handler();
+    }
+    window.Telegram = window.Telegram || {};
+    window.Telegram.WebView = window.Telegram.WebView || {};
+    var prevWv = window.Telegram.WebView.receiveEvent;
+    window.Telegram.WebView.receiveEvent = function (eventType, eventData) {
+      if (eventType === 'back_button_pressed') fire();
+      if (typeof prevWv === 'function') prevWv(eventType, eventData);
+    };
+    window.TelegramGameProxy = window.TelegramGameProxy || {};
+    var prevProxy = window.TelegramGameProxy.receiveEvent;
+    window.TelegramGameProxy.receiveEvent = function (eventType, eventData) {
+      if (eventType === 'back_button_pressed') fire();
+      if (typeof prevProxy === 'function') prevProxy(eventType, eventData);
+    };
+    var prevGlobal = window.TelegramGameProxy_receiveEvent;
+    window.TelegramGameProxy_receiveEvent = function (eventType, eventData) {
+      if (eventType === 'back_button_pressed') fire();
+      if (typeof prevGlobal === 'function') prevGlobal(eventType, eventData);
+    };
+    window.addEventListener('message', function (ev) {
+      try {
+        var d = typeof ev.data === 'string' ? JSON.parse(ev.data) : ev.data;
+        if (d && d.eventType === 'back_button_pressed') fire();
+      } catch (e) {}
+    });
+    if (window.Telegram.WebApp && window.Telegram.WebApp.onEvent) {
+      try { window.Telegram.WebApp.onEvent('backButtonClicked', fire); } catch (e) {}
+    }
+  })(handleFavBack);
   tagsMgrBtn.addEventListener('click', function () { openTagMgr(); });
   refreshBtn.addEventListener('click', function () {
     if (loading) return;

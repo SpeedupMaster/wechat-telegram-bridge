@@ -250,6 +250,6 @@ class WebAvatarMixin:
             content_type = "image/jpeg"
         self._avatar_cache[uid] = (raw, content_type, time.monotonic() + 600.0)
         self._avatar_cache.move_to_end(uid)
-        while len(self._avatar_cache) > 128:
+        while len(self._avatar_cache) > 512:
             self._avatar_cache.popitem(last=False)
         return raw, content_type
