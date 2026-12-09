@@ -1,0 +1,687 @@
+"""WeChat Contact Profile & Label Editor Mini App routes and RPC."""
+from __future__ import annotations
+
+import json
+import logging
+import re
+import secrets
+from urllib.parse import quote
+
+from aiohttp import web
+
+from ..contacts import CHATS_ONLY, PRIVACY_FIELDS, friendly, op_error
+from ..emojis import replace_wx_emojis
+from ..labels import _sort_labels, validate_label_name
+from ..web import load_text
+from ..wechat import OP_OK, WeChatError, is_group_id
+from .auth import (
+    CONTACT_PREFIX,
+    make_contact_sig,
+    make_handoff_ticket,
+    verify_contact_sig,
+    verify_handoff_ticket,
+    verify_init_data,
+)
+
+log = logging.getLogger(__name__)
+
+_CONTACT_ENTRY_RE = re.compile(r"^[A-Za-z0-9_-]{1,60}$")
+_CONTACT_ID_SAFE_RE = re.compile(r"^[A-Za-z0-9_-]{1,54}$")
+
+_RELATION_LABELS = {
+    "friend": "微信好友",
+    "non_contact": "非好友",
+    "unknown": "好友关系未知",
+}
+
+
+def _op_code(op: dict) -> str:
+    result = op.get("result") if isinstance(op.get("result"), dict) else {}
+    err = op.get("error") if isinstance(op.get("error"), dict) else {}
+    return str(result.get("code") or op.get("reason") or err.get("code") or "")
+
+
+def _clean_region(contact: dict, fallback: str = "") -> str:
+    reg = str(contact.get("region") or "").strip()
+    if reg:
+        return reg
+    parts = [str(contact.get(k) or "").strip() for k in ("province", "city")]
+    joined = " ".join(p for p in parts if p)
+    if joined:
+        return joined
+    country = str(contact.get("country") or "").strip()
+    if country:
+        return country
+    return str(fallback or "").strip()
+
+
+def _clean_gender(contact: dict) -> str:
+    raw = contact.get("gender")
+    if raw is None:
+        raw = contact.get("sex")
+    if raw in (1, "1", "male", "m", "M"):
+        return "male"
+    if raw in (2, "2", "female", "f", "F"):
+        return "female"
+    return ""
+
+
+class ContactsWebMixin:
+    """Single-contact profile & label editor Mini App routes mixed into `WebApp`."""
+
+    def contact_link(self, wx_id: str, *, tab: str = "") -> str:
+        """Mini App link (`?startapp=c_<eid>`) or signed browser URL for a WeChat contact."""
+        uid = str(wx_id or "").strip()
+        tab_norm = "labels" if tab == "labels" else ""
+        if uid and _CONTACT_ID_SAFE_RE.fullmatch(uid):
+            eid = f"l_{uid}" if tab_norm == "labels" else f"u_{uid}"
+        else:
+            eid = f"x_{secrets.token_hex(8)}"
+            while len(self._contact_entries) >= 500:
+                self._contact_entries.popitem(last=False)
+            self._contact_entries[eid] = (uid, tab_norm)
+        me = getattr(self.bridge, "bot_me", None)
+        if self.app_name and me and me.username:
+            return f"https://t.me/{me.username}/{quote(self.app_name)}?startapp={CONTACT_PREFIX}{eid}"
+        sig = make_contact_sig(eid, self.bridge.cfg.telegram.bot_token)
+        return f"{self.base_url}/contact/{quote(eid)}?sig={sig}"
+
+    def _resolve_contact_entry(self, eid: str) -> tuple[str, str] | None:
+        if not eid or not _CONTACT_ENTRY_RE.fullmatch(eid):
+            return None
+        if eid.startswith("u_") and _CONTACT_ID_SAFE_RE.fullmatch(eid[2:]):
+            uid = eid[2:]
+            return None if is_group_id(uid) else (uid, "")
+        if eid.startswith("l_") and _CONTACT_ID_SAFE_RE.fullmatch(eid[2:]):
+            uid = eid[2:]
+            return None if is_group_id(uid) else (uid, "labels")
+        if eid in self._contact_entries:
+            self._contact_entries.move_to_end(eid)
+            uid, tab = self._contact_entries[eid]
+            return None if (not uid or is_group_id(uid)) else (uid, tab)
+        return None
+
+    def _contact_shell(self, eid: str, *, sig: str = "") -> web.Response:
+        nonce = secrets.token_urlsafe(12)
+        resolved = self._resolve_contact_entry(eid)
+        safe_eid = eid if resolved is not None else ""
+        init_tab = resolved[1] if resolved is not None else ""
+        cfg = json.dumps(
+            {
+                "base": self.prefix,
+                "eid": safe_eid,
+                "sig": sig,
+                "initialTab": init_tab,
+            },
+            ensure_ascii=False,
+        ).replace("<", "\\u003c").replace(">", "\\u003e")
+        body = CONTACT_HTML.replace("__NONCE__", nonce).replace("__CFG__", cfg)
+        return web.Response(
+            text=body,
+            content_type="text/html",
+            charset="utf-8",
+            headers={
+                "Cache-Control": "no-store",
+                "Referrer-Policy": "no-referrer",
+                "X-Content-Type-Options": "nosniff",
+                "Content-Security-Policy": (
+                    "default-src 'none'; "
+                    f"script-src 'nonce-{nonce}' 'self'; "
+                    "style-src 'unsafe-inline'; "
+                    "connect-src 'self'; "
+                    "img-src 'self' data: blob:; "
+                    "base-uri 'none'; "
+                    "form-action 'none'"
+                ),
+            },
+        )
+
+    async def _contact_page(self, request: web.Request) -> web.Response:
+        return self._contact_shell(request.match_info["eid"], sig=request.query.get("sig", ""))
+
+    def _authorize_contact(
+        self, eid: str, *, init_data: str = "", ticket: str = "", sig: str = "",
+    ) -> str:
+        if self._resolve_contact_entry(eid) is None:
+            return "好友资料链接无效或已过期"
+        bot_token = self.bridge.cfg.telegram.bot_token
+        if init_data:
+            uid = verify_init_data(init_data, bot_token)
+            if uid is None:
+                return "Telegram 身份校验失败，请从机器人消息重新打开"
+            if self.bridge.owner_id and uid != self.bridge.owner_id:
+                return "只有桥接账号本人可以查看或管理好友资料"
+            return ""
+        if ticket and verify_handoff_ticket(ticket, f"c:{eid}", bot_token):
+            return ""
+        if not self.app_name and sig and verify_contact_sig(sig, eid, bot_token):
+            return ""
+        return "请从 Telegram 机器人消息中的按钮打开好友资料"
+
+    def _build_moments_urls(self, wx_id: str) -> tuple[str, str]:
+        """Return `(moments_link_url, same_origin_page_url)` for opening a contact's Moments album."""
+        url = self.moments_link(author=wx_id)
+        if "?startapp=" in url:
+            start_param = url.split("?startapp=", 1)[1]
+            return url, f"{self.prefix}/?tgWebAppStartParam={start_param}&back=1"
+        if url.startswith(self.base_url):
+            rel = url[len(self.base_url):]
+            sep = "&" if "?" in rel else "?"
+            return url, f"{self.prefix}{rel}{sep}back=1"
+        return url, ""
+
+    async def _fetch_all_contact_labels(self) -> tuple[list[dict], bool, bool, str]:
+        """Return `(sorted_labels, refresh_pending, supported, error_text)`."""
+        try:
+            data = await self.bridge.wx.contact_labels()
+        except WeChatError as e:
+            if e.status == 404:
+                return [], False, False, ""
+            return [], False, True, friendly(e.code)
+        raw_items = _sort_labels(data.get("items") or [])
+        items = [
+            {
+                "id": int(lb["id"]),
+                "name": str(lb.get("name") or f"#{lb['id']}"),
+                "sortOrder": int(lb.get("sortOrder") or 0),
+            }
+            for lb in raw_items
+        ]
+        return items, bool(data.get("refreshPending")), True, ""
+
+    async def _build_contact_state(
+        self,
+        wx_id: str,
+        eid: str,
+        ticket: str,
+        *,
+        contact: dict | None = None,
+        labels_override: list[dict] | None = None,
+        remark_override: tuple[bool, str | None] = (False, None),
+    ) -> dict:
+        if contact is None:
+            contact = await self.bridge.wx.contact(wx_id)
+        all_labels, labels_refresh_pending, labels_supported, labels_error = (
+            await self._fetch_all_contact_labels()
+        )
+
+        nickname = str(contact.get("nickname") or "")
+        raw_remark = str(contact.get("remark") or "")
+        remark_pending = bool(contact.get("remarkPending"))
+        if remark_override[0]:
+            wanted = str(remark_override[1] or "")
+            if raw_remark != wanted:
+                raw_remark = wanted
+                remark_pending = True
+
+        display_name = (
+            raw_remark
+            or (str(contact.get("displayName") or "") if not remark_override[0] else "")
+            or nickname
+            or wx_id
+        )
+        relation = str(contact.get("relation") or "")
+        alias = str(contact.get("alias") or "")
+        cached_regions = getattr(self.bridge, "_contact_card_regions", {})
+        region = _clean_region(contact, cached_regions.get(wx_id, "") if isinstance(cached_regions, dict) else "")
+        signature = str(contact.get("signature") or "").strip()
+        gender = _clean_gender(contact)
+
+        raw_labels = contact.get("labels")
+        contact_labels = [
+            {"id": int(lb["id"]), "name": str(lb.get("name") or "")}
+            for lb in (raw_labels if isinstance(raw_labels, list) else [])
+            if isinstance(lb, dict) and lb.get("id") is not None and lb.get("name")
+        ]
+        shown_labels = labels_override if labels_override is not None else contact_labels
+        labels_syncing = bool(
+            labels_override is not None
+            and {lb["id"] for lb in labels_override} != {lb["id"] for lb in contact_labels}
+        )
+
+        privacy_out: dict | None = None
+        version = ""
+        privacy_why = ""
+        if relation != "non_contact":
+            raw_priv = contact.get("privacy")
+            if isinstance(raw_priv, dict):
+                privacy_out = {k: bool(raw_priv.get(k)) for k in PRIVACY_FIELDS}
+            version = str(contact.get("privacyVersion") or "")
+            if not privacy_out and contact.get("privacyUnavailable"):
+                privacy_why = friendly(contact["privacyUnavailable"])
+        else:
+            version = str(contact.get("privacyVersion") or "")
+
+        moments_url = ""
+        moments_page_url = ""
+        if relation != "non_contact":
+            moments_url, moments_page_url = self._build_moments_urls(wx_id)
+
+        avatar_url = (
+            f"{self.prefix}/contact/{quote(eid)}/avatar/{quote(wx_id, safe='')}?ticket={quote(ticket, safe='')}"
+        )
+
+        return {
+            "contact": {
+                "id": wx_id,
+                "displayName": display_name,
+                "displayNameRendered": replace_wx_emojis(display_name),
+                "nickname": nickname,
+                "nicknameRendered": replace_wx_emojis(nickname),
+                "remark": raw_remark,
+                "remarkPending": remark_pending,
+                "alias": alias,
+                "region": region,
+                "signature": replace_wx_emojis(signature),
+                "gender": gender,
+                "relation": relation,
+                "relationLabel": _RELATION_LABELS.get(relation, relation),
+                "avatarUrl": avatar_url,
+                "privacy": privacy_out,
+                "privacyVersion": version,
+                "privacyUnavailable": privacy_why,
+                "canEditRemark": bool(version),
+                "canEditLabels": bool(relation != "non_contact" and version and labels_supported),
+                "canRemove": bool(relation == "friend"),
+                "labels": shown_labels,
+                "labelsSyncing": labels_syncing,
+                "momentsUrl": moments_url,
+                "momentsPageUrl": moments_page_url,
+                "autoRename": bool(self.bridge.cfg.bridge.auto_rename),
+            },
+            "allLabels": all_labels,
+            "labelsSupported": labels_supported,
+            "labelsRefreshPending": labels_refresh_pending,
+            "labelsError": labels_error,
+        }
+
+    async def _follow_remark_rename(self, wx_id: str, remark: str | None) -> None:
+        try:
+            await self.bridge._await_remark(wx_id, remark, wait=4.0)
+            try:
+                cur = await self.bridge.wx.contact(wx_id)
+                if cur.get("remarkPending") or (cur.get("remark") or None) != remark:
+                    await self.bridge.wx.refresh_contact(wx_id)
+            except WeChatError:
+                pass
+            self.bridge._forget_names(wx_id)
+            await self.bridge.on_wx_profile_changed(wx_id, asked=True)
+        except Exception:
+            log.debug("Background remark rename follow failed for %s", wx_id, exc_info=True)
+
+    async def _contact_data(self, request: web.Request) -> web.Response:
+        eid = request.match_info["eid"]
+        try:
+            payload = await request.json()
+        except Exception:
+            payload = {}
+        if not isinstance(payload, dict):
+            payload = {}
+        err = self._authorize_contact(
+            eid,
+            init_data=str(payload.get("initData") or ""),
+            ticket=str(payload.get("ticket") or ""),
+            sig=str(payload.get("sig") or ""),
+        )
+        if err:
+            return web.json_response(
+                {"error": err},
+                status=404 if "无效" in err or "过期" in err else 403,
+                headers={"Cache-Control": "no-store"},
+            )
+        if not self.bridge.wx_ready:
+            return web.json_response(
+                {"error": "微信尚未登录，请先在 Telegram 发送 /wxlogin 登录后重试"},
+                status=503,
+                headers={"Cache-Control": "no-store"},
+            )
+
+        resolved = self._resolve_contact_entry(eid)
+        assert resolved is not None
+        wx_id, _ = resolved
+        ticket = make_handoff_ticket(f"c:{eid}", self.bridge.cfg.telegram.bot_token)
+        action = str(payload.get("action") or "get").strip()
+
+        try:
+            if action == "set_remark":
+                remark_raw = str(payload.get("remark") or "").strip()
+                remark = remark_raw or None
+                contact = await self.bridge.wx.contact(wx_id)
+                current = str(contact.get("remark") or "")
+                if (remark or "") == current:
+                    state = await self._build_contact_state(wx_id, eid, ticket, contact=contact)
+                    return web.json_response(
+                        {"ticket": ticket, "ok": True, "message": "备注没有变化", **state},
+                        headers={"Cache-Control": "no-store"},
+                    )
+                key = f"ct-remark-{secrets.token_hex(8)}"
+                op: dict = {}
+                for attempt in range(2):
+                    version = str(contact.get("privacyVersion") or "")
+                    if not version:
+                        why = contact.get("privacyUnavailable")
+                        msg = friendly(why) if why else "暂时读不到资料版本，无法修改备注"
+                        return web.json_response({"error": msg}, status=400, headers={"Cache-Control": "no-store"})
+                    try:
+                        op = await self.bridge.wx.set_contact_remark(wx_id, remark, version, key)
+                    except WeChatError as e:
+                        if e.code != "stale_contact_privacy" or attempt:
+                            return web.json_response(
+                                {"error": friendly(e.code)},
+                                status=e.status if 400 <= e.status < 600 else 502,
+                                headers={"Cache-Control": "no-store"},
+                            )
+                        key = f"ct-remark-{secrets.token_hex(8)}"
+                        contact = await self.bridge.wx.contact(wx_id)
+                        continue
+                    if op.get("state") in OP_OK:
+                        break
+                    if _op_code(op) == "stale_contact_privacy" and not attempt:
+                        key = f"ct-remark-{secrets.token_hex(8)}"
+                        contact = await self.bridge.wx.contact(wx_id)
+                        continue
+                    return web.json_response(
+                        {"error": op_error(op)},
+                        status=400,
+                        headers={"Cache-Control": "no-store"},
+                    )
+                self.bridge._forget_names(wx_id)
+                self._spawn(self._follow_remark_rename(wx_id, remark))
+                state = await self._build_contact_state(
+                    wx_id, eid, ticket, remark_override=(True, remark),
+                )
+                msg = "已保存备注" if remark else "已清除备注"
+                return web.json_response(
+                    {"ticket": ticket, "ok": True, "message": msg, **state},
+                    headers={"Cache-Control": "no-store"},
+                )
+
+            if action == "set_privacy":
+                field = str(payload.get("field") or "").strip()
+                raw_priv_in = payload.get("privacy")
+                if field and field not in PRIVACY_FIELDS:
+                    return web.json_response(
+                        {"error": "无效的权限字段"},
+                        status=400,
+                        headers={"Cache-Control": "no-store"},
+                    )
+                if not field and not isinstance(raw_priv_in, dict):
+                    return web.json_response(
+                        {"error": "缺少权限修改参数"},
+                        status=400,
+                        headers={"Cache-Control": "no-store"},
+                    )
+                contact = await self.bridge.wx.contact(wx_id)
+                key = f"ct-privacy-{secrets.token_hex(8)}"
+                op = {}
+                for attempt in range(2):
+                    cur_priv = contact.get("privacy")
+                    version = str(contact.get("privacyVersion") or "")
+                    if not isinstance(cur_priv, dict) or not version:
+                        why = contact.get("privacyUnavailable")
+                        msg = friendly(why) if why else "暂时读不到和 TA 的权限设置"
+                        return web.json_response({"error": msg}, status=400, headers={"Cache-Control": "no-store"})
+                    if field:
+                        desired = {k: bool(cur_priv.get(k)) for k in PRIVACY_FIELDS}
+                        desired[field] = bool(payload.get("value"))
+                    else:
+                        desired = {k: bool(raw_priv_in.get(k, cur_priv.get(k))) for k in PRIVACY_FIELDS}
+                    if desired["chatsOnly"]:
+                        desired = dict(CHATS_ONLY)
+                    try:
+                        op = await self.bridge.wx.update_contact_privacy(wx_id, desired, version, key)
+                    except WeChatError as e:
+                        if e.code != "stale_contact_privacy" or attempt:
+                            return web.json_response(
+                                {"error": friendly(e.code)},
+                                status=e.status if 400 <= e.status < 600 else 502,
+                                headers={"Cache-Control": "no-store"},
+                            )
+                        key = f"ct-privacy-{secrets.token_hex(8)}"
+                        contact = await self.bridge.wx.contact(wx_id)
+                        continue
+                    if op.get("state") in OP_OK:
+                        break
+                    if _op_code(op) == "stale_contact_privacy" and not attempt:
+                        key = f"ct-privacy-{secrets.token_hex(8)}"
+                        contact = await self.bridge.wx.contact(wx_id)
+                        continue
+                    return web.json_response(
+                        {"error": op_error(op)},
+                        status=400,
+                        headers={"Cache-Control": "no-store"},
+                    )
+                state = await self._build_contact_state(wx_id, eid, ticket)
+                return web.json_response(
+                    {"ticket": ticket, "ok": True, "message": "已更新朋友权限", **state},
+                    headers={"Cache-Control": "no-store"},
+                )
+
+            if action == "save_labels":
+                raw_ids = payload.get("labelIds")
+                if not isinstance(raw_ids, list):
+                    return web.json_response(
+                        {"error": "标签列表参数无效"},
+                        status=400,
+                        headers={"Cache-Control": "no-store"},
+                    )
+                label_ids: list[int] = []
+                seen_ids: set[int] = set()
+                for x in raw_ids:
+                    if isinstance(x, bool) or not isinstance(x, int):
+                        return web.json_response(
+                            {"error": "标签 ID 无效"},
+                            status=400,
+                            headers={"Cache-Control": "no-store"},
+                        )
+                    if x not in seen_ids:
+                        seen_ids.add(x)
+                        label_ids.append(x)
+
+                contact = await self.bridge.wx.contact(wx_id)
+                key = f"ct-labels-{secrets.token_hex(8)}"
+                op = {}
+                for attempt in range(2):
+                    version = str(contact.get("privacyVersion") or "")
+                    if contact.get("relation") == "non_contact" or not version:
+                        why = contact.get("privacyUnavailable")
+                        msg = friendly(why) if why else "暂不支持修改该联系人的标签"
+                        return web.json_response({"error": msg}, status=400, headers={"Cache-Control": "no-store"})
+                    try:
+                        op = await self.bridge.wx.set_contact_labels(wx_id, label_ids, version, key)
+                    except WeChatError as e:
+                        if e.code != "stale_contact_privacy" or attempt:
+                            return web.json_response(
+                                {"error": friendly(e.code)},
+                                status=e.status if 400 <= e.status < 600 else 502,
+                                headers={"Cache-Control": "no-store"},
+                            )
+                        key = f"ct-labels-{secrets.token_hex(8)}"
+                        contact = await self.bridge.wx.contact(wx_id)
+                        continue
+                    if op.get("state") in OP_OK:
+                        break
+                    if _op_code(op) == "stale_contact_privacy" and not attempt:
+                        key = f"ct-labels-{secrets.token_hex(8)}"
+                        contact = await self.bridge.wx.contact(wx_id)
+                        continue
+                    return web.json_response(
+                        {"error": op_error(op)},
+                        status=400,
+                        headers={"Cache-Control": "no-store"},
+                    )
+
+                all_labels, _, _, _ = await self._fetch_all_contact_labels()
+                by_id = {lb["id"]: lb["name"] for lb in all_labels}
+                saved_labels = [{"id": lid, "name": by_id.get(lid, f"#{lid}")} for lid in label_ids]
+                state = await self._build_contact_state(wx_id, eid, ticket, labels_override=saved_labels)
+                msg = "已更新好友标签" if saved_labels else "已清空好友标签"
+                return web.json_response(
+                    {"ticket": ticket, "ok": True, "message": msg, **state},
+                    headers={"Cache-Control": "no-store"},
+                )
+
+            if action == "refresh_labels":
+                op = await self.bridge.wx.refresh_contact_labels()
+                notice = ""
+                if op.get("state") not in OP_OK:
+                    notice = f"刷新未完成：{op_error(op)}"
+                state = await self._build_contact_state(wx_id, eid, ticket)
+                return web.json_response(
+                    {
+                        "ticket": ticket,
+                        "ok": not notice,
+                        "message": notice or "已从微信刷新标签",
+                        **state,
+                    },
+                    headers={"Cache-Control": "no-store"},
+                )
+
+            if action == "create_label":
+                name, v_err = validate_label_name(str(payload.get("name") or ""))
+                if v_err:
+                    return web.json_response({"error": v_err}, status=400, headers={"Cache-Control": "no-store"})
+                op = await self.bridge.wx.create_contact_label(name)
+                if op.get("state") not in OP_OK:
+                    return web.json_response(
+                        {"error": op_error(op)},
+                        status=400,
+                        headers={"Cache-Control": "no-store"},
+                    )
+                res = op.get("result") if isinstance(op.get("result"), dict) else {}
+                created_id = res.get("id")
+                created_name = str(res.get("name") or name)
+                reused = bool(res.get("reused"))
+                state = await self._build_contact_state(wx_id, eid, ticket)
+                if created_id is None:
+                    hit = next((lb for lb in state["allLabels"] if lb["name"] == created_name), None)
+                    created_id = hit["id"] if hit else None
+                msg = f"标签「{created_name}」已存在" if reused else f"已新建标签「{created_name}」"
+                return web.json_response(
+                    {
+                        "ticket": ticket,
+                        "ok": True,
+                        "message": msg,
+                        "createdLabel": (
+                            {"id": int(created_id), "name": created_name, "reused": reused}
+                            if created_id is not None else None
+                        ),
+                        **state,
+                    },
+                    headers={"Cache-Control": "no-store"},
+                )
+
+            if action == "rename_label":
+                raw_lid = payload.get("labelId")
+                if isinstance(raw_lid, bool) or not isinstance(raw_lid, int):
+                    return web.json_response({"error": "标签 ID 无效"}, status=400, headers={"Cache-Control": "no-store"})
+                new_name, v_err = validate_label_name(str(payload.get("name") or ""))
+                if v_err:
+                    return web.json_response({"error": v_err}, status=400, headers={"Cache-Control": "no-store"})
+                op = await self.bridge.wx.rename_contact_label(raw_lid, new_name)
+                if op.get("state") not in OP_OK:
+                    return web.json_response(
+                        {"error": op_error(op)},
+                        status=400,
+                        headers={"Cache-Control": "no-store"},
+                    )
+                state = await self._build_contact_state(wx_id, eid, ticket)
+                return web.json_response(
+                    {"ticket": ticket, "ok": True, "message": f"已重命名为「{new_name}」", **state},
+                    headers={"Cache-Control": "no-store"},
+                )
+
+            if action == "delete_label":
+                raw_lid = payload.get("labelId")
+                if isinstance(raw_lid, bool) or not isinstance(raw_lid, int):
+                    return web.json_response({"error": "标签 ID 无效"}, status=400, headers={"Cache-Control": "no-store"})
+                op = await self.bridge.wx.delete_contact_label(raw_lid)
+                if op.get("state") not in OP_OK:
+                    return web.json_response(
+                        {"error": op_error(op)},
+                        status=400,
+                        headers={"Cache-Control": "no-store"},
+                    )
+                state = await self._build_contact_state(wx_id, eid, ticket)
+                return web.json_response(
+                    {"ticket": ticket, "ok": True, "message": "已删除标签", **state},
+                    headers={"Cache-Control": "no-store"},
+                )
+
+            if action == "remove_contact":
+                key = f"ct-remove-{secrets.token_hex(8)}"
+                op = await self.bridge.wx.remove_contact(wx_id, key)
+                if op.get("state") not in OP_OK:
+                    return web.json_response(
+                        {"error": op_error(op)},
+                        status=400,
+                        headers={"Cache-Control": "no-store"},
+                    )
+                self.bridge._forget_names(wx_id)
+                state = await self._build_contact_state(wx_id, eid, ticket)
+                return web.json_response(
+                    {"ticket": ticket, "ok": True, "message": "已删除微信好友", **state},
+                    headers={"Cache-Control": "no-store"},
+                )
+
+            # Default: "get" (with optional live refresh or pending-sync reconciliation)
+            notice = ""
+            want_refresh = bool(payload.get("refresh"))
+            want_reconcile = bool(payload.get("reconcile"))
+            if want_refresh:
+                try:
+                    op = await self.bridge.wx.refresh_contact(wx_id)
+                    if op.get("state") not in OP_OK:
+                        notice = f"向微信刷新未完成：{op_error(op)}"
+                except WeChatError as e:
+                    notice = f"向微信刷新失败：{friendly(e.code)}"
+                self.bridge._forget_names(wx_id)
+            contact_obj = await self.bridge.wx.contact(wx_id)
+            if want_reconcile and not want_refresh and contact_obj.get("remarkPending"):
+                try:
+                    await self.bridge.wx.refresh_contact(wx_id)
+                    self.bridge._forget_names(wx_id)
+                    contact_obj = await self.bridge.wx.contact(wx_id)
+                except WeChatError:
+                    pass
+            state = await self._build_contact_state(wx_id, eid, ticket, contact=contact_obj)
+            resp: dict = {"ticket": ticket, **state}
+            if notice:
+                resp["notice"] = notice
+            elif want_refresh:
+                resp["message"] = "已从微信刷新资料"
+            return web.json_response(resp, headers={"Cache-Control": "no-store"})
+        except WeChatError as e:
+            return web.json_response(
+                {"error": friendly(e.code)},
+                status=e.status if 400 <= e.status < 600 else 502,
+                headers={"Cache-Control": "no-store"},
+            )
+
+    async def _contact_avatar(self, request: web.Request) -> web.Response:
+        eid = request.match_info["eid"]
+        uid = request.match_info["uid"]
+        ticket = request.query.get("ticket", "")
+        bot_token = self.bridge.cfg.telegram.bot_token
+        resolved = self._resolve_contact_entry(eid)
+        if resolved is None:
+            return web.Response(status=404, text="not found")
+        if not verify_handoff_ticket(ticket, f"c:{eid}", bot_token):
+            return web.Response(status=403, text="forbidden")
+        if uid != resolved[0]:
+            return web.Response(status=403, text="forbidden")
+        got = await self._get_history_avatar(uid)
+        if got is None:
+            return web.Response(status=404, text="not found")
+        raw, content_type = got
+        return web.Response(
+            body=raw,
+            content_type=content_type,
+            headers={
+                "Cache-Control": "private, max-age=300",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
+
+
+CONTACT_HTML = load_text("contact.html")

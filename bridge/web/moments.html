@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <meta name="referrer" content="no-referrer">
 <title>朋友圈</title>
 <style>
@@ -77,6 +77,10 @@
   html, body {
     margin: 0;
     padding: 0;
+    width: 100%;
+    max-width: 100%;
+    overflow-x: clip;
+    overscroll-behavior-x: none;
     background: var(--bg);
     color: var(--fg);
     overscroll-behavior-y: contain;
@@ -91,11 +95,13 @@
   }
 
   .app-shell {
+    width: 100%;
     max-width: 640px;
     margin: 0 auto;
     min-height: 100vh;
     background: var(--bg);
     position: relative;
+    overflow-x: clip;
   }
 
   /* Fixed WeChat Moments navigation bar (transparent over cover -> solid #EDEDED/#111111 on scroll) */
@@ -1027,6 +1033,10 @@
   var ticket = '';
   var openPop = null;
   var loading = false;
+  var backToPrev = false;
+  try {
+    backToPrev = new URLSearchParams(location.search).get('back') === '1';
+  } catch (e) {}
   var navStack = []; // saved views when drilling into a friend's album
   var state = {
     mode: CFG.initialMomentId ? 'single' : (CFG.initialAuthor ? 'album' : 'feed'),
@@ -1352,7 +1362,7 @@
     loadPage({reset: true, refresh: false});
   }
 
-  backBtn.addEventListener('click', function () {
+  function handleMomentsBack() {
     closePop();
     stopActiveVideo();
     if (navStack.length) {
@@ -1370,6 +1380,10 @@
       updateNavbar();
       return;
     }
+    if (backToPrev && window.history.length > 1) {
+      window.history.back();
+      return;
+    }
     if (state.mode !== 'feed') {
       state.mode = 'feed';
       state.author = '';
@@ -1380,7 +1394,80 @@
       window.scrollTo(0, 0);
       loadPage({reset: true, refresh: false});
     }
+  }
+  backBtn.addEventListener('click', handleMomentsBack);
+
+  window.Telegram = window.Telegram || {};
+  window.Telegram.WebView = window.Telegram.WebView || {};
+  var prevMomentsReceive = window.Telegram.WebView.receiveEvent;
+  window.Telegram.WebView.receiveEvent = function (eventType, eventData) {
+    if (eventType === 'back_button_pressed' && !backBtn.hidden) handleMomentsBack();
+    if (typeof prevMomentsReceive === 'function') prevMomentsReceive(eventType, eventData);
+  };
+  window.addEventListener('message', function (ev) {
+    try {
+      var d = typeof ev.data === 'string' ? JSON.parse(ev.data) : ev.data;
+      if (d && d.eventType === 'back_button_pressed' && !backBtn.hidden) handleMomentsBack();
+    } catch (e) {}
   });
+
+  // Left-edge swipe-back gesture on album / single / contact-linked views
+  (function setupMomentsEdgeSwipe() {
+    var EDGE_ZONE = 40;
+    var COMMIT_DIST = 78;
+    var tracking = false, locked = false, armed = false;
+    var sx = 0, sy = 0, sAt = 0, lastDx = 0;
+
+    function resetSwipe() {
+      tracking = false; locked = false; armed = false; lastDx = 0;
+      ptrContent.style.transition = '';
+      ptrContent.style.transform = '';
+    }
+    document.addEventListener('touchstart', function (ev) {
+      if (backBtn.hidden || !lb.hidden || ev.touches.length !== 1) return;
+      var t = ev.touches[0];
+      if (t.clientX > EDGE_ZONE) return;
+      tracking = true; locked = false; armed = false;
+      sx = t.clientX; sy = t.clientY; sAt = Date.now(); lastDx = 0;
+    }, {passive: true});
+    document.addEventListener('touchmove', function (ev) {
+      if (!tracking || ev.touches.length !== 1) return;
+      var t = ev.touches[0];
+      var dx = t.clientX - sx, dy = t.clientY - sy;
+      if (!locked) {
+        if (dx < 8 && Math.abs(dy) < 8) return;
+        if (dx <= 0 || Math.abs(dy) * 1.2 > dx) { tracking = false; return; }
+        locked = true;
+        ptrContent.style.transition = 'none';
+      }
+      ev.preventDefault();
+      lastDx = Math.max(0, Math.min(window.innerWidth, dx));
+      ptrContent.style.transform = 'translate3d(' + lastDx + 'px, 0, 0)';
+      var shouldArm = lastDx >= COMMIT_DIST;
+      if (shouldArm !== armed) {
+        armed = shouldArm;
+        if (armed && inTg) postTg('web_app_trigger_haptic_feedback', {type: 'impact', impact_style: 'light'});
+      }
+    }, {passive: false});
+    function finishSwipe() {
+      if (!tracking) return;
+      if (!locked) { tracking = false; return; }
+      var vx = lastDx / Math.max(1, Date.now() - sAt);
+      var commit = lastDx >= Math.min(COMMIT_DIST, window.innerWidth * 0.24) || (lastDx > 36 && vx > 0.45);
+      tracking = false; locked = false;
+      if (commit) {
+        ptrContent.style.transition = 'transform 0.18s cubic-bezier(0.22, 1, 0.36, 1)';
+        ptrContent.style.transform = 'translate3d(' + window.innerWidth + 'px, 0, 0)';
+        setTimeout(function () { resetSwipe(); handleMomentsBack(); }, 175);
+      } else {
+        ptrContent.style.transition = 'transform 0.18s cubic-bezier(0.22, 1, 0.36, 1)';
+        ptrContent.style.transform = 'translate3d(0, 0, 0)';
+        setTimeout(resetSwipe, 180);
+      }
+    }
+    document.addEventListener('touchend', finishSwipe, {passive: true});
+    document.addEventListener('touchcancel', finishSwipe, {passive: true});
+  })();
 
   // Pull-to-refresh (mobile touch + desktop mouse drag at top of page)
   var PTR_MAX = 96;
@@ -1940,7 +2027,9 @@
     var isSingle = state.mode === 'single';
     coverEl.hidden = isSingle;
     feedEl.style.paddingTop = isSingle ? 'calc(46px + var(--safe-top))' : '0';
-    backBtn.hidden = !(navStack.length > 0 || state.mode !== 'feed');
+    var canBack = navStack.length > 0 || state.mode !== 'feed';
+    backBtn.hidden = !canBack;
+    if (inTg) postTg('web_app_setup_back_button', {is_visible: canBack});
     if (state.mode === 'album') {
       var label = (state.profile && state.profile.name) || state.author || '好友';
       navTitle.textContent = label + '的朋友圈';

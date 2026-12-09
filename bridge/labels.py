@@ -6,7 +6,7 @@ import secrets
 
 from telethon import Button
 
-from .contacts import _esc, friendly, op_error
+from .contacts import _CONTACT_OPEN_PROMPT, _esc, friendly, op_error
 from .formatting import _short
 from .wechat import OP_OK, WeChatError, is_group_id
 
@@ -463,6 +463,9 @@ class LabelsMixin:
             return
         if is_group_id(wx_id):
             await say("👥 微信群不支持联系人标签。请私聊机器人发送 <code>/labels</code> 管理全部标签，或在好友单聊里使用。")
+            return
+        if (wa := getattr(self, "web_app", None)) is not None:
+            await say(_CONTACT_OPEN_PROMPT, [[Button.url("编辑标签", wa.contact_link(wx_id, tab="labels"))]])
             return
         try:
             text, buttons = await self._build_contact_label_picker(wx_id, from_card=False)

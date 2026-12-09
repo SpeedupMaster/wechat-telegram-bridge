@@ -6,6 +6,7 @@ and public HTTPS reverse proxy (`web_app_url`):
   - Combined chat-history viewer (`history.py`)
   - WeChat Moments viewer (`moments.py`)
   - WeChat Favorites browser & editor (`favorites.py`)
+  - WeChat Contact profile & label editor (`contacts.py`)
   - Link / video reader & in-place redirects (`reader.py`)
 """
 from __future__ import annotations
@@ -19,8 +20,9 @@ from urllib.parse import urlsplit
 from aiohttp import web
 
 from .. import article as articles
-from .auth import FAVORITES_PREFIX, HISTORY_PREFIX, MOMENTS_PREFIX, READER_PREFIX
+from .auth import CONTACT_PREFIX, FAVORITES_PREFIX, HISTORY_PREFIX, MOMENTS_PREFIX, READER_PREFIX
 from .calls import CallSession, CallsWebMixin
+from .contacts import ContactsWebMixin
 from .favorites import FavoritesWebMixin
 from .history import HistoryWebMixin
 from .media import WebAvatarMixin
@@ -33,7 +35,15 @@ if TYPE_CHECKING:  # pragma: no cover
 log = logging.getLogger(__name__)
 
 
-class WebApp(CallsWebMixin, HistoryWebMixin, MomentsWebMixin, FavoritesWebMixin, ReaderWebMixin, WebAvatarMixin):
+class WebApp(
+    CallsWebMixin,
+    HistoryWebMixin,
+    MomentsWebMixin,
+    FavoritesWebMixin,
+    ContactsWebMixin,
+    ReaderWebMixin,
+    WebAvatarMixin,
+):
     """Unified aiohttp server backing Telegram Mini App & web endpoints."""
 
     def __init__(self, bridge: Bridge, base_url: str, listen: str, app_name: str = ""):
@@ -69,6 +79,7 @@ class WebApp(CallsWebMixin, HistoryWebMixin, MomentsWebMixin, FavoritesWebMixin,
         self._moments_entries: OrderedDict[str, tuple[str, str]] = OrderedDict()
         self._moments_allowed_avatars: OrderedDict[str, set[str]] = OrderedDict()
         self._moments_allowed_posts: OrderedDict[str, set[str]] = OrderedDict()
+        self._contact_entries: OrderedDict[str, tuple[str, str]] = OrderedDict()
 
     # ------------------------------------------------------------------ HTTP lifecycle & routing
     def make_app(self) -> web.Application:
@@ -90,6 +101,9 @@ class WebApp(CallsWebMixin, HistoryWebMixin, MomentsWebMixin, FavoritesWebMixin,
         app.router.add_get(p + "/moments/{eid}/media/{pid}/{index}", self._moments_media)
         app.router.add_get(p + "/favorites/{eid}", self._favorites_page)
         app.router.add_post(p + "/favorites/{eid}/data", self._favorites_data)
+        app.router.add_get(p + "/contact/{eid}", self._contact_page)
+        app.router.add_post(p + "/contact/{eid}/data", self._contact_data)
+        app.router.add_get(p + "/contact/{eid}/avatar/{uid}", self._contact_avatar)
         app.router.add_get(p + "/ws", self._ws)
         app.router.add_get(p + "/healthz", self._health)
         return app
@@ -131,6 +145,8 @@ class WebApp(CallsWebMixin, HistoryWebMixin, MomentsWebMixin, FavoritesWebMixin,
             return self._moments_shell(start[len(MOMENTS_PREFIX):])
         if start.startswith(FAVORITES_PREFIX):  # Favorites viewer links share the Mini App's single URL
             return self._favorites_shell(start[len(FAVORITES_PREFIX):])
+        if start.startswith(CONTACT_PREFIX):  # Contact profile & label editor links share the Mini App's single URL
+            return self._contact_shell(start[len(CONTACT_PREFIX):])
         return self._call_page_response()
 
     def _spawn(self, coro) -> None:

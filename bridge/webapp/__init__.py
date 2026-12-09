@@ -1,17 +1,20 @@
-"""Telegram Mini App & Web Server package (calls, chat history, Moments, Favorites, link readers)."""
+"""Telegram Mini App & Web Server package (calls, chat history, Moments, Favorites, Contacts, link readers)."""
 from __future__ import annotations
 
 from .auth import (
+    CONTACT_PREFIX,
     FAVORITES_PREFIX,
     HANDOFF_TICKET_TTL,
     HISTORY_PREFIX,
     INIT_DATA_MAX_AGE,
     MOMENTS_PREFIX,
     READER_PREFIX,
+    make_contact_sig,
     make_favorites_sig,
     make_handoff_ticket,
     make_history_sig,
     make_moments_sig,
+    verify_contact_sig,
     verify_favorites_sig,
     verify_handoff_ticket,
     verify_history_sig,
@@ -48,6 +51,7 @@ from .calls import (
     decode_wxv1_frame,
     encode_wxv1_frame,
 )
+from .contacts import CONTACT_HTML
 from .favorites import FAVORITES_HTML
 from .history import HISTORY_HTML
 from .moments import MOMENTS_HTML
@@ -57,6 +61,8 @@ __all__ = [
     "AUDIO_CHECK_SECONDS",
     "CALL_ERRORS",
     "CONNECT_TIMEOUT_SECONDS",
+    "CONTACT_HTML",
+    "CONTACT_PREFIX",
     "CallActionError",
     "CallPending",
     "CallSession",
@@ -92,10 +98,12 @@ __all__ = [
     "WebApp",
     "decode_wxv1_frame",
     "encode_wxv1_frame",
+    "make_contact_sig",
     "make_favorites_sig",
     "make_handoff_ticket",
     "make_history_sig",
     "make_moments_sig",
+    "verify_contact_sig",
     "verify_favorites_sig",
     "verify_handoff_ticket",
     "verify_history_sig",

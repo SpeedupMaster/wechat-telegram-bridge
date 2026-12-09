@@ -438,9 +438,23 @@ class MomentsMiniAppTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(_btn_url(btn0), "https://t.me/mybot/app?startapp=m_feed")
 
         await self.b.on_tg_message(tg_event(-600, 10, "/contact"))
-        contact_card = self.b.bot.sent[-1]
-        mm_btn = next(b for row in contact_card.kwargs["buttons"] for b in row if b.text == "📸 朋友圈")
-        self.assertEqual(_btn_url(mm_btn), f"https://t.me/mybot/app?startapp=m_a_{BOB}")
+        contact_msg = self.b.bot.sent[-1]
+        self.assertEqual(contact_msg.text, "点击下方按钮在 Mini App 中打开")
+        ct_btn = contact_msg.kwargs["buttons"][0][0]
+        self.assertEqual(ct_btn.text, "好友资料")
+        self.assertEqual(_btn_url(ct_btn), f"https://t.me/mybot/app?startapp=c_u_{BOB}")
+        # Contact Mini App payload exposes this friend's Moments Mini App link
+        async with self.http.post(
+            f"{self.base}/contact/u_{BOB}/data",
+            json={"initData": _make_init_data(self.bot_token, 999)},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            ct_data = await r.json()
+        self.assertEqual(ct_data["contact"]["momentsUrl"], f"https://t.me/mybot/app?startapp=m_a_{BOB}")
+        self.assertEqual(
+            ct_data["contact"]["momentsPageUrl"],
+            f"/wxcall/?tgWebAppStartParam=m_a_{BOB}&back=1",
+        )
 
         # 2) Shell page served via tgWebAppStartParam=m_feed & m_a_<wxid>
         async with self.http.get(f"{self.base}/?tgWebAppStartParam=m_feed") as r:

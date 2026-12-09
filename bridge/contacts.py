@@ -84,6 +84,7 @@ _CARD_SYSTEM_IDS = {
 }
 
 RELATIONS = {"friend": "✅ 微信好友", "non_contact": "⚠️ 不是微信好友", "unknown": "❔ 好友关系未知"}
+_CONTACT_OPEN_PROMPT = "点击下方按钮在 Mini App 中打开"
 
 
 def _esc(s) -> str:
@@ -477,6 +478,28 @@ class ContactsMixin:
         return "\n".join(lines), buttons
 
     # --- contact card (/contact in a bridged chat) -----------------------------------
+    async def cmd_contact(self, chat_id: int, reply_to: int | None, wx_id: str) -> None:
+        """`/contact` (alias `/info`) inside a bridged chat: Mini App button when configured, else card."""
+        async def say(text: str, buttons=None) -> None:
+            await self.bot.send_message(
+                chat_id, text, parse_mode="html", buttons=buttons, reply_to=reply_to, link_preview=False,
+            )
+
+        if not self.wx_ready:
+            await say("🔐 微信尚未登录，登录后再查看联系人资料。")
+            return
+        if is_group_id(wx_id):
+            await say("👥 这是微信群聊，没有好友资料和朋友圈权限可设置。")
+            return
+        if (wa := getattr(self, "web_app", None)) is not None:
+            await say(_CONTACT_OPEN_PROMPT, [[Button.url("好友资料", wa.contact_link(wx_id))]])
+            return
+        try:
+            card, buttons = await self.contact_card(wx_id)
+        except WeChatError as e:
+            card, buttons = f"⚠️ 读取联系人资料失败：{_esc(friendly(e.code))}", None
+        await say(card, buttons)
+
     async def contact_card(
         self, wx_id: str, *, note: str = "", labels_override: list[dict] | None = None,
     ) -> tuple[str, list | None]:

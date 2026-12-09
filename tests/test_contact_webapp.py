@@ -1,0 +1,447 @@
+"""WeChat Contact Profile & Label Editor Mini App tests."""
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from urllib.parse import urlencode
+
+import aiohttp
+import httpx
+
+from bridge.config import BridgeConfig, Config, TelegramConfig, WeChatConfig
+from bridge.core import Bridge
+from bridge.moments import _MOMENTS_OPEN_PROMPT
+from bridge.webapp import WebApp
+from tests.fakes import AVATAR, FakeBot, FakeUser, tg_event
+from tests.test_labels import LabelDaemon
+
+BOB = "wxid_bob"
+OPENIM = "7881300001@openim"
+ROOM = "room@chatroom"
+
+
+def _btn_url(btn) -> str | None:
+    return getattr(btn, "url", None) or getattr(getattr(btn, "type", None), "url", None)
+
+
+def _make_init_data(bot_token: str, user_id: int) -> str:
+    pairs = {
+        "auth_date": str(int(time.time())),
+        "user": json.dumps({"id": user_id, "first_name": "Owner"}, separators=(",", ":")),
+    }
+    check = "\n".join(f"{k}={v}" for k, v in sorted(pairs.items()))
+    secret = hmac.new(b"WebAppData", bot_token.encode(), hashlib.sha256).digest()
+    pairs["hash"] = hmac.new(secret, check.encode(), hashlib.sha256).hexdigest()
+    return urlencode(pairs)
+
+
+class ContactMiniAppDaemon(LabelDaemon):
+    def __init__(self):
+        super().__init__()
+        self.labels_404: bool = False
+        self.stale_once: bool = False
+        self.keep_remark_pending_until_refresh: bool = False
+        self.refresh_calls: list[str] = []
+
+    def handler(self, request: httpx.Request) -> httpx.Response:
+        path = request.url.path.removeprefix("/v1/")
+        rest = path.split("/")[2:]
+        m = request.method
+        if self.labels_404 and rest == ["contact-labels"] and m == "GET":
+            return httpx.Response(404, json={"error": {"code": "not_found"}})
+        if len(rest) == 3 and rest[0] == "contacts" and rest[2] == "refresh" and m == "POST":
+            cid = rest[1]
+            self.refresh_calls.append(cid)
+            if cid in self.contacts:
+                self.contacts[cid]["remarkPending"] = False
+            return httpx.Response(202, json={"id": "ctop", "state": "queued"})
+        if self.stale_once and len(rest) == 2 and rest[0] == "contacts" and m == "PATCH":
+            self.stale_once = False
+            c = self.contacts.get(rest[1])
+            if c is not None:
+                c["privacyVersion"] = str(c.get("privacyVersion") or "v") + "_fresh"
+            return httpx.Response(412, json={"error": {"code": "stale_contact_privacy"}})
+        resp = super().handler(request)
+        if (
+            self.keep_remark_pending_until_refresh
+            and len(rest) == 2
+            and rest[0] == "contacts"
+            and m == "PATCH"
+            and resp.status_code == 202
+        ):
+            body = json.loads(request.content) if request.content else {}
+            if "remark" in body and rest[1] in self.contacts:
+                self.contacts[rest[1]]["remarkPending"] = True
+        return resp
+
+
+class ContactMiniAppTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.bot_token = "123456:TEST_BOT_TOKEN"
+        cfg = Config(
+            WeChatConfig(token="secret-token"),
+            TelegramConfig(api_id=1, api_hash="x", bot_token=self.bot_token),
+            BridgeConfig(
+                create_interval_seconds=0,
+                sync_avatar=False,
+                web_app_url="https://example.com/wxcall",
+                web_app_listen="127.0.0.1:0",
+                web_app_name="app",
+            ),
+            Path(self.tmp.name) / "config.toml",
+        )
+        self.daemon = ContactMiniAppDaemon()
+        self.daemon.avatar_refreshed.extend([BOB, OPENIM])
+        self.b = Bridge(cfg, user_client=FakeUser(), bot_client=FakeBot())
+        self.b.wx.http = httpx.AsyncClient(
+            transport=httpx.MockTransport(self.daemon.handler),
+            base_url="http://mock/v1/",
+            headers={"Authorization": "Bearer secret-token"},
+        )
+        self.b.wx._read_retry_delays = ()
+        self.b.wx._poll_initial_delay = 0.0
+        self.b._remark_poll = 0.0
+        self.b._bot_pair_wait = 0.0
+        self.b.bot_input = object()
+        self.b.bot_me = SimpleNamespace(id=777, username="mybot")
+        self.b.owner_id = 999
+        self.b.wx_ready = True
+        self.b.tg_ready.set()
+        self.b._self_wxid = "wxid_me"
+        await self.b.wx.resolve_account()
+
+        self.daemon.add_label(1, "同事", 0)
+        self.daemon.add_label(2, "客户", 1)
+        self.daemon.add_label(3, "VIP", 2)
+
+        self.daemon.add_thread(BOB, "小王", kind="direct")
+        self.daemon.add_contact(
+            BOB,
+            "小王",
+            alias="bob_wx",
+            nickname="Wang",
+            remark="小王",
+            region="上海",
+            signature="测试签名[微笑]",
+            gender=1,
+            relation="friend",
+            privacy={"chatsOnly": False, "hideMyPosts": False, "hideTheirPosts": False},
+            privacyVersion="v1",
+            labels=[{"id": 1, "name": "同事"}],
+        )
+        self.b.store.link(BOB, -600, "小王")
+
+        self.daemon.add_thread(OPENIM, "企微顾问", kind="direct")
+        self.daemon.add_contact(
+            OPENIM,
+            "企微顾问",
+            nickname="企微顾问",
+            relation="friend",
+            privacyUnavailable="ordinary_contact_required",
+        )
+        self.b.store.link(OPENIM, -601, "企微顾问")
+
+        self.daemon.add_thread(ROOM, "读书群", kind="group")
+        self.b.store.link(ROOM, -602, "👥 读书群")
+
+        await self.b.web_app.start()
+        self.base = f"http://127.0.0.1:{self.b.web_app.bound_port}/wxcall"
+        self.http = aiohttp.ClientSession()
+
+    async def asyncTearDown(self):
+        await self.http.close()
+        await self.b.web_app.stop()
+        await self.b.close()
+        self.b.store.db.close()
+        self.tmp.cleanup()
+
+    async def test_contact_and_labels_commands_send_compact_mini_app_buttons(self):
+        # /contact and /info match /moments prompt text and single-button layout
+        for cmd in ("/contact", "/info"):
+            await self.b.on_tg_message(tg_event(-600, 10, cmd))
+            msg = self.b.bot.sent[-1]
+            self.assertEqual(msg.text, _MOMENTS_OPEN_PROMPT)
+            self.assertEqual(len(msg.kwargs["buttons"]), 1)
+            self.assertEqual(len(msg.kwargs["buttons"][0]), 1)
+            btn = msg.kwargs["buttons"][0][0]
+            self.assertEqual(btn.text, "好友资料")
+            self.assertEqual(_btn_url(btn), f"https://t.me/mybot/app?startapp=c_u_{BOB}")
+        self.assertEqual(self.daemon.calls, [])
+
+        # /labels inside bridged friend chat opens directly to the label editor tab
+        await self.b.on_tg_message(tg_event(-600, 11, "/labels"))
+        lbl_msg = self.b.bot.sent[-1]
+        self.assertEqual(lbl_msg.text, _MOMENTS_OPEN_PROMPT)
+        self.assertEqual(len(lbl_msg.kwargs["buttons"]), 1)
+        self.assertEqual(lbl_msg.kwargs["buttons"][0][0].text, "编辑标签")
+        self.assertEqual(_btn_url(lbl_msg.kwargs["buttons"][0][0]), f"https://t.me/mybot/app?startapp=c_l_{BOB}")
+
+        # OpenIM contact with "@" uses opaque x_<hex> token
+        await self.b.on_tg_message(tg_event(-601, 12, "/contact"))
+        openim_url = _btn_url(self.b.bot.sent[-1].kwargs["buttons"][0][0])
+        self.assertIsNotNone(openim_url)
+        self.assertIn("?startapp=c_x_", openim_url)
+        openim_eid = openim_url.split("?startapp=c_", 1)[1]
+        self.assertEqual(self.b.web_app._resolve_contact_entry(openim_eid), (OPENIM, ""))
+
+        # Group chats still refused cleanly
+        await self.b.on_tg_message(tg_event(-602, 13, "/contact"))
+        self.assertIn("微信群聊", self.b.bot.sent[-1].text)
+        self.assertIsNone(self.b.bot.sent[-1].kwargs.get("buttons"))
+
+        await self.b.on_tg_message(tg_event(-602, 14, "/labels"))
+        self.assertIn("微信群不支持联系人标签", self.b.bot.sent[-1].text)
+        self.assertIsNone(self.b.bot.sent[-1].kwargs.get("buttons"))
+
+    async def test_shell_auth_avatar_and_signed_browser_mode(self):
+        # 1) Mini App startapp shells (profile vs labels tab)
+        async with self.http.get(f"{self.base}/?tgWebAppStartParam=c_u_{BOB}") as r:
+            self.assertEqual(r.status, 200)
+            html_page = await r.text()
+            self.assertIn("好友资料", html_page)
+            self.assertIn(f'"eid": "u_{BOB}"', html_page)
+            self.assertIn('"initialTab": ""', html_page)
+            self.assertIn("maximum-scale=1, user-scalable=no", html_page)
+            self.assertIn("overflow-x: clip", html_page)
+            self.assertIn("web_app_setup_swipe_behavior", html_page)
+            self.assertIn("web_app_setup_back_button", html_page)
+            self.assertIn("setupEdgeSwipeBack", html_page)
+            self.assertIn("scheduleSyncPoll", html_page)
+            self.assertNotIn("backdrop-filter", html_page)
+            self.assertIn("default-src 'none'", r.headers["Content-Security-Policy"])
+
+        async with self.http.get(f"{self.base}/?tgWebAppStartParam=c_l_{BOB}") as r:
+            self.assertEqual(r.status, 200)
+            html_lbl = await r.text()
+            self.assertIn(f'"eid": "l_{BOB}"', html_lbl)
+            self.assertIn('"initialTab": "labels"', html_lbl)
+
+        # 2) Auth rejection: missing auth, non-owner initData, invalid/group eid
+        async with self.http.post(f"{self.base}/contact/u_{BOB}/data", json={}) as r:
+            self.assertEqual(r.status, 403)
+
+        async with self.http.post(
+            f"{self.base}/contact/u_{BOB}/data",
+            json={"initData": _make_init_data(self.bot_token, 12345)},
+        ) as r:
+            self.assertEqual(r.status, 403)
+            self.assertIn("只有桥接账号本人", (await r.json())["error"])
+
+        async with self.http.post(
+            f"{self.base}/contact/x_missingtoken/data",
+            json={"initData": _make_init_data(self.bot_token, 999)},
+        ) as r:
+            self.assertEqual(r.status, 404)
+
+        # 3) Authorized profile fetch & scoped avatar proxy
+        owner_init = _make_init_data(self.bot_token, 999)
+        async with self.http.post(f"{self.base}/contact/u_{BOB}/data", json={"initData": owner_init}) as r:
+            self.assertEqual(r.status, 200)
+            data = await r.json()
+        ticket = data["ticket"]
+        c = data["contact"]
+        self.assertEqual(c["id"], BOB)
+        self.assertEqual(c["displayName"], "小王")
+        self.assertEqual(c["alias"], "bob_wx")
+        self.assertEqual(c["region"], "上海")
+        self.assertEqual(c["gender"], "male")
+        self.assertEqual(c["relation"], "friend")
+        self.assertEqual(c["labels"], [{"id": 1, "name": "同事"}])
+        self.assertTrue(c["canEditRemark"])
+        self.assertTrue(c["canEditLabels"])
+        self.assertTrue(c["canRemove"])
+        self.assertEqual(len(data["allLabels"]), 3)
+
+        async with self.http.get(f"http://127.0.0.1:{self.b.web_app.bound_port}{c['avatarUrl']}") as r:
+            self.assertEqual(r.status, 200)
+            self.assertEqual(await r.read(), AVATAR)
+
+        # Cannot probe another user's avatar with Bob's ticket
+        async with self.http.get(f"{self.base}/contact/u_{BOB}/avatar/wxid_other?ticket={ticket}") as r:
+            self.assertEqual(r.status, 403)
+
+        # 4) Signed HTTPS browser mode when web_app_name is empty
+        plain_wa = WebApp(self.b, "https://example.com/wxcall", "127.0.0.1:0", "")
+        signed_url = plain_wa.contact_link(BOB)
+        self.assertIn(f"https://example.com/wxcall/contact/u_{BOB}?sig=", signed_url)
+        sig = signed_url.split("sig=", 1)[1]
+        self.b.web_app.app_name = ""
+        async with self.http.post(f"{self.base}/contact/u_{BOB}/data", json={"sig": sig}) as r:
+            self.assertEqual(r.status, 200)
+            signed_data = await r.json()
+        self.assertIn("?sig=", signed_data["contact"]["momentsPageUrl"])
+        self.assertIn("&back=1", signed_data["contact"]["momentsPageUrl"])
+
+    async def test_remark_privacy_labels_crud_refresh_and_remove_contact(self):
+        owner_init = _make_init_data(self.bot_token, 999)
+
+        # Initial load to get ticket
+        async with self.http.post(f"{self.base}/contact/u_{BOB}/data", json={"initData": owner_init}) as r:
+            self.assertEqual(r.status, 200)
+            ticket = (await r.json())["ticket"]
+
+        # 1) Update remark (with stale_contact_privacy auto-retry)
+        self.daemon.stale_once = True
+        async with self.http.post(
+            f"{self.base}/contact/u_{BOB}/data",
+            json={"ticket": ticket, "action": "set_remark", "remark": "新备注"},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            res = await r.json()
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["contact"]["remark"], "新备注")
+        self.assertEqual(self.daemon.contacts[BOB]["remark"], "新备注")
+
+        # Clear remark
+        async with self.http.post(
+            f"{self.base}/contact/u_{BOB}/data",
+            json={"ticket": ticket, "action": "set_remark", "remark": ""},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            res = await r.json()
+        self.assertEqual(res["contact"]["remark"], "")
+        self.assertIsNone(self.daemon.contacts[BOB]["remark"])
+
+        # 2) Toggle Moments privacy + chatsOnly + stale retry
+        self.daemon.stale_once = True
+        async with self.http.post(
+            f"{self.base}/contact/u_{BOB}/data",
+            json={"ticket": ticket, "action": "set_privacy", "field": "hideMyPosts", "value": True},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            res = await r.json()
+        self.assertEqual(
+            res["contact"]["privacy"],
+            {"chatsOnly": False, "hideMyPosts": True, "hideTheirPosts": False},
+        )
+
+        # Switching to chatsOnly clears both Moments flags
+        async with self.http.post(
+            f"{self.base}/contact/u_{BOB}/data",
+            json={"ticket": ticket, "action": "set_privacy", "field": "chatsOnly", "value": True},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            res = await r.json()
+        self.assertEqual(
+            res["contact"]["privacy"],
+            {"chatsOnly": True, "hideMyPosts": False, "hideTheirPosts": False},
+        )
+
+        # Invalid privacy field rejected
+        async with self.http.post(
+            f"{self.base}/contact/u_{BOB}/data",
+            json={"ticket": ticket, "action": "set_privacy", "field": "bogus", "value": True},
+        ) as r:
+            self.assertEqual(r.status, 400)
+
+        # 3) Label CRUD + save_labels + refresh_labels
+        async with self.http.post(
+            f"{self.base}/contact/u_{BOB}/data",
+            json={"ticket": ticket, "action": "create_label", "name": "坏,名字"},
+        ) as r:
+            self.assertEqual(r.status, 400)
+
+        async with self.http.post(
+            f"{self.base}/contact/u_{BOB}/data",
+            json={"ticket": ticket, "action": "create_label", "name": "球友"},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            created_res = await r.json()
+        new_lid = created_res["createdLabel"]["id"]
+        self.assertEqual(created_res["createdLabel"]["name"], "球友")
+
+        # Save labels for contact (with stale retry)
+        self.daemon.stale_once = True
+        async with self.http.post(
+            f"{self.base}/contact/u_{BOB}/data",
+            json={"ticket": ticket, "action": "save_labels", "labelIds": [1, new_lid, 1]},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            saved_res = await r.json()
+        self.assertEqual([lb["id"] for lb in saved_res["contact"]["labels"]], [1, new_lid])
+
+        # Rename label
+        async with self.http.post(
+            f"{self.base}/contact/u_{BOB}/data",
+            json={"ticket": ticket, "action": "rename_label", "labelId": new_lid, "name": "羽毛球友"},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            ren_res = await r.json()
+        self.assertTrue(any(lb["id"] == new_lid and lb["name"] == "羽毛球友" for lb in ren_res["allLabels"]))
+
+        # Delete label
+        async with self.http.post(
+            f"{self.base}/contact/u_{BOB}/data",
+            json={"ticket": ticket, "action": "delete_label", "labelId": new_lid},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            del_res = await r.json()
+        self.assertFalse(any(lb["id"] == new_lid for lb in del_res["allLabels"]))
+        self.assertEqual([lb["id"] for lb in del_res["contact"]["labels"]], [1])
+
+        # Refresh labels & live contact refresh
+        async with self.http.post(
+            f"{self.base}/contact/u_{BOB}/data",
+            json={"ticket": ticket, "action": "refresh_labels"},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            self.assertIn("已从微信刷新标签", (await r.json())["message"])
+
+        async with self.http.post(
+            f"{self.base}/contact/u_{BOB}/data",
+            json={"ticket": ticket, "action": "get", "refresh": True},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            self.assertEqual((await r.json())["message"], "已从微信刷新资料")
+
+        # 4) Remove contact
+        async with self.http.post(
+            f"{self.base}/contact/u_{BOB}/data",
+            json={"ticket": ticket, "action": "remove_contact"},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            rem_res = await r.json()
+        self.assertEqual(rem_res["contact"]["relation"], "non_contact")
+        self.assertFalse(rem_res["contact"]["canRemove"])
+        self.assertFalse(rem_res["contact"]["canEditLabels"])
+
+    async def test_graceful_fallback_when_daemon_lacks_contact_labels(self):
+        self.daemon.labels_404 = True
+        owner_init = _make_init_data(self.bot_token, 999)
+        async with self.http.post(f"{self.base}/contact/u_{BOB}/data", json={"initData": owner_init}) as r:
+            self.assertEqual(r.status, 200)
+            data = await r.json()
+        self.assertFalse(data["labelsSupported"])
+        self.assertFalse(data["contact"]["canEditLabels"])
+        self.assertTrue(data["contact"]["canEditRemark"])
+
+    async def test_remark_pending_reconciles_via_get_reconcile(self):
+        self.daemon.keep_remark_pending_until_refresh = True
+        owner_init = _make_init_data(self.bot_token, 999)
+        async with self.http.post(
+            f"{self.base}/contact/u_{BOB}/data",
+            json={"initData": owner_init, "action": "set_remark", "remark": "测试备注"},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            res = await r.json()
+        ticket = res["ticket"]
+        self.assertEqual(res["contact"]["remark"], "测试备注")
+        self.assertTrue(res["contact"]["remarkPending"])
+
+        # Reconcile poll actively refreshes the contact on the daemon to clear stale remarkPending
+        async with self.http.post(
+            f"{self.base}/contact/u_{BOB}/data",
+            json={"ticket": ticket, "action": "get", "reconcile": True},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            rec = await r.json()
+        self.assertIn(BOB, self.daemon.refresh_calls)
+        self.assertEqual(rec["contact"]["remark"], "测试备注")
+        self.assertFalse(rec["contact"]["remarkPending"])

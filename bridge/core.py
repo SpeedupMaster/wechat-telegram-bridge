@@ -22,7 +22,7 @@ from .botapi import BotApiClient, BotApiFileTooBigError, RequestChatButton
 from .calls import CallsMixin, _webapp
 from .commands import CommandsMixin, _callback_msg_id, _split_command
 from .config import Config
-from .contacts import ContactsMixin, friendly as contact_error
+from .contacts import ContactsMixin
 from .emojis import WX_EMOJIS, replace_wx_emojis  # noqa: F401
 from .favorites import FavoritesMixin
 from .formatting import (
@@ -3003,16 +3003,7 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
                                             parse_mode="html", reply_to=await self._bot_reply_id(chat_id, msg.id))
                 return
             if cmd_name in ("/contact", "/info"):
-                buttons = None
-                if not self.wx_ready:
-                    card = "🔐 微信尚未登录，登录后再查看联系人资料。"
-                else:
-                    try:
-                        card, buttons = await self.contact_card(thread_id)
-                    except WeChatError as e:
-                        card = f"⚠️ 读取联系人资料失败：{_esc(contact_error(e.code))}"
-                await self.bot.send_message(chat_id, card, parse_mode="html", buttons=buttons, link_preview=False,
-                                            reply_to=await self._bot_reply_id(chat_id, msg.id))
+                await self.cmd_contact(chat_id, await self._bot_reply_id(chat_id, msg.id), thread_id)
                 return
             if cmd_name in ("/card", "/sharecard"):
                 await self.cmd_card(

@@ -1,0 +1,2755 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<title>好友资料</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #f2f2f4;
+    --card: #ffffff;
+    --card-active: #f2f2f4;
+    --card-border: rgba(0, 0, 0, 0.05);
+    --input-bg: #f2f2f4;
+    --fg: #18181a;
+    --sub: #76767a;
+    --muted: #a8a8ae;
+    --wx-blue: #576b95;
+    --accent: #07c160;
+    --accent-soft: rgba(7, 193, 96, 0.12);
+    --accent-border: rgba(7, 193, 96, 0.48);
+    --warn: #d48806;
+    --warn-soft: rgba(250, 173, 20, 0.14);
+    --danger: #fa5151;
+    --danger-soft: rgba(250, 81, 81, 0.11);
+    --divider: rgba(0, 0, 0, 0.07);
+    --chip-bg: #f5f5f7;
+    --chip-border: rgba(0, 0, 0, 0.1);
+    --switch-off: #e0e0e5;
+    --avatar-bg: #d9dde3;
+    --avatar-ring: rgba(0, 0, 0, 0.08);
+    --btn-disabled-bg: #ececef;
+    --btn-disabled-fg: #b2b2b8;
+    --sheet-handle: rgba(0, 0, 0, 0.16);
+    --safe-top: env(safe-area-inset-top, 0px);
+    --safe-bottom: env(safe-area-inset-bottom, 0px);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #0d0d0f;
+      --card: #1c1c1e;
+      --card-active: #27272b;
+      --card-border: rgba(255, 255, 255, 0.06);
+      --input-bg: #27272a;
+      --fg: rgba(255, 255, 255, 0.92);
+      --sub: rgba(255, 255, 255, 0.56);
+      --muted: rgba(255, 255, 255, 0.34);
+      --wx-blue: #7d90a9;
+      --accent: #07c160;
+      --accent-soft: rgba(7, 193, 96, 0.18);
+      --accent-border: rgba(7, 193, 96, 0.55);
+      --warn: #f0b429;
+      --warn-soft: rgba(240, 180, 41, 0.16);
+      --danger: #ff6b6b;
+      --danger-soft: rgba(255, 107, 107, 0.16);
+      --divider: rgba(255, 255, 255, 0.08);
+      --chip-bg: #27272b;
+      --chip-border: rgba(255, 255, 255, 0.12);
+      --switch-off: #3a3a3f;
+      --avatar-bg: #2c2f36;
+      --avatar-ring: rgba(255, 255, 255, 0.12);
+      --btn-disabled-bg: #2c2c30;
+      --btn-disabled-fg: rgba(255, 255, 255, 0.3);
+      --sheet-handle: rgba(255, 255, 255, 0.22);
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #0d0d0f;
+    --card: #1c1c1e;
+    --card-active: #27272b;
+    --card-border: rgba(255, 255, 255, 0.06);
+    --input-bg: #27272a;
+    --fg: rgba(255, 255, 255, 0.92);
+    --sub: rgba(255, 255, 255, 0.56);
+    --muted: rgba(255, 255, 255, 0.34);
+    --wx-blue: #7d90a9;
+    --accent: #07c160;
+    --accent-soft: rgba(7, 193, 96, 0.18);
+    --accent-border: rgba(7, 193, 96, 0.55);
+    --warn: #f0b429;
+    --warn-soft: rgba(240, 180, 41, 0.16);
+    --danger: #ff6b6b;
+    --danger-soft: rgba(255, 107, 107, 0.16);
+    --divider: rgba(255, 255, 255, 0.08);
+    --chip-bg: #27272b;
+    --chip-border: rgba(255, 255, 255, 0.12);
+    --switch-off: #3a3a3f;
+    --avatar-bg: #2c2f36;
+    --avatar-ring: rgba(255, 255, 255, 0.12);
+    --btn-disabled-bg: #2c2c30;
+    --btn-disabled-fg: rgba(255, 255, 255, 0.3);
+    --sheet-handle: rgba(255, 255, 255, 0.22);
+  }
+
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    max-width: 100%;
+    overflow-x: clip;
+    overscroll-behavior: none;
+    background: var(--bg);
+    color: var(--fg);
+  }
+  body {
+    font: 15px/1.46 -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB",
+          "Microsoft YaHei UI", "Microsoft YaHei", "Helvetica Neue", Arial, sans-serif;
+    -webkit-text-size-adjust: 100%;
+    -webkit-font-smoothing: antialiased;
+    overflow-wrap: break-word;
+    padding-bottom: calc(28px + var(--safe-bottom));
+  }
+  body.view-sheet {
+    background: var(--card);
+  }
+  body.modal-open {
+    overflow: hidden;
+  }
+
+  .app-shell {
+    position: relative;
+    width: 100%;
+    max-width: 640px;
+    margin: 0 auto;
+    min-height: 100vh;
+    overflow-x: clip;
+    touch-action: pan-y;
+  }
+
+  .view-stage {
+    position: relative;
+    width: 100%;
+    min-height: 100vh;
+    background: var(--bg);
+    will-change: transform;
+  }
+  body.view-sheet .view-stage {
+    background: var(--card);
+  }
+  .view-stage.swiping {
+    box-shadow: -8px 0 28px rgba(0, 0, 0, 0.28);
+  }
+
+  /* Left-edge swipe-back indicator */
+  .edge-back-pill {
+    position: fixed;
+    left: 10px;
+    top: 50%;
+    transform: translateY(-50%) scale(0.75);
+    z-index: 45;
+    width: 34px;
+    height: 34px;
+    border-radius: 50%;
+    background: rgba(24, 24, 28, 0.72);
+    color: #ffffff;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity 0.12s ease, transform 0.12s ease, background 0.12s ease;
+  }
+  .edge-back-pill.visible {
+    opacity: 0.78;
+    transform: translateY(-50%) scale(0.95);
+  }
+  .edge-back-pill.armed {
+    opacity: 1;
+    transform: translateY(-50%) scale(1.06);
+    background: var(--accent);
+  }
+
+  /* Sub-view navigation bar (shown on Labels & Label Manager; Profile stays borderless under Telegram header) */
+  .subbar {
+    position: sticky;
+    top: 0;
+    z-index: 30;
+    height: calc(48px + var(--safe-top));
+    padding: var(--safe-top) 14px 0;
+    background: var(--card);
+    border-bottom: 0.5px solid var(--divider);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .subbar.canvas {
+    background: var(--bg);
+  }
+  .subbar-left, .subbar-right {
+    min-width: 68px;
+    display: flex;
+    align-items: center;
+  }
+  .subbar-right {
+    justify-content: flex-end;
+  }
+  .subbar-title {
+    flex: 1 1 auto;
+    min-width: 0;
+    text-align: center;
+    font-size: 16.5px;
+    font-weight: 600;
+    color: var(--fg);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .nav-text-btn {
+    border: 0;
+    background: transparent;
+    color: var(--fg);
+    font: inherit;
+    font-size: 15.5px;
+    padding: 6px 4px;
+    border-radius: 6px;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    white-space: nowrap;
+  }
+  .nav-text-btn:active { opacity: 0.6; }
+  .nav-text-btn.accent {
+    color: var(--accent);
+    font-weight: 500;
+  }
+  .nav-done-btn {
+    height: 30px;
+    padding: 0 14px;
+    border: 0;
+    border-radius: 6px;
+    background: var(--accent);
+    color: #ffffff;
+    font: inherit;
+    font-size: 14px;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: opacity 0.14s ease, background 0.14s ease;
+  }
+  .nav-done-btn:active { opacity: 0.82; }
+  .nav-done-btn:disabled {
+    background: var(--btn-disabled-bg);
+    color: var(--btn-disabled-fg);
+    cursor: default;
+  }
+
+  /* Profile View: Inset rounded WeChat/iOS cards */
+  .profile-wrap {
+    padding: calc(10px + var(--safe-top)) 12px 0;
+  }
+
+  .hero-card {
+    position: relative;
+    background: var(--card);
+    border: 0.5px solid var(--card-border);
+    border-radius: 14px;
+    padding: 16px 16px 15px;
+    display: flex;
+    align-items: flex-start;
+    gap: 14px;
+  }
+  .hero-refresh {
+    position: absolute;
+    top: 12px;
+    right: 12px;
+    width: 32px;
+    height: 32px;
+    border: 0;
+    border-radius: 50%;
+    background: var(--chip-bg);
+    color: var(--sub);
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .hero-refresh:active { opacity: 0.68; }
+  .hero-refresh.spinning svg { animation: spin 0.75s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  .avatar-wrap {
+    width: 64px;
+    height: 64px;
+    border-radius: 10px;
+    overflow: hidden;
+    background: var(--avatar-bg);
+    box-shadow: inset 0 0 0 0.5px var(--avatar-ring);
+    flex: 0 0 auto;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: #ffffff;
+    font-size: 25px;
+    font-weight: 600;
+    user-select: none;
+  }
+  .avatar-wrap img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+  }
+
+  .hero-body {
+    flex: 1 1 auto;
+    min-width: 0;
+    padding-right: 30px;
+  }
+  .hero-name-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-bottom: 4px;
+  }
+  .hero-name {
+    font-size: 20px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    line-height: 1.26;
+    color: var(--fg);
+    word-break: break-word;
+  }
+  .gender-ico {
+    display: inline-flex;
+    align-items: center;
+    flex: 0 0 auto;
+  }
+  .gender-ico.male { color: #3b82f6; }
+  .gender-ico.female { color: #f472b6; }
+  .rel-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 7px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 500;
+    line-height: 1.5;
+    flex: 0 0 auto;
+  }
+  .rel-badge.friend {
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+  .rel-badge.non_contact {
+    background: var(--warn-soft);
+    color: var(--warn);
+  }
+  .rel-badge.unknown {
+    background: var(--chip-bg);
+    color: var(--sub);
+  }
+
+  .meta-stack {
+    margin-top: 3px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .meta-line {
+    font-size: 13px;
+    line-height: 1.52;
+    color: var(--sub);
+    display: flex;
+    align-items: baseline;
+    gap: 4px;
+    word-break: break-all;
+  }
+  .meta-copy {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    border: 0;
+    background: transparent;
+    padding: 1px 0;
+    margin: 0;
+    color: var(--sub);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+    word-break: break-all;
+    max-width: 100%;
+  }
+  .meta-copy:active { opacity: 0.55; }
+  .meta-copy svg {
+    flex: 0 0 auto;
+    opacity: 0.5;
+  }
+  .meta-sig {
+    margin-top: 6px;
+    padding-top: 6px;
+    border-top: 0.5px solid var(--divider);
+    font-size: 13px;
+    line-height: 1.5;
+    color: var(--sub);
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+  .sync-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    margin-top: 7px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: var(--chip-bg);
+    color: var(--sub);
+    font-size: 11.5px;
+    line-height: 1.45;
+  }
+  .sync-dot {
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    border: 1.5px solid var(--muted);
+    border-top-color: var(--accent);
+    animation: spin 0.75s linear infinite;
+    flex: 0 0 auto;
+  }
+
+  /* Inset grouped sections */
+  .section {
+    margin-top: 10px;
+  }
+  .section-hd {
+    padding: 4px 12px 6px;
+    font-size: 12.5px;
+    font-weight: 500;
+    color: var(--sub);
+  }
+  .section-ft {
+    padding: 6px 12px 2px;
+    font-size: 12px;
+    line-height: 1.45;
+    color: var(--sub);
+  }
+  .card-group {
+    background: var(--card);
+    border: 0.5px solid var(--card-border);
+    border-radius: 12px;
+    overflow: hidden;
+  }
+  .cell {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    min-height: 49px;
+    padding: 12px 15px;
+    width: 100%;
+    border: 0;
+    background: transparent;
+    color: var(--fg);
+    font: inherit;
+    text-align: left;
+  }
+  .cell + .cell::before,
+  .cell-subhd + .cell::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    left: 15px;
+    right: 0;
+    height: 0.5px;
+    background: var(--divider);
+  }
+  .cell-subhd {
+    position: relative;
+    padding: 10px 15px 4px;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .cell-subhd::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 0.5px;
+    background: var(--divider);
+  }
+  .cell.tap { cursor: pointer; }
+  .cell.tap:active { background: var(--card-active); }
+  .cell.disabled { opacity: 0.5; pointer-events: none; }
+  .cell-left {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex: 0 0 auto;
+    min-width: 0;
+  }
+  .cell-title {
+    font-size: 15.5px;
+    line-height: 1.35;
+    color: var(--fg);
+  }
+  .cell-right {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 5px;
+  }
+  .cell-val {
+    font-size: 14.5px;
+    color: var(--sub);
+    text-align: right;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .cell-val.empty { color: var(--muted); }
+  .cell-tags {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 5px;
+    max-width: 100%;
+  }
+  .tag-pill-sm {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 8px;
+    border-radius: 5px;
+    background: var(--accent-soft);
+    color: var(--accent);
+    font-size: 12.5px;
+    line-height: 1.35;
+    max-width: 160px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .chev {
+    color: var(--muted);
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+  }
+  .check-mark {
+    color: var(--accent);
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+  }
+  .cell-note {
+    padding: 13px 15px;
+    font-size: 13.5px;
+    color: var(--sub);
+    line-height: 1.5;
+  }
+
+  /* Authentic iOS / WeChat toggle switch */
+  .wx-switch {
+    position: relative;
+    width: 50px;
+    height: 30px;
+    border-radius: 15px;
+    border: 0;
+    padding: 0;
+    background: var(--switch-off);
+    cursor: pointer;
+    flex: 0 0 auto;
+    transition: background 0.2s ease;
+  }
+  .wx-switch::after {
+    content: "";
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 26px;
+    height: 26px;
+    border-radius: 50%;
+    background: #ffffff;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.24);
+    transition: transform 0.2s cubic-bezier(0.25, 0.8, 0.25, 1);
+  }
+  .wx-switch[aria-checked="true"] { background: var(--accent); }
+  .wx-switch[aria-checked="true"]::after { transform: translateX(20px); }
+  .wx-switch:disabled { opacity: 0.52; cursor: default; }
+
+  .cell-danger {
+    justify-content: center;
+    color: var(--danger);
+    font-size: 15.5px;
+    font-weight: 500;
+  }
+  .moments-ico {
+    width: 20px;
+    height: 20px;
+    flex: 0 0 auto;
+    display: block;
+  }
+
+  /* Label Editor View (modeled after native WeChat "编辑标签" sheet) */
+  .labels-sheet-body {
+    padding: 10px 16px 28px;
+  }
+  .search-box {
+    background: var(--input-bg);
+    border-radius: 9px;
+    height: 38px;
+    padding: 0 11px;
+    display: flex;
+    align-items: center;
+    gap: 7px;
+  }
+  .search-ico {
+    color: var(--muted);
+    display: flex;
+    align-items: center;
+    flex: 0 0 auto;
+  }
+  .search-input {
+    flex: 1 1 auto;
+    min-width: 0;
+    border: 0;
+    outline: 0;
+    background: transparent;
+    color: var(--fg);
+    font: inherit;
+    font-size: 16px;
+    line-height: 22px;
+  }
+  .search-input::placeholder { color: var(--muted); }
+  .search-clear {
+    border: 0;
+    background: rgba(128, 128, 128, 0.28);
+    color: var(--card);
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    font-size: 13px;
+    line-height: 1;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+    flex: 0 0 auto;
+  }
+  .search-clear[hidden] { display: none; }
+
+  .selected-strip {
+    margin-top: 12px;
+    padding-bottom: 12px;
+    border-bottom: 0.5px solid var(--divider);
+  }
+  .strip-hd {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 8px;
+    font-size: 12.5px;
+    color: var(--sub);
+  }
+  .selected-pills {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .sel-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 30px;
+    padding: 0 11px;
+    border-radius: 15px;
+    border: 1px solid var(--accent-border);
+    background: var(--accent-soft);
+    color: var(--accent);
+    font: inherit;
+    font-size: 13.5px;
+    font-weight: 500;
+    cursor: pointer;
+  }
+  .sel-pill:active { opacity: 0.72; }
+
+  .quick-add-btn {
+    width: 100%;
+    margin-top: 10px;
+    padding: 10px 13px;
+    border-radius: 9px;
+    border: 1px dashed var(--accent-border);
+    background: var(--accent-soft);
+    color: var(--accent);
+    font: inherit;
+    font-size: 14.5px;
+    font-weight: 500;
+    text-align: left;
+    cursor: pointer;
+  }
+  .quick-add-btn:active { opacity: 0.78; }
+
+  .my-labels-hd {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin: 16px 0 12px;
+  }
+  .my-labels-title {
+    font-size: 13.5px;
+    font-weight: 500;
+    color: var(--sub);
+  }
+  .my-labels-acts {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+  }
+  .text-action {
+    border: 0;
+    background: transparent;
+    color: var(--wx-blue);
+    font: inherit;
+    font-size: 13.5px;
+    font-weight: 500;
+    padding: 2px 0;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .text-action.muted {
+    color: var(--sub);
+    font-weight: 400;
+  }
+  .text-action:active { opacity: 0.6; }
+  .text-action.spinning svg { animation: spin 0.75s linear infinite; }
+
+  .chips-grid {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+  .chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    min-height: 34px;
+    padding: 6px 14px;
+    border-radius: 17px;
+    border: 1px solid var(--chip-border);
+    background: var(--chip-bg);
+    color: var(--fg);
+    font: inherit;
+    font-size: 14px;
+    line-height: 1.25;
+    cursor: pointer;
+    max-width: 100%;
+    word-break: break-word;
+    transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+  }
+  .chip:active { opacity: 0.72; }
+  .chip.selected {
+    background: var(--accent-soft);
+    border-color: var(--accent);
+    color: var(--accent);
+    font-weight: 500;
+  }
+  .chip.add-chip {
+    background: transparent;
+    border: 1px solid var(--chip-border);
+    color: var(--sub);
+  }
+  .labels-note {
+    margin-top: 14px;
+    font-size: 12.5px;
+    line-height: 1.5;
+    color: var(--muted);
+  }
+
+  /* Label Manager View */
+  .mgr-wrap {
+    padding: 12px 12px 24px;
+  }
+  .mgr-row {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    min-height: 50px;
+    padding: 11px 15px;
+  }
+  .mgr-row + .mgr-row::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    left: 15px;
+    right: 0;
+    height: 0.5px;
+    background: var(--divider);
+  }
+  .mgr-name {
+    font-size: 15.5px;
+    color: var(--fg);
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .mgr-acts {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex: 0 0 auto;
+  }
+  .mini-btn {
+    border: 0;
+    border-radius: 6px;
+    padding: 5px 10px;
+    font: inherit;
+    font-size: 13px;
+    cursor: pointer;
+    background: var(--chip-bg);
+    color: var(--wx-blue);
+  }
+  .mini-btn.danger {
+    background: var(--danger-soft);
+    color: var(--danger);
+  }
+  .mini-btn:active { opacity: 0.7; }
+
+  /* Loading / error screen */
+  .state-box {
+    padding: 72px 24px;
+    text-align: center;
+    color: var(--sub);
+    font-size: 15px;
+    line-height: 1.6;
+  }
+  .spinner {
+    width: 24px;
+    height: 24px;
+    margin: 0 auto 12px;
+    border: 2.5px solid var(--divider);
+    border-top-color: var(--accent);
+    border-radius: 50%;
+    animation: spin 0.75s linear infinite;
+  }
+  .retry-btn {
+    margin-top: 14px;
+    border: 0;
+    background: var(--accent);
+    color: #ffffff;
+    border-radius: 8px;
+    padding: 8px 20px;
+    font: inherit;
+    font-size: 14.5px;
+    font-weight: 500;
+    cursor: pointer;
+  }
+
+  /* Bottom sheet modal (WeChat-native header with top Cancel/Done so iOS keyboard never hides Done!) */
+  .modal-mask {
+    position: fixed;
+    inset: 0;
+    z-index: 80;
+    background: rgba(0, 0, 0, 0.5);
+    display: flex;
+    align-items: flex-end;
+    justify-content: center;
+  }
+  .modal-mask[hidden] { display: none; }
+  .modal-sheet {
+    width: 100%;
+    max-width: 640px;
+    background: var(--card);
+    border-radius: 16px 16px 0 0;
+    padding: 8px 16px calc(18px + var(--safe-bottom));
+    will-change: transform;
+  }
+  .sheet-handle {
+    width: 36px;
+    height: 4px;
+    border-radius: 2px;
+    background: var(--sheet-handle);
+    margin: 0 auto 10px;
+  }
+  .sheet-hdr {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 14px;
+    gap: 8px;
+  }
+  .sheet-title {
+    font-size: 16.5px;
+    font-weight: 600;
+    color: var(--fg);
+    text-align: center;
+    flex: 1 1 auto;
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .sheet-cancel {
+    border: 0;
+    background: transparent;
+    color: var(--sub);
+    font: inherit;
+    font-size: 15.5px;
+    padding: 4px 2px;
+    cursor: pointer;
+    min-width: 48px;
+    text-align: left;
+  }
+  .sheet-cancel:active { opacity: 0.6; }
+  .modal-desc {
+    font-size: 14px;
+    line-height: 1.58;
+    color: var(--sub);
+    margin: 4px 0 18px;
+    text-align: center;
+  }
+  .modal-field {
+    display: flex;
+    align-items: center;
+    background: var(--input-bg);
+    border-radius: 10px;
+    padding: 0 12px;
+    height: 46px;
+    margin-bottom: 10px;
+  }
+  .modal-input {
+    flex: 1 1 auto;
+    min-width: 0;
+    border: 0;
+    outline: 0;
+    background: transparent;
+    color: var(--fg);
+    font: inherit;
+    font-size: 16px;
+    line-height: 22px;
+  }
+  .modal-input::placeholder { color: var(--muted); }
+  .modal-hint {
+    font-size: 12.5px;
+    line-height: 1.5;
+    color: var(--sub);
+    margin: 2px 2px 6px;
+  }
+  .modal-err {
+    font-size: 13px;
+    color: var(--danger);
+    margin: -4px 2px 10px;
+  }
+  .modal-btns {
+    display: flex;
+    gap: 10px;
+  }
+  .modal-btn {
+    flex: 1 1 0;
+    height: 44px;
+    border-radius: 10px;
+    border: 0;
+    font: inherit;
+    font-size: 15.5px;
+    font-weight: 500;
+    cursor: pointer;
+  }
+  .modal-btn.cancel { background: var(--chip-bg); color: var(--fg); }
+  .modal-btn.danger { background: var(--danger); color: #ffffff; }
+  .modal-btn:disabled { opacity: 0.5; cursor: default; }
+
+  /* Avatar lightbox */
+  .lightbox {
+    position: fixed;
+    inset: 0;
+    z-index: 95;
+    background: #000000;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .lightbox[hidden] { display: none; }
+  .lightbox img {
+    max-width: 96vw;
+    max-height: 86vh;
+    object-fit: contain;
+    border-radius: 6px;
+  }
+  .lb-close {
+    position: absolute;
+    top: calc(12px + var(--safe-top));
+    right: 14px;
+    width: 36px;
+    height: 36px;
+    border: 0;
+    border-radius: 50%;
+    background: rgba(255, 255, 255, 0.16);
+    color: #ffffff;
+    font-size: 22px;
+    line-height: 1;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  /* Toast (anchored safely inside viewport without horizontal overflow) */
+  .toast {
+    position: fixed;
+    left: 16px;
+    right: 16px;
+    bottom: calc(36px + var(--safe-bottom));
+    margin: 0 auto;
+    width: fit-content;
+    max-width: calc(100vw - 32px);
+    z-index: 120;
+    background: rgba(28, 28, 32, 0.92);
+    color: #ffffff;
+    font-size: 13.5px;
+    padding: 8px 16px;
+    border-radius: 20px;
+    text-align: center;
+    pointer-events: none;
+  }
+  .toast[hidden] { display: none; }
+</style>
+</head>
+<body>
+<div class="app-shell" id="appShell">
+  <div class="edge-back-pill" id="edgeBackPill" aria-hidden="true">
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
+  </div>
+  <div class="view-stage" id="viewStage">
+    <main id="main"></main>
+  </div>
+</div>
+
+<div class="modal-mask" id="modalMask" hidden>
+  <div class="modal-sheet" id="modalSheet"></div>
+</div>
+
+<div class="lightbox" id="lightbox" hidden>
+  <button class="lb-close" id="lbClose" type="button" aria-label="关闭">×</button>
+  <img id="lbImg" alt="头像预览">
+</div>
+
+<div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+
+<script nonce="__NONCE__">
+(function () {
+  var CFG = __CFG__;
+  var base = CFG.base || '';
+  var eid = CFG.eid || '';
+  var sig = CFG.sig || '';
+  var initialTab = CFG.initialTab || '';
+
+  // Telegram Mini App initData & theme extraction
+  var hp = {};
+  try {
+    location.hash.slice(1).split('&').forEach(function (kv) {
+      var i = kv.indexOf('=');
+      if (i > 0) hp[decodeURIComponent(kv.slice(0, i))] = decodeURIComponent(kv.slice(i + 1));
+    });
+  } catch (e) {}
+
+  var initData = hp.tgWebAppData || '';
+  try {
+    if (initData) sessionStorage.setItem('tgWebAppData', initData);
+    else initData = sessionStorage.getItem('tgWebAppData') || '';
+  } catch (e) {}
+
+  var inTg = !!(initData || hp.tgWebAppVersion);
+  var theme = null;
+  try {
+    var rawTheme = hp.tgWebAppThemeParams || sessionStorage.getItem('tgWebAppThemeParams');
+    if (rawTheme) {
+      sessionStorage.setItem('tgWebAppThemeParams', rawTheme);
+      theme = JSON.parse(rawTheme);
+    }
+  } catch (e) {}
+
+  var root = document.documentElement;
+  function okColor(c) { return typeof c === 'string' && /^#[0-9a-fA-F]{6}$/.test(c); }
+  function isDarkHex(c) {
+    if (!okColor(c)) return false;
+    var r = parseInt(c.slice(1, 3), 16), g = parseInt(c.slice(3, 5), 16), b = parseInt(c.slice(5, 7), 16);
+    return (r * 0.299 + g * 0.587 + b * 0.114) < 138;
+  }
+  var sysDark = !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+  var dark = (theme && okColor(theme.bg_color)) ? isDarkHex(theme.bg_color) : sysDark;
+  root.setAttribute('data-theme', dark ? 'dark' : 'light');
+
+  function postTg(type, data) {
+    try {
+      if (window.TelegramWebviewProxy && window.TelegramWebviewProxy.postEvent) {
+        window.TelegramWebviewProxy.postEvent(type, JSON.stringify(data || ''));
+      } else if (window.external && 'notify' in window.external) {
+        window.external.notify(JSON.stringify({eventType: type, eventData: data || ''}));
+      } else if (window.parent !== window) {
+        window.parent.postMessage(JSON.stringify({eventType: type, eventData: data || ''}), '*');
+      } else { return false; }
+      return true;
+    } catch (e) { return false; }
+  }
+  function haptic(style) {
+    if (inTg) postTg('web_app_trigger_haptic_feedback', {type: 'impact', impact_style: style || 'light'});
+  }
+
+  var lastChromeColor = '';
+  function syncTgChrome(isSheetView, showNativeBack) {
+    if (!inTg) return;
+    var color = isSheetView ? (dark ? '#1c1c1e' : '#ffffff') : (dark ? '#0d0d0f' : '#f2f2f4');
+    if (color !== lastChromeColor) {
+      lastChromeColor = color;
+      postTg('web_app_set_header_color', {color: color});
+      postTg('web_app_set_background_color', {color: color});
+    }
+    postTg('web_app_setup_back_button', {is_visible: !!showNativeBack});
+  }
+
+  if (inTg) {
+    syncTgChrome(false, false);
+    postTg('web_app_setup_swipe_behavior', {allow_vertical_swipe: false});
+    postTg('web_app_expand');
+    postTg('web_app_ready');
+  }
+
+  var viewStage = document.getElementById('viewStage');
+  var edgeBackPill = document.getElementById('edgeBackPill');
+  var mainEl = document.getElementById('main');
+  var modalMask = document.getElementById('modalMask');
+  var modalSheet = document.getElementById('modalSheet');
+  var lightbox = document.getElementById('lightbox');
+  var lbImg = document.getElementById('lbImg');
+  var lbClose = document.getElementById('lbClose');
+  var toastEl = document.getElementById('toast');
+
+  var LABEL_FORBIDDEN = /[、，；,;]/;
+  var LABEL_MAX_UTF16 = 36;
+  var AVATAR_COLORS = ['#4f8ef7', '#07c160', '#f59f00', '#fa5151', '#7950f2', '#15aabf'];
+
+  var ticket = '';
+  var toastTimer = null;
+  var syncPollTimer = null;
+  var syncPollStep = 0;
+  var SYNC_POLL_DELAYS = [1500, 2500, 3500];
+
+  var state = {
+    view: 'profile', // 'profile' | 'labels' | 'label_mgr'
+    enteredLabelsFromProfile: false,
+    loading: true,
+    error: '',
+    busyPrivacy: false,
+    busySaveLabels: false,
+    busyRefresh: false,
+    contact: null,
+    allLabels: [],
+    labelsSupported: true,
+    labelsRefreshPending: false,
+    labelsError: '',
+    labelQuery: '',
+    draftSelected: {},
+    initialSelected: {},
+    avatarOk: false,
+    savedRemarkTarget: null
+  };
+
+  function showToast(msg) {
+    if (!msg) return;
+    toastEl.textContent = msg;
+    toastEl.hidden = false;
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () {
+      toastEl.hidden = true;
+      toastTimer = null;
+    }, 1800);
+  }
+
+  function validateLabelName(raw) {
+    var name = String(raw || '').trim();
+    if (!name) return {name: '', err: '标签名称不能为空'};
+    if (LABEL_FORBIDDEN.test(name)) return {name: '', err: '标签名称不能包含顿号、逗号或分号（、，；,;）'};
+    if (name.length > LABEL_MAX_UTF16) return {name: '', err: '标签名称太长了（最多 ' + LABEL_MAX_UTF16 + ' 个字符）'};
+    return {name: name, err: ''};
+  }
+
+  function copyText(text, label) {
+    if (!text) return;
+    haptic('light');
+    var ok = function () { showToast('已复制' + (label || '内容')); };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(ok).catch(function () { fallbackCopy(text, ok); });
+    } else {
+      fallbackCopy(text, ok);
+    }
+  }
+  function fallbackCopy(text, cb) {
+    try {
+      var ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.focus();
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+      if (cb) cb();
+    } catch (e) {
+      showToast('复制失败');
+    }
+  }
+
+  function colorForId(id) {
+    var s = String(id || 'u');
+    var h = 0;
+    for (var i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0;
+    return AVATAR_COLORS[h % AVATAR_COLORS.length];
+  }
+
+  function makeSvg(w, h, innerHtml, cls) {
+    var wrap = document.createElement('span');
+    if (cls) wrap.className = cls;
+    wrap.innerHTML = '<svg width="' + w + '" height="' + h + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">' + innerHtml + '</svg>';
+    return wrap;
+  }
+  function makeChevron() { return makeSvg(16, 16, '<polyline points="9 18 15 12 9 6"/>', 'chev'); }
+  function makeCheck() { return makeSvg(18, 18, '<polyline points="20 6 9 17 4 12"/>', 'check-mark'); }
+  function makeCopyIcon() { return makeSvg(12.5, 12.5, '<rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>'); }
+  function makeRefreshSvg(size) {
+    return makeSvg(size || 16, size || 16, '<path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/>');
+  }
+  function makeMomentsIcon() {
+    var wrap = document.createElement('span');
+    wrap.innerHTML =
+      '<svg class="moments-ico" viewBox="0 0 36 36" fill="none">' +
+        '<defs><mask id="ctMomentsMask"><circle cx="18" cy="18" r="16.5" fill="#fff"/>' +
+        '<polygon points="18,11.8 23.37,14.9 23.37,21.1 18,24.2 12.63,21.1 12.63,14.9" fill="#000"/>' +
+        '<g stroke="#000" stroke-width="1.7">' +
+          '<line x1="12.63" y1="14.9" x2="31" y2="4.3"/><line x1="18" y1="11.8" x2="36.37" y2="22.4"/>' +
+          '<line x1="23.37" y1="14.9" x2="23.37" y2="36"/><line x1="23.37" y1="21.1" x2="5" y2="31.7"/>' +
+          '<line x1="18" y1="24.2" x2="-0.37" y2="13.6"/><line x1="12.63" y1="21.1" x2="12.63" y2="0"/>' +
+        '</g></mask></defs>' +
+        '<g mask="url(#ctMomentsMask)">' +
+          '<path d="M18 11.8L28.83 5.55A16.5 16.5 0 0 1 34.2 21.15L23.37 14.9Z" fill="#FA5151"/>' +
+          '<path d="M23.37 14.9L34.2 21.15A16.5 16.5 0 0 1 23.37 33.6L23.37 21.1Z" fill="#FA9D3B"/>' +
+          '<path d="M23.37 21.1L23.37 33.6A16.5 16.5 0 0 1 7.17 30.45L18 24.2Z" fill="#FFC300"/>' +
+          '<path d="M18 24.2L7.17 30.45A16.5 16.5 0 0 1 1.8 14.85L12.63 21.1Z" fill="#07C160"/>' +
+          '<path d="M12.63 21.1L1.8 14.85A16.5 16.5 0 0 1 12.63 2.4L12.63 14.9Z" fill="#10AEFF"/>' +
+          '<path d="M12.63 14.9L12.63 2.4A16.5 16.5 0 0 1 28.83 5.55L18 11.8Z" fill="#6467F0"/>' +
+        '</g></svg>';
+    return wrap.firstChild;
+  }
+
+  async function apiCall(body) {
+    if (!eid) throw new Error('好友资料链接无效或已过期');
+    var req = Object.assign({}, body, {
+      initData: initData,
+      ticket: ticket,
+      sig: sig
+    });
+    var res = await fetch(base + '/contact/' + encodeURIComponent(eid) + '/data', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(req),
+      cache: 'no-store'
+    });
+    var data = null;
+    try { data = await res.json(); } catch (e) {}
+    if (!res.ok) {
+      throw new Error((data && data.error) || ('请求失败（' + res.status + '）'));
+    }
+    if (data && data.ticket) ticket = data.ticket;
+    return data || {};
+  }
+
+  function clearSyncPoll() {
+    if (syncPollTimer) {
+      clearTimeout(syncPollTimer);
+      syncPollTimer = null;
+    }
+    syncPollStep = 0;
+  }
+
+  function scheduleSyncPoll(resetStep) {
+    if (resetStep) clearSyncPoll();
+    if (!state.contact || (!state.contact.remarkPending && !state.contact.labelsSyncing)) {
+      clearSyncPoll();
+      return;
+    }
+    if (syncPollStep >= SYNC_POLL_DELAYS.length) {
+      // Final safety: if the remark already reflects what we saved, don't leave a stale badge stuck forever
+      if (state.savedRemarkTarget !== null && state.contact.remark === state.savedRemarkTarget) {
+        state.contact.remarkPending = false;
+        state.savedRemarkTarget = null;
+        if (state.view === 'profile' && modalMask.hidden) render();
+      }
+      clearSyncPoll();
+      return;
+    }
+    var delay = SYNC_POLL_DELAYS[syncPollStep];
+    var shouldReconcile = (syncPollStep === SYNC_POLL_DELAYS.length - 1);
+    syncPollStep += 1;
+    syncPollTimer = setTimeout(async function () {
+      syncPollTimer = null;
+      try {
+        var res = await apiCall({action: 'get', reconcile: shouldReconcile});
+        applyServerState(res, {pruneDraft: state.view === 'labels'});
+        if (state.contact && !state.contact.remarkPending) state.savedRemarkTarget = null;
+        if (state.view === 'profile' && modalMask.hidden && lightbox.hidden) render();
+        if (state.contact && (state.contact.remarkPending || state.contact.labelsSyncing)) {
+          scheduleSyncPoll(false);
+        } else {
+          clearSyncPoll();
+        }
+      } catch (e) {
+        clearSyncPoll();
+      }
+    }, delay);
+  }
+
+  function applyServerState(data, opts) {
+    opts = opts || {};
+    if (data.contact) state.contact = data.contact;
+    if (Array.isArray(data.allLabels)) state.allLabels = data.allLabels;
+    if (typeof data.labelsSupported === 'boolean') state.labelsSupported = data.labelsSupported;
+    if (typeof data.labelsRefreshPending === 'boolean') state.labelsRefreshPending = data.labelsRefreshPending;
+    state.labelsError = data.labelsError || '';
+
+    var validIds = {};
+    state.allLabels.forEach(function (lb) { validIds[lb.id] = true; });
+    if (opts.syncDraft && state.contact) {
+      var initMap = {};
+      (state.contact.labels || []).forEach(function (lb) { initMap[lb.id] = true; });
+      state.initialSelected = Object.assign({}, initMap);
+      state.draftSelected = Object.assign({}, initMap);
+    } else if (opts.pruneDraft) {
+      Object.keys(state.draftSelected).forEach(function (k) {
+        if (!validIds[k]) delete state.draftSelected[k];
+      });
+      if (state.contact) {
+        var freshInit = {};
+        (state.contact.labels || []).forEach(function (lb) { freshInit[lb.id] = true; });
+        state.initialSelected = freshInit;
+      }
+    }
+  }
+
+  function selectedDraftIds() {
+    var ordered = [];
+    var seen = {};
+    state.allLabels.forEach(function (lb) {
+      if (state.draftSelected[lb.id]) {
+        ordered.push(lb.id);
+        seen[lb.id] = true;
+      }
+    });
+    Object.keys(state.draftSelected).forEach(function (k) {
+      var n = parseInt(k, 10);
+      if (!isNaN(n) && state.draftSelected[k] && !seen[n]) ordered.push(n);
+    });
+    return ordered;
+  }
+
+  function isDraftDirty() {
+    var a = Object.keys(state.draftSelected).filter(function (k) { return state.draftSelected[k]; }).sort();
+    var b = Object.keys(state.initialSelected).filter(function (k) { return state.initialSelected[k]; }).sort();
+    if (a.length !== b.length) return true;
+    for (var i = 0; i < a.length; i++) if (a[i] !== b[i]) return true;
+    return false;
+  }
+
+  function syncLabelsDoneBtn() {
+    var btn = document.getElementById('labelsDoneBtn');
+    if (!btn) return;
+    if (state.busySaveLabels) {
+      btn.textContent = '保存中';
+      btn.disabled = true;
+      return;
+    }
+    btn.textContent = '完成';
+    btn.disabled = !isDraftDirty();
+  }
+
+  function openLabelsView(fromProfile) {
+    if (!state.contact || !state.contact.canEditLabels) {
+      showToast('暂不支持编辑该联系人的标签');
+      return;
+    }
+    state.enteredLabelsFromProfile = !!fromProfile;
+    state.labelQuery = '';
+    var initMap = {};
+    (state.contact.labels || []).forEach(function (lb) { initMap[lb.id] = true; });
+    state.initialSelected = Object.assign({}, initMap);
+    state.draftSelected = Object.assign({}, initMap);
+    state.view = 'labels';
+    window.scrollTo(0, 0);
+    render();
+  }
+
+  function setModalVisible(open) {
+    modalMask.hidden = !open;
+    document.body.classList.toggle('modal-open', !!open);
+    if (!open) {
+      modalSheet.style.transition = '';
+      modalSheet.style.transform = '';
+      modalSheet.textContent = '';
+    }
+  }
+  function closeModal() { setModalVisible(false); }
+  modalMask.addEventListener('click', function (ev) {
+    if (ev.target === modalMask) closeModal();
+  });
+
+  // Swipe-down to dismiss modal sheets
+  (function setupSheetSwipeDown() {
+    var sy = 0, dy = 0, active = false;
+    modalSheet.addEventListener('touchstart', function (ev) {
+      if (modalMask.hidden || ev.touches.length !== 1) return;
+      if (ev.target && ev.target.tagName === 'INPUT') return;
+      sy = ev.touches[0].clientY;
+      dy = 0;
+      active = true;
+      modalSheet.style.transition = 'none';
+    }, {passive: true});
+    modalSheet.addEventListener('touchmove', function (ev) {
+      if (!active || ev.touches.length !== 1) return;
+      dy = ev.touches[0].clientY - sy;
+      if (dy > 0) {
+        modalSheet.style.transform = 'translate3d(0,' + dy + 'px,0)';
+      }
+    }, {passive: true});
+    function finishSheetDrag() {
+      if (!active) return;
+      active = false;
+      modalSheet.style.transition = 'transform 0.18s cubic-bezier(0.22, 1, 0.36, 1)';
+      if (dy > 76) {
+        modalSheet.style.transform = 'translate3d(0,100%,0)';
+        setTimeout(closeModal, 170);
+      } else {
+        modalSheet.style.transform = 'translate3d(0,0,0)';
+      }
+    }
+    modalSheet.addEventListener('touchend', finishSheetDrag, {passive: true});
+    modalSheet.addEventListener('touchcancel', finishSheetDrag, {passive: true});
+  })();
+
+  function openAvatarLightbox(url) {
+    if (!url || !state.avatarOk) return;
+    lbImg.src = url;
+    lightbox.hidden = false;
+    document.body.classList.add('modal-open');
+  }
+  function closeAvatarLightbox() {
+    lightbox.hidden = true;
+    lbImg.removeAttribute('src');
+    document.body.classList.remove('modal-open');
+  }
+  lbClose.addEventListener('click', closeAvatarLightbox);
+  lightbox.addEventListener('click', function (ev) {
+    if (ev.target === lightbox) closeAvatarLightbox();
+  });
+
+  function goBack() {
+    if (!lightbox.hidden) { closeAvatarLightbox(); return true; }
+    if (!modalMask.hidden) { closeModal(); return true; }
+    if (state.view === 'label_mgr') {
+      state.view = 'labels';
+      window.scrollTo(0, 0);
+      render();
+      return true;
+    }
+    if (state.view === 'labels') {
+      state.view = 'profile';
+      window.scrollTo(0, 0);
+      render();
+      return true;
+    }
+    return false;
+  }
+
+  // Wire Telegram native BackButton events (iOS WKWebView receiveEvent + Desktop postMessage)
+  window.Telegram = window.Telegram || {};
+  window.Telegram.WebView = window.Telegram.WebView || {};
+  var prevTgReceive = window.Telegram.WebView.receiveEvent;
+  window.Telegram.WebView.receiveEvent = function (eventType, eventData) {
+    if (eventType === 'back_button_pressed') goBack();
+    if (typeof prevTgReceive === 'function') prevTgReceive(eventType, eventData);
+  };
+  window.addEventListener('message', function (ev) {
+    try {
+      var d = typeof ev.data === 'string' ? JSON.parse(ev.data) : ev.data;
+      if (d && d.eventType === 'back_button_pressed') goBack();
+    } catch (e) {}
+  });
+  if (window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.onEvent) {
+    try { window.Telegram.WebApp.onEvent('backButtonClicked', goBack); } catch (e) {}
+  }
+
+  // Smooth iOS left-edge swipe-back gesture on sub-views
+  (function setupEdgeSwipeBack() {
+    var EDGE_ZONE = 42;
+    var COMMIT_DIST = 78;
+    var tracking = false;
+    var locked = false;
+    var armed = false;
+    var startX = 0;
+    var startY = 0;
+    var startAt = 0;
+    var lastDx = 0;
+
+    function canSwipeBack() {
+      return !state.loading && !state.error && state.view !== 'profile' && modalMask.hidden && lightbox.hidden;
+    }
+
+    function resetStage() {
+      tracking = false;
+      locked = false;
+      armed = false;
+      lastDx = 0;
+      edgeBackPill.classList.remove('visible', 'armed');
+      viewStage.classList.remove('swiping');
+      viewStage.style.transition = '';
+      viewStage.style.transform = '';
+    }
+
+    document.addEventListener('touchstart', function (ev) {
+      if (!canSwipeBack() || ev.touches.length !== 1) return;
+      var t = ev.touches[0];
+      if (t.clientX > EDGE_ZONE) return;
+      tracking = true;
+      locked = false;
+      armed = false;
+      startX = t.clientX;
+      startY = t.clientY;
+      startAt = Date.now();
+      lastDx = 0;
+    }, {passive: true});
+
+    document.addEventListener('touchmove', function (ev) {
+      if (!tracking || ev.touches.length !== 1) return;
+      var t = ev.touches[0];
+      var dx = t.clientX - startX;
+      var dy = t.clientY - startY;
+      if (!locked) {
+        if (dx < 8 && Math.abs(dy) < 8) return;
+        if (dx <= 0 || Math.abs(dy) * 1.2 > dx) {
+          tracking = false;
+          return;
+        }
+        locked = true;
+        viewStage.classList.add('swiping');
+        viewStage.style.transition = 'none';
+      }
+      ev.preventDefault();
+      var clamped = Math.max(0, Math.min(window.innerWidth, dx));
+      lastDx = clamped;
+      viewStage.style.transform = 'translate3d(' + clamped + 'px, 0, 0)';
+      edgeBackPill.classList.toggle('visible', clamped > 18);
+      var shouldArm = clamped >= COMMIT_DIST;
+      if (shouldArm !== armed) {
+        armed = shouldArm;
+        edgeBackPill.classList.toggle('armed', armed);
+        if (armed) haptic('light');
+      }
+    }, {passive: false});
+
+    function onTouchEnd() {
+      if (!tracking) return;
+      if (!locked) { tracking = false; return; }
+      var dt = Math.max(1, Date.now() - startAt);
+      var vx = lastDx / dt;
+      var threshold = Math.min(COMMIT_DIST, window.innerWidth * 0.24);
+      var commit = lastDx >= threshold || (lastDx > 36 && vx > 0.45);
+      tracking = false;
+      locked = false;
+      edgeBackPill.classList.remove('visible', 'armed');
+      if (commit) {
+        viewStage.style.transition = 'transform 0.19s cubic-bezier(0.22, 1, 0.36, 1)';
+        viewStage.style.transform = 'translate3d(' + window.innerWidth + 'px, 0, 0)';
+        setTimeout(function () {
+          resetStage();
+          goBack();
+        }, 185);
+      } else {
+        viewStage.style.transition = 'transform 0.18s cubic-bezier(0.22, 1, 0.36, 1)';
+        viewStage.style.transform = 'translate3d(0, 0, 0)';
+        setTimeout(resetStage, 185);
+      }
+    }
+    document.addEventListener('touchend', onTouchEnd, {passive: true});
+    document.addEventListener('touchcancel', onTouchEnd, {passive: true});
+  })();
+
+  // Modals (WeChat-native top Cancel/Done bar on text input sheets)
+  function openRemarkModal() {
+    var c = state.contact;
+    if (!c || !c.canEditRemark) return;
+    modalSheet.textContent = '';
+
+    var handle = document.createElement('div');
+    handle.className = 'sheet-handle';
+    modalSheet.appendChild(handle);
+
+    var hdr = document.createElement('div');
+    hdr.className = 'sheet-hdr';
+    var cancelBtn = document.createElement('button');
+    cancelBtn.className = 'sheet-cancel';
+    cancelBtn.type = 'button';
+    cancelBtn.textContent = '取消';
+    cancelBtn.addEventListener('click', closeModal);
+
+    var title = document.createElement('div');
+    title.className = 'sheet-title';
+    title.textContent = '设置备注';
+
+    var okBtn = document.createElement('button');
+    okBtn.className = 'nav-done-btn';
+    okBtn.type = 'button';
+    okBtn.textContent = '完成';
+
+    hdr.appendChild(cancelBtn);
+    hdr.appendChild(title);
+    hdr.appendChild(okBtn);
+    modalSheet.appendChild(hdr);
+
+    var field = document.createElement('div');
+    field.className = 'modal-field';
+    var inp = document.createElement('input');
+    inp.className = 'modal-input';
+    inp.type = 'text';
+    inp.placeholder = '输入备注名，留空则清除备注';
+    inp.value = c.remark || '';
+    inp.maxLength = 64;
+
+    var clr = document.createElement('button');
+    clr.className = 'search-clear';
+    clr.type = 'button';
+    clr.textContent = '×';
+    clr.setAttribute('aria-label', '清空');
+    clr.hidden = !inp.value;
+    clr.addEventListener('click', function () {
+      inp.value = '';
+      clr.hidden = true;
+      inp.focus();
+    });
+    inp.addEventListener('input', function () { clr.hidden = !inp.value; });
+
+    field.appendChild(inp);
+    field.appendChild(clr);
+    modalSheet.appendChild(field);
+
+    var errEl = document.createElement('div');
+    errEl.className = 'modal-err';
+    errEl.hidden = true;
+    modalSheet.appendChild(errEl);
+
+    var hint = document.createElement('p');
+    hint.className = 'modal-hint';
+    hint.textContent = c.autoRename
+      ? '保存后自动同步到微信，当前 Telegram 会话标题也会跟随更新。'
+      : '保存后自动同步到微信。';
+    modalSheet.appendChild(hint);
+
+    async function submitRemark() {
+      var val = inp.value.trim();
+      okBtn.disabled = true;
+      cancelBtn.disabled = true;
+      okBtn.textContent = '保存中';
+      errEl.hidden = true;
+      try {
+        var res = await apiCall({action: 'set_remark', remark: val});
+        state.savedRemarkTarget = val;
+        applyServerState(res);
+        closeModal();
+        render();
+        showToast(res.message || '已保存备注');
+        scheduleSyncPoll(true);
+      } catch (e) {
+        errEl.textContent = e.message || '修改备注失败';
+        errEl.hidden = false;
+        okBtn.disabled = false;
+        cancelBtn.disabled = false;
+        okBtn.textContent = '完成';
+      }
+    }
+    okBtn.addEventListener('click', submitRemark);
+    inp.addEventListener('keydown', function (ev) {
+      if (ev.key === 'Enter') { ev.preventDefault(); submitRemark(); }
+    });
+
+    setModalVisible(true);
+    setTimeout(function () { inp.focus(); }, 40);
+  }
+
+  async function doCreateLabel(name, autoSelect) {
+    var v = validateLabelName(name);
+    if (v.err) {
+      showToast(v.err);
+      return false;
+    }
+    var res = await apiCall({action: 'create_label', name: v.name});
+    applyServerState(res, {pruneDraft: true});
+    if (autoSelect && res.createdLabel && res.createdLabel.id != null) {
+      state.draftSelected[res.createdLabel.id] = true;
+    }
+    state.labelQuery = '';
+    render();
+    showToast(res.message || '已新建标签');
+    return true;
+  }
+
+  function openCreateLabelModal(autoSelect) {
+    modalSheet.textContent = '';
+
+    var handle = document.createElement('div');
+    handle.className = 'sheet-handle';
+    modalSheet.appendChild(handle);
+
+    var hdr = document.createElement('div');
+    hdr.className = 'sheet-hdr';
+    var cancelBtn = document.createElement('button');
+    cancelBtn.className = 'sheet-cancel';
+    cancelBtn.type = 'button';
+    cancelBtn.textContent = '取消';
+    cancelBtn.addEventListener('click', closeModal);
+
+    var title = document.createElement('div');
+    title.className = 'sheet-title';
+    title.textContent = '新建标签';
+
+    var okBtn = document.createElement('button');
+    okBtn.className = 'nav-done-btn';
+    okBtn.type = 'button';
+    okBtn.textContent = '完成';
+
+    hdr.appendChild(cancelBtn);
+    hdr.appendChild(title);
+    hdr.appendChild(okBtn);
+    modalSheet.appendChild(hdr);
+
+    var field = document.createElement('div');
+    field.className = 'modal-field';
+    var inp = document.createElement('input');
+    inp.className = 'modal-input';
+    inp.type = 'text';
+    inp.placeholder = '输入标签名称';
+    inp.maxLength = 36;
+    field.appendChild(inp);
+    modalSheet.appendChild(field);
+
+    var errEl = document.createElement('div');
+    errEl.className = 'modal-err';
+    errEl.hidden = true;
+    modalSheet.appendChild(errEl);
+
+    var hint = document.createElement('p');
+    hint.className = 'modal-hint';
+    hint.textContent = autoSelect
+      ? '新建后将自动为当前好友勾选，再点右上角「完成」保存。'
+      : '不能包含顿号、逗号或分号（、，；,;），最多 36 个字符。';
+    modalSheet.appendChild(hint);
+
+    async function submitCreate() {
+      var v = validateLabelName(inp.value);
+      if (v.err) {
+        errEl.textContent = v.err;
+        errEl.hidden = false;
+        return;
+      }
+      okBtn.disabled = true;
+      cancelBtn.disabled = true;
+      okBtn.textContent = '创建中';
+      errEl.hidden = true;
+      try {
+        await doCreateLabel(v.name, autoSelect);
+        closeModal();
+      } catch (e) {
+        errEl.textContent = e.message || '新建标签失败';
+        errEl.hidden = false;
+        okBtn.disabled = false;
+        cancelBtn.disabled = false;
+        okBtn.textContent = '完成';
+      }
+    }
+    okBtn.addEventListener('click', submitCreate);
+    inp.addEventListener('keydown', function (ev) {
+      if (ev.key === 'Enter') { ev.preventDefault(); submitCreate(); }
+    });
+
+    setModalVisible(true);
+    setTimeout(function () { inp.focus(); }, 40);
+  }
+
+  function openRenameLabelModal(lb) {
+    modalSheet.textContent = '';
+
+    var handle = document.createElement('div');
+    handle.className = 'sheet-handle';
+    modalSheet.appendChild(handle);
+
+    var hdr = document.createElement('div');
+    hdr.className = 'sheet-hdr';
+    var cancelBtn = document.createElement('button');
+    cancelBtn.className = 'sheet-cancel';
+    cancelBtn.type = 'button';
+    cancelBtn.textContent = '取消';
+    cancelBtn.addEventListener('click', closeModal);
+
+    var title = document.createElement('div');
+    title.className = 'sheet-title';
+    title.textContent = '重命名标签';
+
+    var okBtn = document.createElement('button');
+    okBtn.className = 'nav-done-btn';
+    okBtn.type = 'button';
+    okBtn.textContent = '完成';
+
+    hdr.appendChild(cancelBtn);
+    hdr.appendChild(title);
+    hdr.appendChild(okBtn);
+    modalSheet.appendChild(hdr);
+
+    var field = document.createElement('div');
+    field.className = 'modal-field';
+    var inp = document.createElement('input');
+    inp.className = 'modal-input';
+    inp.type = 'text';
+    inp.value = lb.name;
+    inp.maxLength = 36;
+    field.appendChild(inp);
+    modalSheet.appendChild(field);
+
+    var errEl = document.createElement('div');
+    errEl.className = 'modal-err';
+    errEl.hidden = true;
+    modalSheet.appendChild(errEl);
+
+    async function submitRename() {
+      var v = validateLabelName(inp.value);
+      if (v.err) {
+        errEl.textContent = v.err;
+        errEl.hidden = false;
+        return;
+      }
+      if (v.name === lb.name) { closeModal(); return; }
+      okBtn.disabled = true;
+      cancelBtn.disabled = true;
+      okBtn.textContent = '保存中';
+      errEl.hidden = true;
+      try {
+        var res = await apiCall({action: 'rename_label', labelId: lb.id, name: v.name});
+        applyServerState(res, {pruneDraft: true});
+        closeModal();
+        render();
+        showToast(res.message || '已重命名标签');
+      } catch (e) {
+        errEl.textContent = e.message || '重命名失败';
+        errEl.hidden = false;
+        okBtn.disabled = false;
+        cancelBtn.disabled = false;
+        okBtn.textContent = '完成';
+      }
+    }
+    okBtn.addEventListener('click', submitRename);
+    inp.addEventListener('keydown', function (ev) {
+      if (ev.key === 'Enter') { ev.preventDefault(); submitRename(); }
+    });
+
+    setModalVisible(true);
+    setTimeout(function () { inp.focus(); inp.select(); }, 40);
+  }
+
+  function openConfirmModal(titleText, descText, confirmLabel, onConfirm) {
+    modalSheet.textContent = '';
+
+    var handle = document.createElement('div');
+    handle.className = 'sheet-handle';
+    modalSheet.appendChild(handle);
+
+    var title = document.createElement('div');
+    title.className = 'sheet-title';
+    title.style.marginBottom = '6px';
+    title.textContent = titleText;
+    modalSheet.appendChild(title);
+
+    var desc = document.createElement('p');
+    desc.className = 'modal-desc';
+    desc.textContent = descText;
+    modalSheet.appendChild(desc);
+
+    var errEl = document.createElement('div');
+    errEl.className = 'modal-err';
+    errEl.hidden = true;
+    modalSheet.appendChild(errEl);
+
+    var btns = document.createElement('div');
+    btns.className = 'modal-btns';
+    var cancelBtn = document.createElement('button');
+    cancelBtn.className = 'modal-btn cancel';
+    cancelBtn.type = 'button';
+    cancelBtn.textContent = '取消';
+    cancelBtn.addEventListener('click', closeModal);
+
+    var delBtn = document.createElement('button');
+    delBtn.className = 'modal-btn danger';
+    delBtn.type = 'button';
+    delBtn.textContent = confirmLabel;
+    delBtn.addEventListener('click', async function () {
+      delBtn.disabled = true;
+      cancelBtn.disabled = true;
+      delBtn.textContent = '处理中…';
+      errEl.hidden = true;
+      try {
+        await onConfirm();
+        closeModal();
+        render();
+      } catch (e) {
+        errEl.textContent = e.message || '操作失败';
+        errEl.hidden = false;
+        delBtn.disabled = false;
+        cancelBtn.disabled = false;
+        delBtn.textContent = confirmLabel;
+      }
+    });
+
+    btns.appendChild(cancelBtn);
+    btns.appendChild(delBtn);
+    modalSheet.appendChild(btns);
+    setModalVisible(true);
+  }
+
+  function openDeleteLabelModal(lb) {
+    openConfirmModal(
+      '删除标签「' + lb.name + '」？',
+      '删除后该标签会从所有微信好友身上移除，好友关系和聊天记录不受影响。',
+      '确认删除',
+      async function () {
+        var res = await apiCall({action: 'delete_label', labelId: lb.id});
+        delete state.draftSelected[lb.id];
+        applyServerState(res, {pruneDraft: true});
+        showToast(res.message || '已删除标签');
+      }
+    );
+  }
+
+  function openRemoveContactModal() {
+    var c = state.contact;
+    if (!c || !c.canRemove) return;
+    openConfirmModal(
+      '删除好友「' + (c.displayNameRendered || c.displayName || c.id) + '」？',
+      '删除后聊天记录和当前 Telegram 会话的绑定仍会保留；之后想再加回来需要重新发送好友请求。',
+      '确认删除',
+      async function () {
+        var res = await apiCall({action: 'remove_contact'});
+        applyServerState(res, {syncDraft: true});
+        showToast(res.message || '已删除微信好友');
+      }
+    );
+  }
+
+  async function togglePrivacy(field, value) {
+    if (state.busyPrivacy || !state.contact || !state.contact.privacy) return;
+    haptic('light');
+    state.busyPrivacy = true;
+    render();
+    try {
+      var res = await apiCall({action: 'set_privacy', field: field, value: !!value});
+      applyServerState(res);
+      showToast(res.message || '已更新朋友权限');
+    } catch (e) {
+      showToast(e.message || '修改权限失败');
+    } finally {
+      state.busyPrivacy = false;
+      render();
+    }
+  }
+
+  async function saveSelectedLabels() {
+    if (state.busySaveLabels || !isDraftDirty()) return;
+    state.busySaveLabels = true;
+    syncLabelsDoneBtn();
+    try {
+      var ids = selectedDraftIds();
+      var res = await apiCall({action: 'save_labels', labelIds: ids});
+      applyServerState(res, {syncDraft: true});
+      showToast(res.message || '已更新好友标签');
+      if (state.enteredLabelsFromProfile) {
+        state.view = 'profile';
+        window.scrollTo(0, 0);
+      }
+      scheduleSyncPoll(true);
+    } catch (e) {
+      showToast(e.message || '保存标签失败');
+    } finally {
+      state.busySaveLabels = false;
+      render();
+    }
+  }
+
+  async function refreshCurrentView() {
+    if (state.busyRefresh) return;
+    state.busyRefresh = true;
+    render();
+    try {
+      if (state.view === 'labels' || state.view === 'label_mgr') {
+        var res = await apiCall({action: 'refresh_labels'});
+        applyServerState(res, {pruneDraft: true});
+        showToast(res.message || '已刷新标签');
+      } else {
+        var res2 = await apiCall({action: 'get', refresh: true});
+        applyServerState(res2);
+        if (state.contact && !state.contact.remarkPending) state.savedRemarkTarget = null;
+        showToast(res2.notice || res2.message || '已从微信刷新资料');
+      }
+    } catch (e) {
+      showToast(e.message || '刷新失败');
+    } finally {
+      state.busyRefresh = false;
+      render();
+    }
+  }
+
+  // Renderers
+  function renderProfileView() {
+    var c = state.contact;
+    var wrap = document.createElement('div');
+    wrap.className = 'profile-wrap';
+
+    // 1. Inset Rounded Hero Card (with subtle top-right refresh pill)
+    var hero = document.createElement('section');
+    hero.className = 'hero-card';
+
+    var refBtn = document.createElement('button');
+    refBtn.className = 'hero-refresh' + (state.busyRefresh ? ' spinning' : '');
+    refBtn.type = 'button';
+    refBtn.setAttribute('aria-label', '从微信刷新资料');
+    refBtn.appendChild(makeRefreshSvg(15));
+    refBtn.addEventListener('click', refreshCurrentView);
+    hero.appendChild(refBtn);
+
+    var avWrap = document.createElement('div');
+    avWrap.className = 'avatar-wrap';
+    avWrap.style.background = colorForId(c.id);
+    var initialChar = (c.displayNameRendered || c.displayName || c.id || '?').trim().slice(0, 1).toUpperCase();
+    avWrap.textContent = initialChar;
+    if (c.avatarUrl) {
+      var img = document.createElement('img');
+      img.alt = c.displayNameRendered || c.displayName || '头像';
+      img.decoding = 'async';
+      img.onload = function () { state.avatarOk = true; };
+      img.onerror = function () {
+        state.avatarOk = false;
+        if (img.parentNode) img.parentNode.removeChild(img);
+        avWrap.textContent = initialChar;
+      };
+      img.src = c.avatarUrl;
+      avWrap.textContent = '';
+      avWrap.appendChild(img);
+      avWrap.addEventListener('click', function () { openAvatarLightbox(c.avatarUrl); });
+    }
+    hero.appendChild(avWrap);
+
+    var body = document.createElement('div');
+    body.className = 'hero-body';
+
+    var nameRow = document.createElement('div');
+    nameRow.className = 'hero-name-row';
+    var nameEl = document.createElement('div');
+    nameEl.className = 'hero-name';
+    nameEl.textContent = c.displayNameRendered || c.displayName || c.id;
+    nameRow.appendChild(nameEl);
+
+    if (c.gender === 'male' || c.gender === 'female') {
+      var gSpan = document.createElement('span');
+      gSpan.className = 'gender-ico ' + c.gender;
+      gSpan.setAttribute('aria-label', c.gender === 'male' ? '男' : '女');
+      gSpan.innerHTML = c.gender === 'male'
+        ? '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="14" r="6"/><line x1="20" y1="4" x2="14.2" y2="9.8"/><polyline points="15 4 20 4 20 9"/></svg>'
+        : '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="9" r="6"/><line x1="12" y1="15" x2="12" y2="22"/><line x1="9" y1="19" x2="15" y2="19"/></svg>';
+      nameRow.appendChild(gSpan);
+    }
+    if (c.relationLabel) {
+      var badge = document.createElement('span');
+      badge.className = 'rel-badge ' + (c.relation || 'unknown');
+      badge.textContent = c.relationLabel;
+      nameRow.appendChild(badge);
+    }
+    body.appendChild(nameRow);
+
+    var stack = document.createElement('div');
+    stack.className = 'meta-stack';
+
+    if (c.nicknameRendered && c.nicknameRendered !== (c.displayNameRendered || c.displayName)) {
+      var nickLine = document.createElement('div');
+      nickLine.className = 'meta-line';
+      nickLine.textContent = '昵称：' + c.nicknameRendered;
+      stack.appendChild(nickLine);
+    }
+
+    var primaryId = c.alias || c.id;
+    var wxLine = document.createElement('div');
+    wxLine.className = 'meta-line';
+    var wxCopy = document.createElement('button');
+    wxCopy.className = 'meta-copy';
+    wxCopy.type = 'button';
+    wxCopy.appendChild(document.createTextNode('微信号：' + primaryId));
+    wxCopy.appendChild(makeCopyIcon());
+    wxCopy.addEventListener('click', function () { copyText(primaryId, '微信号'); });
+    wxLine.appendChild(wxCopy);
+    stack.appendChild(wxLine);
+
+    if (c.alias && c.alias !== c.id) {
+      var idLine = document.createElement('div');
+      idLine.className = 'meta-line';
+      var idCopy = document.createElement('button');
+      idCopy.className = 'meta-copy';
+      idCopy.type = 'button';
+      idCopy.appendChild(document.createTextNode('wxid：' + c.id));
+      idCopy.appendChild(makeCopyIcon());
+      idCopy.addEventListener('click', function () { copyText(c.id, 'wxid'); });
+      idLine.appendChild(idCopy);
+      stack.appendChild(idLine);
+    }
+
+    if (c.region) {
+      var regLine = document.createElement('div');
+      regLine.className = 'meta-line';
+      regLine.textContent = '地区：' + c.region;
+      stack.appendChild(regLine);
+    }
+    body.appendChild(stack);
+
+    if (c.signature) {
+      var sigEl = document.createElement('div');
+      sigEl.className = 'meta-sig';
+      sigEl.textContent = c.signature;
+      body.appendChild(sigEl);
+    }
+    if (c.remarkPending) {
+      var syncEl = document.createElement('div');
+      syncEl.className = 'sync-pill';
+      var dot = document.createElement('span');
+      dot.className = 'sync-dot';
+      syncEl.appendChild(dot);
+      syncEl.appendChild(document.createTextNode('备注同步中'));
+      body.appendChild(syncEl);
+    }
+
+    hero.appendChild(body);
+    wrap.appendChild(hero);
+
+    // 2. Remark & Labels card
+    var secBasic = document.createElement('section');
+    secBasic.className = 'section';
+    var grpBasic = document.createElement('div');
+    grpBasic.className = 'card-group';
+
+    var remarkCell = document.createElement(c.canEditRemark ? 'button' : 'div');
+    remarkCell.className = 'cell' + (c.canEditRemark ? ' tap' : '');
+    if (c.canEditRemark) remarkCell.type = 'button';
+    var rLeft = document.createElement('div');
+    rLeft.className = 'cell-left';
+    var rTitle = document.createElement('span');
+    rTitle.className = 'cell-title';
+    rTitle.textContent = '备注';
+    rLeft.appendChild(rTitle);
+    var rRight = document.createElement('div');
+    rRight.className = 'cell-right';
+    var rVal = document.createElement('span');
+    rVal.className = 'cell-val' + (c.remark ? '' : ' empty');
+    rVal.textContent = c.remark || (c.canEditRemark ? '添加备注' : '无');
+    rRight.appendChild(rVal);
+    if (c.canEditRemark) {
+      rRight.appendChild(makeChevron());
+      remarkCell.addEventListener('click', openRemarkModal);
+    }
+    remarkCell.appendChild(rLeft);
+    remarkCell.appendChild(rRight);
+    grpBasic.appendChild(remarkCell);
+
+    if (state.labelsSupported && c.relation !== 'non_contact') {
+      var lblCell = document.createElement(c.canEditLabels ? 'button' : 'div');
+      lblCell.className = 'cell' + (c.canEditLabels ? ' tap' : '');
+      if (c.canEditLabels) lblCell.type = 'button';
+      var lLeft = document.createElement('div');
+      lLeft.className = 'cell-left';
+      var lTitle = document.createElement('span');
+      lTitle.className = 'cell-title';
+      lTitle.textContent = '标签';
+      lLeft.appendChild(lTitle);
+
+      var lRight = document.createElement('div');
+      lRight.className = 'cell-right';
+      if (c.labels && c.labels.length) {
+        var tagsWrap = document.createElement('div');
+        tagsWrap.className = 'cell-tags';
+        c.labels.forEach(function (lb) {
+          var pill = document.createElement('span');
+          pill.className = 'tag-pill-sm';
+          pill.textContent = lb.name;
+          tagsWrap.appendChild(pill);
+        });
+        lRight.appendChild(tagsWrap);
+      } else {
+        var lVal = document.createElement('span');
+        lVal.className = 'cell-val empty';
+        lVal.textContent = c.canEditLabels ? '添加标签' : '无';
+        lRight.appendChild(lVal);
+      }
+      if (c.canEditLabels) {
+        lRight.appendChild(makeChevron());
+        lblCell.addEventListener('click', function () { openLabelsView(true); });
+      }
+      lblCell.appendChild(lLeft);
+      lblCell.appendChild(lRight);
+      grpBasic.appendChild(lblCell);
+    }
+    secBasic.appendChild(grpBasic);
+    if (c.labelsSyncing) {
+      var lFt = document.createElement('div');
+      lFt.className = 'section-ft';
+      lFt.textContent = '标签正在与微信同步…';
+      secBasic.appendChild(lFt);
+    }
+    wrap.appendChild(secBasic);
+
+    // 3. Unified Friend Privacy card
+    if (c.relation !== 'non_contact' && (c.privacy || c.privacyUnavailable)) {
+      var secPriv = document.createElement('section');
+      secPriv.className = 'section';
+      var privHd = document.createElement('div');
+      privHd.className = 'section-hd';
+      privHd.textContent = '朋友权限';
+      secPriv.appendChild(privHd);
+
+      var grpPriv = document.createElement('div');
+      grpPriv.className = 'card-group';
+      if (c.privacy) {
+        var isChatsOnly = !!c.privacy.chatsOnly;
+
+        function makeRadioRow(label, targetChatsOnly, checked) {
+          var row = document.createElement('button');
+          row.className = 'cell tap' + (state.busyPrivacy ? ' disabled' : '');
+          row.type = 'button';
+          var left = document.createElement('div');
+          left.className = 'cell-left';
+          var t = document.createElement('span');
+          t.className = 'cell-title';
+          t.textContent = label;
+          left.appendChild(t);
+          row.appendChild(left);
+          if (checked) row.appendChild(makeCheck());
+          row.addEventListener('click', function () {
+            if (checked || state.busyPrivacy) return;
+            togglePrivacy('chatsOnly', targetChatsOnly);
+          });
+          return row;
+        }
+
+        grpPriv.appendChild(makeRadioRow('聊天、朋友圈等', false, !isChatsOnly));
+        grpPriv.appendChild(makeRadioRow('仅聊天', true, isChatsOnly));
+
+        if (!isChatsOnly) {
+          var subHd = document.createElement('div');
+          subHd.className = 'cell-subhd';
+          subHd.textContent = '朋友圈和状态';
+          grpPriv.appendChild(subHd);
+
+          function makeSwitchRow(label, field, checked) {
+            var row = document.createElement('div');
+            row.className = 'cell';
+            var left = document.createElement('div');
+            left.className = 'cell-left';
+            var t = document.createElement('span');
+            t.className = 'cell-title';
+            t.textContent = label;
+            left.appendChild(t);
+            row.appendChild(left);
+
+            var sw = document.createElement('button');
+            sw.className = 'wx-switch';
+            sw.type = 'button';
+            sw.setAttribute('role', 'switch');
+            sw.setAttribute('aria-label', label);
+            sw.setAttribute('aria-checked', checked ? 'true' : 'false');
+            sw.disabled = state.busyPrivacy;
+            sw.addEventListener('click', function () {
+              togglePrivacy(field, !checked);
+            });
+            row.appendChild(sw);
+            return row;
+          }
+
+          grpPriv.appendChild(makeSwitchRow('不让 TA 看我', 'hideMyPosts', !!c.privacy.hideMyPosts));
+          grpPriv.appendChild(makeSwitchRow('不看 TA', 'hideTheirPosts', !!c.privacy.hideTheirPosts));
+        }
+
+        secPriv.appendChild(grpPriv);
+        if (isChatsOnly) {
+          var pFt = document.createElement('div');
+          pFt.className = 'section-ft';
+          pFt.textContent = '仅聊天模式下，双方互不可见朋友圈。';
+          secPriv.appendChild(pFt);
+        }
+      } else {
+        var noteRow = document.createElement('div');
+        noteRow.className = 'cell-note';
+        noteRow.textContent = c.privacyUnavailable;
+        grpPriv.appendChild(noteRow);
+        secPriv.appendChild(grpPriv);
+      }
+      wrap.appendChild(secPriv);
+    }
+
+    // 4. Moments card
+    if (c.relation !== 'non_contact' && c.momentsPageUrl) {
+      var secMom = document.createElement('section');
+      secMom.className = 'section';
+      var grpMom = document.createElement('div');
+      grpMom.className = 'card-group';
+      var momCell = document.createElement('button');
+      momCell.className = 'cell tap';
+      momCell.type = 'button';
+      var mLeft = document.createElement('div');
+      mLeft.className = 'cell-left';
+      mLeft.appendChild(makeMomentsIcon());
+      var mTitle = document.createElement('span');
+      mTitle.className = 'cell-title';
+      mTitle.textContent = '朋友圈';
+      mLeft.appendChild(mTitle);
+      momCell.appendChild(mLeft);
+      momCell.appendChild(makeChevron());
+      momCell.addEventListener('click', function () {
+        var dest = c.momentsPageUrl + (inTg ? location.hash : '');
+        location.href = dest;
+      });
+      grpMom.appendChild(momCell);
+      secMom.appendChild(grpMom);
+      wrap.appendChild(secMom);
+    }
+
+    // 5. Remove contact card
+    if (c.canRemove) {
+      var secDel = document.createElement('section');
+      secDel.className = 'section';
+      var grpDel = document.createElement('div');
+      grpDel.className = 'card-group';
+      var delCell = document.createElement('button');
+      delCell.className = 'cell tap cell-danger';
+      delCell.type = 'button';
+      delCell.textContent = '删除好友';
+      delCell.addEventListener('click', openRemoveContactModal);
+      grpDel.appendChild(delCell);
+      secDel.appendChild(grpDel);
+      wrap.appendChild(secDel);
+    }
+
+    return wrap;
+  }
+
+  function buildLabelsBody() {
+    var body = document.createDocumentFragment();
+    var q = state.labelQuery.trim();
+    var qLow = q.toLowerCase();
+
+    var filtered = state.allLabels.filter(function (lb) {
+      return !qLow || lb.name.toLowerCase().indexOf(qLow) !== -1;
+    });
+    var exactExists = q && state.allLabels.some(function (lb) { return lb.name === q; });
+
+    if (q && !exactExists) {
+      var quickBtn = document.createElement('button');
+      quickBtn.className = 'quick-add-btn';
+      quickBtn.type = 'button';
+      quickBtn.textContent = '+ 新建并勾选「' + q + '」';
+      quickBtn.addEventListener('click', async function () {
+        quickBtn.disabled = true;
+        try {
+          await doCreateLabel(q, true);
+        } catch (e) {
+          showToast(e.message || '新建标签失败');
+          quickBtn.disabled = false;
+        }
+      });
+      body.appendChild(quickBtn);
+    }
+
+    var selIds = selectedDraftIds();
+    if (selIds.length > 0) {
+      var byId = {};
+      state.allLabels.forEach(function (lb) { byId[lb.id] = lb.name; });
+      var strip = document.createElement('div');
+      strip.className = 'selected-strip';
+      var shd = document.createElement('div');
+      shd.className = 'strip-hd';
+      var sCnt = document.createElement('span');
+      sCnt.textContent = '已选（' + selIds.length + '）';
+      var clearBtn = document.createElement('button');
+      clearBtn.className = 'text-action muted';
+      clearBtn.type = 'button';
+      clearBtn.textContent = '清空';
+      clearBtn.addEventListener('click', function () {
+        state.draftSelected = {};
+        refreshLabelsBody();
+      });
+      shd.appendChild(sCnt);
+      shd.appendChild(clearBtn);
+      strip.appendChild(shd);
+
+      var pills = document.createElement('div');
+      pills.className = 'selected-pills';
+      selIds.forEach(function (lid) {
+        var sp = document.createElement('button');
+        sp.className = 'sel-pill';
+        sp.type = 'button';
+        sp.textContent = (byId[lid] || ('#' + lid)) + ' ×';
+        sp.addEventListener('click', function () {
+          delete state.draftSelected[lid];
+          refreshLabelsBody();
+        });
+        pills.appendChild(sp);
+      });
+      strip.appendChild(pills);
+      body.appendChild(strip);
+    }
+
+    // "我的标签" header with "刷新" & "管理" (matching official WeChat)
+    var hd = document.createElement('div');
+    hd.className = 'my-labels-hd';
+    var hTitle = document.createElement('div');
+    hTitle.className = 'my-labels-title';
+    hTitle.textContent = '我的标签';
+
+    var acts = document.createElement('div');
+    acts.className = 'my-labels-acts';
+
+    var refAct = document.createElement('button');
+    refAct.className = 'text-action muted' + (state.busyRefresh ? ' spinning' : '');
+    refAct.type = 'button';
+    refAct.appendChild(makeRefreshSvg(13));
+    refAct.appendChild(document.createTextNode('刷新'));
+    refAct.addEventListener('click', refreshCurrentView);
+
+    var mgrAct = document.createElement('button');
+    mgrAct.className = 'text-action';
+    mgrAct.type = 'button';
+    mgrAct.textContent = '管理';
+    mgrAct.addEventListener('click', function () {
+      state.view = 'label_mgr';
+      window.scrollTo(0, 0);
+      render();
+    });
+
+    acts.appendChild(refAct);
+    acts.appendChild(mgrAct);
+    hd.appendChild(hTitle);
+    hd.appendChild(acts);
+    body.appendChild(hd);
+
+    // Chip grid (always includes clean "+ 新建标签" pill, matching WeChat)
+    var grid = document.createElement('div');
+    grid.className = 'chips-grid';
+
+    filtered.forEach(function (lb) {
+      var on = !!state.draftSelected[lb.id];
+      var chip = document.createElement('button');
+      chip.className = 'chip' + (on ? ' selected' : '');
+      chip.type = 'button';
+      chip.setAttribute('aria-pressed', on ? 'true' : 'false');
+      chip.textContent = lb.name;
+      chip.addEventListener('click', function () {
+        haptic('light');
+        if (state.draftSelected[lb.id]) delete state.draftSelected[lb.id];
+        else state.draftSelected[lb.id] = true;
+        refreshLabelsBody();
+      });
+      grid.appendChild(chip);
+    });
+
+    if (!q) {
+      var addChip = document.createElement('button');
+      addChip.className = 'chip add-chip';
+      addChip.type = 'button';
+      addChip.textContent = '+ 新建标签';
+      addChip.addEventListener('click', function () { openCreateLabelModal(true); });
+      grid.appendChild(addChip);
+    }
+    body.appendChild(grid);
+
+    if (state.labelsRefreshPending) {
+      var pNote = document.createElement('div');
+      pNote.className = 'labels-note';
+      pNote.textContent = '标签列表正在后台与微信同步，稍后可点右上角刷新。';
+      body.appendChild(pNote);
+    } else if (state.labelsError) {
+      var eNote = document.createElement('div');
+      eNote.className = 'labels-note';
+      eNote.textContent = '读取标签失败：' + state.labelsError;
+      body.appendChild(eNote);
+    } else if (q && !filtered.length) {
+      var noHit = document.createElement('div');
+      noHit.className = 'labels-note';
+      noHit.textContent = '没有匹配的现有标签，点击上方按钮可直接新建并勾选。';
+      body.appendChild(noHit);
+    }
+
+    return body;
+  }
+
+  function refreshLabelsBody() {
+    var host = document.getElementById('labelsBodyHost');
+    if (!host) { render(); return; }
+    host.textContent = '';
+    host.appendChild(buildLabelsBody());
+    syncLabelsDoneBtn();
+  }
+
+  function renderLabelsView() {
+    var frag = document.createDocumentFragment();
+
+    // Native WeChat "编辑标签" top bar: Cancel/Back | 编辑标签 | 完成
+    var bar = document.createElement('header');
+    bar.className = 'subbar';
+    var left = document.createElement('div');
+    left.className = 'subbar-left';
+    var back = document.createElement('button');
+    back.className = 'nav-text-btn';
+    back.type = 'button';
+    if (state.enteredLabelsFromProfile) {
+      back.appendChild(makeSvg(19, 19, '<polyline points="15 18 9 12 15 6"/>'));
+      back.appendChild(document.createTextNode('返回'));
+    } else {
+      back.textContent = '资料';
+    }
+    back.addEventListener('click', goBack);
+    left.appendChild(back);
+
+    var title = document.createElement('div');
+    title.className = 'subbar-title';
+    title.textContent = '编辑标签';
+
+    var right = document.createElement('div');
+    right.className = 'subbar-right';
+    var done = document.createElement('button');
+    done.id = 'labelsDoneBtn';
+    done.className = 'nav-done-btn';
+    done.type = 'button';
+    done.textContent = state.busySaveLabels ? '保存中' : '完成';
+    done.disabled = state.busySaveLabels || !isDraftDirty();
+    done.addEventListener('click', saveSelectedLabels);
+    right.appendChild(done);
+
+    bar.appendChild(left);
+    bar.appendChild(title);
+    bar.appendChild(right);
+    frag.appendChild(bar);
+
+    var body = document.createElement('div');
+    body.className = 'labels-sheet-body';
+
+    var sb = document.createElement('div');
+    sb.className = 'search-box';
+    sb.appendChild(makeSvg(16, 16, '<circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>', 'search-ico'));
+    var inp = document.createElement('input');
+    inp.className = 'search-input';
+    inp.type = 'search';
+    inp.placeholder = '搜索';
+    inp.value = state.labelQuery;
+    var clr = document.createElement('button');
+    clr.className = 'search-clear';
+    clr.type = 'button';
+    clr.textContent = '×';
+    clr.hidden = !state.labelQuery;
+    clr.addEventListener('click', function () {
+      state.labelQuery = '';
+      inp.value = '';
+      clr.hidden = true;
+      refreshLabelsBody();
+      inp.focus();
+    });
+    inp.addEventListener('input', function () {
+      state.labelQuery = inp.value;
+      clr.hidden = !inp.value;
+      refreshLabelsBody();
+    });
+    sb.appendChild(inp);
+    sb.appendChild(clr);
+    body.appendChild(sb);
+
+    var host = document.createElement('div');
+    host.id = 'labelsBodyHost';
+    host.appendChild(buildLabelsBody());
+    body.appendChild(host);
+    frag.appendChild(body);
+    return frag;
+  }
+
+  function renderLabelMgrView() {
+    var frag = document.createDocumentFragment();
+
+    var bar = document.createElement('header');
+    bar.className = 'subbar canvas';
+    var left = document.createElement('div');
+    left.className = 'subbar-left';
+    var back = document.createElement('button');
+    back.className = 'nav-text-btn';
+    back.type = 'button';
+    back.appendChild(makeSvg(19, 19, '<polyline points="15 18 9 12 15 6"/>'));
+    back.appendChild(document.createTextNode('返回'));
+    back.addEventListener('click', goBack);
+    left.appendChild(back);
+
+    var title = document.createElement('div');
+    title.className = 'subbar-title';
+    title.textContent = '管理标签';
+
+    var right = document.createElement('div');
+    right.className = 'subbar-right';
+    var addBtn = document.createElement('button');
+    addBtn.className = 'nav-text-btn accent';
+    addBtn.type = 'button';
+    addBtn.textContent = '+ 新建';
+    addBtn.addEventListener('click', function () { openCreateLabelModal(false); });
+    right.appendChild(addBtn);
+
+    bar.appendChild(left);
+    bar.appendChild(title);
+    bar.appendChild(right);
+    frag.appendChild(bar);
+
+    var wrap = document.createElement('div');
+    wrap.className = 'mgr-wrap';
+
+    var hd = document.createElement('div');
+    hd.className = 'section-hd';
+    hd.textContent = '全部标签（' + state.allLabels.length + '）';
+    wrap.appendChild(hd);
+
+    var grp = document.createElement('div');
+    grp.className = 'card-group';
+    if (!state.allLabels.length) {
+      var empty = document.createElement('div');
+      empty.className = 'cell-note';
+      empty.style.textAlign = 'center';
+      empty.textContent = '暂无联系人标签，点击右上角新建。';
+      grp.appendChild(empty);
+    } else {
+      state.allLabels.forEach(function (lb) {
+        var row = document.createElement('div');
+        row.className = 'mgr-row';
+        var nm = document.createElement('div');
+        nm.className = 'mgr-name';
+        nm.textContent = lb.name;
+        var acts = document.createElement('div');
+        acts.className = 'mgr-acts';
+
+        var renBtn = document.createElement('button');
+        renBtn.className = 'mini-btn';
+        renBtn.type = 'button';
+        renBtn.textContent = '重命名';
+        renBtn.addEventListener('click', function () { openRenameLabelModal(lb); });
+
+        var delBtn = document.createElement('button');
+        delBtn.className = 'mini-btn danger';
+        delBtn.type = 'button';
+        delBtn.textContent = '删除';
+        delBtn.addEventListener('click', function () { openDeleteLabelModal(lb); });
+
+        acts.appendChild(renBtn);
+        acts.appendChild(delBtn);
+        row.appendChild(nm);
+        row.appendChild(acts);
+        grp.appendChild(row);
+      });
+    }
+    wrap.appendChild(grp);
+    frag.appendChild(wrap);
+    return frag;
+  }
+
+  function render() {
+    var isSheetView = !state.loading && !state.error && state.view === 'labels';
+    document.body.classList.toggle('view-sheet', isSheetView);
+    syncTgChrome(isSheetView, !state.loading && !state.error && state.view !== 'profile');
+    mainEl.textContent = '';
+
+    if (state.loading) {
+      var box = document.createElement('div');
+      box.className = 'state-box';
+      var sp = document.createElement('div');
+      sp.className = 'spinner';
+      box.appendChild(sp);
+      box.appendChild(document.createTextNode('正在加载好友资料…'));
+      mainEl.appendChild(box);
+      return;
+    }
+
+    if (state.error || !state.contact) {
+      var ebox = document.createElement('div');
+      ebox.className = 'state-box';
+      ebox.textContent = state.error || '无法读取好友资料';
+      var retry = document.createElement('button');
+      retry.className = 'retry-btn';
+      retry.type = 'button';
+      retry.textContent = '重试';
+      retry.addEventListener('click', function () { loadInitial(false); });
+      ebox.appendChild(document.createElement('br'));
+      ebox.appendChild(retry);
+      mainEl.appendChild(ebox);
+      return;
+    }
+
+    if (state.view === 'labels') {
+      mainEl.appendChild(renderLabelsView());
+    } else if (state.view === 'label_mgr') {
+      mainEl.appendChild(renderLabelMgrView());
+    } else {
+      mainEl.appendChild(renderProfileView());
+    }
+  }
+
+  async function loadInitial(refresh) {
+    state.loading = true;
+    state.error = '';
+    render();
+    try {
+      var res = await apiCall({action: 'get', refresh: !!refresh});
+      applyServerState(res, {syncDraft: true});
+      if (initialTab === 'labels' && state.contact && state.contact.canEditLabels) {
+        state.view = 'labels';
+        state.enteredLabelsFromProfile = false;
+      } else {
+        state.view = 'profile';
+      }
+      state.loading = false;
+      render();
+      if (state.contact && (state.contact.remarkPending || state.contact.labelsSyncing)) {
+        scheduleSyncPoll(true);
+      }
+    } catch (e) {
+      state.loading = false;
+      state.error = e.message || '加载好友资料失败';
+      render();
+    }
+  }
+
+  loadInitial(false);
+})();
+</script>
+</body>
+</html>
