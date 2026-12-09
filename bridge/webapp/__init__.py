@@ -4,6 +4,7 @@ from __future__ import annotations
 from .auth import (
     CONTACT_PREFIX,
     FAVORITES_PREFIX,
+    GROUP_PREFIX,
     HANDOFF_TICKET_TTL,
     HISTORY_PREFIX,
     INIT_DATA_MAX_AGE,
@@ -11,11 +12,13 @@ from .auth import (
     READER_PREFIX,
     make_contact_sig,
     make_favorites_sig,
+    make_group_sig,
     make_handoff_ticket,
     make_history_sig,
     make_moments_sig,
     verify_contact_sig,
     verify_favorites_sig,
+    verify_group_sig,
     verify_handoff_ticket,
     verify_history_sig,
     verify_init_data,
@@ -53,6 +56,7 @@ from .calls import (
 )
 from .contacts import CONTACT_HTML
 from .favorites import FAVORITES_HTML
+from .groups import GROUP_HTML
 from .history import HISTORY_HTML
 from .moments import MOMENTS_HTML
 from .server import WebApp
@@ -71,6 +75,8 @@ __all__ = [
     "ENDING_MEDIA_GRACE_SECONDS",
     "FAVORITES_HTML",
     "FAVORITES_PREFIX",
+    "GROUP_HTML",
+    "GROUP_PREFIX",
     "HANDOFF_TICKET_TTL",
     "HISTORY_HTML",
     "HISTORY_PREFIX",
@@ -100,11 +106,13 @@ __all__ = [
     "encode_wxv1_frame",
     "make_contact_sig",
     "make_favorites_sig",
+    "make_group_sig",
     "make_handoff_ticket",
     "make_history_sig",
     "make_moments_sig",
     "verify_contact_sig",
     "verify_favorites_sig",
+    "verify_group_sig",
     "verify_handoff_ticket",
     "verify_history_sig",
     "verify_init_data",

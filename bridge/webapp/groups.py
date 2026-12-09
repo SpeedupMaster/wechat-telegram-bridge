@@ -1,0 +1,761 @@
+"""WeChat Group Info & Management Mini App routes, live QR/avatar proxy, and RPC."""
+from __future__ import annotations
+
+import json
+import logging
+import re
+import secrets
+from urllib.parse import quote
+
+from aiohttp import web
+
+from ..emojis import replace_wx_emojis
+from ..groups import (
+    ANNOUNCEMENT_MAX_CHARS,
+    GROUP_ERRORS,
+    GROUP_REMARK_MAX_BYTES,
+    NAME_MAX_BYTES,
+    PICK_MAX,
+    _SYSTEM_IDS,
+    _api_error,
+    _label,
+    _member_id,
+    _member_label,
+    op_outcome,
+)
+from ..web import load_text
+from ..wechat import WeChatError, is_group_id, is_wecom_group_id
+from .auth import (
+    GROUP_PREFIX,
+    make_group_sig,
+    make_handoff_ticket,
+    verify_group_sig,
+    verify_handoff_ticket,
+    verify_init_data,
+)
+
+log = logging.getLogger(__name__)
+
+_GROUP_ENTRY_RE = re.compile(r"^[A-Za-z0-9_-]{1,60}$")
+_GROUP_STEM_SAFE_RE = re.compile(r"^[A-Za-z0-9_-]{1,52}$")
+
+
+def _plain_outcome_notes(op: dict, names: dict[str, str] | None = None) -> tuple[str, str]:
+    """Plain-text version of `groups.op_outcome` (unescaped for JSON API responses)."""
+    status, detail = op_outcome(op, names)
+    if status != "ok" or not detail:
+        return status, detail
+    # Rebuild unescaped member warnings cleanly from op.result when present
+    result = op.get("result") if isinstance(op.get("result"), dict) else {}
+    names = names or {}
+    notes: list[str] = []
+    odd = [m for m in result.get("members") or [] if isinstance(m, dict) and m.get("status") not in (None, 0)]
+    unconfirmed = [_member_id(m) for m in result.get("unconfirmedMembers") or [] if _member_id(m)]
+    if odd:
+        who = "、".join(names.get(_member_id(m)) or _member_id(m) for m in odd)
+        notes.append(f"以下成员未直接加入（可能需要确认邀请或无法添加）：{who}")
+    if unconfirmed:
+        who = "、".join(names.get(u) or u for u in unconfirmed)
+        notes.append(f"以下成员结果未确认，请在手机微信上查看：{who}")
+    return status, "\n".join(notes)
+
+
+class GroupsWebMixin:
+    """WeChat Group Management Mini App routes mixed into `WebApp`."""
+
+    def group_link(self, room: str, *, tab: str = "") -> str:
+        """Mini App link (`?startapp=g_<eid>`) or signed browser URL for a WeChat group."""
+        rid = str(room or "").strip()
+        tab_norm = tab if tab in ("members", "qr", "announcement") else ""
+        if not tab_norm and rid.endswith("@im.chatroom"):
+            stem = rid[:-len("@im.chatroom")]
+            eid = f"i_{stem}" if _GROUP_STEM_SAFE_RE.fullmatch(stem) else ""
+        elif not tab_norm and rid.endswith("@chatroom"):
+            stem = rid[:-len("@chatroom")]
+            eid = f"r_{stem}" if _GROUP_STEM_SAFE_RE.fullmatch(stem) else ""
+        else:
+            eid = ""
+        if not eid:
+            eid = f"x_{secrets.token_hex(8)}"
+            while len(self._group_entries) >= 500:
+                self._group_entries.popitem(last=False)
+            self._group_entries[eid] = (rid, tab_norm)
+        me = getattr(self.bridge, "bot_me", None)
+        if self.app_name and me and me.username:
+            return f"https://t.me/{me.username}/{quote(self.app_name)}?startapp={GROUP_PREFIX}{eid}"
+        sig = make_group_sig(eid, self.bridge.cfg.telegram.bot_token)
+        return f"{self.base_url}/group/{quote(eid)}?sig={sig}"
+
+    def _resolve_group_entry(self, eid: str) -> tuple[str, str] | None:
+        if not eid or not _GROUP_ENTRY_RE.fullmatch(eid):
+            return None
+        if eid.startswith("r_") and _GROUP_STEM_SAFE_RE.fullmatch(eid[2:]):
+            return f"{eid[2:]}@chatroom", ""
+        if eid.startswith("i_") and _GROUP_STEM_SAFE_RE.fullmatch(eid[2:]):
+            return f"{eid[2:]}@im.chatroom", ""
+        if eid in self._group_entries:
+            self._group_entries.move_to_end(eid)
+            rid, tab = self._group_entries[eid]
+            return None if (not rid or not is_group_id(rid)) else (rid, tab)
+        return None
+
+    def _group_shell(self, eid: str, *, sig: str = "") -> web.Response:
+        nonce = secrets.token_urlsafe(12)
+        resolved = self._resolve_group_entry(eid)
+        safe_eid = eid if resolved is not None else ""
+        init_tab = resolved[1] if resolved is not None else ""
+        cfg = json.dumps(
+            {
+                "base": self.prefix,
+                "eid": safe_eid,
+                "sig": sig,
+                "initialTab": init_tab,
+            },
+            ensure_ascii=False,
+        ).replace("<", "\\u003c").replace(">", "\\u003e")
+        body = GROUP_HTML.replace("__NONCE__", nonce).replace("__CFG__", cfg)
+        return web.Response(
+            text=body,
+            content_type="text/html",
+            charset="utf-8",
+            headers={
+                "Cache-Control": "no-store",
+                "Referrer-Policy": "no-referrer",
+                "X-Content-Type-Options": "nosniff",
+                "Content-Security-Policy": (
+                    "default-src 'none'; "
+                    f"script-src 'nonce-{nonce}' 'self'; "
+                    "style-src 'unsafe-inline'; "
+                    "connect-src 'self'; "
+                    "img-src 'self' data: blob:; "
+                    "base-uri 'none'; "
+                    "form-action 'none'"
+                ),
+            },
+        )
+
+    async def _group_page(self, request: web.Request) -> web.Response:
+        return self._group_shell(request.match_info["eid"], sig=request.query.get("sig", ""))
+
+    def _authorize_group(
+        self, eid: str, *, init_data: str = "", ticket: str = "", sig: str = "",
+    ) -> str:
+        if self._resolve_group_entry(eid) is None:
+            return "群聊管理链接无效或已过期"
+        bot_token = self.bridge.cfg.telegram.bot_token
+        if init_data:
+            uid = verify_init_data(init_data, bot_token)
+            if uid is None:
+                return "Telegram 身份校验失败，请从机器人消息重新打开"
+            if self.bridge.owner_id and uid != self.bridge.owner_id:
+                return "只有桥接账号本人可以查看或管理群聊"
+            return ""
+        if ticket and verify_handoff_ticket(ticket, f"g:{eid}", bot_token):
+            return ""
+        if not self.app_name and sig and verify_group_sig(sig, eid, bot_token):
+            return ""
+        return "请从 Telegram 机器人消息中的按钮打开群聊管理"
+
+    def _note_group_allowed_avatars(self, eid: str, uids: set[str], room: str) -> None:
+        av = self._group_allowed_avatars.get(eid)
+        if av is None:
+            while len(self._group_allowed_avatars) >= 80:
+                self._group_allowed_avatars.popitem(last=False)
+            av = set()
+            self._group_allowed_avatars[eid] = av
+        else:
+            self._group_allowed_avatars.move_to_end(eid)
+        for u in uids:
+            if u:
+                av.add(u)
+                if u.endswith("@openim"):
+                    self._remember_openim_room(u, room)
+        if len(av) > 3000:
+            self._group_allowed_avatars[eid] = set(list(av)[-1500:])
+
+    def _build_contact_inapp_url(self, uid: str) -> str:
+        """Build a same-origin URL to open a member's Contact Profile Mini App with `?back=1`."""
+        url = self.contact_link(uid)
+        if "?startapp=" in url:
+            start_param = url.split("?startapp=", 1)[1]
+            return f"{self.prefix}/?tgWebAppStartParam={start_param}&back=1"
+        if url.startswith(self.base_url):
+            rel = url[len(self.base_url):]
+            sep = "&" if "?" in rel else "?"
+            return f"{self.prefix}{rel}{sep}back=1"
+        return ""
+
+    async def _build_group_state(
+        self,
+        room: str,
+        eid: str,
+        ticket: str,
+        *,
+        fresh_names: bool = False,
+    ) -> dict:
+        g = await self.bridge.wx.group(room)
+        members_raw: list[dict] = []
+        members_unavailable = False
+        try:
+            members_raw = await self.bridge.wx.group_members(room)
+        except WeChatError as e:
+            log.info("Group Mini App could not list members of %s: %s", room, e.code)
+            members_unavailable = True
+
+        self_id = str(getattr(self.bridge, "_self_wxid", "") or "").strip()
+        owner_id = str(g.get("ownerId") or "").strip()
+        admin_ids = {
+            str(a).strip() for a in (g.get("administratorIds") or [])
+            if a and str(a).strip() != owner_id
+        }
+
+        seen_uids: set[str] = set()
+        members_out: list[dict] = []
+        members_by_id: dict[str, dict] = {}
+        t_q = quote(ticket, safe="")
+
+        for m in members_raw:
+            if not isinstance(m, dict):
+                continue
+            uid = str(m.get("id") or m.get("username") or "").strip()
+            if not uid or uid in members_by_id:
+                continue
+            members_by_id[uid] = m
+            seen_uids.add(uid)
+            known_remark = "" if fresh_names else (self.bridge._known_remark(uid) or "")
+            label = known_remark or _member_label(m, uid) or uid
+            role = "owner" if (owner_id and uid == owner_id) else ("admin" if uid in admin_ids else "")
+            is_self = bool(self_id and uid == self_id)
+            members_out.append({
+                "id": uid,
+                "name": label,
+                "nameRendered": replace_wx_emojis(label),
+                "groupNickname": str(m.get("roomDisplayName") or "").strip(),
+                "nickname": str(m.get("nickname") or "").strip(),
+                "role": role,
+                "isSelf": is_self,
+                "avatarUrl": f"{self.prefix}/group/{quote(eid)}/avatar/{quote(uid, safe='')}?ticket={t_q}",
+            })
+
+        # Sort owner first, then admins, keeping WeChat's original order for regular members
+        role_rank = {"owner": 0, "admin": 1, "": 2}
+        members_out.sort(key=lambda item: role_rank.get(item["role"], 2))
+
+        if seen_uids:
+            self._note_group_allowed_avatars(eid, seen_uids, room)
+
+        owner_name = ""
+        if owner_id:
+            owner_name = await self.bridge._group_member_name(
+                room, owner_id, members_by_id.get(owner_id), fresh=fresh_names,
+            )
+
+        raw_name = str(g.get("name") or "").strip()
+        raw_remark = str(g.get("remark") or "").strip()
+        display_name = raw_name or str(g.get("displayName") or "").strip() or room
+        raw_my_name = str(g.get("myDisplayName") or "").strip()
+        raw_ann = str(g.get("announcement") or "").strip()
+        is_in_group = g.get("isInGroup") is not False
+        is_wecom = is_wecom_group_id(room)
+        not_mgr = self.bridge._not_manager(g)
+        is_manager = not bool(not_mgr)
+        muted = g.get("muted")
+        saved = g.get("savedToContacts")
+
+        return {
+            "group": {
+                "id": room,
+                "name": raw_name,
+                "nameRendered": replace_wx_emojis(raw_name),
+                "displayName": display_name,
+                "displayNameRendered": replace_wx_emojis(display_name),
+                "remark": raw_remark,
+                "myDisplayName": raw_my_name,
+                "announcement": raw_ann,
+                "announcementRendered": replace_wx_emojis(raw_ann),
+                "muted": muted if isinstance(muted, bool) else None,
+                "savedToContacts": saved if isinstance(saved, bool) else None,
+                "isInGroup": is_in_group,
+                "isWecom": is_wecom,
+                "isManager": is_manager,
+                "managerHint": not_mgr,
+                "ownerId": owner_id,
+                "ownerName": replace_wx_emojis(owner_name),
+                "adminCount": len(admin_ids),
+                "memberCount": len(members_out),
+                "membersUnavailable": members_unavailable,
+                "canRename": bool(is_in_group),
+                "canEditRemark": bool(is_in_group and not is_wecom),
+                "canEditMyName": bool(is_in_group),
+                "canEditAnnouncement": bool(is_in_group and is_manager),
+                "canShowQr": bool(is_in_group),
+                "canInvite": bool(is_in_group),
+                "canKick": bool(is_in_group and is_manager and any(not m["isSelf"] for m in members_out)),
+                "canLeave": bool(is_in_group),
+                "qrUrl": f"{self.prefix}/group/{quote(eid)}/qr?ticket={t_q}" if is_in_group else "",
+                "autoRename": bool(self.bridge.cfg.bridge.auto_rename),
+            },
+            "members": members_out,
+        }
+
+    async def _follow_group_title_change(self, room: str) -> None:
+        try:
+            await self.bridge.on_wx_profile_changed(room, asked=True)
+        except Exception:
+            log.debug("Background group title follow failed for %s", room, exc_info=True)
+
+    async def _group_data(self, request: web.Request) -> web.Response:
+        eid = request.match_info["eid"]
+        try:
+            payload = await request.json()
+        except Exception:
+            payload = {}
+        if not isinstance(payload, dict):
+            payload = {}
+        err = self._authorize_group(
+            eid,
+            init_data=str(payload.get("initData") or ""),
+            ticket=str(payload.get("ticket") or ""),
+            sig=str(payload.get("sig") or ""),
+        )
+        if err:
+            return web.json_response(
+                {"error": err},
+                status=404 if "无效" in err or "过期" in err else 403,
+                headers={"Cache-Control": "no-store"},
+            )
+        if not self.bridge.wx_ready:
+            return web.json_response(
+                {"error": "微信尚未登录，请先在 Telegram 发送 /wxlogin 登录后重试"},
+                status=503,
+                headers={"Cache-Control": "no-store"},
+            )
+
+        resolved = self._resolve_group_entry(eid)
+        assert resolved is not None
+        room, _ = resolved
+        ticket = make_handoff_ticket(f"g:{eid}", self.bridge.cfg.telegram.bot_token)
+        action = str(payload.get("action") or "get").strip()
+
+        try:
+            if action == "rename":
+                name = " ".join(str(payload.get("name") or "").split())
+                if not name:
+                    return web.json_response({"error": "群聊名称不能为空"}, status=400, headers={"Cache-Control": "no-store"})
+                if len(name.encode()) > NAME_MAX_BYTES:
+                    return web.json_response(
+                        {"error": f"群聊名称太长了（最多 {NAME_MAX_BYTES} 字节）"},
+                        status=400,
+                        headers={"Cache-Control": "no-store"},
+                    )
+                op = await self.bridge.wx.rename_group(room, name, f"grp-rename-{secrets.token_hex(8)}")
+                status, detail = _plain_outcome_notes(op)
+                if status != "ok":
+                    return web.json_response(
+                        {"error": detail or "修改群聊名称失败"},
+                        status=400,
+                        headers={"Cache-Control": "no-store"},
+                    )
+                self.bridge._forget_names(room)
+                self._spawn(self._follow_group_title_change(room))
+                state = await self._build_group_state(room, eid, ticket)
+                return web.json_response(
+                    {"ticket": ticket, "ok": True, "message": "已修改群聊名称", **state},
+                    headers={"Cache-Control": "no-store"},
+                )
+
+            if action == "set_remark":
+                if is_wecom_group_id(room):
+                    return web.json_response(
+                        {"error": GROUP_ERRORS["ordinary_group_required"]},
+                        status=400,
+                        headers={"Cache-Control": "no-store"},
+                    )
+                target = str(payload.get("remark") or "").strip()
+                if len(target.encode()) > GROUP_REMARK_MAX_BYTES:
+                    return web.json_response(
+                        {"error": f"群备注太长了（最多 {GROUP_REMARK_MAX_BYTES} 字节）"},
+                        status=400,
+                        headers={"Cache-Control": "no-store"},
+                    )
+                op = await self.bridge.wx.set_group_remark(room, target)
+                status, detail = _plain_outcome_notes(op)
+                if status != "ok":
+                    return web.json_response(
+                        {"error": detail or "修改群备注失败"},
+                        status=400,
+                        headers={"Cache-Control": "no-store"},
+                    )
+                self.bridge._forget_names(room)
+                self._spawn(self._follow_group_title_change(room))
+                state = await self._build_group_state(room, eid, ticket)
+                msg = "已保存群备注" if target else "已清除群备注"
+                return web.json_response(
+                    {"ticket": ticket, "ok": True, "message": msg, **state},
+                    headers={"Cache-Control": "no-store"},
+                )
+
+            if action == "set_my_name":
+                target = " ".join(str(payload.get("name") or "").split())
+                if len(target.encode()) > NAME_MAX_BYTES:
+                    return web.json_response(
+                        {"error": f"群昵称太长了（最多 {NAME_MAX_BYTES} 字节）"},
+                        status=400,
+                        headers={"Cache-Control": "no-store"},
+                    )
+                op = await self.bridge.wx.set_my_group_name(room, target, f"grp-myname-{secrets.token_hex(8)}")
+                status, detail = _plain_outcome_notes(op)
+                if status != "ok":
+                    return web.json_response(
+                        {"error": detail or "修改群昵称失败"},
+                        status=400,
+                        headers={"Cache-Control": "no-store"},
+                    )
+                self.bridge._forget_names(room)
+                state = await self._build_group_state(room, eid, ticket)
+                msg = "已更新我在本群的昵称" if target else "已清除我在本群的昵称"
+                return web.json_response(
+                    {"ticket": ticket, "ok": True, "message": msg, **state},
+                    headers={"Cache-Control": "no-store"},
+                )
+
+            if action == "set_mute":
+                muted = bool(payload.get("muted"))
+                op = await self.bridge.wx.set_thread_muted(room, muted, f"grp-mute-{secrets.token_hex(8)}")
+                status, detail = _plain_outcome_notes(op)
+                if status != "ok":
+                    return web.json_response(
+                        {"error": detail or "设置免打扰失败"},
+                        status=400,
+                        headers={"Cache-Control": "no-store"},
+                    )
+                state = await self._build_group_state(room, eid, ticket)
+                msg = "已开启消息免打扰" if muted else "已关闭消息免打扰"
+                return web.json_response(
+                    {"ticket": ticket, "ok": True, "message": msg, **state},
+                    headers={"Cache-Control": "no-store"},
+                )
+
+            if action == "set_saved":
+                saved = bool(payload.get("saved"))
+                op = await self.bridge.wx.set_group_saved_to_contacts(room, saved)
+                status, detail = _plain_outcome_notes(op)
+                if status != "ok":
+                    return web.json_response(
+                        {"error": detail or "设置保存到通讯录失败"},
+                        status=400,
+                        headers={"Cache-Control": "no-store"},
+                    )
+                state = await self._build_group_state(room, eid, ticket)
+                msg = "已保存到通讯录" if saved else "已从通讯录移除"
+                return web.json_response(
+                    {"ticket": ticket, "ok": True, "message": msg, **state},
+                    headers={"Cache-Control": "no-store"},
+                )
+
+            if action == "set_announcement":
+                g = await self.bridge.wx.group(room)
+                if why := self.bridge._not_manager(g):
+                    return web.json_response({"error": why}, status=403, headers={"Cache-Control": "no-store"})
+                text = str(payload.get("text") or "").strip()
+                if not text:
+                    return web.json_response({"error": "群公告内容不能为空"}, status=400, headers={"Cache-Control": "no-store"})
+                if len(text) > ANNOUNCEMENT_MAX_CHARS:
+                    return web.json_response(
+                        {"error": f"群公告太长了（最多 {ANNOUNCEMENT_MAX_CHARS} 字）"},
+                        status=400,
+                        headers={"Cache-Control": "no-store"},
+                    )
+                op = await self.bridge.wx.set_group_announcement(room, text, f"grp-announce-{secrets.token_hex(8)}")
+                status, detail = _plain_outcome_notes(op)
+                if status != "ok":
+                    return web.json_response(
+                        {"error": detail or "发布群公告失败"},
+                        status=400,
+                        headers={"Cache-Control": "no-store"},
+                    )
+                state = await self._build_group_state(room, eid, ticket)
+                return web.json_response(
+                    {"ticket": ticket, "ok": True, "message": "已发布群公告", **state},
+                    headers={"Cache-Control": "no-store"},
+                )
+
+            if action == "clear_announcement":
+                g = await self.bridge.wx.group(room)
+                if why := self.bridge._not_manager(g):
+                    return web.json_response({"error": why}, status=403, headers={"Cache-Control": "no-store"})
+                op = await self.bridge.wx.clear_group_announcement(room, f"grp-clear-{secrets.token_hex(8)}")
+                status, detail = _plain_outcome_notes(op)
+                if status != "ok":
+                    return web.json_response(
+                        {"error": detail or "清空群公告失败"},
+                        status=400,
+                        headers={"Cache-Control": "no-store"},
+                    )
+                state = await self._build_group_state(room, eid, ticket)
+                return web.json_response(
+                    {"ticket": ticket, "ok": True, "message": "已清空群公告", **state},
+                    headers={"Cache-Control": "no-store"},
+                )
+
+            if action == "invite_candidates":
+                query = str(payload.get("query") or "").strip()
+                exclude: set[str] = set()
+                try:
+                    exclude = {
+                        str(m.get("id") or m.get("username") or "").strip()
+                        for m in await self.bridge.wx.group_members(room)
+                        if isinstance(m, dict)
+                    }
+                except WeChatError:
+                    pass
+                self_id = str(getattr(self.bridge, "_self_wxid", "") or "").strip()
+                seen: set[str] = set(exclude)
+                candidates: list[dict] = []
+                cand_uids: set[str] = set()
+                t_q = quote(ticket, safe="")
+
+                def _ok(c: dict) -> bool:
+                    cid = str(c.get("id") or "").strip()
+                    cat = (c.get("classification") or {}).get("category")
+                    return (
+                        bool(cid)
+                        and cid not in seen
+                        and not is_group_id(cid)
+                        and not cid.startswith("gh_")
+                        and cid not in _SYSTEM_IDS
+                        and cid != self_id
+                        and cat not in ("business", "system")
+                    )
+
+                def _add(c: dict) -> None:
+                    cid = str(c["id"]).strip()
+                    seen.add(cid)
+                    cand_uids.add(cid)
+                    lbl = _label(c)
+                    candidates.append({
+                        "id": cid,
+                        "name": lbl,
+                        "nameRendered": replace_wx_emojis(lbl),
+                        "alias": str(c.get("alias") or "").strip(),
+                        "avatarUrl": f"{self.prefix}/group/{quote(eid)}/avatar/{quote(cid, safe='')}?ticket={t_q}",
+                    })
+
+                if not query:
+                    for t in await self.bridge.wx.list_threads(limit=50):
+                        if isinstance(t, dict) and t.get("kind") != "group" and _ok(t):
+                            _add(t)
+                    if len(candidates) < 30:
+                        try:
+                            for c in await self.bridge.wx.search_contacts("", limit=50, relation="friend"):
+                                if isinstance(c, dict) and c.get("relation", "friend") == "friend" and _ok(c):
+                                    _add(c)
+                                    if len(candidates) >= 50:
+                                        break
+                        except WeChatError:
+                            pass
+                else:
+                    found = await self.bridge.wx.search_contacts(query, limit=40, relation="friend")
+                    for c in found:
+                        if isinstance(c, dict) and c.get("relation", "friend") == "friend" and _ok(c):
+                            _add(c)
+
+                if cand_uids:
+                    self._note_group_allowed_avatars(eid, cand_uids, room)
+                return web.json_response(
+                    {"ticket": ticket, "candidates": candidates[:60]},
+                    headers={"Cache-Control": "no-store"},
+                )
+
+            if action == "invite":
+                raw_members = payload.get("members")
+                if not isinstance(raw_members, list):
+                    return web.json_response({"error": "邀请成员参数无效"}, status=400, headers={"Cache-Control": "no-store"})
+                chosen: list[str] = []
+                seen_m: set[str] = set()
+                for x in raw_members:
+                    uid = str(x or "").strip()
+                    if uid and uid not in seen_m and not is_group_id(uid):
+                        seen_m.add(uid)
+                        chosen.append(uid)
+                if not chosen:
+                    return web.json_response({"error": "请先选择要邀请的好友"}, status=400, headers={"Cache-Control": "no-store"})
+                if len(chosen) > PICK_MAX:
+                    return web.json_response(
+                        {"error": f"一次最多邀请 {PICK_MAX} 人"},
+                        status=400,
+                        headers={"Cache-Control": "no-store"},
+                    )
+                names = {
+                    uid: (self.bridge._known_remark(uid) or uid) for uid in chosen
+                }
+                op = await self.bridge.wx.add_group_members(room, chosen, f"grp-invite-{secrets.token_hex(8)}")
+                status, detail = _plain_outcome_notes(op, names)
+                if status != "ok":
+                    return web.json_response(
+                        {"error": detail or "邀请成员失败"},
+                        status=400,
+                        headers={"Cache-Control": "no-store"},
+                    )
+                state = await self._build_group_state(room, eid, ticket)
+                resp: dict = {"ticket": ticket, "ok": True, "message": f"已邀请 {len(chosen)} 位好友", **state}
+                if detail:
+                    resp["notice"] = detail
+                return web.json_response(resp, headers={"Cache-Control": "no-store"})
+
+            if action == "kick":
+                g = await self.bridge.wx.group(room)
+                if why := self.bridge._not_manager(g):
+                    return web.json_response({"error": why}, status=403, headers={"Cache-Control": "no-store"})
+                raw_members = payload.get("members")
+                if not isinstance(raw_members, list):
+                    return web.json_response({"error": "移出成员参数无效"}, status=400, headers={"Cache-Control": "no-store"})
+                self_id = str(getattr(self.bridge, "_self_wxid", "") or "").strip()
+                chosen = []
+                seen_m = set()
+                for x in raw_members:
+                    uid = str(x or "").strip()
+                    if uid and uid != self_id and uid not in seen_m and not is_group_id(uid):
+                        seen_m.add(uid)
+                        chosen.append(uid)
+                if not chosen:
+                    return web.json_response({"error": "请先选择要移出的成员"}, status=400, headers={"Cache-Control": "no-store"})
+                if len(chosen) > PICK_MAX:
+                    return web.json_response(
+                        {"error": f"一次最多移出 {PICK_MAX} 人"},
+                        status=400,
+                        headers={"Cache-Control": "no-store"},
+                    )
+                op = await self.bridge.wx.remove_group_members(room, chosen, f"grp-kick-{secrets.token_hex(8)}")
+                status, detail = _plain_outcome_notes(op)
+                if status != "ok":
+                    return web.json_response(
+                        {"error": detail or "移出成员失败"},
+                        status=400,
+                        headers={"Cache-Control": "no-store"},
+                    )
+                self.bridge._forget_names(room)
+                state = await self._build_group_state(room, eid, ticket)
+                resp = {"ticket": ticket, "ok": True, "message": f"已移出 {len(chosen)} 位成员", **state}
+                if detail:
+                    resp["notice"] = detail
+                return web.json_response(resp, headers={"Cache-Control": "no-store"})
+
+            if action == "leave":
+                op = await self.bridge.wx.leave_group(room, f"grp-leave-{secrets.token_hex(8)}")
+                status, detail = _plain_outcome_notes(op)
+                if status != "ok":
+                    return web.json_response(
+                        {"error": detail or "退出群聊失败"},
+                        status=400,
+                        headers={"Cache-Control": "no-store"},
+                    )
+                self.bridge._forget_names(room)
+                state = await self._build_group_state(room, eid, ticket)
+                return web.json_response(
+                    {"ticket": ticket, "ok": True, "message": "已退出群聊", **state},
+                    headers={"Cache-Control": "no-store"},
+                )
+
+            if action == "open_contact":
+                uid = str(payload.get("uid") or "").strip()
+                self_id = str(getattr(self.bridge, "_self_wxid", "") or "").strip()
+                if not uid or uid == self_id or is_group_id(uid):
+                    return web.json_response({"error": "无法查看该成员资料"}, status=400, headers={"Cache-Control": "no-store"})
+                allowed = self._group_allowed_avatars.get(eid)
+                if allowed is None or uid not in allowed:
+                    return web.json_response({"error": "该用户不在当前群成员列表中"}, status=403, headers={"Cache-Control": "no-store"})
+                page_url = self._build_contact_inapp_url(uid)
+                return web.json_response(
+                    {"ticket": ticket, "pageUrl": page_url},
+                    headers={"Cache-Control": "no-store"},
+                )
+
+            # Default: "get" (with optional live refresh from WeChat)
+            notes: list[str] = []
+            want_refresh = bool(payload.get("refresh"))
+            if want_refresh:
+                for do_members, what in ((False, "群资料"), (True, "成员名单")):
+                    try:
+                        status, detail = _plain_outcome_notes(
+                            await self.bridge.wx.refresh_group(room, members=do_members)
+                        )
+                    except WeChatError as e:
+                        status, detail = "failed", _api_error(e)
+                    if status != "ok":
+                        notes.append(f"刷新{what}未完成：{detail}")
+                self.bridge._forget_names(room)
+            state = await self._build_group_state(room, eid, ticket, fresh_names=want_refresh)
+            resp = {"ticket": ticket, **state}
+            if notes:
+                resp["notice"] = "；".join(notes)
+            elif want_refresh:
+                resp["message"] = "已从微信刷新群资料"
+            return web.json_response(resp, headers={"Cache-Control": "no-store"})
+        except WeChatError as e:
+            return web.json_response(
+                {"error": _api_error(e)},
+                status=e.status if 400 <= e.status < 600 else 502,
+                headers={"Cache-Control": "no-store"},
+            )
+
+    async def _group_avatar(self, request: web.Request) -> web.Response:
+        eid = request.match_info["eid"]
+        uid = request.match_info["uid"]
+        ticket = request.query.get("ticket", "")
+        bot_token = self.bridge.cfg.telegram.bot_token
+        resolved = self._resolve_group_entry(eid)
+        if resolved is None:
+            return web.Response(status=404, text="not found")
+        if not verify_handoff_ticket(ticket, f"g:{eid}", bot_token):
+            return web.Response(status=403, text="forbidden")
+        allowed = self._group_allowed_avatars.get(eid)
+        if allowed is None or uid not in allowed:
+            return web.Response(status=403, text="forbidden")
+        got = await self._get_history_avatar(uid, room_ids=(resolved[0],))
+        if got is None:
+            return web.Response(status=404, text="not found")
+        raw, content_type = got
+        return web.Response(
+            body=raw,
+            content_type=content_type,
+            headers={
+                "Cache-Control": "private, max-age=300",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
+
+    async def _group_qr(self, request: web.Request) -> web.Response:
+        eid = request.match_info["eid"]
+        ticket = request.query.get("ticket", "")
+        bot_token = self.bridge.cfg.telegram.bot_token
+        resolved = self._resolve_group_entry(eid)
+        if resolved is None:
+            return web.Response(status=404, text="not found")
+        if not verify_handoff_ticket(ticket, f"g:{eid}", bot_token):
+            return web.Response(status=403, text="forbidden")
+        if not self.bridge.wx_ready:
+            return web.json_response(
+                {"error": "微信尚未登录，请先在 Telegram 发送 /wxlogin"},
+                status=503,
+                headers={"Cache-Control": "no-store"},
+            )
+        try:
+            raw, mime, _ = await self.bridge.wx.group_qr_code(resolved[0])
+        except WeChatError as e:
+            return web.json_response(
+                {"error": _api_error(e)},
+                status=e.status if 400 <= e.status < 600 else 502,
+                headers={"Cache-Control": "no-store"},
+            )
+        return web.Response(
+            body=raw,
+            content_type=mime,
+            headers={
+                "Cache-Control": "no-store",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
+
+
+GROUP_HTML = load_text("group.html")

@@ -1,0 +1,403 @@
+"""WeChat Group Info & Management Mini App tests."""
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from urllib.parse import urlencode
+
+import aiohttp
+import httpx
+
+from bridge.config import BridgeConfig, Config, TelegramConfig, WeChatConfig
+from bridge.core import Bridge
+from bridge.moments import _MOMENTS_OPEN_PROMPT
+from bridge.webapp import WebApp
+from tests.fakes import AVATAR, FakeBot, FakeUser, tg_event
+from tests.test_groups import GroupDaemon
+
+ROOM = "42@chatroom"
+WECOM_ROOM = "88@im.chatroom"
+OWNER = "wxid_owner"
+ADMIN = "wxid_me"
+ALICE = "wxid_alice"
+BOB = "wxid_bob"
+CAROL = "wxid_carol"
+
+
+def _btn_url(btn) -> str | None:
+    return getattr(btn, "url", None) or getattr(getattr(btn, "type", None), "url", None)
+
+
+def _make_init_data(bot_token: str, user_id: int) -> str:
+    pairs = {
+        "auth_date": str(int(time.time())),
+        "user": json.dumps({"id": user_id, "first_name": "Owner"}, separators=(",", ":")),
+    }
+    check = "\n".join(f"{k}={v}" for k, v in sorted(pairs.items()))
+    secret = hmac.new(b"WebAppData", bot_token.encode(), hashlib.sha256).digest()
+    pairs["hash"] = hmac.new(secret, check.encode(), hashlib.sha256).hexdigest()
+    return urlencode(pairs)
+
+
+class GroupWebDaemon(GroupDaemon):
+    def handler(self, request: httpx.Request) -> httpx.Response:
+        path = request.url.path.removeprefix("/v1/")
+        rest = path.split("/")[2:]
+        m = request.method
+        resp = super().handler(request)
+        if resp.status_code == 202 and rest and rest[0] == "groups" and self.op.get("state") == "succeeded":
+            body = json.loads(request.content) if request.content else {}
+            rid = rest[1] if len(rest) >= 2 else ""
+            if len(rest) == 2 and m == "PATCH" and isinstance(body, dict) and "name" in body and rid in self.groups:
+                self.groups[rid]["name"] = body["name"]
+                self.groups[rid]["displayName"] = self.groups[rid].get("remark") or body["name"]
+            elif len(rest) == 3 and rest[2] == "leave" and m == "POST" and rid in self.groups:
+                self.groups[rid]["isInGroup"] = False
+            elif len(rest) == 3 and rest[2] == "members" and m == "POST" and rid in self.group_members:
+                for uid in body.get("members") or []:
+                    if not any(x.get("id") == uid for x in self.group_members[rid]):
+                        c = self.contacts.get(uid) or {"id": uid, "displayName": uid}
+                        self.group_members[rid].append({"id": uid, "displayName": c.get("displayName") or uid})
+            elif len(rest) == 3 and rest[2] == "members" and m == "DELETE" and rid in self.group_members:
+                gone = set(body.get("members") or [])
+                self.group_members[rid] = [x for x in self.group_members[rid] if x.get("id") not in gone]
+        return resp
+
+
+class GroupMiniAppTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.bot_token = "123456:TEST_BOT_TOKEN"
+        cfg = Config(
+            WeChatConfig(token="secret-token"),
+            TelegramConfig(api_id=1, api_hash="x", bot_token=self.bot_token),
+            BridgeConfig(
+                create_interval_seconds=0,
+                sync_avatar=False,
+                web_app_url="https://example.com/wxcall",
+                web_app_listen="127.0.0.1:0",
+                web_app_name="app",
+            ),
+            Path(self.tmp.name) / "config.toml",
+        )
+        self.daemon = GroupWebDaemon()
+        self.daemon.avatar_refreshed.extend([OWNER, ADMIN, ALICE, BOB, CAROL])
+        self.b = Bridge(cfg, user_client=FakeUser(), bot_client=FakeBot())
+        await self.b.wx.http.aclose()
+        self.b.wx.http = httpx.AsyncClient(
+            transport=httpx.MockTransport(self.daemon.handler),
+            base_url="http://mock/v1/",
+            headers={"Authorization": "Bearer secret-token"},
+        )
+        self.b.wx._read_retry_delays = ()
+        self.b.wx._poll_initial_delay = 0.0
+        self.b.wx._avatar_poll_interval = 0.0
+        self.b._bot_pair_wait = 0.0
+        self.b.bot_input = object()
+        self.b.bot_me = SimpleNamespace(id=777, username="mybot")
+        self.b.owner_id = 999
+        self.b.wx_ready = True
+        self.b.tg_ready.set()
+        self.b._self_wxid = ADMIN
+        await self.b.wx.resolve_account()
+
+        self.daemon.add_group(
+            ROOM,
+            "项目讨论群",
+            ownerId=OWNER,
+            administratorIds=[ADMIN],
+            announcement="周五例会[微笑]",
+            myDisplayName="小李",
+        )
+        self.daemon.group_members[ROOM] = [
+            {"id": ALICE, "displayName": "小陈", "nickname": "Chen"},
+            {"id": OWNER, "displayName": "王总", "nickname": "Wang"},
+            {"id": ADMIN, "displayName": "小李", "roomDisplayName": "小李"},
+        ]
+        self.b.store.link(ROOM, -700, "👥 项目讨论群")
+
+        self.daemon.add_group(
+            WECOM_ROOM,
+            "外部协作群",
+            ownerId=OWNER,
+            administratorIds=[],
+        )
+        self.daemon.group_members[WECOM_ROOM] = [
+            {"id": OWNER, "displayName": "外部群主"},
+            {"id": ADMIN, "displayName": "小李"},
+        ]
+        self.b.store.link(WECOM_ROOM, -701, "👥 外部协作群")
+
+        self.daemon.add_thread(BOB, "小王", kind="direct")
+        self.daemon.add_contact(BOB, "小王", alias="bob_wx", remark="小王", relation="friend")
+        self.daemon.add_contact(CAROL, "小周", alias="carol_wx", remark="小周", relation="friend")
+        self.b.store.link(BOB, -702, "小王")
+
+        await self.b.web_app.start()
+        self.base = f"http://127.0.0.1:{self.b.web_app.bound_port}/wxcall"
+        self.http = aiohttp.ClientSession()
+
+    async def asyncTearDown(self):
+        await self.http.close()
+        await self.b.web_app.stop()
+        await self.b.close()
+        self.b.store.db.close()
+        self.tmp.cleanup()
+
+    async def test_group_commands_send_compact_mini_app_buttons(self):
+        for cmd in ("/group", "/groupinfo"):
+            await self.b.on_tg_message(tg_event(-700, 10, cmd))
+            msg = self.b.bot.sent[-1]
+            self.assertEqual(msg.text, _MOMENTS_OPEN_PROMPT)
+            self.assertEqual(len(msg.kwargs["buttons"]), 1)
+            self.assertEqual(len(msg.kwargs["buttons"][0]), 1)
+            btn = msg.kwargs["buttons"][0][0]
+            self.assertEqual(btn.text, "群聊管理")
+            self.assertEqual(_btn_url(btn), "https://t.me/mybot/app?startapp=g_r_42")
+
+        # WeCom group encodes deterministically with i_ prefix
+        await self.b.on_tg_message(tg_event(-701, 11, "/group"))
+        wecom_btn = self.b.bot.sent[-1].kwargs["buttons"][0][0]
+        self.assertEqual(_btn_url(wecom_btn), "https://t.me/mybot/app?startapp=g_i_88")
+
+        # Direct chat still refused
+        await self.b.on_tg_message(tg_event(-702, 12, "/group"))
+        self.assertIn("这是单聊", self.b.bot.sent[-1].text)
+        self.assertIsNone(self.b.bot.sent[-1].kwargs.get("buttons"))
+
+    async def test_shell_auth_avatar_qr_and_signed_browser_mode(self):
+        # 1) HTML shell via startapp=g_r_42
+        async with self.http.get(f"{self.base}/?tgWebAppStartParam=g_r_42") as r:
+            self.assertEqual(r.status, 200)
+            html_page = await r.text()
+            self.assertIn("群聊管理", html_page)
+            self.assertIn('"eid": "r_42"', html_page)
+            self.assertIn("maximum-scale=1, user-scalable=no", html_page)
+            self.assertIn("overflow-x: clip", html_page)
+            self.assertIn("web_app_setup_back_button", html_page)
+            self.assertIn("setupEdgeSwipeBack", html_page)
+            self.assertNotIn("backdrop-filter", html_page)
+            self.assertIn("default-src 'none'", r.headers["Content-Security-Policy"])
+
+        # 2) Auth rejection
+        async with self.http.post(f"{self.base}/group/r_42/data", json={}) as r:
+            self.assertEqual(r.status, 403)
+        async with self.http.post(
+            f"{self.base}/group/r_42/data",
+            json={"initData": _make_init_data(self.bot_token, 12345)},
+        ) as r:
+            self.assertEqual(r.status, 403)
+        async with self.http.post(
+            f"{self.base}/group/x_unknown/data",
+            json={"initData": _make_init_data(self.bot_token, 999)},
+        ) as r:
+            self.assertEqual(r.status, 404)
+
+        # 3) Authorized load: owner sorted first, admin second
+        owner_init = _make_init_data(self.bot_token, 999)
+        async with self.http.post(f"{self.base}/group/r_42/data", json={"initData": owner_init}) as r:
+            self.assertEqual(r.status, 200)
+            data = await r.json()
+        ticket = data["ticket"]
+        g = data["group"]
+        self.assertEqual(g["id"], ROOM)
+        self.assertEqual(g["name"], "项目讨论群")
+        self.assertEqual(g["memberCount"], 3)
+        self.assertTrue(g["isManager"])
+        self.assertTrue(g["canKick"])
+        self.assertTrue(g["canEditAnnouncement"])
+        self.assertEqual([m["id"] for m in data["members"]], [OWNER, ADMIN, ALICE])
+        self.assertEqual(data["members"][0]["role"], "owner")
+        self.assertEqual(data["members"][1]["role"], "admin")
+
+        # 4) Scoped avatar & live QR proxy
+        async with self.http.get(f"http://127.0.0.1:{self.b.web_app.bound_port}{data['members'][0]['avatarUrl']}") as r:
+            self.assertEqual(r.status, 200)
+            self.assertEqual(await r.read(), AVATAR)
+        async with self.http.get(f"{self.base}/group/r_42/avatar/wxid_stranger?ticket={ticket}") as r:
+            self.assertEqual(r.status, 403)
+
+        async with self.http.get(f"http://127.0.0.1:{self.b.web_app.bound_port}{g['qrUrl']}") as r:
+            self.assertEqual(r.status, 200)
+            self.assertEqual(r.content_type, "image/png")
+            self.assertEqual(await r.read(), self.daemon.qr_bytes)
+            self.assertEqual(r.headers["Cache-Control"], "no-store")
+        async with self.http.get(f"{self.base}/group/r_42/qr?ticket=bad") as r:
+            self.assertEqual(r.status, 403)
+
+        # 5) Open member Contact Mini App link with &back=1
+        async with self.http.post(
+            f"{self.base}/group/r_42/data",
+            json={"ticket": ticket, "action": "open_contact", "uid": ALICE},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            oc = await r.json()
+        self.assertEqual(oc["pageUrl"], f"/wxcall/?tgWebAppStartParam=c_u_{ALICE}&back=1")
+
+        # Cannot open self or non-member
+        async with self.http.post(
+            f"{self.base}/group/r_42/data",
+            json={"ticket": ticket, "action": "open_contact", "uid": ADMIN},
+        ) as r:
+            self.assertEqual(r.status, 400)
+        async with self.http.post(
+            f"{self.base}/group/r_42/data",
+            json={"ticket": ticket, "action": "open_contact", "uid": "wxid_stranger"},
+        ) as r:
+            self.assertEqual(r.status, 403)
+
+        # 6) Plain browser signed mode when web_app_name is empty
+        plain_wa = WebApp(self.b, "https://example.com/wxcall", "127.0.0.1:0", "")
+        signed_url = plain_wa.group_link(ROOM)
+        self.assertIn("https://example.com/wxcall/group/r_42?sig=", signed_url)
+        sig = signed_url.split("sig=", 1)[1]
+        self.b.web_app.app_name = ""
+        async with self.http.post(f"{self.base}/group/r_42/data", json={"sig": sig}) as r:
+            self.assertEqual(r.status, 200)
+
+    async def test_group_mutations_invite_kick_permissions_and_leave(self):
+        owner_init = _make_init_data(self.bot_token, 999)
+        async with self.http.post(f"{self.base}/group/r_42/data", json={"initData": owner_init}) as r:
+            self.assertEqual(r.status, 200)
+            ticket = (await r.json())["ticket"]
+
+        # 1) Rename, remark, my_name, mute, saved
+        async with self.http.post(
+            f"{self.base}/group/r_42/data",
+            json={"ticket": ticket, "action": "rename", "name": "研发周会群"},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            self.assertEqual((await r.json())["group"]["name"], "研发周会群")
+
+        async with self.http.post(
+            f"{self.base}/group/r_42/data",
+            json={"ticket": ticket, "action": "set_remark", "remark": "核心项目群"},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            self.assertEqual((await r.json())["group"]["remark"], "核心项目群")
+
+        async with self.http.post(
+            f"{self.base}/group/r_42/data",
+            json={"ticket": ticket, "action": "set_my_name", "name": "李工"},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            self.assertEqual((await r.json())["group"]["myDisplayName"], "李工")
+
+        async with self.http.post(
+            f"{self.base}/group/r_42/data",
+            json={"ticket": ticket, "action": "set_mute", "muted": True},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            self.assertTrue((await r.json())["group"]["muted"])
+
+        async with self.http.post(
+            f"{self.base}/group/r_42/data",
+            json={"ticket": ticket, "action": "set_saved", "saved": True},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            self.assertTrue((await r.json())["group"]["savedToContacts"])
+
+        # 2) Announcement publish & clear
+        async with self.http.post(
+            f"{self.base}/group/r_42/data",
+            json={"ticket": ticket, "action": "set_announcement", "text": "明早十点评审"},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            self.assertEqual((await r.json())["group"]["announcement"], "明早十点评审")
+
+        async with self.http.post(
+            f"{self.base}/group/r_42/data",
+            json={"ticket": ticket, "action": "clear_announcement"},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            self.assertEqual((await r.json())["group"]["announcement"], "")
+
+        # 3) Invite candidates & invite member
+        async with self.http.post(
+            f"{self.base}/group/r_42/data",
+            json={"ticket": ticket, "action": "invite_candidates", "query": "小"},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            cands = (await r.json())["candidates"]
+        cand_ids = [c["id"] for c in cands]
+        self.assertIn(BOB, cand_ids)
+        self.assertIn(CAROL, cand_ids)
+        self.assertNotIn(ALICE, cand_ids)
+
+        # Candidate avatar became authorized
+        bob_cand = next(c for c in cands if c["id"] == BOB)
+        async with self.http.get(f"http://127.0.0.1:{self.b.web_app.bound_port}{bob_cand['avatarUrl']}") as r:
+            self.assertEqual(r.status, 200)
+
+        async with self.http.post(
+            f"{self.base}/group/r_42/data",
+            json={"ticket": ticket, "action": "invite", "members": [BOB]},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            inv_res = await r.json()
+        self.assertIn(BOB, [m["id"] for m in inv_res["members"]])
+
+        # 4) Kick member
+        async with self.http.post(
+            f"{self.base}/group/r_42/data",
+            json={"ticket": ticket, "action": "kick", "members": [BOB]},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            kick_res = await r.json()
+        self.assertNotIn(BOB, [m["id"] for m in kick_res["members"]])
+
+        # 5) Live refresh calls both group & members refresh
+        async with self.http.post(
+            f"{self.base}/group/r_42/data",
+            json={"ticket": ticket, "action": "get", "refresh": True},
+        ) as r:
+            self.assertEqual(r.status, 200)
+        self.assertIn(f"groups/{ROOM}/refresh", self.daemon.refreshed)
+        self.assertIn(f"groups/{ROOM}/members/refresh", self.daemon.refreshed)
+
+        # 6) Non-manager WeCom group checks: remark refused (400), announcement/kick refused (403)
+        async with self.http.post(
+            f"{self.base}/group/i_88/data",
+            json={"initData": owner_init},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            wc_data = await r.json()
+        wc_ticket = wc_data["ticket"]
+        self.assertTrue(wc_data["group"]["isWecom"])
+        self.assertFalse(wc_data["group"]["isManager"])
+        self.assertFalse(wc_data["group"]["canEditRemark"])
+        self.assertFalse(wc_data["group"]["canKick"])
+
+        async with self.http.post(
+            f"{self.base}/group/i_88/data",
+            json={"ticket": wc_ticket, "action": "set_remark", "remark": "x"},
+        ) as r:
+            self.assertEqual(r.status, 400)
+
+        async with self.http.post(
+            f"{self.base}/group/i_88/data",
+            json={"ticket": wc_ticket, "action": "set_announcement", "text": "hi"},
+        ) as r:
+            self.assertEqual(r.status, 403)
+
+        async with self.http.post(
+            f"{self.base}/group/i_88/data",
+            json={"ticket": wc_ticket, "action": "kick", "members": [OWNER]},
+        ) as r:
+            self.assertEqual(r.status, 403)
+
+        # 7) Leave group
+        async with self.http.post(
+            f"{self.base}/group/r_42/data",
+            json={"ticket": ticket, "action": "leave"},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            lv = await r.json()
+        self.assertFalse(lv["group"]["isInGroup"])
+        self.assertFalse(lv["group"]["canLeave"])

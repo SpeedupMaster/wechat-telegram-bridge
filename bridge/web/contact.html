@@ -1161,6 +1161,10 @@
   var AVATAR_COLORS = ['#4f8ef7', '#07c160', '#f59f00', '#fa5151', '#7950f2', '#15aabf'];
 
   var ticket = '';
+  var backToPrev = false;
+  try {
+    backToPrev = new URLSearchParams(location.search).get('back') === '1';
+  } catch (e) {}
   var toastTimer = null;
   var syncPollTimer = null;
   var syncPollStep = 0;
@@ -1504,6 +1508,10 @@
       render();
       return true;
     }
+    if (backToPrev && window.history.length > 1) {
+      window.history.back();
+      return true;
+    }
     return false;
   }
 
@@ -1538,7 +1546,8 @@
     var lastDx = 0;
 
     function canSwipeBack() {
-      return !state.loading && !state.error && state.view !== 'profile' && modalMask.hidden && lightbox.hidden;
+      var hasTarget = state.view !== 'profile' || (backToPrev && window.history.length > 1);
+      return !state.loading && !state.error && hasTarget && modalMask.hidden && lightbox.hidden;
     }
 
     function resetStage() {
@@ -2710,7 +2719,10 @@
   function render() {
     var isSheetView = !state.loading && !state.error && state.view === 'labels';
     document.body.classList.toggle('view-sheet', isSheetView);
-    syncTgChrome(isSheetView, !state.loading && !state.error && state.view !== 'profile');
+    var showNativeBack = !state.loading && !state.error && (
+      state.view !== 'profile' || (backToPrev && window.history.length > 1)
+    );
+    syncTgChrome(isSheetView, showNativeBack);
     mainEl.textContent = '';
 
     if (state.loading) {

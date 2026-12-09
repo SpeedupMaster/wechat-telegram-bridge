@@ -62,6 +62,7 @@ NAME_MAX_BYTES = 512      # group name / my display name limit
 GROUP_REMARK_MAX_BYTES = 256   # private group remark limit (agent-wechat v4.1.0)
 ANNOUNCEMENT_MAX_CHARS = 2000  # text-only group announcement limit (agent-wechat v4.1.0)
 _SYSTEM_IDS = {"filehelper", "weixin", "fmessage", "medianote", "floatbottle", "newsapp", "qqmail", "qmessage"}
+_GROUP_OPEN_PROMPT = "点击下方按钮在 Mini App 中打开"
 
 
 def _esc(s) -> str:
@@ -156,8 +157,11 @@ class GroupsMixin:
                 await say("这是单聊，不是微信群。单聊里可以用 <code>/mute</code> / <code>/unmute</code> 设置免打扰。")
                 return
             if cmd in ("/group", "/groupinfo"):
-                text, buttons = await self.group_card(thread_id)
-                await say(text, buttons)
+                if (wa := getattr(self, "web_app", None)) is not None:
+                    await say(_GROUP_OPEN_PROMPT, [[Button.url("群聊管理", wa.group_link(thread_id))]])
+                else:
+                    text, buttons = await self.group_card(thread_id)
+                    await say(text, buttons)
             elif cmd == "/groupname":
                 await self._cmd_rename(say, thread_id, arg)
             elif cmd == "/myname":
