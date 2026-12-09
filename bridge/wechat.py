@@ -584,6 +584,13 @@ class WeChatClient:
     async def message(self, message_id: str) -> dict:
         return await self._req("GET", self._a(f"messages/{_id(message_id)}"))
 
+    async def message_article(self, message_id: str) -> dict:
+        """Read the Official Account article linked by a saved message as Markdown (`read` scope, >= 4.2.0)."""
+        data = await self._req(
+            "GET", self._a(f"messages/{_id(message_id)}/article"), timeout=_SEND_TIMEOUT,
+        )
+        return data if isinstance(data, dict) else {}
+
     async def thread_messages(self, thread_id: str, limit: int = 20) -> list[dict]:
         data = await self._req("GET", self._a(f"threads/{_id(thread_id)}/messages"), params={"limit": limit})
         return data.get("items", [])
@@ -981,6 +988,11 @@ class WeChatClient:
         return await self._group_mutation("PUT", f"threads/{_id(thread_id)}/notifications", key,
                                           {"muted": bool(muted)})
 
+    async def set_thread_pinned(self, thread_id: str, pinned: bool, key: str | None = None) -> dict:
+        """Pin or unpin a chat (ordinary direct, group, or WeCom chat; `admin` scope)."""
+        return await self._group_mutation("PUT", f"threads/{_id(thread_id)}/pin", key,
+                                          {"pinned": bool(pinned)})
+
     async def refresh_group(self, room: str, *, members: bool = False, timeout: float = 45) -> dict:
         """Ask WeChat for the latest group details (or member list) and wait for the operation."""
         path = f"groups/{_id(room)}/members/refresh" if members else f"groups/{_id(room)}/refresh"
@@ -1040,6 +1052,22 @@ class WeChatClient:
         """Read one saved favorite with type-specific details (`read` scope)."""
         data = await self._req("GET", self._a(f"favorites/{_id(str(fav_id))}"))
         return data if isinstance(data, dict) else {}
+
+    async def add_favorite(
+        self,
+        *,
+        message_id: str | None = None,
+        text: str | None = None,
+    ) -> dict:
+        """Add a chat message (text/link/location/image/video) or standalone text to WeChat Favorites
+        (`admin` scope, agent-wechat >= 4.2.0). Exactly one of `message_id` or `text` must be provided."""
+        if (message_id is None) == (text is None):
+            raise ValueError("Specify exactly one of message_id or text")
+        body: dict[str, Any] = {"messageId": str(message_id)} if message_id is not None else {"text": str(text)}
+        res = await self._req(
+            "POST", self._a("favorites"), json=body, timeout=_SEND_TIMEOUT,
+        )
+        return res if isinstance(res, dict) else {}
 
     async def update_favorite_tags(
         self,

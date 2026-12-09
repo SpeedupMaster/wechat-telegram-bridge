@@ -526,18 +526,33 @@ class DirectoryMiniAppTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn(hidden_priv, priv)
         for hidden_grp in (
             "contact", "group", "remark", "labels", "announce", "groupqr",
-            "invite", "kick", "groupname", "myname", "mute", "unmute", "leave",
+            "invite", "kick", "groupname", "myname", "mute", "unmute", "pin", "unpin", "leave",
         ):
             self.assertNotIn(hidden_grp, grp)
+
+        # Non-WEB_APP_URL menus include pin/unpin; WEB_APP_URL topic menu also hides them
+        from bridge.formatting import GROUP_BOT_COMMANDS, TOPIC_GROUP_BOT_COMMANDS, WEBAPP_TOPIC_GROUP_BOT_COMMANDS
+        for cmd in ("pin", "unpin"):
+            self.assertIn(cmd, [c for c, _ in GROUP_BOT_COMMANDS])
+            self.assertIn(cmd, [c for c, _ in TOPIC_GROUP_BOT_COMMANDS])
+            self.assertNotIn(cmd, [c for c, _ in WEBAPP_TOPIC_GROUP_BOT_COMMANDS])
 
         # Help texts are streamlined when web_app=True, and legacy full CLI when web_app=False
         self.assertIn("<code>/info</code>", format_help(GROUP_HELP, web_app=True))
         self.assertNotIn("<code>/groupqr</code>", format_help(GROUP_HELP, web_app=True))
+        self.assertNotIn("<code>/pin</code>", format_help(GROUP_HELP, web_app=True))
+        self.assertNotIn("<code>/unpin</code>", format_help(GROUP_HELP, web_app=True))
         self.assertIn("<code>/groupqr</code>", format_help(GROUP_HELP, web_app=False))
+        self.assertIn("<code>/pin</code>", format_help(GROUP_HELP, web_app=False))
+        self.assertIn("<code>/unpin</code>", format_help(GROUP_HELP, web_app=False))
         self.assertIn("<code>/contacts</code>", format_help(TOPIC_HELP, web_app=True))
         self.assertNotIn("<code>/requests</code>", format_help(TOPIC_HELP, web_app=True))
+        self.assertNotIn("<code>/pin</code>", format_help(TOPIC_HELP, web_app=True))
         self.assertIn("<code>/requests</code>", format_help(TOPIC_HELP, web_app=False))
+        self.assertIn("<code>/pin</code>", format_help(TOPIC_HELP, web_app=False))
         self.assertIn("<code>/info</code>", format_help(TOPIC_GROUP_HELP, web_app=True))
+        self.assertNotIn("<code>/pin</code>", format_help(TOPIC_GROUP_HELP, web_app=True))
+        self.assertIn("<code>/pin</code>", format_help(TOPIC_GROUP_HELP, web_app=False))
 
         # 2) Smart /info dispatches to Contact Profile in direct chat and Group Info in group chat
         await self.b.on_tg_message(tg_event(-901, 20, "/info"))
@@ -594,10 +609,14 @@ class DirectoryMiniAppTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(r.status, 200)
                     self.assertIn(f'"initialTab": "{expected_tab}"', await r.text())
 
-        # Group CLI commands with arguments & one-shot /mute still work when manually typed
+        # Group CLI commands with arguments & one-shot /mute, /pin still work when manually typed
         await self.b.on_tg_message(tg_event(-902, 30, "/mute"))
         self.assertIn("免打扰", self.b.bot.sent[-1].text)
-        await self.b.on_tg_message(tg_event(-902, 31, "/myname 研发小李"))
+        await self.b.on_tg_message(tg_event(-902, 31, "/pin"))
+        self.assertIn("已置顶", self.b.bot.sent[-1].text)
+        await self.b.on_tg_message(tg_event(-902, 32, "/unpin"))
+        self.assertIn("取消置顶", self.b.bot.sent[-1].text)
+        await self.b.on_tg_message(tg_event(-902, 33, "/myname 研发小李"))
         self.assertIn("研发小李", self.b.bot.sent[-1].text)
 
     async def test_directory_cache_contact_seeding_sse_invalidation_and_back_receivers(self):
@@ -612,6 +631,9 @@ class DirectoryMiniAppTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("wxDirCache:", load_text("directory.html"))
 
         # 1) Background prewarm fills directory cache, labels cache, and seeds complete friend contacts
+        #    along with muted/pinned flags from list_threads
+        self.daemon.add_thread(FRIEND_L, "林梅")
+        self.daemon.threads[FRIEND_L].update({"muted": True, "pinned": True})
         await self.b.web_app.prewarm_directory()
         self.assertIsNotNone(self.b.web_app._directory_cache)
         self.assertIn(FRIEND_L, self.b.web_app._contact_cache)
@@ -630,6 +652,8 @@ class DirectoryMiniAppTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(r.status, 200)
             c1 = await r.json()
         self.assertEqual(c1["contact"]["displayName"], "林梅")
+        self.assertTrue(c1["contact"]["muted"])
+        self.assertTrue(c1["contact"]["pinned"])
         self.assertEqual(self.daemon.http_calls, [])
 
         # 3) SSE contacts.updated invalidates both contact & directory caches so updates appear immediately

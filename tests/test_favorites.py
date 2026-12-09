@@ -103,6 +103,26 @@ class FavDaemon(FakeDaemon):
             nxt = str(offset + limit) if offset + limit < len(items) else None
             return httpx.Response(200, json={"items": page, "nextCursor": nxt, "usage": self.usage})
 
+        if rest == ["favorites"] and m == "POST":
+            self.calls.append((m, "favorites", body, params))
+            if self.http_error:
+                st, code = self.http_error
+                return httpx.Response(st, json={"error": {"code": code}})
+            if self.change_override is not None:
+                return httpx.Response(200, json={"id": None, "favorite": None, **self.change_override})
+            new_id = max((it["id"] for it in self.fav_items), default=200) + 1
+            if body and body.get("text"):
+                created = self.add_fav(new_id, "text", title=body["text"], description="")
+            else:
+                created = self.add_fav(new_id, "text", title=f"来自消息 {body.get('messageId')}", description="")
+            return httpx.Response(200, json={
+                "id": new_id,
+                "outcome": "applied",
+                "serviceCode": None,
+                "favorite": created,
+                "profileError": None,
+            })
+
         if len(rest) == 2 and rest[0] == "favorites" and m == "GET":
             fid = int(rest[1])
             self.calls.append((m, f"favorites/{fid}", body, params))
@@ -657,6 +677,58 @@ class FavoritesMiniAppTests(unittest.IsolatedAsyncioTestCase):
             json={"action": "list", "sig": "bad_sig"},
         ) as r:
             self.assertEqual(r.status, 403)
+
+    async def test_v42_add_favorite_from_private_chat_reply_and_mini_app(self):
+        from bridge.web import load_text
+        from tests.fakes import tg_event
+
+        # 1) Private `/fav add <text>`
+        txt, kw = await self.private("/fav add 明天上午十点开会")
+        self.assertIn("新建文字收藏", txt)
+        self.assertEqual(self.daemon.calls[-1][:3], ("POST", "favorites", {"text": "明天上午十点开会"}))
+        self.assertIn("在收藏夹中查看", kw["buttons"][0][0].text)
+
+        # 2) Bridged chat replying `/fav` to a mapped WeChat message
+        self.b.store.link(BOB, -610, "小王")
+        self.b.store.map_message(-610, "user", 301, BOB, "wx_msg_save_1", "9301")
+        await self.b.on_tg_message(tg_event(-610, 302, "/fav", reply_to=301))
+        self.assertEqual(self.daemon.calls[-1][:3], ("POST", "favorites", {"messageId": "wx_msg_save_1"}))
+        self.assertIn("收藏该消息", self.b.bot.sent[-1].text)
+        self.assertIn("在收藏夹中查看", self.b.bot.sent[-1].kwargs["buttons"][0][0].text)
+
+        # Unsupported message type error surfaces friendly Chinese message
+        self.daemon.http_error = (400, "unsupported_favorite_message_type")
+        try:
+            await self.b.on_tg_message(tg_event(-610, 303, "/fav", reply_to=301))
+            self.assertIn("暂不支持收藏该类型的消息", self.b.bot.sent[-1].text)
+        finally:
+            self.daemon.http_error = None
+
+        # Bridged chat `/fav add <text>` and bare `/fav` usage hint
+        await self.b.on_tg_message(tg_event(-610, 304, "/fav add 群里顺手记一条"))
+        self.assertEqual(self.daemon.calls[-1][:3], ("POST", "favorites", {"text": "群里顺手记一条"}))
+        await self.b.on_tg_message(tg_event(-610, 305, "/fav"))
+        self.assertIn("请回复一条消息", self.b.bot.sent[-1].text)
+
+        # 3) Favorites Mini App `add_text` RPC & HTML check
+        good_init = _make_init_data(self.bot_token, 999)
+        async with self.http.post(
+            f"{self.base}/favorites/list/data",
+            json={"action": "add_text", "text": "   ", "initData": good_init},
+        ) as r:
+            self.assertEqual(r.status, 400)
+
+        async with self.http.post(
+            f"{self.base}/favorites/list/data",
+            json={"action": "add_text", "text": "Mini App 记事本条目", "initData": good_init},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            added = await r.json()
+        self.assertTrue(added["ok"])
+        self.assertEqual(added["outcome"], "applied")
+        self.assertEqual(added["item"]["title"], "Mini App 记事本条目")
+        self.assertIn("addFavBtn", load_text("favorites.html"))
+        self.assertIn("add_text", load_text("favorites.html"))
 
 
 if __name__ == "__main__":

@@ -1254,6 +1254,7 @@
     loading: true,
     error: '',
     busyPrivacy: false,
+    busyChatSettings: false,
     busySaveLabels: false,
     busyRefresh: false,
     contact: null,
@@ -2121,6 +2122,40 @@
     }
   }
 
+  async function toggleChatMute(nextVal) {
+    if (state.busyChatSettings || !state.contact || !state.contact.canEditChatSettings) return;
+    haptic('light');
+    state.busyChatSettings = true;
+    render();
+    try {
+      var res = await apiCall({action: 'set_mute', muted: !!nextVal});
+      applyServerState(res);
+      showToast(res.message || '已更新免打扰设置');
+    } catch (e) {
+      showToast(e.message || '设置免打扰失败');
+    } finally {
+      state.busyChatSettings = false;
+      render();
+    }
+  }
+
+  async function toggleChatPin(nextVal) {
+    if (state.busyChatSettings || !state.contact || !state.contact.canEditChatSettings) return;
+    haptic('light');
+    state.busyChatSettings = true;
+    render();
+    try {
+      var res = await apiCall({action: 'set_pin', pinned: !!nextVal});
+      applyServerState(res);
+      showToast(res.message || '已更新置顶设置');
+    } catch (e) {
+      showToast(e.message || '设置置顶聊天失败');
+    } finally {
+      state.busyChatSettings = false;
+      render();
+    }
+  }
+
   async function saveSelectedLabels() {
     if (state.busySaveLabels || !isDraftDirty()) return;
     state.busySaveLabels = true;
@@ -2375,6 +2410,49 @@
       secBasic.appendChild(lFt);
     }
     wrap.appendChild(secBasic);
+
+    // 2b. Chat Settings card (消息免打扰 / 置顶聊天)
+    if (c.canEditChatSettings) {
+      var secChat = document.createElement('section');
+      secChat.className = 'section';
+      var chatHd = document.createElement('div');
+      chatHd.className = 'section-hd';
+      chatHd.textContent = '聊天设置';
+      secChat.appendChild(chatHd);
+
+      var grpChat = document.createElement('div');
+      grpChat.className = 'card-group';
+
+      function makeChatSwitchRow(label, checked, onToggle) {
+        var row = document.createElement('div');
+        row.className = 'cell';
+        var left = document.createElement('div');
+        left.className = 'cell-left';
+        var t = document.createElement('span');
+        t.className = 'cell-title';
+        t.textContent = label;
+        left.appendChild(t);
+        row.appendChild(left);
+
+        var sw = document.createElement('button');
+        sw.className = 'wx-switch';
+        sw.type = 'button';
+        sw.setAttribute('role', 'switch');
+        sw.setAttribute('aria-label', label);
+        sw.setAttribute('aria-checked', checked ? 'true' : 'false');
+        sw.disabled = state.busyChatSettings;
+        sw.addEventListener('click', function () {
+          onToggle(!checked);
+        });
+        row.appendChild(sw);
+        return row;
+      }
+
+      grpChat.appendChild(makeChatSwitchRow('消息免打扰', !!c.muted, toggleChatMute));
+      grpChat.appendChild(makeChatSwitchRow('置顶聊天', !!c.pinned, toggleChatPin));
+      secChat.appendChild(grpChat);
+      wrap.appendChild(secChat);
+    }
 
     // 3. Unified Friend Privacy card
     if (c.relation !== 'non_contact' && (c.privacy || c.privacyUnavailable)) {

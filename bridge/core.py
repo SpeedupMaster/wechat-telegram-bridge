@@ -459,18 +459,18 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
         await event.reply(text, parse_mode="html")
         self.tg_ready.set()
 
-    def _reader_link(self, link: dict | None) -> str | None:
+    def _reader_link(self, link: dict | None, *, message_id: str | None = None) -> str | None:
         """t.me Mini App link that opens a link card in the Mini App (None = plain URL)."""
         if self.web_app is None or not (url := _link_url(link)):
             return None
         try:
-            return self.web_app.article_link(url)
+            return self.web_app.article_link(url, message_id=message_id)
         except Exception:
             log.exception("Could not create a reader link for %s", url)
             return None
 
-    def _card_buttons(self, link: dict | None, app_type: int | None) -> list | None:
-        open_url = self._reader_link(link)
+    def _card_buttons(self, link: dict | None, app_type: int | None, *, message_id: str | None = None) -> list | None:
+        open_url = self._reader_link(link, message_id=message_id)
         in_place = bool(open_url) and self.web_app.reader_kind(_link_url(link)) == "link"
         return _link_buttons(link, app_type, open_url, original=in_place)
 
@@ -2338,7 +2338,7 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
                     caption = (header + prefix + extra_cap).rstrip("\n")
                     cap_parts = _chunks(caption, TG_CAPTION_LIMIT, rest_size=TG_TEXT_LIMIT) if caption else [""]
                     buttons = (
-                        self._card_buttons(link, link_app_type)
+                        self._card_buttons(link, link_app_type, message_id=msg.get("id"))
                         if is_link
                         else (hist_buttons if is_chat_history else card_buttons)
                     )
@@ -2651,7 +2651,7 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
                     buttons = None
                     parts = _chunks(text)
                 elif is_link:
-                    buttons = self._card_buttons(link, link_app_type)
+                    buttons = self._card_buttons(link, link_app_type, message_id=msg.get("id"))
                     text = header + prefix + link_note + _link_body(link, link_app_type, inline_url=not buttons)
                     parts = _chunks(text)
                 elif is_chat_history and parsed_hist is not None:
@@ -3080,6 +3080,11 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
             if cmd_name == "/transfers":
                 await self.cmd_chat_transfers(chat_id, await self._bot_reply_id(chat_id, msg.id), thread_id, arg.strip())
                 return
+            if cmd_name in ("/fav", "/favorite", "/collect"):
+                await self.cmd_chat_fav(
+                    chat_id, await self._bot_reply_id(chat_id, msg.id), msg, thread_id, arg, tg_side=tg_side,
+                )
+                return
             if cmd_name == "/avatar" and is_topic:
                 await self.bot.send_message(chat_id, "Telegram 话题不支持设置头像",
                                             reply_to=await self._bot_reply_id(chat_id, msg.id))
@@ -3486,6 +3491,25 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
             if resolved:
                 self._map_tg_wx(chat_id, tg_msg, thread_id, resolved, wx_server)
                 return resolved
+        return None
+
+    async def _resolve_replied_wx_msg_id(
+        self, chat_id: int, reply_id: int, thread_id: str, tg_side: str,
+    ) -> str | None:
+        hit = self.store.wx_for_tg(chat_id, reply_id, side=tg_side)
+        if not hit:
+            return None
+        wx_msg, wx_server = hit
+        if wx_msg:
+            return str(wx_msg)
+        if wx_server:
+            try:
+                recent = await self.wx.thread_messages(thread_id, limit=50)
+                for m in recent:
+                    if str(m.get("serverId") or "") == str(wx_server) and m.get("id"):
+                        return str(m["id"])
+            except WeChatError:
+                pass
         return None
 
     async def _recall_tg_msg(self, chat_id: int, tg_msg: int, thread_id: str, wx_msg: str | None,

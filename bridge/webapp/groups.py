@@ -221,11 +221,24 @@ class GroupsWebMixin:
                         log.info("Group Mini App could not list members of %s: %s", room, e.code)
                         return [], True
 
-                g_obj, (m_raw, unavail) = await asyncio.gather(
+                async def _safe_thread() -> dict:
+                    try:
+                        return await self.bridge.wx.thread(room)
+                    except WeChatError:
+                        return {}
+
+                g_obj, (m_raw, unavail), th = await asyncio.gather(
                     self.bridge.wx.group(room),
                     _safe_members(),
+                    _safe_thread(),
                 )
-                entry = (dict(g_obj), list(m_raw), unavail)
+                g_copy = dict(g_obj)
+                if isinstance(th, dict):
+                    if isinstance(th.get("pinned"), bool):
+                        g_copy["pinned"] = th["pinned"]
+                    if not isinstance(g_copy.get("muted"), bool) and isinstance(th.get("muted"), bool):
+                        g_copy["muted"] = th["muted"]
+                entry = (g_copy, list(m_raw), unavail)
                 self._group_cache[room] = (entry, time.monotonic())
                 self._group_cache.move_to_end(room)
                 while len(self._group_cache) > _GROUP_CACHE_MAX:
@@ -329,6 +342,7 @@ class GroupsWebMixin:
         not_mgr = self.bridge._not_manager(g)
         is_manager = not bool(not_mgr)
         muted = g.get("muted")
+        pinned = g.get("pinned")
         saved = g.get("savedToContacts")
 
         return {
@@ -343,6 +357,7 @@ class GroupsWebMixin:
                 "announcement": raw_ann,
                 "announcementRendered": replace_wx_emojis(raw_ann),
                 "muted": muted if isinstance(muted, bool) else None,
+                "pinned": (pinned if isinstance(pinned, bool) else False) if is_in_group else None,
                 "savedToContacts": saved if isinstance(saved, bool) else None,
                 "isInGroup": is_in_group,
                 "isWecom": is_wecom,
@@ -504,6 +519,24 @@ class GroupsWebMixin:
                 self.invalidate_group(room)
                 state = await self._build_group_state(room, eid, ticket, force=True)
                 msg = "已开启消息免打扰" if muted else "已关闭消息免打扰"
+                return web.json_response(
+                    {"ticket": ticket, "ok": True, "message": msg, **state},
+                    headers={"Cache-Control": "no-store"},
+                )
+
+            if action == "set_pin":
+                pinned = bool(payload.get("pinned"))
+                op = await self.bridge.wx.set_thread_pinned(room, pinned, f"grp-pin-{secrets.token_hex(8)}")
+                status, detail = _plain_outcome_notes(op)
+                if status != "ok":
+                    return web.json_response(
+                        {"error": detail or "设置置顶聊天失败"},
+                        status=400,
+                        headers={"Cache-Control": "no-store"},
+                    )
+                self.invalidate_group(room)
+                state = await self._build_group_state(room, eid, ticket, force=True)
+                msg = "已置顶该群聊" if pinned else "已取消置顶"
                 return web.json_response(
                     {"ticket": ticket, "ok": True, "message": msg, **state},
                     headers={"Cache-Control": "no-store"},

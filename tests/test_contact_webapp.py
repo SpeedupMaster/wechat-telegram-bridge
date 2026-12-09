@@ -55,6 +55,17 @@ class ContactMiniAppDaemon(LabelDaemon):
         m = request.method
         if self.labels_404 and rest == ["contact-labels"] and m == "GET":
             return httpx.Response(404, json={"error": {"code": "not_found"}})
+        if len(rest) == 3 and rest[0] == "threads" and rest[2] in ("notifications", "pin") and m == "PUT":
+            tid = rest[1]
+            body = json.loads(request.content) if request.content else {}
+            self.calls.append((m, "/".join(rest), body, request.headers.get("idempotency-key")))
+            if tid not in self.threads:
+                self.add_thread(tid, tid, kind="direct")
+            if rest[2] == "notifications":
+                self.threads[tid]["muted"] = bool(body.get("muted"))
+            else:
+                self.threads[tid]["pinned"] = bool(body.get("pinned"))
+            return httpx.Response(202, json={"id": "ctop", "state": "queued"})
         if len(rest) == 3 and rest[0] == "contacts" and rest[2] == "refresh" and m == "POST":
             cid = rest[1]
             self.refresh_calls.append(cid)
@@ -592,3 +603,91 @@ class ContactMiniAppTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(BOB, self.b.web_app._contact_cache)
         await self.b.handle_event({"kind": "thread.updated", "data": {"threadId": BOB}})
         self.assertNotIn(BOB, self.b.web_app._contact_cache)
+
+    async def test_v42_contact_chat_settings_mute_and_pin(self):
+        from bridge.web import load_text
+
+        owner_init = _make_init_data(self.bot_token, 999)
+        self.daemon.add_thread(BOB, "老王")
+        self.daemon.threads[BOB].update({"muted": False, "pinned": False})
+        self.daemon.add_thread(OPENIM, "李经理")
+        self.daemon.threads[OPENIM].update({"muted": True, "pinned": False})
+
+        # 1) Ordinary friend reads muted/pinned from thread & toggles both
+        async with self.http.post(
+            f"{self.base}/contact/u_{BOB}/data",
+            json={"initData": owner_init, "action": "get"},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            bob = await r.json()
+        self.assertTrue(bob["contact"]["canEditChatSettings"])
+        self.assertFalse(bob["contact"]["muted"])
+        self.assertFalse(bob["contact"]["pinned"])
+
+        async with self.http.post(
+            f"{self.base}/contact/u_{BOB}/data",
+            json={"ticket": bob["ticket"], "action": "set_mute", "muted": True},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            muted_res = await r.json()
+        self.assertTrue(muted_res["contact"]["muted"])
+        self.assertEqual(muted_res["message"], "已开启消息免打扰")
+        self.assertEqual(self.daemon.calls[-1][:3], ("PUT", f"threads/{BOB}/notifications", {"muted": True}))
+
+        async with self.http.post(
+            f"{self.base}/contact/u_{BOB}/data",
+            json={"ticket": muted_res["ticket"], "action": "set_pin", "pinned": True},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            pinned_res = await r.json()
+        self.assertTrue(pinned_res["contact"]["pinned"])
+        self.assertTrue(pinned_res["contact"]["muted"])
+        self.assertEqual(pinned_res["message"], "已置顶该聊天")
+        self.assertEqual(self.daemon.calls[-1][:3], ("PUT", f"threads/{BOB}/pin", {"pinned": True}))
+
+        async with self.http.post(
+            f"{self.base}/contact/u_{BOB}/data",
+            json={"ticket": pinned_res["ticket"], "action": "set_pin", "pinned": False},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            unpinned_res = await r.json()
+        self.assertFalse(unpinned_res["contact"]["pinned"])
+        self.assertEqual(unpinned_res["message"], "已取消置顶")
+
+        # 2) WeCom (@openim) contact also supports mute & pin
+        wc_eid = self.b.web_app.contact_link(OPENIM).split("startapp=c_", 1)[1]
+        async with self.http.post(
+            f"{self.base}/contact/{wc_eid}/data",
+            json={"initData": owner_init, "action": "get"},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            wc = await r.json()
+        self.assertTrue(wc["contact"]["canEditChatSettings"])
+        self.assertTrue(wc["contact"]["muted"])
+        self.assertFalse(wc["contact"]["pinned"])
+
+        async with self.http.post(
+            f"{self.base}/contact/{wc_eid}/data",
+            json={"ticket": wc["ticket"], "action": "set_pin", "pinned": True},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            wc_pin = await r.json()
+        self.assertTrue(wc_pin["contact"]["pinned"])
+        self.assertEqual(self.daemon.calls[-1][:3], ("PUT", f"threads/{OPENIM}/pin", {"pinned": True}))
+
+        # 3) Non-contact hides chat settings switches
+        stranger = "wxid_stranger_chat"
+        self.daemon.add_contact(stranger, "陌生人", relation="non_contact")
+        async with self.http.post(
+            f"{self.base}/contact/u_{stranger}/data",
+            json={"initData": owner_init, "action": "get"},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            st = await r.json()
+        self.assertFalse(st["contact"]["canEditChatSettings"])
+        self.assertIsNone(st["contact"]["muted"])
+        self.assertIsNone(st["contact"]["pinned"])
+
+        html_src = load_text("contact.html")
+        for needle in ("聊天设置", "消息免打扰", "置顶聊天", "set_mute", "set_pin"):
+            self.assertIn(needle, html_src)

@@ -7,7 +7,7 @@ from datetime import datetime
 
 from telethon import Button
 
-from .formatting import MEDIA_REASONS, _esc, _fmt_wx_text, _short
+from .formatting import MEDIA_REASONS, _esc, _fmt_wx_text, _reply_target, _short
 from .wechat import _CHINA_TZ, WeChatError, is_group_id
 
 log = logging.getLogger("favorites")
@@ -15,6 +15,7 @@ log = logging.getLogger("favorites")
 FAV_PAGE_SIZE = 8
 FAV_TAG_PAGE_SIZE = 10
 FAV_TAG_NAME_MAX_CHARS = 28
+FAV_TEXT_MAX_BYTES = 512 * 1024
 _FAV_OPEN_PROMPT = "点击下方按钮在 Mini App 中打开"
 
 FAV_TYPES: dict[str, tuple[str, str]] = {
@@ -137,6 +138,21 @@ def _describe_fav_change(res: dict, what: str) -> tuple[bool, str]:
     if outcome == "applied":
         extra = "（本地档案将在下次同步更新）" if res.get("profileError") else ""
         return True, f"✅ {what}已完成{extra}。"
+    if outcome == "unconfirmed":
+        return True, f"⏳ {what}已提交给微信，但未收到明确回执，下次同步后会显示最新结果。"
+    code = res.get("serviceCode")
+    suffix = f"（错误码 {code}）" if code is not None else ""
+    return False, f"⚠️ 微信拒绝了{what}{suffix}。"
+
+
+def _describe_fav_add(res: dict, what: str) -> tuple[bool, str]:
+    """Turn a v4.2.0 `FavoriteAdd` response into `(ok_or_unconfirmed, html_message)`."""
+    outcome = str(res.get("outcome") or "").strip()
+    fid = res.get("id")
+    id_suffix = f"（收藏 ID：<code>{fid}</code>）" if fid is not None else ""
+    if outcome == "applied":
+        extra = "；本地档案将在下次同步更新" if res.get("profileError") else ""
+        return True, f"⭐ 已完成{what}{id_suffix}{extra}。"
     if outcome == "unconfirmed":
         return True, f"⏳ {what}已提交给微信，但未收到明确回执，下次同步后会显示最新结果。"
     code = res.get("serviceCode")
@@ -655,6 +671,8 @@ class FavoritesMixin:
                 await event.reply(
                     "⭐ <b>微信收藏夹使用说明</b>\n\n"
                     "• <code>/fav</code> — 分页浏览最近收藏，支持按标签/类型筛选\n"
+                    "• <code>/fav add 文字内容</code> — 新建一条纯文本收藏（最大 512 KiB）\n"
+                    "• 在桥接聊天中回复消息并发送 <code>/fav</code> — 收藏该条消息（文本/链接/位置/图片/视频）\n"
                     "• <code>/fav 关键词</code> — 在最近 200 条收藏中按标题/正文/标签搜索\n"
                     "• <code>/fav 链接</code> / <code>/fav 笔记</code> / <code>/fav 文件</code> — 按类型筛选\n"
                     "• <code>/fav 1024</code> — 按收藏 ID 查看详情\n"
@@ -666,6 +684,25 @@ class FavoritesMixin:
                     "• <code>/fav del 收藏ID</code> — 删除收藏条目",
                     parse_mode="html",
                 )
+                return
+
+            if sub_l in ("add", "new", "新建", "添加"):
+                if not rest:
+                    await event.reply("用法：<code>/fav add 文字内容</code>", parse_mode="html")
+                    return
+                if len(rest.encode("utf-8")) > FAV_TEXT_MAX_BYTES:
+                    await event.reply("⚠️ 收藏文本超过大小限制（最大 512 KiB）。", parse_mode="html")
+                    return
+                res = await self.wx.add_favorite(text=rest)
+                ok, msg_txt = _describe_fav_add(res, "新建文字收藏")
+                btns = None
+                fid = res.get("id")
+                if ok and fid is not None:
+                    if url := self._favorites_web_url(fav_id=int(fid)):
+                        btns = [[Button.url("⭐ 在收藏夹中查看", url)]]
+                    else:
+                        btns = [[Button.inline("📄 查看详情", self._make_ui_token({"action": "fv_view", "fid": int(fid), "sid": ""}))]]
+                await event.reply(msg_txt, parse_mode="html", buttons=btns, link_preview=False)
                 return
 
             if sub_l in ("tags", "标签") and not rest:
@@ -707,6 +744,61 @@ class FavoritesMixin:
             await event.reply(text, parse_mode="html", buttons=buttons, link_preview=False)
         except WeChatError as e:
             await event.reply(f"⚠️ 收藏夹操作失败：{_esc(_fav_api_error(e))}", parse_mode="html")
+
+    async def cmd_chat_fav(
+        self, chat_id: int, reply_to: int | None, msg, thread_id: str, arg: str = "", *, tg_side: str = "user",
+    ) -> None:
+        """`/fav` inside a bridged chat: reply to a message to save it, or `/fav add <text>` to add a text note."""
+        async def say(text: str, buttons=None) -> None:
+            await self.bot.send_message(
+                chat_id, text, parse_mode="html", buttons=buttons, reply_to=reply_to, link_preview=False,
+            )
+
+        if not self.wx_ready:
+            await say("🔐 微信尚未登录，登录后再添加到微信收藏。")
+            return
+        raw = (arg or "").strip()
+        reply_id = _reply_target(msg)
+        try:
+            if raw:
+                sub, _, rest = raw.partition(" ")
+                if sub.lower() in ("add", "new", "新建", "添加"):
+                    text_to_save = rest.strip()
+                    if not text_to_save:
+                        await say("用法：<code>/fav add 文字内容</code>")
+                        return
+                    if len(text_to_save.encode("utf-8")) > FAV_TEXT_MAX_BYTES:
+                        await say("⚠️ 收藏文本超过大小限制（最大 512 KiB）。")
+                        return
+                    res = await self.wx.add_favorite(text=text_to_save)
+                    ok, msg_txt = _describe_fav_add(res, "新建文字收藏")
+                    fid = res.get("id")
+                    btns = None
+                    if ok and fid is not None and (url := self._favorites_web_url(fav_id=int(fid))):
+                        btns = [[Button.url("⭐ 在收藏夹中查看", url)]]
+                    await say(msg_txt, btns)
+                    return
+
+            if not reply_id:
+                await say(
+                    "请回复一条消息（文本、链接、位置、图片或视频）并发送 <code>/fav</code> 将其加入微信收藏，"
+                    "或发送 <code>/fav add 文字内容</code> 新建文字收藏。",
+                )
+                return
+
+            wx_msg_id = await self._resolve_replied_wx_msg_id(chat_id, reply_id, thread_id, tg_side)
+            if not wx_msg_id:
+                await say("找不到这条消息对应的微信记录，无法添加到微信收藏。")
+                return
+            res = await self.wx.add_favorite(message_id=wx_msg_id)
+            ok, msg_txt = _describe_fav_add(res, "收藏该消息")
+            fid = res.get("id")
+            btns = None
+            if ok and fid is not None and (url := self._favorites_web_url(fav_id=int(fid))):
+                btns = [[Button.url("⭐ 在收藏夹中查看", url)]]
+            await say(msg_txt, btns)
+        except WeChatError as e:
+            await say(f"⚠️ 添加到微信收藏失败：{_esc(_fav_api_error(e))}")
 
     async def _cmd_fav_tag(self, event, rest: str) -> None:
         if not rest:

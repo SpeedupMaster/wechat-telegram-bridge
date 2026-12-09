@@ -117,6 +117,7 @@
   .top-btn.left { left: 8px; }
   .top-btn.right1 { right: 8px; }
   .top-btn.right2 { right: 44px; }
+  .top-btn.right3 { right: 80px; }
   .top-btn[hidden] { display: none; }
   .top-btn.spinning svg { animation: spin 0.75s linear infinite; }
   @keyframes spin { to { transform: rotate(360deg); } }
@@ -624,6 +625,22 @@
     font-size: 14.5px;
     outline: 0;
   }
+  .modal-textarea {
+    width: 100%;
+    min-height: 112px;
+    max-height: 240px;
+    border: 1px solid var(--divider);
+    background: var(--bg);
+    color: var(--fg);
+    border-radius: 8px;
+    padding: 10px 12px;
+    font: inherit;
+    font-size: 15px;
+    line-height: 1.5;
+    resize: vertical;
+    outline: 0;
+    margin-bottom: 12px;
+  }
   .modal-add-btn {
     border: 0;
     background: var(--wx-blue);
@@ -708,6 +725,9 @@
       <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
     </button>
     <div class="top-title" id="topTitle">收藏</div>
+    <button class="top-btn right3" id="addFavBtn" type="button" aria-label="新建文字收藏">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+    </button>
     <button class="top-btn right2" id="tagsMgrBtn" type="button" aria-label="标签管理">
       <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><line x1="7" y1="7" x2="7.01" y2="7"/></svg>
     </button>
@@ -828,6 +848,7 @@
 
   var topTitle = document.getElementById('topTitle');
   var backBtn = document.getElementById('backBtn');
+  var addFavBtn = document.getElementById('addFavBtn');
   var tagsMgrBtn = document.getElementById('tagsMgrBtn');
   var refreshBtn = document.getElementById('refreshBtn');
   var listControls = document.getElementById('listControls');
@@ -1046,6 +1067,7 @@
     backBtn.hidden = isList;
     if (inTg) postTg('web_app_setup_back_button', {is_visible: !isList});
     tagsMgrBtn.hidden = state.view === 'tag_mgr';
+    if (addFavBtn) addFavBtn.hidden = !isList;
     if (state.view === 'detail') {
       topTitle.textContent = '收藏详情';
     } else if (state.view === 'tag_mgr') {
@@ -1556,6 +1578,71 @@
     modalMask.hidden = false;
   }
 
+  function openAddTextModal() {
+    modalSheet.innerHTML = '';
+    var mt = document.createElement('div');
+    mt.className = 'modal-title';
+    mt.textContent = '新建文字收藏';
+
+    var ta = document.createElement('textarea');
+    ta.className = 'modal-textarea';
+    ta.placeholder = '输入要保存到微信收藏夹的文字内容…';
+
+    var errEl = document.createElement('div');
+    errEl.className = 'modal-err';
+    errEl.hidden = true;
+
+    var foot = document.createElement('div');
+    foot.className = 'modal-foot';
+    var cancel = document.createElement('button');
+    cancel.type = 'button';
+    cancel.className = 'modal-btn cancel';
+    cancel.textContent = '取消';
+    cancel.addEventListener('click', closeModal);
+
+    var save = document.createElement('button');
+    save.type = 'button';
+    save.className = 'modal-btn primary';
+    save.textContent = '保存收藏';
+    save.addEventListener('click', async function () {
+      var val = ta.value.trim();
+      if (!val) {
+        errEl.textContent = '收藏内容不能为空';
+        errEl.hidden = false;
+        return;
+      }
+      save.disabled = true;
+      save.textContent = '保存中…';
+      errEl.hidden = true;
+      try {
+        var res = await apiCall({action: 'add_text', text: val});
+        closeModal();
+        showToast(res.message || '已添加到微信收藏');
+        if (res.item && !state.search && state.tagId == null && (!state.cat || state.cat === 'text')) {
+          state.items = [res.item].concat(state.items.filter(function (x) { return x.id !== res.item.id; }));
+          renderListView();
+        } else {
+          loadList({reset: true});
+        }
+      } catch (e) {
+        errEl.textContent = (e && e.message) || '保存失败';
+        errEl.hidden = false;
+        save.disabled = false;
+        save.textContent = '保存收藏';
+      }
+    });
+
+    foot.appendChild(cancel);
+    foot.appendChild(save);
+    modalSheet.appendChild(mt);
+    modalSheet.appendChild(ta);
+    modalSheet.appendChild(errEl);
+    modalSheet.appendChild(foot);
+    modalMask.hidden = false;
+    setTimeout(function () { try { ta.focus(); } catch (e) {} }, 40);
+  }
+  if (addFavBtn) addFavBtn.addEventListener('click', openAddTextModal);
+
   function openRenameTagModal(tg) {
     modalSheet.innerHTML = '';
     var mt = document.createElement('div');
@@ -1656,6 +1743,71 @@
     modalSheet.appendChild(foot);
     modalMask.hidden = false;
   }
+
+  function openAddTextModal() {
+    modalSheet.innerHTML = '';
+    var mt = document.createElement('div');
+    mt.className = 'modal-title';
+    mt.textContent = '新建文字收藏';
+
+    var ta = document.createElement('textarea');
+    ta.className = 'modal-textarea';
+    ta.placeholder = '输入要保存到微信收藏夹的文字内容…';
+
+    var errEl = document.createElement('div');
+    errEl.className = 'modal-err';
+    errEl.hidden = true;
+
+    var foot = document.createElement('div');
+    foot.className = 'modal-foot';
+    var cancel = document.createElement('button');
+    cancel.type = 'button';
+    cancel.className = 'modal-btn cancel';
+    cancel.textContent = '取消';
+    cancel.addEventListener('click', closeModal);
+
+    var save = document.createElement('button');
+    save.type = 'button';
+    save.className = 'modal-btn primary';
+    save.textContent = '保存收藏';
+    save.addEventListener('click', async function () {
+      var val = ta.value.trim();
+      if (!val) {
+        errEl.textContent = '收藏内容不能为空';
+        errEl.hidden = false;
+        return;
+      }
+      save.disabled = true;
+      save.textContent = '保存中…';
+      errEl.hidden = true;
+      try {
+        var res = await apiCall({action: 'add_text', text: val});
+        closeModal();
+        showToast(res.message || '已添加到微信收藏');
+        if (res.item && !state.search && state.tagId == null && (!state.cat || state.cat === 'text')) {
+          state.items = [res.item].concat(state.items.filter(function (x) { return x.id !== res.item.id; }));
+          renderListView();
+        } else {
+          loadList({reset: true});
+        }
+      } catch (e) {
+        errEl.textContent = (e && e.message) || '保存失败';
+        errEl.hidden = false;
+        save.disabled = false;
+        save.textContent = '保存收藏';
+      }
+    });
+
+    foot.appendChild(cancel);
+    foot.appendChild(save);
+    modalSheet.appendChild(mt);
+    modalSheet.appendChild(ta);
+    modalSheet.appendChild(errEl);
+    modalSheet.appendChild(foot);
+    modalMask.hidden = false;
+    setTimeout(function () { try { ta.focus(); } catch (e) {} }, 40);
+  }
+  if (addFavBtn) addFavBtn.addEventListener('click', openAddTextModal);
 
   // --- Data loaders ---
   async function loadList(opts) {

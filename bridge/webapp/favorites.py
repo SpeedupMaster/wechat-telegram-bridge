@@ -12,6 +12,8 @@ from aiohttp import web
 
 from ..emojis import replace_wx_emojis
 from ..favorites import (
+    FAV_TEXT_MAX_BYTES,
+    _describe_fav_add,
     _describe_fav_change,
     _fav_api_error,
     _fav_preview_title,
@@ -301,6 +303,37 @@ class FavoritesWebMixin:
                     hits = enriched_all
                 return web.json_response(
                     {"ticket": ticket, "items": hits[:80]},
+                    headers={"Cache-Control": "no-store"},
+                )
+
+            if action == "add_text":
+                text = str(payload.get("text") or "").strip()
+                if not text:
+                    return web.json_response(
+                        {"error": "收藏内容不能为空"}, status=400, headers={"Cache-Control": "no-store"},
+                    )
+                if len(text.encode("utf-8")) > FAV_TEXT_MAX_BYTES:
+                    return web.json_response(
+                        {"error": "收藏文本超过大小限制（最大 512 KiB）"},
+                        status=400,
+                        headers={"Cache-Control": "no-store"},
+                    )
+                res = await self.bridge.wx.add_favorite(text=text)
+                ok, desc_msg = _describe_fav_add(res, "新建文字收藏")
+                if not ok:
+                    return web.json_response({"error": desc_msg}, status=400, headers={"Cache-Control": "no-store"})
+                fav_raw = res.get("favorite") if isinstance(res.get("favorite"), dict) else None
+                enriched = await self._enrich_fav_item(fav_raw, detail=False) if fav_raw else None
+                plain = "已添加到微信收藏" if res.get("outcome") == "applied" else "已提交收藏，下次同步后显示"
+                return web.json_response(
+                    {
+                        "ticket": ticket,
+                        "ok": True,
+                        "outcome": str(res.get("outcome") or "applied"),
+                        "id": res.get("id"),
+                        "item": enriched,
+                        "message": plain,
+                    },
                     headers={"Cache-Control": "no-store"},
                 )
 

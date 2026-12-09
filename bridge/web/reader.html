@@ -51,7 +51,15 @@
   .content video { display: block; width: 100%; height: auto; max-height: 78vh; background: #000;
                    border-radius: 8px; }
   .content section, .content div, .content p, .content table { max-width: 100% !important; }
-  .content table { border-collapse: collapse; display: block; overflow-x: auto; }
+  .content table { border-collapse: collapse; display: block; overflow-x: auto; margin: 12px 0; font-size: 15px; }
+  .content th, .content td { border: 1px solid var(--border); padding: 6px 10px; text-align: left; }
+  .content th { background: var(--code-bg); font-weight: 600; }
+  .content h2 { font-size: 19px; line-height: 1.45; margin: 22px 0 10px; font-weight: 700; }
+  .content h3 { font-size: 17.5px; line-height: 1.45; margin: 18px 0 8px; font-weight: 600; }
+  .content h4 { font-size: 16.5px; line-height: 1.45; margin: 14px 0 6px; font-weight: 600; }
+  .content ul, .content ol { margin: 8px 0 12px; padding-left: 22px; }
+  .content li { margin: 4px 0; }
+  .content hr { border: 0; border-top: 1px solid var(--border); margin: 18px 0; }
   .content pre { background: var(--code-bg); padding: 12px 14px; border-radius: 8px; overflow-x: auto;
                  font-size: 14px; line-height: 1.55; }
   .content code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: .9em; }

@@ -193,7 +193,14 @@ class ContactsWebMixin:
             )
             if not has_meta:
                 return
-        self._contact_cache[uid] = (dict(contact), time.monotonic())
+        rec = dict(contact)
+        prev_entry = self._contact_cache.get(uid)
+        if prev_entry is not None:
+            prev_data = prev_entry[0]
+            for k in ("_threadMuted", "_threadPinned"):
+                if k not in rec and k in prev_data:
+                    rec[k] = prev_data[k]
+        self._contact_cache[uid] = (rec, time.monotonic())
         self._contact_cache.move_to_end(uid)
         while len(self._contact_cache) > _CONTACT_CACHE_MAX:
             self._contact_cache.popitem(last=False)
@@ -221,9 +228,24 @@ class ContactsWebMixin:
         task = None if force else self._contact_inflight.get(wx_id)
         if task is None:
             async def _fetch() -> dict:
-                c = await self.bridge.wx.contact(wx_id)
-                self._seed_contact_cache(wx_id, c)
-                return c
+                async def _safe_thread() -> dict:
+                    try:
+                        return await self.bridge.wx.thread(wx_id)
+                    except WeChatError:
+                        return {}
+
+                c, th = await asyncio.gather(
+                    self.bridge.wx.contact(wx_id),
+                    _safe_thread(),
+                )
+                rec = dict(c)
+                if isinstance(th, dict):
+                    if isinstance(th.get("muted"), bool):
+                        rec["_threadMuted"] = th["muted"]
+                    if isinstance(th.get("pinned"), bool):
+                        rec["_threadPinned"] = th["pinned"]
+                self._seed_contact_cache(wx_id, rec)
+                return rec
 
             task = asyncio.create_task(_fetch())
             self._contact_inflight[wx_id] = task
@@ -384,7 +406,15 @@ class ContactsWebMixin:
         if relation != "non_contact":
             moments_url, moments_page_url = self._build_moments_urls(wx_id)
 
+        self_id = str(getattr(self.bridge, "_self_wxid", "") or "").strip()
         is_wecom = _is_openim(wx_id)
+        can_chat_settings = bool(relation != "non_contact" and (not self_id or wx_id != self_id))
+        raw_muted = contact.get("_threadMuted")
+        if not isinstance(raw_muted, bool):
+            raw_muted = contact.get("muted")
+        raw_pinned = contact.get("_threadPinned")
+        if not isinstance(raw_pinned, bool):
+            raw_pinned = contact.get("pinned")
         avatar_url = (
             f"{self.prefix}/contact/{quote(eid)}/avatar/{quote(wx_id, safe='')}?ticket={quote(ticket, safe='')}"
         )
@@ -409,6 +439,9 @@ class ContactsWebMixin:
                 "relation": relation,
                 "relationLabel": _RELATION_LABELS.get(relation, relation),
                 "avatarUrl": avatar_url,
+                "muted": bool(raw_muted) if can_chat_settings else None,
+                "pinned": bool(raw_pinned) if can_chat_settings else None,
+                "canEditChatSettings": can_chat_settings,
                 "privacy": privacy_out,
                 "privacyVersion": version,
                 "privacyUnavailable": privacy_why,
@@ -484,7 +517,8 @@ class ContactsWebMixin:
                 contact = await self.bridge.wx.contact(wx_id)
                 current = str(contact.get("remark") or "")
                 if (remark or "") == current:
-                    state = await self._build_contact_state(wx_id, eid, ticket, contact=contact)
+                    self._seed_contact_cache(wx_id, contact)
+                    state = await self._build_contact_state(wx_id, eid, ticket)
                     return web.json_response(
                         {"ticket": ticket, "ok": True, "message": "备注没有变化", **state},
                         headers={"Cache-Control": "no-store"},
@@ -527,6 +561,52 @@ class ContactsWebMixin:
                     wx_id, eid, ticket, remark_override=(True, remark), force_contact=True,
                 )
                 msg = "已保存备注" if remark else "已清除备注"
+                return web.json_response(
+                    {"ticket": ticket, "ok": True, "message": msg, **state},
+                    headers={"Cache-Control": "no-store"},
+                )
+
+            if action == "set_mute":
+                muted = bool(payload.get("muted"))
+                op = await self.bridge.wx.set_thread_muted(wx_id, muted, f"ct-mute-{secrets.token_hex(8)}")
+                if op.get("state") not in OP_OK:
+                    res_op = op.get("result") if isinstance(op.get("result"), dict) else {}
+                    err_msg = (
+                        "没有收到微信回执，结果不确定，请稍后重试"
+                        if res_op.get("remoteOutcome") == "unknown" and res_op.get("retryable") is True
+                        else op_error(op)
+                    )
+                    return web.json_response(
+                        {"error": err_msg},
+                        status=400,
+                        headers={"Cache-Control": "no-store"},
+                    )
+                self.invalidate_contact(wx_id)
+                state = await self._build_contact_state(wx_id, eid, ticket, force_contact=True)
+                msg = "已开启消息免打扰" if muted else "已关闭消息免打扰"
+                return web.json_response(
+                    {"ticket": ticket, "ok": True, "message": msg, **state},
+                    headers={"Cache-Control": "no-store"},
+                )
+
+            if action == "set_pin":
+                pinned = bool(payload.get("pinned"))
+                op = await self.bridge.wx.set_thread_pinned(wx_id, pinned, f"ct-pin-{secrets.token_hex(8)}")
+                if op.get("state") not in OP_OK:
+                    res_op = op.get("result") if isinstance(op.get("result"), dict) else {}
+                    err_msg = (
+                        "没有收到微信回执，结果不确定，请稍后重试"
+                        if res_op.get("remoteOutcome") == "unknown" and res_op.get("retryable") is True
+                        else op_error(op)
+                    )
+                    return web.json_response(
+                        {"error": err_msg},
+                        status=400,
+                        headers={"Cache-Control": "no-store"},
+                    )
+                self.invalidate_contact(wx_id)
+                state = await self._build_contact_state(wx_id, eid, ticket, force_contact=True)
+                msg = "已置顶该聊天" if pinned else "已取消置顶"
                 return web.json_response(
                     {"ticket": ticket, "ok": True, "message": msg, **state},
                     headers={"Cache-Control": "no-store"},

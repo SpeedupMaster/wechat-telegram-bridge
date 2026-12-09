@@ -1653,6 +1653,23 @@
     }
   }
 
+  async function togglePin(nextVal) {
+    if (state.busyToggle) return;
+    haptic('light');
+    state.busyToggle = true;
+    render();
+    try {
+      var res = await apiCall({action: 'set_pin', pinned: !!nextVal});
+      applyServerState(res);
+      showToast(res.message || '已更新置顶设置');
+    } catch (e) {
+      showToast(e.message || '设置置顶聊天失败');
+    } finally {
+      state.busyToggle = false;
+      render();
+    }
+  }
+
   async function toggleSaved(nextVal) {
     if (state.busyToggle) return;
     haptic('light');
@@ -1976,8 +1993,8 @@
     secInfo.appendChild(grpInfo);
     wrap.appendChild(secInfo);
 
-    // 3. Switches Card (消息免打扰 / 保存到通讯录)
-    if (g.muted !== null || (g.isInGroup && g.savedToContacts !== null)) {
+    // 3. Switches Card (消息免打扰 / 置顶聊天 / 保存到通讯录)
+    if (g.muted !== null || (g.isInGroup && g.pinned !== null) || (g.isInGroup && g.savedToContacts !== null)) {
       var secSw = document.createElement('section');
       secSw.className = 'section';
       var grpSw = document.createElement('div');
@@ -2007,6 +2024,9 @@
 
       if (g.muted !== null) {
         grpSw.appendChild(makeSwitchCell('消息免打扰', !!g.muted, toggleMute));
+      }
+      if (g.isInGroup && g.pinned !== null) {
+        grpSw.appendChild(makeSwitchCell('置顶聊天', !!g.pinned, togglePin));
       }
       if (g.isInGroup && g.savedToContacts !== null) {
         grpSw.appendChild(makeSwitchCell('保存到通讯录', !!g.savedToContacts, toggleSaved));

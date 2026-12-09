@@ -187,6 +187,8 @@ class GroupMiniAppTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("overflow-x: clip", html_page)
             self.assertIn("web_app_setup_back_button", html_page)
             self.assertIn("setupEdgeSwipeBack", html_page)
+            self.assertIn("置顶聊天", html_page)
+            self.assertIn("set_pin", html_page)
             self.assertNotIn("backdrop-filter", html_page)
             self.assertIn("default-src 'none'", r.headers["Content-Security-Policy"])
 
@@ -303,6 +305,25 @@ class GroupMiniAppTests(unittest.IsolatedAsyncioTestCase):
 
         async with self.http.post(
             f"{self.base}/group/r_42/data",
+            json={"ticket": ticket, "action": "set_pin", "pinned": True},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            pin_res = await r.json()
+        self.assertTrue(pin_res["group"]["pinned"])
+        self.assertEqual(pin_res["message"], "已置顶该群聊")
+        self.assertTrue(self.daemon.threads[ROOM]["pinned"])
+
+        async with self.http.post(
+            f"{self.base}/group/r_42/data",
+            json={"ticket": ticket, "action": "set_pin", "pinned": False},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            unpin_res = await r.json()
+        self.assertFalse(unpin_res["group"]["pinned"])
+        self.assertEqual(unpin_res["message"], "已取消置顶")
+
+        async with self.http.post(
+            f"{self.base}/group/r_42/data",
             json={"ticket": ticket, "action": "set_saved", "saved": True},
         ) as r:
             self.assertEqual(r.status, 200)
@@ -397,6 +418,13 @@ class GroupMiniAppTests(unittest.IsolatedAsyncioTestCase):
         ) as r:
             self.assertEqual(r.status, 403)
 
+        async with self.http.post(
+            f"{self.base}/group/i_88/data",
+            json={"ticket": wc_ticket, "action": "set_pin", "pinned": True},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            self.assertTrue((await r.json())["group"]["pinned"])
+
         # 7) Leave group
         async with self.http.post(
             f"{self.base}/group/r_42/data",
@@ -405,6 +433,7 @@ class GroupMiniAppTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(r.status, 200)
             lv = await r.json()
         self.assertFalse(lv["group"]["isInGroup"])
+        self.assertIsNone(lv["group"]["pinned"])
         self.assertFalse(lv["group"]["canLeave"])
 
     async def test_group_cache_prewarm_and_back_button_receivers(self):

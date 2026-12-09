@@ -49,7 +49,7 @@ class GroupDaemon(FakeDaemon):
         key = request.headers.get("idempotency-key")
         mutation = (
             (rest[0] == "groups" and m in ("POST", "PATCH", "PUT", "DELETE") and not rest[-1] == "refresh")
-            or (rest[0] == "threads" and len(rest) == 3 and rest[2] == "notifications")
+            or (rest[0] == "threads" and len(rest) == 3 and rest[2] in ("notifications", "pin"))
         )
         if mutation:
             if self.mutation_error:
@@ -57,7 +57,7 @@ class GroupDaemon(FakeDaemon):
                 return httpx.Response(st, json={"error": {"code": code}})
             body = json.loads(request.content) if request.content else None
             repeatable = (
-                (rest[0] == "threads" and len(rest) == 3 and rest[2] == "notifications")
+                (rest[0] == "threads" and len(rest) == 3 and rest[2] in ("notifications", "pin"))
                 or (rest[0] == "groups" and len(rest) == 3 and rest[2] == "my-name" and m == "PUT")
                 or (rest[0] == "groups" and len(rest) == 3 and rest[2] == "announcement" and m == "DELETE")
                 or (rest[0] == "groups" and len(rest) == 2 and m == "PATCH"
@@ -68,8 +68,15 @@ class GroupDaemon(FakeDaemon):
             self.mutations.append((m, "/".join(rest), body, key))
             op = {"id": "gmop", "accountId": ACC, "kind": "group_mutation", **self.op}
             self.ops_by_id["gmop"] = op
-            if op["state"] == "succeeded" and rest[0] == "threads" and rest[1] in self.groups:
-                self.groups[rest[1]]["muted"] = body["muted"]
+            if op["state"] == "succeeded" and rest[0] == "threads":
+                if rest[2] == "notifications":
+                    if rest[1] in self.groups:
+                        self.groups[rest[1]]["muted"] = body["muted"]
+                    if rest[1] in self.threads:
+                        self.threads[rest[1]]["muted"] = body["muted"]
+                elif rest[2] == "pin":
+                    if rest[1] in self.threads:
+                        self.threads[rest[1]]["pinned"] = body["pinned"]
             if op["state"] == "succeeded" and rest[:3:2] == ["groups", "my-name"] and rest[1] in self.groups:
                 self.groups[rest[1]]["myDisplayName"] = body["displayName"] or None
             if op["state"] == "succeeded" and rest[0] == "groups" and len(rest) == 2 and m == "PATCH" and rest[1] in self.groups:
@@ -597,6 +604,27 @@ class GroupTests(unittest.IsolatedAsyncioTestCase):
         self.daemon.ops_by_id["gmop"] = {"id": "gmop", "state": "succeeded", "result": {"remoteOutcome": "accepted"}}
         chk = await self.click(rev.kwargs["buttons"], "查看结果")
         self.assertIn("发布群公告已完成", chk.edits[-1][0])
+
+    async def test_v42_pin_and_unpin_in_group_and_wecom_direct_chat(self):
+        pin_msg = await self.send("/pin")
+        self.assertEqual(self.daemon.mutations[-1][:3], ("PUT", f"threads/{ROOM}/pin", {"pinned": True}))
+        self.assertIn("已置顶该微信会话", pin_msg.text)
+        self.assertTrue(self.daemon.threads[ROOM]["pinned"])
+
+        unpin_msg = await self.send("/unpin")
+        self.assertEqual(self.daemon.mutations[-1][:3], ("PUT", f"threads/{ROOM}/pin", {"pinned": False}))
+        self.assertIn("已取消置顶该微信会话", unpin_msg.text)
+        self.assertFalse(self.daemon.threads[ROOM]["pinned"])
+
+        # Works for WeCom (@openim) direct chat too
+        wecom_id = "25984000012@openim"
+        self.daemon.add_thread(wecom_id, "企微联系人")
+        self.b.store.link(wecom_id, -605, "企微联系人")
+        self.daemon.op = {"state": "succeeded", "result": {"profileProjection": "superseded"}}
+        await self.b.on_tg_message(tg_event(-605, 991, "/pin"))
+        self.assertEqual(self.daemon.mutations[-1][:3], ("PUT", f"threads/{wecom_id}/pin", {"pinned": True}))
+        self.assertTrue(self.daemon.threads[wecom_id]["pinned"])
+        self.assertIn("已置顶该微信会话", self.b.bot.sent[-1].text)
 
 
 if __name__ == "__main__":

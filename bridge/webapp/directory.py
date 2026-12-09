@@ -520,6 +520,27 @@ class DirectoryWebMixin:
                 )
                 all_labels, labels_refresh_pending, labels_supported, _ = labels_tuple
 
+                thread_prefs: dict[str, tuple[bool | None, bool | None]] = {}
+                for t in raw_threads:
+                    if isinstance(t, dict) and t.get("kind") != "group":
+                        tid = str(t.get("id") or t.get("peerId") or "").strip()
+                        if tid:
+                            t_muted = t.get("muted") if isinstance(t.get("muted"), bool) else None
+                            t_pinned = t.get("pinned") if isinstance(t.get("pinned"), bool) else None
+                            if t_muted is not None or t_pinned is not None:
+                                thread_prefs[tid] = (t_muted, t_pinned)
+
+                def _with_thread_prefs(cid: str, raw: dict) -> dict:
+                    prefs = thread_prefs.get(cid)
+                    if not prefs:
+                        return raw
+                    enriched = dict(raw)
+                    if prefs[0] is not None:
+                        enriched["_threadMuted"] = prefs[0]
+                    if prefs[1] is not None:
+                        enriched["_threadPinned"] = prefs[1]
+                    return enriched
+
                 allowed_uids: set[str] = set()
                 friends_out: list[dict] = []
                 wecom_map: dict[str, dict] = {}
@@ -566,7 +587,7 @@ class DirectoryWebMixin:
                     py_hint = _extract_py_hint(raw)
                     company = _extract_openim_company(raw)
                     allowed_uids.add(cid)
-                    self._seed_contact_cache(cid, raw, only_complete=True)
+                    self._seed_contact_cache(cid, _with_thread_prefs(cid, raw), only_complete=True)
                     wecom_map[cid] = {
                         "id": cid,
                         "name": name,
@@ -595,7 +616,7 @@ class DirectoryWebMixin:
                         continue
                     seen_friends.add(cid)
                     allowed_uids.add(cid)
-                    self._seed_contact_cache(cid, raw, only_complete=True)
+                    self._seed_contact_cache(cid, _with_thread_prefs(cid, raw), only_complete=True)
                     name = _contact_display_name(raw, cid)
                     py_hint = _extract_py_hint(raw)
                     privacy = raw.get("privacy") if isinstance(raw.get("privacy"), dict) else {}

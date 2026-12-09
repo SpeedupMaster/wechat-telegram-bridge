@@ -24,7 +24,7 @@ log = logging.getLogger("groups")
 # Commands handled here inside a bridged chat (group or topic).
 GROUP_COMMANDS = (
     "/group", "/groupinfo", "/groupname", "/myname", "/announce", "/groupqr",
-    "/invite", "/kick", "/mute", "/unmute", "/leave",
+    "/invite", "/kick", "/mute", "/unmute", "/pin", "/unpin", "/leave",
 )
 
 GROUP_ERRORS = {
@@ -153,8 +153,14 @@ class GroupsMixin:
             if cmd in ("/mute", "/unmute"):
                 await self._cmd_mute(say, thread_id, cmd == "/mute")
                 return
+            if cmd in ("/pin", "/unpin"):
+                await self._cmd_pin(say, thread_id, cmd == "/pin")
+                return
             if not is_group:
-                await say("这是单聊，不是微信群。单聊里可以用 <code>/mute</code> / <code>/unmute</code> 设置免打扰。")
+                if self.web_app is not None:
+                    await say("这是单聊，不是微信群。可以在 <code>/info</code> 里设置消息免打扰或置顶聊天。")
+                else:
+                    await say("这是单聊，不是微信群。单聊里可以用 <code>/mute</code> / <code>/unmute</code> 设置免打扰，或 <code>/pin</code> / <code>/unpin</code> 置顶会话。")
                 return
             wa = getattr(self, "web_app", None)
             if cmd in ("/group", "/groupinfo"):
@@ -329,9 +335,28 @@ class GroupsMixin:
         op = await self.wx.set_thread_muted(thread_id, muted, key)
         status, detail = op_outcome(op)
         if status == "ok":
+            if self.web_app is not None:
+                if is_group_id(thread_id):
+                    self.web_app.invalidate_group(thread_id)
+                else:
+                    self.web_app.invalidate_contact(thread_id)
             await say("🔕 已开启微信消息免打扰" if muted else "🔔 已关闭微信消息免打扰")
         else:
             await self._say_outcome(say, status, detail, str(op.get("id") or ""), "设置免打扰")
+
+    async def _cmd_pin(self, say, thread_id: str, pinned: bool) -> None:
+        key = f"grp-pin-{secrets.token_hex(8)}"
+        op = await self.wx.set_thread_pinned(thread_id, pinned, key)
+        status, detail = op_outcome(op)
+        if status == "ok":
+            if self.web_app is not None:
+                if is_group_id(thread_id):
+                    self.web_app.invalidate_group(thread_id)
+                else:
+                    self.web_app.invalidate_contact(thread_id)
+            await say("📌 已置顶该微信会话" if pinned else "📌 已取消置顶该微信会话")
+        else:
+            await self._say_outcome(say, status, detail, str(op.get("id") or ""), "置顶会话")
 
     async def _cmd_rename(self, say, room: str, arg: str) -> None:
         name = " ".join(arg.split())
