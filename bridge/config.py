@@ -88,8 +88,8 @@ class BridgeConfig:
     call_web_listen: str | None = field(default=None, repr=False, compare=False)
     call_web_app: str | None = field(default=None, repr=False, compare=False)
     link_card_images: bool = True
-    # Built-in Official Account article reader via agent-wechat >= 4.2.0 (`GET /messages/{id}/article`);
-    # smoothly falls back to opening the original page in place on older daemons or fetch errors.
+    # Deprecated, ignored: Official Account articles are no longer fetched; their cards open the original page in
+    # place like any other link (links_in_app). Still accepted so existing config files keep loading.
     article_reader: bool = True
     # With web_app_name set, Xiaohongshu notes open in a built-in reader Mini App (no link prompt; video plays
     # inline); falls back to the original page when blocked.

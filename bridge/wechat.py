@@ -584,13 +584,6 @@ class WeChatClient:
     async def message(self, message_id: str) -> dict:
         return await self._req("GET", self._a(f"messages/{_id(message_id)}"))
 
-    async def message_article(self, message_id: str) -> dict:
-        """Read the Official Account article linked by a saved message as Markdown (`read` scope, >= 4.2.0)."""
-        data = await self._req(
-            "GET", self._a(f"messages/{_id(message_id)}/article"), timeout=_SEND_TIMEOUT,
-        )
-        return data if isinstance(data, dict) else {}
-
     async def thread_messages(self, thread_id: str, limit: int = 20) -> list[dict]:
         data = await self._req("GET", self._a(f"threads/{_id(thread_id)}/messages"), params={"limit": limit})
         return data.get("items", [])

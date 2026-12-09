@@ -1197,10 +1197,7 @@ MEDIA_REASONS = {
     "moments_rejected": "微信拒绝读取朋友圈",
     "moments_reply_invalid": "朋友圈响应解析失败",
     "moments_request_failed": "读取朋友圈失败，请稍后重试",
-    # agent-wechat v4.2.0: OA articles, favorites add, moments interactions, WeCom contacts
-    "article_link_required": "该消息不包含可读取的公众号文章链接",
-    "article_unavailable": "该公众号文章暂时无法读取（可能已删除、违规或需要微信客户端验证）",
-    "article_upstream_rejected": "微信拒绝了该公众号文章的访问授权",
+    # agent-wechat v4.2.0: favorites add, moments interactions, WeCom contacts
     "invalid_favorite_text": "收藏文本不能为空或超过大小限制",
     "favorite_media_upload_failed": "上传媒体到微信收藏失败",
     "favorite_media_unavailable": "该消息的媒体附件不可用，无法收藏",

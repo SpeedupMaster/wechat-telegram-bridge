@@ -115,9 +115,6 @@ class Store:
         self.db.execute("PRAGMA journal_size_limit=4194304")
         self.db.execute("PRAGMA temp_store=FILE")
         self.db.executescript(SCHEMA)
-        art_cols = {row[1] for row in self.db.execute("PRAGMA table_info(articles)").fetchall()}
-        if "wx_msg_id" not in art_cols:
-            self.db.execute("ALTER TABLE articles ADD COLUMN wx_msg_id TEXT NOT NULL DEFAULT ''")
         self._cache_seq = 0
         self._closed = False
         self._max_sent = max(0, int(max_sent))
@@ -568,39 +565,28 @@ class Store:
         return self.db.execute("SELECT 1 FROM msgmap WHERE wx_msg=? LIMIT 1", (wx_msg,)).fetchone() is not None
 
     # --- reader articles --------------------------------------------------
-    def article_id(self, url: str, *, wx_msg_id: str = "") -> str:
-        """Stable short id for an article URL (created on first use); records latest `wx_msg_id` if provided."""
-        mid = str(wx_msg_id or "").strip()
-        row = self.db.execute("SELECT id, wx_msg_id FROM articles WHERE url=?", (url,)).fetchone()
+    def article_id(self, url: str) -> str:
+        """Stable short id for an article URL (created on first use)."""
+        row = self.db.execute("SELECT id FROM articles WHERE url=?", (url,)).fetchone()
         if row:
-            if mid and row[1] != mid:
-                self.db.execute("UPDATE articles SET wx_msg_id=? WHERE id=?", (mid, row[0]))
             return row[0]
         while True:
             # [A-Za-z0-9] only: it travels in a Mini App start parameter and must not clash with call tokens
             aid = "".join(secrets.choice("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789")
                           for _ in range(16))
             try:
-                self.db.execute(
-                    "INSERT INTO articles(id,url,created_at,wx_msg_id) VALUES(?,?,?,?)",
-                    (aid, url, int(time.time()), mid),
-                )
+                self.db.execute("INSERT INTO articles(id,url,created_at) VALUES(?,?,?)",
+                                (aid, url, int(time.time())))
                 self._maybe_prune()
                 return aid
             except sqlite3.IntegrityError:
-                row = self.db.execute("SELECT id, wx_msg_id FROM articles WHERE url=?", (url,)).fetchone()
+                row = self.db.execute("SELECT id FROM articles WHERE url=?", (url,)).fetchone()
                 if row:
-                    if mid and row[1] != mid:
-                        self.db.execute("UPDATE articles SET wx_msg_id=? WHERE id=?", (mid, row[0]))
                     return row[0]
 
     def article_url(self, aid: str) -> str | None:
         row = self.db.execute("SELECT url FROM articles WHERE id=?", (aid,)).fetchone()
         return row[0] if row else None
-
-    def article_message_id(self, aid: str) -> str | None:
-        row = self.db.execute("SELECT wx_msg_id FROM articles WHERE id=?", (aid,)).fetchone()
-        return row[0] if (row and row[0]) else None
 
     def _next_cache_ts(self) -> int:
         self._cache_seq = max(self._cache_seq + 1, int(time.time() * 1_000_000))

@@ -459,18 +459,18 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
         await event.reply(text, parse_mode="html")
         self.tg_ready.set()
 
-    def _reader_link(self, link: dict | None, *, message_id: str | None = None) -> str | None:
+    def _reader_link(self, link: dict | None) -> str | None:
         """t.me Mini App link that opens a link card in the Mini App (None = plain URL)."""
         if self.web_app is None or not (url := _link_url(link)):
             return None
         try:
-            return self.web_app.article_link(url, message_id=message_id)
+            return self.web_app.article_link(url)
         except Exception:
             log.exception("Could not create a reader link for %s", url)
             return None
 
-    def _card_buttons(self, link: dict | None, app_type: int | None, *, message_id: str | None = None) -> list | None:
-        open_url = self._reader_link(link, message_id=message_id)
+    def _card_buttons(self, link: dict | None, app_type: int | None) -> list | None:
+        open_url = self._reader_link(link)
         in_place = bool(open_url) and self.web_app.reader_kind(_link_url(link)) == "link"
         return _link_buttons(link, app_type, open_url, original=in_place)
 
@@ -2338,7 +2338,7 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
                     caption = (header + prefix + extra_cap).rstrip("\n")
                     cap_parts = _chunks(caption, TG_CAPTION_LIMIT, rest_size=TG_TEXT_LIMIT) if caption else [""]
                     buttons = (
-                        self._card_buttons(link, link_app_type, message_id=msg.get("id"))
+                        self._card_buttons(link, link_app_type)
                         if is_link
                         else (hist_buttons if is_chat_history else card_buttons)
                     )
@@ -2651,7 +2651,7 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
                     buttons = None
                     parts = _chunks(text)
                 elif is_link:
-                    buttons = self._card_buttons(link, link_app_type, message_id=msg.get("id"))
+                    buttons = self._card_buttons(link, link_app_type)
                     text = header + prefix + link_note + _link_body(link, link_app_type, inline_url=not buttons)
                     parts = _chunks(text)
                 elif is_chat_history and parsed_hist is not None:
