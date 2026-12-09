@@ -904,6 +904,79 @@ class WeChatClient:
         )
         return res if isinstance(res, dict) else {}
 
+    # --- favorites (agent-wechat >= 4.1.0) ---------------------------------
+    async def favorites(
+        self,
+        *,
+        limit: int = 20,
+        cursor: str | None = None,
+        tag: int | None = None,
+        fav_type: str | None = None,
+    ) -> dict:
+        """List saved favorites, newest change first (`read` scope)."""
+        params: dict[str, Any] = {"limit": max(1, min(200, int(limit)))}
+        if cursor:
+            params["cursor"] = cursor
+        if tag is not None:
+            params["tag"] = int(tag)
+        if fav_type:
+            params["type"] = fav_type
+        data = await self._req("GET", self._a("favorites"), params=params)
+        if not isinstance(data, dict):
+            return {"items": [], "nextCursor": None, "usage": None}
+        return {
+            "items": [it for it in (data.get("items") or []) if isinstance(it, dict)],
+            "nextCursor": data.get("nextCursor"),
+            "usage": data.get("usage") if isinstance(data.get("usage"), dict) else None,
+        }
+
+    async def favorite(self, fav_id: int | str) -> dict:
+        """Read one saved favorite with type-specific details (`read` scope)."""
+        data = await self._req("GET", self._a(f"favorites/{_id(str(fav_id))}"))
+        return data if isinstance(data, dict) else {}
+
+    async def update_favorite_tags(
+        self,
+        fav_id: int | str,
+        *,
+        add_tags: list[int | str] | None = None,
+        remove_tags: list[int | str] | None = None,
+    ) -> dict:
+        """Add and/or remove tags on one favorite (`admin` scope, synchronous 200)."""
+        body: dict[str, Any] = {}
+        if add_tags:
+            body["addTags"] = list(add_tags)
+        if remove_tags:
+            body["removeTags"] = list(remove_tags)
+        res = await self._req(
+            "PATCH", self._a(f"favorites/{_id(str(fav_id))}"), json=body, timeout=_SEND_TIMEOUT,
+        )
+        return res if isinstance(res, dict) else {}
+
+    async def delete_favorite(self, fav_id: int | str) -> dict:
+        """Delete a favorite on WeChat (`admin` scope, synchronous 200)."""
+        res = await self._req("DELETE", self._a(f"favorites/{_id(str(fav_id))}"), timeout=_SEND_TIMEOUT)
+        return res if isinstance(res, dict) else {}
+
+    async def favorite_tags(self) -> list[dict]:
+        """List saved Favorites tags with item counts (`read` scope)."""
+        data = await self._req("GET", self._a("favorite-tags"))
+        if not isinstance(data, dict):
+            return []
+        return [t for t in (data.get("tags") or []) if isinstance(t, dict)]
+
+    async def rename_favorite_tag(self, tag_id: int | str, name: str) -> dict:
+        """Rename a Favorites tag on WeChat (`admin` scope, synchronous 200)."""
+        res = await self._req(
+            "PATCH", self._a(f"favorite-tags/{_id(str(tag_id))}"), json={"name": name}, timeout=_SEND_TIMEOUT,
+        )
+        return res if isinstance(res, dict) else {}
+
+    async def delete_favorite_tag(self, tag_id: int | str) -> dict:
+        """Delete a Favorites tag on WeChat (`admin` scope, synchronous 200)."""
+        res = await self._req("DELETE", self._a(f"favorite-tags/{_id(str(tag_id))}"), timeout=_SEND_TIMEOUT)
+        return res if isinstance(res, dict) else {}
+
     async def avatar(self, username: str) -> bytes | None:
         try:
             r = await self._req("GET", self._a(f"avatars/{_id(username)}"), raw=True)

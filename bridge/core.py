@@ -24,6 +24,7 @@ from .commands import CommandsMixin, _callback_msg_id, _split_command
 from .config import Config
 from .contacts import ContactsMixin, friendly as contact_error
 from .emojis import WX_EMOJIS, replace_wx_emojis  # noqa: F401
+from .favorites import FavoritesMixin
 from .formatting import (
     APP_TYPE_NAMES,  # noqa: F401
     CALL_INVITEES_SHOWN,  # noqa: F401
@@ -186,7 +187,7 @@ def _tune_tg_session(client: TelegramClient | None) -> None:
             pass
 
 
-class Bridge(ContactsMixin, LabelsMixin, GroupsMixin, TransfersMixin, ForwardsMixin, CallsMixin, CommandsMixin, LoginMixin):
+class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, GroupsMixin, TransfersMixin, ForwardsMixin, CallsMixin, CommandsMixin, LoginMixin):
     def __init__(self, cfg: Config, *, user_client: object = _UNSET, bot_client: object = _UNSET):
         self.cfg = cfg
         self._init_login()
@@ -258,6 +259,8 @@ class Bridge(ContactsMixin, LabelsMixin, GroupsMixin, TransfersMixin, ForwardsMi
         self._self_wxid: str = self.store.get("self_wxid") or ""
         self._group_picks: dict[str, dict] = {}  # pick id -> /invite, /kick or /newgroup member picker
         self._label_picks: dict[str, dict] = {}  # pick id -> /contact or /labels contact label editor
+        self._fav_sessions: dict[str, dict] = {}  # sid -> /fav cursor pagination state
+        self._fav_tag_picks: dict[str, dict] = {}  # pid -> /fav item tag editor
         self._calls_retry_sleep: float = 300.0
         self._calls_client_id: str = ""
         self._calls_caps: dict = {}
