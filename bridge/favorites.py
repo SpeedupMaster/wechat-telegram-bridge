@@ -234,6 +234,8 @@ class FavoritesMixin:
                 return ""
             if uid == self._self_wxid:
                 return "我"
+            if uid == "filehelper":
+                return "文件传输助手"
             if is_group_id(uid):
                 if title := self._link_title(uid):
                     return title[2:].strip() if title.startswith("👥 ") else title

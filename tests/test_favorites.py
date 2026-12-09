@@ -730,6 +730,87 @@ class FavoritesMiniAppTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("addFavBtn", load_text("favorites.html"))
         self.assertIn("add_text", load_text("favorites.html"))
 
+    async def test_favorites_filehelper_markdown_note_and_template_invariants(self):
+        from bridge.web import load_text
+
+        # 1) `filehelper` resolves to 文件传输助手
+        self.daemon.add_fav(
+            107, "image",
+            source={"from": "filehelper", "chat": None, "sourceId": None},
+        )
+        good_init = _make_init_data(self.bot_token, 999)
+        async with self.http.post(
+            f"{self.base}/favorites/list/data",
+            json={"action": "list", "initData": good_init},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            data = await r.json()
+        it107 = next(x for x in data["items"] if x["id"] == 107)
+        self.assertEqual(it107["sourceName"], "文件传输助手")
+        # Only actually present categories are returned (no mini_program/note/chat_history/location)
+        self.assertEqual(data["availableTypes"], ["media", "link", "file"])
+
+        # 2) Multiline Markdown note saved via add_text RPC
+        md_text = "# 会议纪要\n- [ ] 确认设计\n**重点**"
+        async with self.http.post(
+            f"{self.base}/favorites/list/data",
+            json={"action": "add_text", "text": md_text, "ticket": data["ticket"]},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            md_res = await r.json()
+        self.assertTrue(md_res["ok"])
+        self.assertEqual(md_res["item"]["title"], md_text)
+
+        # 3) Template structural & bug-fix invariants
+        html = load_text("favorites.html")
+        self.assertNotIn("backdrop-filter", html)
+        self.assertNotIn("🧩", html)
+        self.assertIn("addFavBtn", html)
+        self.assertIn("add_text", html)
+        self.assertEqual(html.count("addFavBtn.addEventListener"), 1)
+        self.assertIn("note_editor", html)
+        self.assertIn("noteToolbar", html)
+        self.assertIn("renderMarkdownToFragment", html)
+        self.assertIn("visibleCats", html)
+        self.assertIn("availableTypes", html)
+        self.assertIn("favPopover", html)
+        self.assertIn("selectDock", html)
+        self.assertIn("tag_editor", html)
+        self.assertIn("batch_edit_tags", html)
+        self.assertIn("batch_delete_fav", html)
+        # Ensure loadList clears `loading = false` BEFORE calling `renderListView()`
+        load_start = html.index("async function loadList")
+        load_end = html.index("async function openDetail", load_start)
+        load_fn = html[load_start:load_end]
+        self.assertLess(load_fn.index("loading = false"), load_fn.index("renderListView()"))
+
+    async def test_favorites_batch_edit_tags_and_batch_delete_rpc(self):
+        good_init = _make_init_data(self.bot_token, 999)
+        async with self.http.post(
+            f"{self.base}/favorites/list/data",
+            json={"action": "batch_edit_tags", "favIds": [105, 106], "addTags": [1, "旅行"], "initData": good_init},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            bres = await r.json()
+        self.assertTrue(bres["ok"])
+        self.assertEqual(bres["updatedIds"], [105, 106])
+        self.assertEqual(bres["failedCount"], 0)
+        self.assertIn("旅行", {t["name"] for t in bres["tags"]})
+        self.assertEqual({t["name"] for t in self.daemon.fav_by_id[105]["tags"]}, {"工作", "旅行"})
+        self.assertEqual({t["name"] for t in self.daemon.fav_by_id[106]["tags"]}, {"工作", "旅行"})
+
+        async with self.http.post(
+            f"{self.base}/favorites/list/data",
+            json={"action": "batch_delete_fav", "favIds": [105, 106], "ticket": bres["ticket"]},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            dres = await r.json()
+        self.assertTrue(dres["ok"])
+        self.assertEqual(dres["deletedIds"], [105, 106])
+        self.assertEqual(dres["failedCount"], 0)
+        self.assertNotIn(105, self.daemon.fav_by_id)
+        self.assertNotIn(106, self.daemon.fav_by_id)
+
 
 if __name__ == "__main__":
     unittest.main()

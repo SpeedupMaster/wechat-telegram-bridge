@@ -36,6 +36,26 @@ log = logging.getLogger(__name__)
 
 _FAV_ENTRY_RE = re.compile(r"^[A-Za-z0-9_-]{1,60}$")
 _FAV_TYPE_RE = re.compile(r"^[a-z_]{1,24}$")
+_FAV_CAT_ORDER = (
+    "mini_program",
+    "media",
+    "link",
+    "note",
+    "file",
+    "chat_history",
+    "location",
+    "music",
+    "voice",
+    "channels",
+)
+_FAV_CAT_SET = frozenset(_FAV_CAT_ORDER)
+
+
+def _fav_cat_id(ftype: str | None) -> str:
+    t = str(ftype or "").strip()
+    if t in ("image", "video", "sight"):
+        return "media"
+    return t if t in _FAV_CAT_SET else ""
 
 
 def _format_fav_cn_date(ts: object, *, include_time: bool = False) -> str:
@@ -386,6 +406,133 @@ class FavoritesWebMixin:
                     headers={"Cache-Control": "no-store"},
                 )
 
+            if action == "batch_edit_tags":
+                raw_ids = payload.get("favIds")
+                if not isinstance(raw_ids, list):
+                    return web.json_response({"error": "请选择至少一条收藏"}, status=400, headers={"Cache-Control": "no-store"})
+                fav_ids: list[int] = []
+                for x in raw_ids:
+                    if isinstance(x, bool):
+                        continue
+                    try:
+                        fid = int(x)
+                    except (TypeError, ValueError):
+                        continue
+                    if fid > 0 and fid not in fav_ids:
+                        fav_ids.append(fid)
+                    if len(fav_ids) >= 50:
+                        break
+                if not fav_ids:
+                    return web.json_response({"error": "请选择至少一条有效收藏"}, status=400, headers={"Cache-Control": "no-store"})
+                add_raw = payload.get("addTags") or []
+                rem_raw = payload.get("removeTags") or []
+                add_tags: list[int | str] = []
+                for x in add_raw:
+                    if isinstance(x, int) and not isinstance(x, bool):
+                        add_tags.append(x)
+                    elif isinstance(x, str):
+                        name, v_err = validate_fav_tag_name(x)
+                        if v_err:
+                            return web.json_response({"error": v_err}, status=400, headers={"Cache-Control": "no-store"})
+                        add_tags.append(name)
+                remove_tags: list[int | str] = [
+                    x for x in rem_raw if (isinstance(x, int) and not isinstance(x, bool)) or (isinstance(x, str) and x.strip())
+                ]
+                if not add_tags and not remove_tags:
+                    return web.json_response(
+                        {
+                            "ticket": ticket,
+                            "ok": True,
+                            "updatedIds": [],
+                            "failedCount": 0,
+                            "tags": await _safe_tags(),
+                            "message": "标签没有变化",
+                        },
+                        headers={"Cache-Control": "no-store"},
+                    )
+                updated_ids: list[int] = []
+                failed_count = 0
+                last_err = "批量更新标签失败"
+                for fid in fav_ids:
+                    try:
+                        await self.bridge.wx.update_favorite_tags(
+                            fid, add_tags=add_tags or None, remove_tags=remove_tags or None,
+                        )
+                        updated_ids.append(fid)
+                    except WeChatError as e:
+                        failed_count += 1
+                        last_err = _fav_api_error(e)
+                if not updated_ids and failed_count:
+                    return web.json_response({"error": last_err}, status=400, headers={"Cache-Control": "no-store"})
+                tags = await _safe_tags()
+                msg = (
+                    f"已更新 {len(updated_ids)} 条收藏标签"
+                    + (f"（{failed_count} 条失败）" if failed_count else "")
+                )
+                return web.json_response(
+                    {
+                        "ticket": ticket,
+                        "ok": True,
+                        "updatedIds": updated_ids,
+                        "failedCount": failed_count,
+                        "tags": tags,
+                        "message": msg,
+                    },
+                    headers={"Cache-Control": "no-store"},
+                )
+
+            if action == "batch_delete_fav":
+                raw_ids = payload.get("favIds")
+                if not isinstance(raw_ids, list):
+                    return web.json_response({"error": "请选择至少一条收藏"}, status=400, headers={"Cache-Control": "no-store"})
+                fav_ids: list[int] = []
+                for x in raw_ids:
+                    if isinstance(x, bool):
+                        continue
+                    try:
+                        fid = int(x)
+                    except (TypeError, ValueError):
+                        continue
+                    if fid > 0 and fid not in fav_ids:
+                        fav_ids.append(fid)
+                    if len(fav_ids) >= 50:
+                        break
+                if not fav_ids:
+                    return web.json_response({"error": "请选择至少一条有效收藏"}, status=400, headers={"Cache-Control": "no-store"})
+                deleted_ids: list[int] = []
+                failed_count = 0
+                last_err = "批量删除收藏失败"
+                for fid in fav_ids:
+                    try:
+                        res = await self.bridge.wx.delete_favorite(fid)
+                        ok, desc_msg = _describe_fav_change(res, "删除收藏")
+                        if ok:
+                            deleted_ids.append(fid)
+                        else:
+                            failed_count += 1
+                            last_err = desc_msg
+                    except WeChatError as e:
+                        failed_count += 1
+                        last_err = _fav_api_error(e)
+                if not deleted_ids and failed_count:
+                    return web.json_response({"error": last_err}, status=400, headers={"Cache-Control": "no-store"})
+                tags = await _safe_tags()
+                msg = (
+                    f"已删除 {len(deleted_ids)} 条收藏"
+                    + (f"（{failed_count} 条失败）" if failed_count else "")
+                )
+                return web.json_response(
+                    {
+                        "ticket": ticket,
+                        "ok": True,
+                        "deletedIds": deleted_ids,
+                        "failedCount": failed_count,
+                        "tags": tags,
+                        "message": msg,
+                    },
+                    headers={"Cache-Control": "no-store"},
+                )
+
             if action == "rename_tag":
                 try:
                     tid = int(payload.get("tagId"))
@@ -446,6 +593,17 @@ class FavoritesWebMixin:
                 tot_s = _fmt_fav_bytes(int(usage_raw.get("totalBytes") or 0))
                 usage = {"text": f"{used_s} / {tot_s}"}
             tags = await _safe_tags() if cursor is None else None
+            avail_types: list[str] | None = None
+            if cursor is None:
+                scan_items = raw_items
+                if page.get("nextCursor") or ftype or tag_int is not None:
+                    try:
+                        scan_page = await self.bridge.wx.favorites(limit=200)
+                        scan_items = scan_page.get("items") or raw_items
+                    except WeChatError:
+                        scan_items = raw_items
+                avail_set = {cid for it in scan_items if (cid := _fav_cat_id(it.get("type")))}
+                avail_types = [c for c in _FAV_CAT_ORDER if c in avail_set]
             resp_body: dict = {
                 "ticket": ticket,
                 "items": items,
@@ -454,6 +612,8 @@ class FavoritesWebMixin:
             }
             if tags is not None:
                 resp_body["tags"] = tags
+            if avail_types is not None:
+                resp_body["availableTypes"] = avail_types
             return web.json_response(resp_body, headers={"Cache-Control": "no-store"})
         except WeChatError as e:
             return web.json_response(

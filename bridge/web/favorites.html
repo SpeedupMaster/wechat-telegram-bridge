@@ -10,50 +10,71 @@
     color-scheme: light dark;
     --bg: #ededed;
     --card: #ffffff;
-    --card-active: #f5f5f5;
+    --card-active: #f4f4f6;
     --fg: #191919;
-    --muted: #b2b2b2;
-    --sub: #7f7f7f;
+    --sub: #767676;
+    --muted: #a6a6a6;
     --wx-blue: #576b95;
     --divider: rgba(0, 0, 0, 0.07);
     --search-bg: #ffffff;
+    --tile-bg: #f3f4f6;
+    --tile-border: rgba(0, 0, 0, 0.05);
     --chip-bg: rgba(87, 107, 149, 0.1);
     --chip-active-bg: #576b95;
     --chip-active-fg: #ffffff;
     --accent: #07c160;
     --danger: #fa5151;
+    --note-canvas: #ffffff;
+    --toolbar-bg: #f7f7f7;
+    --code-bg: rgba(0, 0, 0, 0.05);
+    --skel-a: rgba(0, 0, 0, 0.06);
+    --skel-b: rgba(0, 0, 0, 0.03);
     --safe-top: env(safe-area-inset-top, 0px);
     --safe-bottom: env(safe-area-inset-bottom, 0px);
   }
   @media (prefers-color-scheme: dark) {
     :root:not([data-theme="light"]) {
       --bg: #111111;
-      --card: #1c1c1e;
-      --card-active: #262629;
-      --fg: rgba(255, 255, 255, 0.9);
-      --muted: rgba(255, 255, 255, 0.36);
+      --card: #1b1b1d;
+      --card-active: #252528;
+      --fg: rgba(255, 255, 255, 0.92);
       --sub: rgba(255, 255, 255, 0.52);
+      --muted: rgba(255, 255, 255, 0.35);
       --wx-blue: #7d90a9;
       --divider: rgba(255, 255, 255, 0.08);
-      --search-bg: #1c1c1e;
+      --search-bg: #1b1b1d;
+      --tile-bg: #262629;
+      --tile-border: rgba(255, 255, 255, 0.06);
       --chip-bg: rgba(125, 144, 169, 0.16);
       --chip-active-bg: #7d90a9;
       --chip-active-fg: #111111;
+      --note-canvas: #191919;
+      --toolbar-bg: #1e1e20;
+      --code-bg: rgba(255, 255, 255, 0.07);
+      --skel-a: rgba(255, 255, 255, 0.08);
+      --skel-b: rgba(255, 255, 255, 0.035);
     }
   }
   :root[data-theme="dark"] {
     --bg: #111111;
-    --card: #1c1c1e;
-    --card-active: #262629;
-    --fg: rgba(255, 255, 255, 0.9);
-    --muted: rgba(255, 255, 255, 0.36);
+    --card: #1b1b1d;
+    --card-active: #252528;
+    --fg: rgba(255, 255, 255, 0.92);
     --sub: rgba(255, 255, 255, 0.52);
+    --muted: rgba(255, 255, 255, 0.35);
     --wx-blue: #7d90a9;
     --divider: rgba(255, 255, 255, 0.08);
-    --search-bg: #1c1c1e;
+    --search-bg: #1b1b1d;
+    --tile-bg: #262629;
+    --tile-border: rgba(255, 255, 255, 0.06);
     --chip-bg: rgba(125, 144, 169, 0.16);
     --chip-active-bg: #7d90a9;
     --chip-active-fg: #111111;
+    --note-canvas: #191919;
+    --toolbar-bg: #1e1e20;
+    --code-bg: rgba(255, 255, 255, 0.07);
+    --skel-a: rgba(255, 255, 255, 0.08);
+    --skel-b: rgba(255, 255, 255, 0.035);
   }
 
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
@@ -69,7 +90,11 @@
     -webkit-text-size-adjust: 100%;
     -webkit-font-smoothing: antialiased;
     overflow-wrap: break-word;
-    padding-bottom: calc(24px + var(--safe-bottom));
+    padding-bottom: calc(20px + var(--safe-bottom));
+  }
+  body.note-mode {
+    background: var(--note-canvas);
+    padding-bottom: 0;
   }
 
   .app-shell {
@@ -77,6 +102,11 @@
     margin: 0 auto;
     min-height: 100vh;
     background: var(--bg);
+    display: flex;
+    flex-direction: column;
+  }
+  body.note-mode .app-shell {
+    background: var(--note-canvas);
   }
 
   /* Sticky WeChat Favorites topbar */
@@ -85,15 +115,28 @@
     top: 0;
     z-index: 30;
     height: calc(46px + var(--safe-top));
-    padding: var(--safe-top) 78px 0;
+    padding: var(--safe-top) 56px 0;
     background: var(--bg);
     display: flex;
     align-items: center;
     justify-content: center;
+    flex: 0 0 auto;
+  }
+  body.note-mode .topbar {
+    background: var(--note-canvas);
+    border-bottom: 0.5px solid var(--divider);
+  }
+  @media (max-width: 360px) {
+    body.note-mode .topbar {
+      padding-left: 44px;
+      padding-right: 132px;
+    }
+    .note-icon-btn { width: 28px; }
   }
   .top-title {
     font-size: 16.5px;
-    font-weight: 600;
+    font-weight: 500;
+    letter-spacing: 0.01em;
     color: var(--fg);
     white-space: nowrap;
     overflow: hidden;
@@ -112,49 +155,121 @@
     display: flex;
     align-items: center;
     justify-content: center;
+    padding: 0;
+    transition: opacity 0.14s ease, background 0.12s ease;
   }
   .top-btn:active { background: rgba(128, 128, 128, 0.16); }
   .top-btn.left { left: 8px; }
   .top-btn.right1 { right: 8px; }
-  .top-btn.right2 { right: 44px; }
-  .top-btn.right3 { right: 80px; }
+  .top-btn.subtle { opacity: 0.76; }
   .top-btn[hidden] { display: none; }
+  .top-btn:disabled { opacity: 0.28; cursor: default; }
+  .top-btn:disabled:active { background: transparent; }
   .top-btn.spinning svg { animation: spin 0.75s linear infinite; }
   @keyframes spin { to { transform: rotate(360deg); } }
 
-  /* Search box matching official WeChat Favorites screenshot */
+  /* Note editor topbar actions */
+  .note-head-actions {
+    position: absolute;
+    right: 10px;
+    bottom: 5px;
+    height: 36px;
+    display: flex;
+    align-items: center;
+    gap: 2px;
+  }
+  .note-head-actions[hidden] { display: none; }
+  .note-icon-btn {
+    width: 32px;
+    height: 34px;
+    border: 0;
+    background: transparent;
+    color: var(--fg);
+    border-radius: 7px;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+    opacity: 0.86;
+  }
+  .note-icon-btn:active { background: rgba(128, 128, 128, 0.16); }
+  .note-icon-btn:disabled { opacity: 0.28; cursor: default; }
+  .note-icon-btn.active { color: var(--accent); opacity: 1; }
+  .note-save-btn {
+    margin-left: 4px;
+    border: 0;
+    background: transparent;
+    color: var(--accent);
+    font-size: 15.5px;
+    font-weight: 600;
+    padding: 5px 8px;
+    border-radius: 6px;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .note-save-btn:active { background: rgba(7, 193, 96, 0.12); }
+  .note-save-btn:disabled { opacity: 0.35; cursor: default; }
+
+  /* Centered WeChat search box */
   .search-wrap {
-    padding: 4px 10px 8px;
+    padding: 4px 12px 10px;
   }
   .search-box {
+    position: relative;
     background: var(--search-bg);
-    border-radius: 6px;
+    border-radius: 8px;
     height: 36px;
     padding: 0 10px;
     display: flex;
     align-items: center;
     gap: 6px;
   }
+  .search-placeholder {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    color: var(--muted);
+    font-size: 15px;
+    pointer-events: none;
+    transition: opacity 0.14s ease;
+  }
+  .search-box.focused .search-placeholder,
+  .search-box.has-value .search-placeholder {
+    opacity: 0;
+  }
   .search-ico {
     color: var(--muted);
     flex: 0 0 auto;
     display: flex;
     align-items: center;
+    opacity: 0;
+    transition: opacity 0.14s ease;
+  }
+  .search-box.focused .search-ico,
+  .search-box.has-value .search-ico {
+    opacity: 1;
   }
   .search-input {
     flex: 1 1 auto;
     min-width: 0;
+    height: 100%;
     border: 0;
     outline: 0;
     background: transparent;
     color: var(--fg);
     font-size: 15px;
     line-height: 22px;
+    appearance: none;
+    -webkit-appearance: none;
   }
-  .search-input::placeholder { color: var(--muted); }
+  .search-input::-webkit-search-cancel-button { display: none; }
   .search-clear {
     border: 0;
-    background: rgba(128, 128, 128, 0.22);
+    background: rgba(128, 128, 128, 0.24);
     color: var(--card);
     width: 18px;
     height: 18px;
@@ -166,20 +281,28 @@
     align-items: center;
     justify-content: center;
     padding: 0;
+    flex: 0 0 auto;
   }
   .search-clear[hidden] { display: none; }
 
-  /* WeChat-blue horizontal category strip (like "小程序  图片与视频" in screenshot) */
+  /* WeChat-blue horizontal category strip */
+  .cats-wrap {
+    position: relative;
+  }
   .cats {
     display: flex;
     align-items: center;
     gap: 18px;
-    padding: 4px 14px 12px;
+    padding: 2px 16px 12px;
     overflow-x: auto;
     scrollbar-width: none;
     -webkit-overflow-scrolling: touch;
   }
   .cats::-webkit-scrollbar { display: none; }
+  .cats.fade-right {
+    -webkit-mask-image: linear-gradient(to right, #000 88%, transparent 100%);
+    mask-image: linear-gradient(to right, #000 88%, transparent 100%);
+  }
   .cat-btn {
     flex: 0 0 auto;
     border: 0;
@@ -187,30 +310,32 @@
     color: var(--wx-blue);
     font-size: 14.5px;
     font-weight: 400;
-    padding: 2px 0;
+    padding: 3px 0;
+    border-radius: 6px;
     cursor: pointer;
-    position: relative;
     white-space: nowrap;
+    transition: background 0.12s ease, opacity 0.12s ease;
   }
+  .cat-btn:active { opacity: 0.65; }
   .cat-btn.active {
-    font-weight: 600;
+    background: var(--chip-bg);
+    padding: 3px 9px;
+    font-weight: 500;
   }
-  .cat-btn.active::after {
-    content: "";
-    position: absolute;
-    left: 0;
-    right: 0;
-    bottom: -3px;
-    height: 2px;
-    border-radius: 2px;
-    background: var(--wx-blue);
+  .cat-btn.reset-pill {
+    color: var(--sub);
+    font-size: 13.5px;
+    padding: 3px 8px;
+    background: var(--card);
+    border-radius: 6px;
   }
 
-  /* Tag strip (shown when "标签" category or a tag filter is active) */
+  /* Tag strip */
   .tag-bar {
-    padding: 0 10px 10px;
+    padding: 0 12px 12px;
     display: flex;
     flex-wrap: wrap;
+    align-items: center;
     gap: 7px;
   }
   .tag-bar[hidden] { display: none; }
@@ -232,19 +357,33 @@
     font-weight: 500;
   }
   .tag-pill-cnt {
-    opacity: 0.72;
+    opacity: 0.7;
     font-size: 11.5px;
+    font-variant-numeric: tabular-nums;
   }
+  .tag-mgr-pill {
+    border: 0.5px solid var(--divider);
+    background: transparent;
+    color: var(--sub);
+    font-size: 12.5px;
+    padding: 4px 10px;
+    border-radius: 15px;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .tag-mgr-pill:active { opacity: 0.7; }
 
-  /* White rounded cards matching screenshot */
+  /* WeChat rounded cards */
   .list-wrap {
-    padding: 0 10px;
+    padding: 0 12px;
   }
   .fav-card {
     background: var(--card);
-    border-radius: 8px;
-    padding: 15px 15px 12px;
-    margin-bottom: 8px;
+    border-radius: 10px;
+    padding: 15px 16px 13px;
+    margin-bottom: 10px;
     cursor: pointer;
     transition: background 0.12s ease;
   }
@@ -252,7 +391,7 @@
   .fav-main {
     display: flex;
     align-items: flex-start;
-    gap: 12px;
+    gap: 14px;
   }
   .fav-text-col {
     flex: 1 1 auto;
@@ -260,7 +399,7 @@
   }
   .fav-title {
     font-size: 16px;
-    line-height: 1.44;
+    line-height: 1.48;
     color: var(--fg);
     font-weight: 400;
     display: -webkit-box;
@@ -269,53 +408,125 @@
     overflow: hidden;
     word-break: break-word;
   }
+  .fav-card.is-text .fav-title {
+    -webkit-line-clamp: 3;
+  }
   .fav-sub {
     margin-top: 4px;
-    font-size: 13px;
-    line-height: 1.4;
+    font-size: 13.5px;
+    line-height: 1.42;
     color: var(--sub);
     display: -webkit-box;
     -webkit-line-clamp: 2;
     -webkit-box-orient: vertical;
     overflow: hidden;
+    word-break: break-word;
   }
   .fav-thumb {
-    width: 54px;
-    height: 54px;
-    border-radius: 5px;
-    flex: 0 0 auto;
+    width: 56px;
+    height: 56px;
+    border-radius: 6px;
+    flex: 0 0 56px;
     display: flex;
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    font-size: 23px;
-    background: var(--chip-bg);
+    background: var(--tile-bg);
+    border: 0.5px solid var(--tile-border);
     color: var(--wx-blue);
     user-select: none;
   }
+  .fav-thumb.t-mini { color: #7b6ee8; }
+  .fav-thumb.t-image { color: #5b8fd9; }
+  .fav-thumb.t-video { color: #e8893c; }
+  .fav-thumb.t-link { color: var(--wx-blue); }
+  .fav-thumb.t-loc { color: #2fb36d; }
+  .fav-thumb.t-music { color: #e2636b; }
+  .fav-thumb.t-voice { color: #39a79d; }
+  .fav-thumb.t-channels { color: #e59b38; }
+  .fav-thumb.t-chat { color: var(--wx-blue); }
   .fav-thumb.file-badge {
+    border: 0;
     color: #ffffff;
-    font-size: 12px;
+    font-size: 11.5px;
     font-weight: 700;
-    letter-spacing: 0.03em;
+    letter-spacing: 0.04em;
   }
+
+  /* Left-anchored media preview tile (matches official WeChat image card) */
+  .media-tile {
+    width: 68px;
+    height: 68px;
+    border-radius: 6px;
+    background: var(--tile-bg);
+    border: 0.5px solid var(--tile-border);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    color: var(--sub);
+    user-select: none;
+  }
+  .media-tile.t-image { color: #6c96cf; }
+  .media-tile.t-video { color: #e08d45; }
+  .media-tile-lbl {
+    font-size: 10.5px;
+    line-height: 1;
+    color: var(--muted);
+  }
+
   .fav-foot {
-    margin-top: 12px;
+    margin-top: 13px;
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 10px;
     font-size: 12px;
+    line-height: 1.3;
     color: var(--muted);
   }
   .fav-foot-left {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 5px;
     min-width: 0;
     overflow: hidden;
     white-space: nowrap;
+  }
+  .fav-mp-ico {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    color: var(--muted);
+    opacity: 0.9;
+  }
+  .fav-foot-trunc {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
     text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .fav-foot-sep {
+    flex: 0 0 auto;
+    opacity: 0.35;
+    padding: 0 2px;
+  }
+  .fav-foot-src {
+    flex: 0 0 auto;
+    max-width: 96px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .fav-foot-badge {
+    flex: 0 0 auto;
+    color: var(--sub);
+    background: var(--tile-bg);
+    padding: 1px 5px;
+    border-radius: 3px;
+    font-size: 10.5px;
   }
   .fav-foot-tag {
     color: var(--wx-blue);
@@ -328,16 +539,39 @@
   .fav-date {
     flex: 0 0 auto;
     white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Skeleton cards during first load */
+  .skel-card {
+    background: var(--card);
+    border-radius: 10px;
+    padding: 16px;
+    margin-bottom: 10px;
+  }
+  .skel-line {
+    height: 14px;
+    border-radius: 4px;
+    background: linear-gradient(90deg, var(--skel-a) 25%, var(--skel-b) 50%, var(--skel-a) 75%);
+    background-size: 200% 100%;
+    animation: shimmer 1.25s ease-in-out infinite;
+  }
+  .skel-line.w75 { width: 75%; }
+  .skel-line.w52 { width: 52%; margin-top: 9px; height: 12px; }
+  .skel-line.w36 { width: 36%; margin-top: 16px; height: 10px; }
+  @keyframes shimmer {
+    0% { background-position: 200% 0; }
+    100% { background-position: -200% 0; }
   }
 
   /* Detail view */
   .detail-wrap {
-    padding: 6px 10px 18px;
+    padding: 6px 12px 24px;
   }
   .detail-card {
     background: var(--card);
-    border-radius: 8px;
-    padding: 16px 15px;
+    border-radius: 10px;
+    padding: 16px;
   }
   .detail-head {
     display: flex;
@@ -346,35 +580,80 @@
     gap: 8px;
     font-size: 12.5px;
     color: var(--muted);
-    padding-bottom: 10px;
+    padding-bottom: 11px;
     border-bottom: 0.5px solid var(--divider);
   }
   .detail-type-pill {
     color: var(--wx-blue);
     font-weight: 500;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .detail-head-right {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    flex: 0 0 auto;
+    font-variant-numeric: tabular-nums;
+  }
+  .detail-tools {
+    margin-top: 10px;
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+  }
+  .detail-tool-btn {
+    border: 0.5px solid var(--divider);
+    background: var(--bg);
+    color: var(--sub);
+    font-size: 12px;
+    padding: 4px 10px;
+    border-radius: 14px;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .detail-tool-btn:active { opacity: 0.72; }
+  .detail-tool-btn.active {
+    color: var(--wx-blue);
+    border-color: var(--wx-blue);
+    background: var(--chip-bg);
   }
   .detail-title {
-    margin-top: 12px;
+    margin-top: 13px;
     font-size: 17.5px;
     font-weight: 600;
-    line-height: 1.42;
+    line-height: 1.44;
     color: var(--fg);
   }
   .detail-body {
     margin-top: 10px;
     font-size: 15.5px;
-    line-height: 1.56;
+    line-height: 1.62;
     color: var(--fg);
     white-space: pre-wrap;
     word-break: break-word;
   }
   .detail-box {
     margin-top: 12px;
-    padding: 10px 12px;
+    padding: 11px 12px;
     background: var(--bg);
-    border-radius: 6px;
+    border-radius: 8px;
     font-size: 13.5px;
     line-height: 1.5;
+  }
+  .detail-loc-head {
+    display: flex;
+    align-items: flex-start;
+    gap: 6px;
+    color: var(--fg);
   }
   .detail-link-btn {
     margin-top: 10px;
@@ -385,8 +664,12 @@
     font-size: 14.5px;
     font-weight: 500;
     padding: 10px 14px;
-    border-radius: 6px;
+    border-radius: 8px;
     cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
   }
   .detail-link-btn:active { opacity: 0.82; }
   .detail-section-title {
@@ -399,7 +682,7 @@
     margin-top: 8px;
     padding: 9px 10px;
     background: var(--bg);
-    border-radius: 6px;
+    border-radius: 8px;
     display: flex;
     align-items: center;
     gap: 10px;
@@ -407,7 +690,7 @@
   .attach-badge {
     width: 36px;
     height: 36px;
-    border-radius: 5px;
+    border-radius: 6px;
     flex: 0 0 auto;
     display: flex;
     align-items: center;
@@ -438,6 +721,198 @@
     font-size: 12px;
     color: var(--sub);
     margin-bottom: 2px;
+  }
+
+  /* Safe Markdown rendered styles (shared by Detail View & Note Preview) */
+  .md-body {
+    margin-top: 10px;
+    font-size: 15.5px;
+    line-height: 1.66;
+    color: var(--fg);
+    word-break: break-word;
+  }
+  .md-body > :first-child { margin-top: 0; }
+  .md-body > :last-child { margin-bottom: 0; }
+  .md-h1 {
+    font-size: 20px;
+    font-weight: 600;
+    line-height: 1.38;
+    margin: 14px 0 8px;
+  }
+  .md-h2 {
+    font-size: 17.5px;
+    font-weight: 600;
+    line-height: 1.42;
+    margin: 13px 0 6px;
+  }
+  .md-h3 {
+    font-size: 16px;
+    font-weight: 600;
+    line-height: 1.45;
+    margin: 11px 0 5px;
+  }
+  .md-p {
+    margin: 0 0 8px;
+  }
+  .md-ul, .md-ol {
+    margin: 4px 0 10px;
+    padding-left: 20px;
+  }
+  .md-ul li, .md-ol li {
+    margin: 3px 0;
+  }
+  .md-todo-list {
+    margin: 4px 0 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .md-todo {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    line-height: 1.55;
+  }
+  .md-todo-box {
+    margin-top: 3px;
+    width: 17px;
+    height: 17px;
+    border-radius: 4px;
+    border: 1.4px solid var(--muted);
+    flex: 0 0 17px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: #ffffff;
+  }
+  .md-todo.checked .md-todo-box {
+    border-color: var(--accent);
+    background: var(--accent);
+  }
+  .md-todo.checked .md-todo-txt {
+    color: var(--muted);
+    text-decoration: line-through;
+  }
+  .md-quote {
+    margin: 8px 0;
+    padding: 4px 12px;
+    border-left: 3px solid var(--wx-blue);
+    color: var(--sub);
+    background: var(--code-bg);
+    border-radius: 0 6px 6px 0;
+  }
+  .md-hr {
+    border: 0;
+    border-top: 1px dashed var(--divider);
+    margin: 14px 0;
+  }
+  .md-code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 13.5px;
+    background: var(--code-bg);
+    padding: 1px 5px;
+    border-radius: 4px;
+  }
+  .md-pre {
+    margin: 8px 0 10px;
+    padding: 10px 12px;
+    background: var(--code-bg);
+    border-radius: 8px;
+    overflow-x: auto;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 13px;
+    line-height: 1.5;
+  }
+  .md-link {
+    color: var(--wx-blue);
+    text-decoration: underline;
+    cursor: pointer;
+  }
+  .md-del {
+    color: var(--muted);
+    text-decoration: line-through;
+  }
+
+  /* Full-screen WeChat Note Editor */
+  .note-view {
+    flex: 1 1 auto;
+    display: flex;
+    flex-direction: column;
+    min-height: calc(100vh - 46px - var(--safe-top));
+    background: var(--note-canvas);
+  }
+  .note-body-wrap {
+    flex: 1 1 auto;
+    display: flex;
+    flex-direction: column;
+    padding: 14px 18px 80px;
+  }
+  .note-textarea {
+    flex: 1 1 auto;
+    width: 100%;
+    min-height: 58vh;
+    border: 0;
+    outline: 0;
+    resize: none;
+    background: transparent;
+    color: var(--fg);
+    font: 16px/1.68 -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB",
+          "Microsoft YaHei UI", "Microsoft YaHei", "Helvetica Neue", Arial, sans-serif;
+  }
+  .note-textarea::placeholder { color: var(--muted); }
+  .note-meta-bar {
+    margin-top: 10px;
+    padding-top: 8px;
+    border-top: 0.5px solid var(--divider);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 11.5px;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .note-preview-empty {
+    padding: 36px 8px;
+    text-align: center;
+    color: var(--muted);
+    font-size: 14.5px;
+  }
+  .note-toolbar {
+    position: fixed;
+    left: 50%;
+    transform: translateX(-50%);
+    bottom: 0;
+    width: 100%;
+    max-width: 640px;
+    z-index: 40;
+    background: var(--toolbar-bg);
+    border-top: 0.5px solid var(--divider);
+    padding: 6px 8px calc(6px + var(--safe-bottom));
+    display: flex;
+    align-items: center;
+    justify-content: space-around;
+    gap: 2px;
+  }
+  .note-toolbar[hidden] { display: none; }
+  .tb-btn {
+    flex: 1 1 0;
+    height: 38px;
+    max-width: 54px;
+    border: 0;
+    background: transparent;
+    color: var(--fg);
+    opacity: 0.84;
+    border-radius: 7px;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+  }
+  .tb-btn:active {
+    background: rgba(128, 128, 128, 0.16);
+    opacity: 1;
   }
 
   .detail-tags-wrap {
@@ -477,17 +952,21 @@
     color: var(--danger);
     font-size: 14.5px;
     font-weight: 500;
-    padding: 11px 14px;
-    border-radius: 8px;
+    padding: 12px 14px;
+    border-radius: 10px;
     cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
   }
   .btn-danger:active { background: var(--card-active); }
 
   /* Tag management view */
   .tag-mgr-card {
     background: var(--card);
-    border-radius: 8px;
-    margin: 6px 10px;
+    border-radius: 10px;
+    margin: 6px 12px;
     overflow: hidden;
   }
   .tag-mgr-row {
@@ -495,7 +974,7 @@
     align-items: center;
     justify-content: space-between;
     gap: 10px;
-    padding: 12px 14px;
+    padding: 13px 15px;
     border-bottom: 0.5px solid var(--divider);
   }
   .tag-mgr-row:last-child { border-bottom: 0; }
@@ -513,6 +992,7 @@
     font-size: 12px;
     color: var(--muted);
     margin-top: 2px;
+    font-variant-numeric: tabular-nums;
   }
   .tag-mgr-btns {
     display: flex;
@@ -525,14 +1005,14 @@
     color: var(--wx-blue);
     font-size: 12.5px;
     padding: 5px 10px;
-    border-radius: 5px;
+    border-radius: 6px;
     cursor: pointer;
   }
   .mini-btn.danger { color: var(--danger); }
 
   /* Footer matching WeChat's centered "— · —" end marker */
   .footer {
-    padding: 18px 16px 24px;
+    padding: 18px 16px 26px;
     text-align: center;
     color: var(--muted);
     font-size: 12.5px;
@@ -543,11 +1023,12 @@
     justify-content: center;
     gap: 12px;
     color: var(--muted);
+    opacity: 0.72;
   }
   .end-dot::before,
   .end-dot::after {
     content: "";
-    width: 34px;
+    width: 42px;
     height: 0.5px;
     background: var(--divider);
   }
@@ -555,6 +1036,8 @@
     margin-top: 8px;
     font-size: 11.5px;
     color: var(--muted);
+    opacity: 0.8;
+    font-variant-numeric: tabular-nums;
   }
   .load-more-btn {
     border: 0;
@@ -625,22 +1108,6 @@
     font-size: 14.5px;
     outline: 0;
   }
-  .modal-textarea {
-    width: 100%;
-    min-height: 112px;
-    max-height: 240px;
-    border: 1px solid var(--divider);
-    background: var(--bg);
-    color: var(--fg);
-    border-radius: 8px;
-    padding: 10px 12px;
-    font: inherit;
-    font-size: 15px;
-    line-height: 1.5;
-    resize: vertical;
-    outline: 0;
-    margin-bottom: 12px;
-  }
   .modal-add-btn {
     border: 0;
     background: var(--wx-blue);
@@ -703,10 +1170,10 @@
   .toast {
     position: fixed;
     left: 50%;
-    bottom: calc(36px + var(--safe-bottom));
+    bottom: calc(56px + var(--safe-bottom));
     transform: translateX(-50%);
     z-index: 120;
-    background: rgba(30, 30, 30, 0.88);
+    background: rgba(30, 30, 30, 0.9);
     color: #ffffff;
     font-size: 13.5px;
     padding: 8px 16px;
@@ -716,6 +1183,254 @@
     pointer-events: none;
   }
   .toast[hidden] { display: none; }
+
+  /* Topbar text cancel & WeChat rounded "完成" button */
+  .top-text-btn {
+    position: absolute;
+    bottom: 5px;
+    height: 36px;
+    border: 0;
+    background: transparent;
+    color: var(--fg);
+    font-size: 15.5px;
+    padding: 0 8px;
+    border-radius: 6px;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+  }
+  .top-text-btn.left { left: 8px; }
+  .top-text-btn:active { opacity: 0.65; }
+  .top-text-btn[hidden] { display: none; }
+  .top-done-pill {
+    position: absolute;
+    right: 12px;
+    bottom: 8px;
+    height: 30px;
+    border: 0;
+    border-radius: 6px;
+    padding: 0 13px;
+    font-size: 14px;
+    font-weight: 500;
+    cursor: pointer;
+    background: var(--accent);
+    color: #ffffff;
+  }
+  .top-done-pill:disabled {
+    background: rgba(128, 128, 128, 0.22);
+    color: var(--muted);
+    cursor: default;
+  }
+  .top-done-pill[hidden] { display: none; }
+
+  /* Floating dark WeChat card context popover */
+  .popover-mask {
+    position: fixed;
+    inset: 0;
+    z-index: 95;
+    background: transparent;
+  }
+  .popover-mask[hidden] { display: none; }
+  .fav-popover {
+    position: fixed;
+    z-index: 96;
+    background: #3c3c3e;
+    color: #ffffff;
+    border-radius: 10px;
+    padding: 8px 6px;
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    box-shadow: 0 8px 26px rgba(0, 0, 0, 0.42);
+  }
+  .pop-item {
+    min-width: 62px;
+    border: 0;
+    background: transparent;
+    color: #ffffff;
+    padding: 5px 8px;
+    border-radius: 7px;
+    cursor: pointer;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 5px;
+    font-size: 11.5px;
+    line-height: 1.2;
+    white-space: nowrap;
+  }
+  .pop-item:active { background: rgba(255, 255, 255, 0.12); }
+  .pop-arrow {
+    position: absolute;
+    width: 10px;
+    height: 10px;
+    background: #3c3c3e;
+    transform: rotate(45deg);
+    pointer-events: none;
+  }
+  .fav-popover.above .pop-arrow { bottom: -5px; }
+  .fav-popover.below .pop-arrow { top: -5px; }
+
+  /* Multi-select mode rows & bottom action dock */
+  body.select-mode {
+    padding-bottom: calc(68px + var(--safe-bottom));
+  }
+  .select-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin-bottom: 10px;
+    cursor: pointer;
+  }
+  .select-row .fav-card {
+    flex: 1 1 auto;
+    min-width: 0;
+    margin-bottom: 0;
+  }
+  .sel-chk {
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    border: 1.5px solid var(--muted);
+    flex: 0 0 22px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: #ffffff;
+  }
+  .sel-chk.on {
+    background: var(--accent);
+    border-color: var(--accent);
+  }
+  .select-dock {
+    position: fixed;
+    left: 50%;
+    transform: translateX(-50%);
+    bottom: 0;
+    width: 100%;
+    max-width: 640px;
+    z-index: 45;
+    background: var(--toolbar-bg);
+    border-top: 0.5px solid var(--divider);
+    padding: 6px 24px calc(6px + var(--safe-bottom));
+    display: flex;
+    align-items: center;
+    justify-content: space-around;
+  }
+  .select-dock[hidden] { display: none; }
+  .dock-btn {
+    border: 0;
+    background: transparent;
+    color: var(--fg);
+    width: 56px;
+    height: 40px;
+    border-radius: 8px;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    opacity: 0.88;
+  }
+  .dock-btn:active { background: rgba(128, 128, 128, 0.16); }
+  .dock-btn:disabled { opacity: 0.28; cursor: default; }
+  .dock-btn:disabled:active { background: transparent; }
+
+  /* Full-screen WeChat "编辑标签" page */
+  body.tag-editor-mode {
+    background: var(--bg);
+    padding-bottom: 0;
+  }
+  .tag-editor-view {
+    flex: 1 1 auto;
+    display: flex;
+    flex-direction: column;
+  }
+  .tag-input-box {
+    background: var(--card);
+    border-top: 0.5px solid var(--divider);
+    border-bottom: 0.5px solid var(--divider);
+    padding: 10px 14px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    min-height: 48px;
+  }
+  .tag-sel-pill {
+    border: 1px solid rgba(7, 193, 96, 0.5);
+    background: rgba(7, 193, 96, 0.14);
+    color: var(--accent);
+    font-size: 13.5px;
+    padding: 4px 10px;
+    border-radius: 16px;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .tag-sel-pill:active { opacity: 0.72; }
+  .tag-search-input {
+    flex: 1 1 130px;
+    min-width: 110px;
+    border: 0;
+    outline: 0;
+    background: transparent;
+    color: var(--fg);
+    caret-color: var(--accent);
+    font-size: 15px;
+    line-height: 26px;
+    padding: 2px 0;
+  }
+  .tag-search-input::placeholder { color: var(--muted); }
+  .tag-create-row {
+    width: 100%;
+    border: 0;
+    border-bottom: 0.5px solid var(--divider);
+    background: var(--card);
+    color: var(--accent);
+    font-size: 14.5px;
+    text-align: left;
+    padding: 13px 16px;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .tag-create-row:active { background: var(--card-active); }
+  .tag-all-wrap {
+    padding: 16px 14px 24px;
+  }
+  .tag-all-title {
+    font-size: 12.5px;
+    color: var(--muted);
+    margin-bottom: 12px;
+  }
+  .tag-all-grid {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 9px;
+  }
+  .tag-choice-pill {
+    border: 0.5px solid var(--divider);
+    background: var(--card);
+    color: var(--fg);
+    font-size: 14px;
+    padding: 6px 13px;
+    border-radius: 17px;
+    cursor: pointer;
+  }
+  .tag-choice-pill.selected {
+    border-color: var(--accent);
+    background: rgba(7, 193, 96, 0.14);
+    color: var(--accent);
+    font-weight: 500;
+  }
+  .tag-editor-hint {
+    padding: 24px 16px;
+    font-size: 13.5px;
+    color: var(--muted);
+    text-align: center;
+  }
 </style>
 </head>
 <body>
@@ -724,34 +1439,91 @@
     <button class="top-btn left" id="backBtn" type="button" aria-label="返回" hidden>
       <svg width="11" height="22" viewBox="0 0 12 24" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M10 19.438L8.955 20.5l-7.666-7.79a1.02 1.02 0 0 1 0-1.42L8.955 3.5L10 4.563L2.682 12z"/></svg>
     </button>
+    <button class="top-text-btn left" id="cancelTextBtn" type="button" hidden>取消</button>
+    <button class="top-btn left subtle" id="refreshBtn" type="button" aria-label="刷新">
+      <svg width="19" height="19" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M11.577 5.211a7.8 7.8 0 1 0 5.938 2.274l.849-.849a9 9 0 1 1-7.195-2.598l-1.19-1.19l.85-.848l2.474 2.475a.5.5 0 0 1 0 .707l-.495.495l-1.98 1.98l-.848-.849z"/></svg>
+    </button>
     <div class="top-title" id="topTitle">收藏</div>
-    <button class="top-btn right3" id="addFavBtn" type="button" aria-label="新建文字收藏">
-      <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M11.25 11.25V3.5h1.5v7.75h7.75v1.5h-7.75v7.75h-1.5v-7.75H3.5v-1.5z"/></svg>
+    <button class="top-btn right1" id="addFavBtn" type="button" aria-label="新建笔记">
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M11.4 11.4V7h1.2v4.4H17v1.2h-4.4V17h-1.2v-4.4H7v-1.2zM12 22C6.477 22 2 17.523 2 12S6.477 2 12 2s10 4.477 10 10s-4.477 10-10 10m0-1.2a8.8 8.8 0 1 0 0-17.6a8.8 8.8 0 0 0 0 17.6"/></svg>
     </button>
-    <button class="top-btn right2" id="tagsMgrBtn" type="button" aria-label="标签管理">
-      <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M3.207 14.207a1 1 0 0 1 0-1.414l9.5-9.5A1 1 0 0 1 13.414 3H20a1 1 0 0 1 1 1v6.586a1 1 0 0 1-.293.707l-9.5 9.5a1 1 0 0 1-1.414 0zM19.8 10.503V4.2h-6.303l-9.3 9.3l6.303 6.303zM16 9.5a1.5 1.5 0 1 1 0-3a1.5 1.5 0 0 1 0 3"/></svg>
-    </button>
-    <button class="top-btn right1" id="refreshBtn" type="button" aria-label="刷新">
-      <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M11.577 5.211a7.8 7.8 0 1 0 5.938 2.274l.849-.849a9 9 0 1 1-7.195-2.598l-1.19-1.19l.85-.848l2.474 2.475a.5.5 0 0 1 0 .707l-.495.495l-1.98 1.98l-.848-.849z"/></svg>
-    </button>
+    <button class="top-done-pill" id="tagDoneBtn" type="button" hidden disabled>完成</button>
+    <div class="note-head-actions" id="noteHeadActions" hidden>
+      <button class="note-icon-btn" id="noteUndoBtn" type="button" aria-label="撤销" disabled>
+        <svg width="19" height="19" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="m10.44 8.5l2.431 2.43l-1.06 1.061L8.629 8.81l-.707-.707a.5.5 0 0 1 0-.707l3.889-3.89l1.06 1.061L10.438 7H15a6 6 0 1 1 0 12H4v-1.5h11a4.5 4.5 0 1 0 0-9z"/></svg>
+      </button>
+      <button class="note-icon-btn" id="noteRedoBtn" type="button" aria-label="重做" disabled>
+        <svg width="19" height="19" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" transform="translate(24 0) scale(-1 1)" d="m10.44 8.5l2.431 2.43l-1.06 1.061L8.629 8.81l-.707-.707a.5.5 0 0 1 0-.707l3.889-3.89l1.06 1.061L10.438 7H15a6 6 0 1 1 0 12H4v-1.5h11a4.5 4.5 0 1 0 0-9z"/></svg>
+      </button>
+      <button class="note-icon-btn" id="notePreviewBtn" type="button" aria-label="预览 Markdown">
+        <svg width="19" height="19" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M12 17.8c4.034 0 7.686-2.25 9.648-5.8C19.686 8.45 16.034 6.2 12 6.2S4.314 8.45 2.352 12c1.962 3.55 5.614 5.8 9.648 5.8M12 5c4.808 0 8.972 2.848 11 7c-2.028 4.152-6.192 7-11 7s-8.972-2.848-11-7c2.028-4.152 6.192-7 11-7m0 9.8a2.8 2.8 0 1 0 0-5.6a2.8 2.8 0 0 0 0 5.6m0 1.2a4 4 0 1 1 0-8a4 4 0 0 1 0 8"/></svg>
+      </button>
+      <button class="note-save-btn" id="noteSaveBtn" type="button" disabled>完成</button>
+    </div>
   </header>
 
   <section id="listControls">
     <div class="search-wrap">
-      <div class="search-box">
-        <span class="search-ico">
-          <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="m16.31 15.561l4.114 4.115l-.848.848l-4.123-4.123a7 7 0 1 1 .857-.84M16.8 11a5.8 5.8 0 1 0-11.6 0a5.8 5.8 0 0 0 11.6 0"/></svg>
+      <div class="search-box" id="searchBox">
+        <div class="search-placeholder" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path fill-rule="evenodd" d="m16.31 15.561l4.114 4.115l-.848.848l-4.123-4.123a7 7 0 1 1 .857-.84M16.8 11a5.8 5.8 0 1 0-11.6 0a5.8 5.8 0 0 0 11.6 0"/></svg>
+          <span>搜索</span>
+        </div>
+        <span class="search-ico" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path fill-rule="evenodd" d="m16.31 15.561l4.114 4.115l-.848.848l-4.123-4.123a7 7 0 1 1 .857-.84M16.8 11a5.8 5.8 0 1 0-11.6 0a5.8 5.8 0 0 0 11.6 0"/></svg>
         </span>
-        <input class="search-input" id="searchInput" type="search" placeholder="搜索">
+        <input class="search-input" id="searchInput" type="search" aria-label="搜索收藏">
         <button class="search-clear" id="searchClear" type="button" aria-label="清除" hidden>×</button>
       </div>
     </div>
-    <nav class="cats" id="catsBar"></nav>
+    <div class="cats-wrap">
+      <nav class="cats" id="catsBar"></nav>
+    </div>
     <div class="tag-bar" id="tagBar" hidden></div>
   </section>
 
   <main id="main"></main>
   <div class="footer" id="footer"></div>
+</div>
+
+<div class="note-toolbar" id="noteToolbar" hidden>
+  <button class="tb-btn" type="button" data-md="bold" aria-label="加粗">
+    <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 12h7a4 4 0 0 0 0-8H6zm0 0h8a4 4 0 0 1 0 8H6z"/></svg>
+  </button>
+  <button class="tb-btn" type="button" data-md="heading" aria-label="标题">
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M4 3h16a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1m.2 1.2v15.6h15.6V4.2zm8.4 4.5v8.8h-1.2V8.7H7.5V7.5h9v1.2z"/></svg>
+  </button>
+  <button class="tb-btn" type="button" data-md="ol" aria-label="有序列表">
+    <svg width="19" height="19" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M4.5 6h1v2h-4V6h1V4h-1V2h1a2 2 0 0 1 2 2zM7 20v-2h15v2zm0-7v-2h15v2zm0-7V4h15v2zM1.5 9.25h2.47a1.53 1.53 0 0 1 1.082 2.612l-.888.888H5.5v2h-4v-1.336A2 2 0 0 1 2.086 12l.75-.75H1.5zm0 6.5v2h2V18H2v2h1.5v.25h-2v2h2a2 2 0 0 0 2-2v-2.5a2 2 0 0 0-2-2z"/></svg>
+  </button>
+  <button class="tb-btn" type="button" data-md="ul" aria-label="无序列表">
+    <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="square" stroke-width="2" aria-hidden="true"><path d="M8 5h13M8 12h13M8 19h13M3 5.004h.004V5H3zm0 7h.004V12H3zm0 7h.004V19H3z"/></svg>
+  </button>
+  <button class="tb-btn" type="button" data-md="todo" aria-label="待办事项">
+    <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="square" stroke-width="2" aria-hidden="true"><path d="M3 3h18v18H3z"/><path d="m16.5 9l-6 6l-3-3"/></svg>
+  </button>
+  <button class="tb-btn" type="button" data-md="hr" aria-label="分割线">
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><line x1="3" y1="12" x2="21" y2="12"/><line x1="5" y1="7" x2="8" y2="7"/><line x1="11" y1="7" x2="14" y2="7"/><line x1="17" y1="7" x2="19" y2="7"/><line x1="5" y1="17" x2="8" y2="17"/><line x1="11" y1="17" x2="14" y2="17"/><line x1="17" y1="17" x2="19" y2="17"/></svg>
+  </button>
+  <button class="tb-btn" type="button" data-md="time" aria-label="插入时间">
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="m12.6 11.503l3.891 3.891l-.848.849L11.4 12V6h1.2zM12 22C6.477 22 2 17.523 2 12S6.477 2 12 2s10 4.477 10 10s-4.477 10-10 10m0-1.2a8.8 8.8 0 1 0 0-17.6a8.8 8.8 0 0 0 0 17.6"/></svg>
+  </button>
+  <button class="tb-btn" type="button" data-md="code" aria-label="代码">
+    <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="square" stroke-width="2" aria-hidden="true"><path d="M5.536 15.536L2 12l3.536-3.536m12.928 7.072L22 12l-3.536-3.536M14 4l-4 16"/></svg>
+  </button>
+</div>
+
+<div class="select-dock" id="selectDock" hidden>
+  <button class="dock-btn" id="dockTagBtn" type="button" aria-label="编辑标签" disabled>
+    <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M3.207 14.207a1 1 0 0 1 0-1.414l9.5-9.5A1 1 0 0 1 13.414 3H20a1 1 0 0 1 1 1v6.586a1 1 0 0 1-.293.707l-9.5 9.5a1 1 0 0 1-1.414 0zM19.8 10.503V4.2h-6.303l-9.3 9.3l6.303 6.303zM16 9.5a1.5 1.5 0 1 1 0-3a1.5 1.5 0 0 1 0 3"/></svg>
+  </button>
+  <button class="dock-btn" id="dockDelBtn" type="button" aria-label="删除" disabled>
+    <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="m6.774 6.4l.812 13.648a.8.8 0 0 0 .798.752h7.232a.8.8 0 0 0 .798-.752L17.226 6.4zm11.655 0l-.817 13.719A2 2 0 0 1 15.616 22H8.384a2 2 0 0 1-1.996-1.881L5.571 6.4H3.5v-.7a.5.5 0 0 1 .5-.5h16a.5.5 0 0 1 .5.5v.7zM14 3a.5.5 0 0 1 .5.5v.7h-5v-.7A.5.5 0 0 1 10 3zM9.5 9h1.2l.5 9H10zm3.8 0h1.2l-.5 9h-1.2z"/></svg>
+  </button>
+</div>
+
+<div class="popover-mask" id="popoverMask" hidden>
+  <div class="fav-popover" id="favPopover"></div>
 </div>
 
 <div class="modal-mask" id="modalMask" hidden>
@@ -824,12 +1596,93 @@
     postTg('web_app_ready');
   }
   function openExternalUrl(u) {
-    if (!u) return;
+    if (!u || !/^https?:\/\//i.test(u)) return;
     if (!(inTg && postTg('web_app_open_link', {url: u}))) window.open(u, '_blank', 'noopener');
   }
 
-  var CATS = [
-    {id: '', label: '全部'},
+  // Official Tencent WeUI / TDesign inline SVG paths (no <defs> IDs)
+  var SVG_PATHS = {
+    album: '<path fill-rule="evenodd" d="M20.8 14.409V5.2H3.2v8.892l5-4.043c.462-.374 1.205-.356 1.65.036l4.477 3.933l2.282-1.94c.462-.394 1.198-.386 1.646.017zm0 1.585l-3.374-3.036l-2.188 1.86L16.582 16h-1.77l-5.806-5.06L3.2 15.636V18.8h17.6zM2.992 4h18.016c.537 0 .992.481.992 1.075v13.85c0 .596-.444 1.075-.992 1.075H2.992C2.455 20 2 19.519 2 18.925V5.075C2 4.479 2.444 4 2.992 4"/>',
+    play2: '<path fill-rule="evenodd" d="M12 20.8a8.8 8.8 0 1 0 0-17.6a8.8 8.8 0 0 0 0 17.6m0 1.2C6.477 22 2 17.523 2 12S6.477 2 12 2s10 4.477 10 10s-4.477 10-10 10m-1.3-7.165L15.236 12L10.7 9.165zm-.435-7.357l6.557 4.098a.5.5 0 0 1 0 .848l-6.557 4.098a.5.5 0 0 1-.765-.424V7.902a.5.5 0 0 1 .765-.424"/>',
+    link: '<path fill-rule="evenodd" d="m17.657 12l-.849-.849l2.122-2.12a2.8 2.8 0 0 0-3.96-3.96l-3.89 3.888a2.8 2.8 0 0 0 0 3.96l-.848.849a4 4 0 0 1 0-5.657l3.89-3.89a4 4 0 0 1 5.656 5.658zM6.343 12l.849.849l-2.122 2.12a2.8 2.8 0 0 0 3.96 3.96l3.89-3.888a2.8 2.8 0 0 0 0-3.96l.848-.849a4 4 0 0 1 0 5.657l-3.89 3.89a4 4 0 1 1-5.656-5.658z"/>',
+    location: '<path fill-rule="evenodd" d="m12.065 21.243l-.006-.005zm.182-.274a29 29 0 0 0 3.183-3.392c2.04-2.563 3.281-5.09 3.365-7.337a6.8 6.8 0 1 0-13.591 0c.085 2.247 1.327 4.774 3.366 7.337a29 29 0 0 0 3.183 3.392q.166.15.247.218zm-.985 1.165S4 16.018 4 10a8 8 0 1 1 16 0c0 6.018-7.262 12.134-7.262 12.134c-.404.372-1.069.368-1.476 0M12 12.8a2.8 2.8 0 1 0 0-5.6a2.8 2.8 0 0 0 0 5.6m0 1.2a4 4 0 1 1 0-8a4 4 0 0 1 0 8"/>',
+    music: '<path fill-rule="evenodd" d="M19.597 2.803a.61.61 0 0 0-.72-.46l-11.61 2.55a1.1 1.1 0 0 0-.86 1.11v10.4a.9.9 0 0 1-.73.89l-1.67.35a2.13 2.13 0 0 0-1.6 2.24a2.09 2.09 0 0 0 2 2q.19.021.38 0c.07 0 1.12-.24 1.3-.32a2.68 2.68 0 0 0 1.52-2.36v-13l10.79-2.37v9.91a.91.91 0 0 1-.73.89l-1.74.37a2.13 2.13 0 0 0-1.56 2.24a2.1 2.1 0 0 0 2 2q.195.023.39 0q.664-.131 1.31-.33a2.67 2.67 0 0 0 1.54-2.33V2.933a.6.6 0 0 0-.01-.13m-1.19 12.84v.9a1.48 1.48 0 0 1-.8 1.22c-.2.07-.93.23-1.09.26h-.15a.91.91 0 0 1-.8-.88a1 1 0 0 1 .6-1l1.74-.35q.259-.045.5-.15m-12 2.66v.9c-.03.52-.33.986-.79 1.23c-.19.06-.92.22-1.07.26a.87.87 0 0 1-.94-.87a1 1 0 0 1 .59-1l1.72-.34q.256-.06.49-.18"/>',
+    voice: '<path fill-rule="evenodd" d="M12 22C6.477 22 2 17.523 2 12S6.477 2 12 2s10 4.477 10 10s-4.477 10-10 10m0-1.2a8.8 8.8 0 1 0 0-17.6a8.8 8.8 0 0 0 0 17.6m.308-3.992A6.77 6.77 0 0 0 14.3 12c0-1.83-.724-3.54-1.992-4.808l.849-.849A7.98 7.98 0 0 1 15.5 12c0 2.21-.895 4.21-2.343 5.657zm-1.98-1.98A3.98 3.98 0 0 0 11.5 12a3.98 3.98 0 0 0-1.172-2.828l.849-.849A5.18 5.18 0 0 1 12.7 12a5.18 5.18 0 0 1-1.523 3.677zm-1.13-1.13L7.5 12l1.697-1.697c.434.434.703 1.034.703 1.697s-.269 1.263-.703 1.697z"/>',
+    folder: '<path fill-rule="evenodd" d="M20.8 9V6.7H10.204L8.33 5.2H3.2V9zm0 1.2H3.2v8.6h17.6zM3 4h5.75l1.875 1.5H21a1 1 0 0 1 1 1V19a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1"/>',
+    note: '<path fill-rule="evenodd" d="M8.2 3.2v14.61H18a.8.8 0 0 0 .8-.8V4a.8.8 0 0 0-.8-.8zM7 3.2H5.2v14.61H7zm11.8 15.643a2 2 0 0 1-.8.166H5.2V20.8H18a.8.8 0 0 0 .8-.8zM4 2h14a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H4z"/>',
+    comment: '<path fill-rule="evenodd" d="M10.503 17.8H20.5a.3.3 0 0 0 .3-.3v-12a.3.3 0 0 0-.3-.3h-17a.3.3 0 0 0-.3.3v12a.3.3 0 0 0 .3.3h4.7v2.303zM11 19l-2.293 2.293A1 1 0 0 1 7 20.586V19H3.5A1.5 1.5 0 0 1 2 17.5v-12A1.5 1.5 0 0 1 3.5 4h17A1.5 1.5 0 0 1 22 5.5v12a1.5 1.5 0 0 1-1.5 1.5z"/>',
+    tv: '<path fill-rule="evenodd" d="M3.2 5.2v12.6h17.6V5.2zM2 5a1 1 0 0 1 1-1h18a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1zm6 15.9c0-.331.266-.6.601-.6H15.4c.332 0 .601.278.601.6v.6H8zm3.665-12.004H9.81V15H8.716V8.896H6.558v-.942h5.958l1.919 5.816h.029l1.924-5.816h1.167L15.04 15h-1.196z"/>',
+    tag: '<path fill-rule="evenodd" d="M3.207 14.207a1 1 0 0 1 0-1.414l9.5-9.5A1 1 0 0 1 13.414 3H20a1 1 0 0 1 1 1v6.586a1 1 0 0 1-.293.707l-9.5 9.5a1 1 0 0 1-1.414 0zM19.8 10.503V4.2h-6.303l-9.3 9.3l6.303 6.303zM16 9.5a1.5 1.5 0 1 1 0-3a1.5 1.5 0 0 1 0 3"/>',
+    done: '<path fill-rule="evenodd" d="m8.864 16.617l-5.303-5.303l-1.061 1.06l5.657 5.657a1 1 0 0 0 1.414 0L21.238 6.364l-1.06-1.06L8.864 16.616z"/>',
+    del: '<path fill-rule="evenodd" d="m6.774 6.4l.812 13.648a.8.8 0 0 0 .798.752h7.232a.8.8 0 0 0 .798-.752L17.226 6.4zm11.655 0l-.817 13.719A2 2 0 0 1 15.616 22H8.384a2 2 0 0 1-1.996-1.881L5.571 6.4H3.5v-.7a.5.5 0 0 1 .5-.5h16a.5.5 0 0 1 .5.5v.7zM14 3a.5.5 0 0 1 .5.5v.7h-5v-.7A.5.5 0 0 1 10 3zM9.5 9h1.2l.5 9H10zm3.8 0h1.2l-.5 9h-1.2z"/>',
+    copy: '<path fill-rule="evenodd" d="M12.4 3.2H6.2v17.6h12.6V9.6H14A1.6 1.6 0 0 1 12.4 8zm1.2.099V8c0 .22.18.4.4.4h4.703zM5.996 2h8.002L20 8v13.001a.996.996 0 0 1-.996.999H5.996A1 1 0 0 1 5 21.001V3c0-.554.446-1 .996-1"/>',
+    eyes: '<path fill-rule="evenodd" d="M12 17.8c4.034 0 7.686-2.25 9.648-5.8C19.686 8.45 16.034 6.2 12 6.2S4.314 8.45 2.352 12c1.962 3.55 5.614 5.8 9.648 5.8M12 5c4.808 0 8.972 2.848 11 7c-2.028 4.152-6.192 7-11 7s-8.972-2.848-11-7c2.028-4.152 6.192-7 11-7m0 9.8a2.8 2.8 0 1 0 0-5.6a2.8 2.8 0 0 0 0 5.6m0 1.2a4 4 0 1 1 0-8a4 4 0 0 1 0 8"/>',
+    pencil: '<path fill-rule="evenodd" d="M14 3v1.2H4.2v15.6h15.6V10H21v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1zm5.86-.254a.5.5 0 0 1 .706 0l.706.705a.5.5 0 0 1 0 .706l-9.51 9.51l-2.317 1.295a.3.3 0 0 1-.406-.41l1.312-2.296z"/>',
+    tagFilled: '<path fill-rule="evenodd" d="M3.207 14.207a1 1 0 0 1 0-1.414l9.5-9.5A1 1 0 0 1 13.414 3H20a1 1 0 0 1 1 1v6.586a1 1 0 0 1-.293.707l-9.5 9.5a1 1 0 0 1-1.414 0zM16 10a2 2 0 1 0 0-4a2 2 0 0 0 0 4"/>',
+    delFilled: '<path fill-rule="evenodd" d="m18.412 6.5l-.801 13.617A2 2 0 0 1 15.614 22H8.386a2 2 0 0 1-1.997-1.883L5.59 6.5H3.5v-1A.5.5 0 0 1 4 5h16a.5.5 0 0 1 .5.5v1zM10 2.5h4a.5.5 0 0 1 .5.5v1h-5V3a.5.5 0 0 1 .5-.5M9 9l.5 9H11l-.4-9zm4.5 0l-.5 9h1.5l.5-9z"/>',
+    copyFilled: '<path fill-rule="evenodd" d="M13.6 3.299V8c0 .22.18.4.4.4h4.703zM5.996 2h8.002L20 8v13.001a.996.996 0 0 1-.996.999H5.996A1 1 0 0 1 5 21.001V3c0-.554.446-1 .996-1"/>'
+  };
+
+  function makeIconSpan(name, size) {
+    var sz = size || 18;
+    var sp = document.createElement('span');
+    sp.style.display = 'inline-flex';
+    sp.style.alignItems = 'center';
+    sp.style.justifyContent = 'center';
+    sp.style.flex = '0 0 auto';
+    if (name === 'mini_program') {
+      sp.innerHTML = '<svg width="' + sz + '" height="' + sz + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9.4"/><path d="M9 12.05a2.5 2.5 0 1 0 3 2.45v-5a2.5 2.5 0 1 1 3 2.45"/></svg>';
+      return sp;
+    }
+    if (name === 'mini_loop') {
+      sp.innerHTML = '<svg width="' + sz + '" height="' + sz + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" aria-hidden="true"><path d="M8.5 12.1a3 3 0 1 0 3.5 2.9V9a3 3 0 1 1 3.5 2.9"/></svg>';
+      return sp;
+    }
+    if (name === 'multi_select') {
+      sp.innerHTML = '<svg width="' + sz + '" height="' + sz + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h1.5M10 6h10M4 12h1.5M10 12h10M4 18h1.5M10 18h4M15.5 17.5l2 2l4-4"/></svg>';
+      return sp;
+    }
+    var p = SVG_PATHS[name] || SVG_PATHS.folder;
+    sp.innerHTML = '<svg width="' + sz + '" height="' + sz + '" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">' + p + '</svg>';
+    return sp;
+  }
+
+  function typeIconName(ftype) {
+    var map = {
+      mini_program: 'mini_program',
+      image: 'album',
+      video: 'play2',
+      sight: 'play2',
+      link: 'link',
+      location: 'location',
+      music: 'music',
+      voice: 'voice',
+      file: 'folder',
+      chat_history: 'comment',
+      note: 'note',
+      channels: 'tv',
+      text: 'note'
+    };
+    return map[ftype] || 'folder';
+  }
+
+  function typeTintClass(ftype) {
+    var map = {
+      mini_program: 't-mini',
+      image: 't-image',
+      video: 't-video',
+      sight: 't-video',
+      link: 't-link',
+      location: 't-loc',
+      music: 't-music',
+      voice: 't-voice',
+      channels: 't-channels',
+      chat_history: 't-chat'
+    };
+    return map[ftype] || '';
+  }
+
+  var BASE_CATS = [
     {id: 'mini_program', label: '小程序'},
     {id: 'media', label: '图片与视频'},
     {id: 'link', label: '链接'},
@@ -837,21 +1690,31 @@
     {id: 'file', label: '文件'},
     {id: 'chat_history', label: '聊天记录'},
     {id: 'location', label: '位置'},
+    {id: 'music', label: '音乐'},
+    {id: 'voice', label: '语音'},
+    {id: 'channels', label: '视频号'},
     {id: 'tags', label: '标签'}
   ];
 
-  var TYPE_ICONS = {
-    text: '💬', image: '🖼', voice: '🎤', video: '🎬', sight: '📹',
-    link: '🔗', location: '📍', music: '🎵', file: '📎',
-    chat_history: '📜', note: '📝', mini_program: '🧩', channels: '📺', other: '📦'
-  };
-
   var topTitle = document.getElementById('topTitle');
   var backBtn = document.getElementById('backBtn');
+  var cancelTextBtn = document.getElementById('cancelTextBtn');
+  var tagDoneBtn = document.getElementById('tagDoneBtn');
   var addFavBtn = document.getElementById('addFavBtn');
-  var tagsMgrBtn = document.getElementById('tagsMgrBtn');
   var refreshBtn = document.getElementById('refreshBtn');
+  var noteHeadActions = document.getElementById('noteHeadActions');
+  var noteUndoBtn = document.getElementById('noteUndoBtn');
+  var noteRedoBtn = document.getElementById('noteRedoBtn');
+  var notePreviewBtn = document.getElementById('notePreviewBtn');
+  var noteSaveBtn = document.getElementById('noteSaveBtn');
+  var noteToolbar = document.getElementById('noteToolbar');
+  var selectDock = document.getElementById('selectDock');
+  var dockTagBtn = document.getElementById('dockTagBtn');
+  var dockDelBtn = document.getElementById('dockDelBtn');
+  var popoverMask = document.getElementById('popoverMask');
+  var favPopover = document.getElementById('favPopover');
   var listControls = document.getElementById('listControls');
+  var searchBox = document.getElementById('searchBox');
   var searchInput = document.getElementById('searchInput');
   var searchClear = document.getElementById('searchClear');
   var catsBar = document.getElementById('catsBar');
@@ -864,22 +1727,36 @@
 
   var ticket = '';
   var loading = false;
+  var loadingMore = false;
+  var loadSeq = 0;
   var toastTimer = null;
   var searchTimer = null;
+  var noteUndoTimer = null;
+  var suppressClickUntil = 0;
 
   var state = {
-    view: CFG.initialFavId ? 'detail' : 'list', // 'list' | 'detail' | 'tag_mgr'
+    view: CFG.initialFavId ? 'detail' : 'list', // 'list' | 'detail' | 'tag_mgr' | 'note_editor' | 'tag_editor'
     favId: CFG.initialFavId || null,
     cat: CFG.initialTag != null ? 'tags' : (CFG.initialType || ''),
     tagId: CFG.initialTag != null ? CFG.initialTag : null,
     search: '',
     items: [],
     tags: [],
+    availableTypes: {},
     usage: null,
     nextCursor: null,
     detail: null,
+    detailRawMode: false,
     hasLoaded: false,
-    savedScroll: 0
+    savedScroll: 0,
+    selectMode: false,
+    selectedFavIds: {},
+    tagEd: null,
+    noteDraft: '',
+    notePreview: false,
+    noteUndo: [],
+    noteRedo: [],
+    noteSaving: false
   };
 
   function showToast(msg) {
@@ -898,16 +1775,269 @@
     if (e.target === modalMask) closeModal();
   });
 
+  function copyTextToClipboard(text) {
+    if (!text) return;
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () {
+        showToast('已复制');
+      }).catch(function () { fallbackCopy(text); });
+    } else {
+      fallbackCopy(text);
+    }
+  }
+  function fallbackCopy(text) {
+    try {
+      var ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+      showToast('已复制');
+    } catch (e) {
+      showToast('复制失败');
+    }
+  }
+
   function extColor(ext) {
     var k = String(ext || '').toUpperCase().slice(0, 4);
     var map = {
-      PDF: '#d94848', DOC: '#2b7de9', DOCX: '#2b7de9',
-      XLS: '#1d9a5b', XLSX: '#1d9a5b', CSV: '#1d9a5b',
-      PPT: '#e06b2c', PPTX: '#e06b2c',
-      ZIP: '#8b68c8', RAR: '#8b68c8', '7Z': '#8b68c8',
-      MP4: '#3b82f6', MP3: '#e6556f'
+      PDF: '#cf4848', DOC: '#2e76d6', DOCX: '#2e76d6',
+      XLS: '#1f8f56', XLSX: '#1f8f56', CSV: '#1f8f56',
+      PPT: '#d4682b', PPTX: '#d4682b',
+      ZIP: '#7e62bd', RAR: '#7e62bd', '7Z': '#7e62bd',
+      MP4: '#3b82f6', MP3: '#d9546c'
     };
     return map[k] || '#576b95';
+  }
+
+  // --- Safe DOM Markdown detection, preview stripping & renderer (ZERO innerHTML on user text) ---
+  function hasMarkdownSyntax(text) {
+    if (!text || typeof text !== 'string') return false;
+    return /(^|\n)\s*(#{1,3}\s+\S|[-*]\s+\[[ xX]\]\s+|[-*]\s+\S|\d+\.\s+\S|>\s+\S|(?:---|\*\*\*)\s*($|\n)|```)/.test(text) ||
+      /\*\*[^*\n]+\*\*|~~[^~\n]+~~|`[^`\n]+`|\[[^\]\n]+\]\(https?:\/\/[^)\s]+\)/.test(text);
+  }
+
+  function stripMarkdownPreview(text) {
+    var s = String(text || '').replace(/\r\n?/g, '\n').trim();
+    if (!s) return {title: '', sub: ''};
+    var lines = s.split('\n').map(function (ln) {
+      var t = ln.trim();
+      if (!t || /^(-{3,}|\*{3,}|```.*)$/.test(t)) return '';
+      t = t.replace(/^#{1,6}\s+/, '');
+      t = t.replace(/^>\s+/, '');
+      t = t.replace(/^[-*]\s+\[[xX]\]\s+/, '✓ ');
+      t = t.replace(/^[-*]\s+\[\s\]\s+/, '○ ');
+      t = t.replace(/^[-*]\s+/, '· ');
+      t = t.replace(/\[([^\]]+)\]\(https?:\/\/[^)\s]+\)/g, '$1');
+      t = t.replace(/\*\*([^*]+)\*\*/g, '$1');
+      t = t.replace(/~~([^~]+)~~/g, '$1');
+      t = t.replace(/`([^`]+)`/g, '$1');
+      t = t.replace(/(^|[^*])\*([^*\n]+)\*/g, '$1$2');
+      return t.trim();
+    }).filter(Boolean);
+    if (!lines.length) return {title: s, sub: ''};
+    if (lines.length === 1) return {title: lines[0], sub: ''};
+    return {title: lines[0], sub: lines.slice(1).join('  ')};
+  }
+
+  function appendInlineMarkdown(parent, text) {
+    var re = /(\*\*[^*\n]+\*\*|~~[^~\n]+~~|`[^`\n]+`|\[[^\]\n]+\]\(https?:\/\/[^)\s]+\)|\*[^*\n]+\*)/g;
+    var last = 0;
+    var m;
+    while ((m = re.exec(text)) !== null) {
+      if (m.index > last) {
+        parent.appendChild(document.createTextNode(text.slice(last, m.index)));
+      }
+      var tok = m[0];
+      if (tok.slice(0, 2) === '**' && tok.slice(-2) === '**') {
+        var st = document.createElement('strong');
+        st.textContent = tok.slice(2, -2);
+        parent.appendChild(st);
+      } else if (tok.slice(0, 2) === '~~' && tok.slice(-2) === '~~') {
+        var dl = document.createElement('span');
+        dl.className = 'md-del';
+        dl.textContent = tok.slice(2, -2);
+        parent.appendChild(dl);
+      } else if (tok[0] === '`' && tok[tok.length - 1] === '`') {
+        var cd = document.createElement('code');
+        cd.className = 'md-code';
+        cd.textContent = tok.slice(1, -1);
+        parent.appendChild(cd);
+      } else if (tok[0] === '[') {
+        var lm = /^\[([^\]\n]+)\]\((https?:\/\/[^)\s]+)\)$/.exec(tok);
+        if (lm) {
+          var a = document.createElement('a');
+          a.className = 'md-link';
+          a.textContent = lm[1];
+          a.href = lm[2];
+          a.rel = 'noopener noreferrer';
+          (function (href) {
+            a.addEventListener('click', function (ev) {
+              ev.preventDefault();
+              openExternalUrl(href);
+            });
+          })(lm[2]);
+          parent.appendChild(a);
+        } else {
+          parent.appendChild(document.createTextNode(tok));
+        }
+      } else if (tok[0] === '*' && tok[tok.length - 1] === '*') {
+        var em = document.createElement('em');
+        em.textContent = tok.slice(1, -1);
+        parent.appendChild(em);
+      } else {
+        parent.appendChild(document.createTextNode(tok));
+      }
+      last = m.index + tok.length;
+    }
+    if (last < text.length) {
+      parent.appendChild(document.createTextNode(text.slice(last)));
+    }
+  }
+
+  function renderMarkdownToFragment(text) {
+    var frag = document.createDocumentFragment();
+    var lines = String(text || '').replace(/\r\n?/g, '\n').split('\n');
+    var i = 0;
+    while (i < lines.length) {
+      var raw = lines[i];
+      var trimmed = raw.trim();
+
+      if (!trimmed) { i++; continue; }
+
+      // Fenced code block
+      if (/^```/.test(trimmed)) {
+        var codeLines = [];
+        i++;
+        while (i < lines.length && !/^```/.test(lines[i].trim())) {
+          codeLines.push(lines[i]);
+          i++;
+        }
+        if (i < lines.length) i++;
+        var pre = document.createElement('pre');
+        pre.className = 'md-pre';
+        var code = document.createElement('code');
+        code.textContent = codeLines.join('\n');
+        pre.appendChild(code);
+        frag.appendChild(pre);
+        continue;
+      }
+
+      // Horizontal rule
+      if (/^(-{3,}|\*{3,})$/.test(trimmed)) {
+        var hr = document.createElement('hr');
+        hr.className = 'md-hr';
+        frag.appendChild(hr);
+        i++;
+        continue;
+      }
+
+      // Headings (# / ## / ###)
+      var hm = /^(#{1,3})\s+(.+)$/.exec(trimmed);
+      if (hm) {
+        var lvl = hm[1].length;
+        var hEl = document.createElement('div');
+        hEl.className = 'md-h' + lvl;
+        appendInlineMarkdown(hEl, hm[2]);
+        frag.appendChild(hEl);
+        i++;
+        continue;
+      }
+
+      // Blockquote
+      if (/^>\s?/.test(trimmed)) {
+        var qLines = [];
+        while (i < lines.length && /^>\s?/.test(lines[i].trim())) {
+          qLines.push(lines[i].trim().replace(/^>\s?/, ''));
+          i++;
+        }
+        var bq = document.createElement('blockquote');
+        bq.className = 'md-quote';
+        qLines.forEach(function (ql, idx) {
+          if (idx > 0) bq.appendChild(document.createElement('br'));
+          appendInlineMarkdown(bq, ql);
+        });
+        frag.appendChild(bq);
+        continue;
+      }
+
+      // Todo checklist (- [ ] / - [x])
+      if (/^[-*]\s+\[[ xX]\]\s+/.test(trimmed)) {
+        var todoWrap = document.createElement('div');
+        todoWrap.className = 'md-todo-list';
+        while (i < lines.length) {
+          var tm = /^[-*]\s+\[([ xX])\]\s+(.*)$/.exec(lines[i].trim());
+          if (!tm) break;
+          var checked = tm[1].toLowerCase() === 'x';
+          var row = document.createElement('div');
+          row.className = 'md-todo' + (checked ? ' checked' : '');
+          var box = document.createElement('span');
+          box.className = 'md-todo-box';
+          if (checked) box.appendChild(makeIconSpan('done', 12));
+          var txt = document.createElement('span');
+          txt.className = 'md-todo-txt';
+          appendInlineMarkdown(txt, tm[2]);
+          row.appendChild(box);
+          row.appendChild(txt);
+          todoWrap.appendChild(row);
+          i++;
+        }
+        frag.appendChild(todoWrap);
+        continue;
+      }
+
+      // Unordered list
+      if (/^[-*•]\s+/.test(trimmed)) {
+        var ul = document.createElement('ul');
+        ul.className = 'md-ul';
+        while (i < lines.length) {
+          var um = /^[-*•]\s+(.*)$/.exec(lines[i].trim());
+          if (!um || /^\[[ xX]\]\s+/.test(um[1])) break;
+          var li = document.createElement('li');
+          appendInlineMarkdown(li, um[1]);
+          ul.appendChild(li);
+          i++;
+        }
+        frag.appendChild(ul);
+        continue;
+      }
+
+      // Ordered list
+      if (/^\d+\.\s+/.test(trimmed)) {
+        var ol = document.createElement('ol');
+        ol.className = 'md-ol';
+        while (i < lines.length) {
+          var om = /^\d+\.\s+(.*)$/.exec(lines[i].trim());
+          if (!om) break;
+          var oli = document.createElement('li');
+          appendInlineMarkdown(oli, om[1]);
+          ol.appendChild(oli);
+          i++;
+        }
+        frag.appendChild(ol);
+        continue;
+      }
+
+      // Paragraph
+      var pLines = [];
+      while (i < lines.length) {
+        var cur = lines[i].trim();
+        if (!cur || /^(#{1,3}\s+|[-*•]\s+|\d+\.\s+|>\s?|```|-{3,}$|\*{3,}$)/.test(cur)) break;
+        pLines.push(lines[i]);
+        i++;
+      }
+      var p = document.createElement('p');
+      p.className = 'md-p';
+      pLines.forEach(function (pl, idx) {
+        if (idx > 0) p.appendChild(document.createElement('br'));
+        appendInlineMarkdown(p, pl);
+      });
+      frag.appendChild(p);
+    }
+    return frag;
   }
 
   async function apiCall(payload) {
@@ -927,32 +2057,96 @@
     return data;
   }
 
+  function updateCatsFade() {
+    var overflows = catsBar.scrollWidth > catsBar.clientWidth + 4;
+    var atEnd = catsBar.scrollLeft + catsBar.clientWidth >= catsBar.scrollWidth - 4;
+    catsBar.classList.toggle('fade-right', overflows && !atEnd);
+  }
+  catsBar.addEventListener('scroll', updateCatsFade);
+
+  function favCatId(ftype) {
+    if (ftype === 'image' || ftype === 'video' || ftype === 'sight') return 'media';
+    return ftype || '';
+  }
+
+  function syncAvailableTypesFromItems() {
+    if (state.nextCursor || state.cat || state.tagId != null || state.search) return;
+    var map = {};
+    state.items.forEach(function (x) {
+      var cid = favCatId(x && x.type);
+      if (cid) map[cid] = true;
+    });
+    state.availableTypes = map;
+  }
+
+  function visibleCats() {
+    return BASE_CATS.filter(function (c) {
+      if (c.id === 'tags') {
+        return state.tags.length > 0 || state.cat === 'tags' || state.tagId != null;
+      }
+      return !!state.availableTypes[c.id] || state.cat === c.id;
+    });
+  }
+
   function renderCats() {
+    var cats = visibleCats();
+    var hasFilter = !!(state.cat || state.tagId != null);
+    var catsWrap = catsBar.parentElement;
+    if (catsWrap) catsWrap.hidden = !cats.length && !hasFilter;
     catsBar.innerHTML = '';
-    CATS.forEach(function (c) {
+    if (!cats.length && !hasFilter) return;
+    if (hasFilter) {
+      var resetBtn = document.createElement('button');
+      resetBtn.type = 'button';
+      resetBtn.className = 'cat-btn reset-pill';
+      resetBtn.textContent = '全部';
+      resetBtn.addEventListener('click', function () {
+        state.cat = '';
+        state.tagId = null;
+        state.search = '';
+        searchInput.value = '';
+        syncSearchBoxState();
+        renderCats();
+        renderTagBar();
+        loadList({reset: true});
+      });
+      catsBar.appendChild(resetBtn);
+    }
+    cats.forEach(function (c) {
       var btn = document.createElement('button');
       btn.type = 'button';
-      btn.className = 'cat-btn' + (state.cat === c.id ? ' active' : '');
+      var isAct = state.cat === c.id;
+      btn.className = 'cat-btn' + (isAct ? ' active' : '');
       btn.textContent = c.label;
       btn.addEventListener('click', function () {
         state.search = '';
         searchInput.value = '';
-        searchClear.hidden = true;
+        syncSearchBoxState();
         if (c.id === 'tags') {
-          state.cat = 'tags';
+          if (state.cat === 'tags' && state.tagId == null) {
+            state.cat = '';
+          } else {
+            state.cat = 'tags';
+          }
           renderCats();
           renderTagBar();
-          if (state.tagId != null) loadList({reset: true});
+          if (!state.cat && state.tagId == null) loadList({reset: true});
           return;
         }
-        state.cat = c.id;
-        state.tagId = null;
+        if (state.cat === c.id) {
+          state.cat = '';
+          state.tagId = null;
+        } else {
+          state.cat = c.id;
+          state.tagId = null;
+        }
         renderCats();
         renderTagBar();
         loadList({reset: true});
       });
       catsBar.appendChild(btn);
     });
+    requestAnimationFrame(updateCatsFade);
   }
 
   function renderTagBar() {
@@ -966,79 +2160,158 @@
       empty.style.color = 'var(--muted)';
       empty.textContent = '暂无收藏标签';
       tagBar.appendChild(empty);
-      return;
-    }
-    state.tags.forEach(function (tg) {
-      var pill = document.createElement('button');
-      pill.type = 'button';
-      pill.className = 'tag-pill' + (state.tagId === tg.id ? ' active' : '');
-      pill.appendChild(document.createTextNode(tg.name));
-      var cnt = document.createElement('span');
-      cnt.className = 'tag-pill-cnt';
-      cnt.textContent = String(tg.itemCount || 0);
-      pill.appendChild(cnt);
-      pill.addEventListener('click', function () {
-        if (state.tagId === tg.id) {
-          state.tagId = null;
-        } else {
-          state.tagId = tg.id;
-        }
-        renderTagBar();
-        loadList({reset: true});
+    } else {
+      state.tags.forEach(function (tg) {
+        var pill = document.createElement('button');
+        pill.type = 'button';
+        pill.className = 'tag-pill' + (state.tagId === tg.id ? ' active' : '');
+        pill.appendChild(document.createTextNode(tg.name));
+        var cnt = document.createElement('span');
+        cnt.className = 'tag-pill-cnt';
+        cnt.textContent = String(tg.itemCount || 0);
+        pill.appendChild(cnt);
+        pill.addEventListener('click', function () {
+          state.tagId = (state.tagId === tg.id) ? null : tg.id;
+          renderTagBar();
+          loadList({reset: true});
+        });
+        tagBar.appendChild(pill);
       });
-      tagBar.appendChild(pill);
-    });
+    }
+    var mgrBtn = document.createElement('button');
+    mgrBtn.type = 'button';
+    mgrBtn.id = 'tagsMgrBtn';
+    mgrBtn.className = 'tag-mgr-pill';
+    mgrBtn.appendChild(makeIconSpan('tag', 13));
+    mgrBtn.appendChild(document.createTextNode('管理标签'));
+    mgrBtn.addEventListener('click', openTagMgr);
+    tagBar.appendChild(mgrBtn);
   }
 
   function buildFavCard(item) {
     var card = document.createElement('article');
-    card.className = 'fav-card';
+    var ftype = item.type || 'other';
+    card.className = 'fav-card' + (ftype === 'text' || ftype === 'note' ? ' is-text' : '');
 
-    var main = document.createElement('div');
-    main.className = 'fav-main';
+    var isMedia = ftype === 'image' || ftype === 'video' || ftype === 'sight';
+    var hasCustomTitle = !!(item.title && item.title !== item.typeLabel);
+    var isBareMedia = isMedia && !hasCustomTitle && !item.description;
+    var isNoteLike = false;
 
-    var col = document.createElement('div');
-    col.className = 'fav-text-col';
-    var titleEl = document.createElement('div');
-    titleEl.className = 'fav-title';
-    titleEl.textContent = item.previewTitle || item.typeLabel || '收藏';
-    col.appendChild(titleEl);
-    if (item.previewSub && item.previewSub !== item.previewTitle) {
-      var subEl = document.createElement('div');
-      subEl.className = 'fav-sub';
-      subEl.textContent = item.previewSub;
-      col.appendChild(subEl);
-    }
-    main.appendChild(col);
+    if (isBareMedia) {
+      // Official WeChat image/video card: left-anchored compact preview tile
+      var mTile = document.createElement('div');
+      mTile.className = 'media-tile ' + typeTintClass(ftype);
+      mTile.appendChild(makeIconSpan(typeIconName(ftype), 26));
+      var mlbl = document.createElement('span');
+      mlbl.className = 'media-tile-lbl';
+      mlbl.textContent = item.typeLabel || (ftype === 'image' ? '图片' : '视频');
+      mTile.appendChild(mlbl);
+      card.appendChild(mTile);
+    } else if (ftype === 'mini_program') {
+      // Official WeChat Mini Program card: clean title on left, vector tile on right; brand in footer
+      var mpMain = document.createElement('div');
+      mpMain.className = 'fav-main';
+      var mpCol = document.createElement('div');
+      mpCol.className = 'fav-text-col';
+      var mpTitle = document.createElement('div');
+      mpTitle.className = 'fav-title';
+      mpTitle.textContent = item.previewTitle || item.typeLabel || '小程序';
+      mpCol.appendChild(mpTitle);
+      mpMain.appendChild(mpCol);
 
-    // Pure text cards span full width (matching screenshot's bottom address card)
-    if (item.type !== 'text') {
+      var mpThumb = document.createElement('div');
+      mpThumb.className = 'fav-thumb t-mini';
+      mpThumb.appendChild(makeIconSpan('mini_program', 26));
+      mpMain.appendChild(mpThumb);
+      card.appendChild(mpMain);
+    } else if (ftype === 'text' || ftype === 'note') {
+      var fullText = (item.title && item.description && item.description !== item.title)
+        ? (item.title + '\n' + item.description)
+        : (item.title || item.description || item.previewTitle || '');
+      isNoteLike = ftype === 'note' || hasMarkdownSyntax(fullText);
+      var parsed = isNoteLike ? stripMarkdownPreview(fullText) : {title: item.previewTitle || fullText || '文字', sub: item.previewSub || ''};
+      var tTitle = document.createElement('div');
+      tTitle.className = 'fav-title';
+      tTitle.textContent = parsed.title || item.typeLabel || '笔记';
+      card.appendChild(tTitle);
+      if (parsed.sub && parsed.sub !== parsed.title) {
+        var tSub = document.createElement('div');
+        tSub.className = 'fav-sub';
+        tSub.textContent = parsed.sub;
+        card.appendChild(tSub);
+      }
+    } else {
+      var main = document.createElement('div');
+      main.className = 'fav-main';
+      var col = document.createElement('div');
+      col.className = 'fav-text-col';
+      var titleEl = document.createElement('div');
+      titleEl.className = 'fav-title';
+      titleEl.textContent = item.previewTitle || item.typeLabel || '收藏';
+      col.appendChild(titleEl);
+      if (item.previewSub && item.previewSub !== item.previewTitle) {
+        var subEl = document.createElement('div');
+        subEl.className = 'fav-sub';
+        subEl.textContent = item.previewSub;
+        col.appendChild(subEl);
+      }
+      main.appendChild(col);
+
       var thumb = document.createElement('div');
-      thumb.className = 'fav-thumb';
-      if (item.type === 'file') {
+      thumb.className = 'fav-thumb ' + typeTintClass(ftype);
+      if (ftype === 'file') {
         thumb.classList.add('file-badge');
         var ext = (item.fileExt || 'FILE').toUpperCase().slice(0, 4);
         thumb.style.background = extColor(ext);
         thumb.textContent = ext;
       } else {
-        thumb.textContent = TYPE_ICONS[item.type] || '📦';
+        thumb.appendChild(makeIconSpan(typeIconName(ftype), 24));
       }
       main.appendChild(thumb);
+      card.appendChild(main);
     }
-    card.appendChild(main);
 
     var foot = document.createElement('div');
     foot.className = 'fav-foot';
     var fleft = document.createElement('div');
     fleft.className = 'fav-foot-left';
-    var metaBits = [];
-    if (item.type && item.type !== 'text') metaBits.push(item.typeLabel || '');
-    if (item.sourceName) metaBits.push(item.sourceName);
-    if (metaBits.length) {
-      var sp = document.createElement('span');
-      sp.textContent = metaBits.filter(Boolean).join(' · ');
-      fleft.appendChild(sp);
+
+    if (ftype === 'mini_program') {
+      var ico = makeIconSpan('mini_loop', 13);
+      ico.className = 'fav-mp-ico';
+      fleft.appendChild(ico);
+      var appName = item.previewSub || '小程序';
+      var appSp = document.createElement('span');
+      appSp.className = 'fav-foot-trunc';
+      appSp.textContent = appName;
+      fleft.appendChild(appSp);
+      if (item.sourceName) {
+        var sep = document.createElement('span');
+        sep.className = 'fav-foot-sep';
+        sep.textContent = '|';
+        fleft.appendChild(sep);
+        var srcSp = document.createElement('span');
+        srcSp.className = 'fav-foot-src';
+        srcSp.textContent = item.sourceName;
+        fleft.appendChild(srcSp);
+      }
+    } else {
+      if (isNoteLike) {
+        var nb = document.createElement('span');
+        nb.className = 'fav-foot-badge';
+        nb.textContent = '笔记';
+        fleft.appendChild(nb);
+      }
+      var footLabel = item.sourceName || (!isBareMedia && ftype !== 'text' ? (item.typeLabel || '') : '');
+      if (footLabel) {
+        var sp = document.createElement('span');
+        sp.className = 'fav-foot-trunc';
+        sp.textContent = footLabel;
+        fleft.appendChild(sp);
+      }
     }
+
     (item.tags || []).slice(0, 2).forEach(function (tg) {
       if (!tg || !tg.name) return;
       var tspan = document.createElement('span');
@@ -1054,27 +2327,194 @@
     foot.appendChild(dateEl);
     card.appendChild(foot);
 
-    card.addEventListener('click', function () {
-      state.savedScroll = window.scrollY;
-      openDetail(item.id);
-    });
+    if (!state.selectMode) {
+      var lpTimer = null;
+      var startX = 0;
+      var startY = 0;
+      card.addEventListener('touchstart', function (ev) {
+        if (!ev.touches || ev.touches.length !== 1) return;
+        startX = ev.touches[0].clientX;
+        startY = ev.touches[0].clientY;
+        lpTimer = setTimeout(function () {
+          lpTimer = null;
+          suppressClickUntil = Date.now() + 500;
+          openCardPopover(item, card);
+        }, 460);
+      }, {passive: true});
+      card.addEventListener('touchmove', function (ev) {
+        if (!lpTimer || !ev.touches || !ev.touches.length) return;
+        var dx = Math.abs(ev.touches[0].clientX - startX);
+        var dy = Math.abs(ev.touches[0].clientY - startY);
+        if (dx > 8 || dy > 8) { clearTimeout(lpTimer); lpTimer = null; }
+      }, {passive: true});
+      card.addEventListener('touchend', function () {
+        if (lpTimer) { clearTimeout(lpTimer); lpTimer = null; }
+      });
+      card.addEventListener('touchcancel', function () {
+        if (lpTimer) { clearTimeout(lpTimer); lpTimer = null; }
+      });
+      card.addEventListener('contextmenu', function (ev) {
+        ev.preventDefault();
+        openCardPopover(item, card);
+      });
+      card.addEventListener('click', function () {
+        if (Date.now() < suppressClickUntil) return;
+        state.savedScroll = window.scrollY;
+        openDetail(item.id);
+      });
+    }
     return card;
+  }
+
+  function closePopover() {
+    popoverMask.hidden = true;
+    favPopover.innerHTML = '';
+  }
+  popoverMask.addEventListener('click', function (e) {
+    if (e.target === popoverMask) closePopover();
+  });
+
+  function openCardPopover(item, cardEl) {
+    if (!item || !cardEl) return;
+    favPopover.innerHTML = '';
+    var copyable = '';
+    if (item.type === 'text' || item.type === 'note') {
+      copyable = (item.title && item.description && item.description !== item.title)
+        ? (item.title + '\n' + item.description)
+        : (item.description || item.title || item.previewTitle || '');
+    } else if (item.type === 'link') {
+      copyable = item.previewTitle || item.title || '';
+    }
+
+    function addAction(iconName, label, fn) {
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'pop-item';
+      btn.appendChild(makeIconSpan(iconName, 19));
+      var sp = document.createElement('span');
+      sp.textContent = label;
+      btn.appendChild(sp);
+      btn.addEventListener('click', function () {
+        closePopover();
+        fn();
+      });
+      favPopover.appendChild(btn);
+    }
+
+    if (copyable) {
+      addAction('copyFilled', '复制', function () { copyTextToClipboard(copyable); });
+    }
+    addAction('tagFilled', '编辑标签', function () {
+      state.savedScroll = window.scrollY;
+      openTagEditor([item], 'list');
+    });
+    addAction('delFilled', '删除', function () { openDeleteFavModal(item); });
+    addAction('multi_select', '多选', function () { enterSelectMode(item.id); });
+
+    var arrow = document.createElement('div');
+    arrow.className = 'pop-arrow';
+    favPopover.appendChild(arrow);
+
+    popoverMask.hidden = false;
+    favPopover.classList.remove('above', 'below');
+    var rect = cardEl.getBoundingClientRect();
+    var pw = favPopover.offsetWidth || 240;
+    var ph = favPopover.offsetHeight || 64;
+    var vw = window.innerWidth || 390;
+    var left = Math.round(rect.left + rect.width / 2 - pw / 2);
+    left = Math.max(12, Math.min(vw - pw - 12, left));
+    var placeAbove = rect.top > (ph + 62);
+    var top = placeAbove ? Math.round(rect.top - ph - 8) : Math.round(rect.bottom + 8);
+    favPopover.classList.add(placeAbove ? 'above' : 'below');
+    favPopover.style.left = left + 'px';
+    favPopover.style.top = top + 'px';
+    var arrowX = Math.max(16, Math.min(pw - 26, Math.round(rect.left + rect.width / 2 - left - 5)));
+    arrow.style.left = arrowX + 'px';
+  }
+
+  function selectedIdList() {
+    var out = [];
+    state.items.forEach(function (it) {
+      if (it && state.selectedFavIds[it.id]) out.push(it.id);
+    });
+    return out;
+  }
+
+  function enterSelectMode(initialId) {
+    state.selectMode = true;
+    state.selectedFavIds = {};
+    if (initialId != null) state.selectedFavIds[initialId] = true;
+    renderListView();
+  }
+
+  function exitSelectMode() {
+    state.selectMode = false;
+    state.selectedFavIds = {};
+    renderListView();
+  }
+
+  function updateSelectHeaderAndDock() {
+    var cnt = selectedIdList().length;
+    topTitle.textContent = cnt > 0 ? ('已选择' + cnt + '条收藏') : '选择收藏';
+    dockTagBtn.disabled = cnt === 0;
+    dockDelBtn.disabled = cnt === 0;
   }
 
   function renderHeader() {
     var isList = state.view === 'list';
-    listControls.hidden = !isList;
-    backBtn.hidden = inTg || isList;
-    if (inTg) postTg('web_app_setup_back_button', {is_visible: !isList});
-    tagsMgrBtn.hidden = state.view === 'tag_mgr';
-    if (addFavBtn) addFavBtn.hidden = !isList;
-    if (state.view === 'detail') {
+    var isSelect = isList && state.selectMode;
+    var isNote = state.view === 'note_editor';
+    var isTagEd = state.view === 'tag_editor';
+
+    document.body.classList.toggle('note-mode', isNote);
+    document.body.classList.toggle('select-mode', isSelect);
+    document.body.classList.toggle('tag-editor-mode', isTagEd);
+
+    listControls.hidden = !isList || isSelect;
+    cancelTextBtn.hidden = !(isSelect || isTagEd);
+    tagDoneBtn.hidden = !isTagEd;
+    backBtn.hidden = inTg || isList || isTagEd;
+    if (inTg) postTg('web_app_setup_back_button', {is_visible: !isList || isSelect});
+
+    refreshBtn.hidden = isNote || isSelect || isTagEd;
+    refreshBtn.classList.toggle('left', isList);
+    refreshBtn.classList.toggle('right1', !isList);
+    refreshBtn.classList.toggle('subtle', isList);
+
+    addFavBtn.hidden = !isList || isSelect;
+    noteHeadActions.hidden = !isNote;
+    noteToolbar.hidden = !isNote || state.notePreview;
+    selectDock.hidden = !isSelect;
+
+    if (isSelect) {
+      updateSelectHeaderAndDock();
+    } else if (isTagEd) {
+      var n = state.tagEd && state.tagEd.favIds ? state.tagEd.favIds.length : 1;
+      topTitle.textContent = n > 1 ? ('编辑标签 (' + n + ')') : '编辑标签';
+      updateTagDoneState();
+    } else if (state.view === 'detail') {
       topTitle.textContent = '收藏详情';
     } else if (state.view === 'tag_mgr') {
       topTitle.textContent = '管理标签';
+    } else if (isNote) {
+      topTitle.textContent = '笔记';
+      updateNoteHeaderState();
     } else {
       topTitle.textContent = '收藏';
     }
+  }
+
+  function renderSkeletons() {
+    mainEl.innerHTML = '';
+    var wrap = document.createElement('div');
+    wrap.className = 'list-wrap';
+    for (var i = 0; i < 3; i++) {
+      var sk = document.createElement('div');
+      sk.className = 'skel-card';
+      sk.innerHTML = '<div class="skel-line w75"></div><div class="skel-line w52"></div><div class="skel-line w36"></div>';
+      wrap.appendChild(sk);
+    }
+    mainEl.appendChild(wrap);
   }
 
   function renderFooter(errMsg) {
@@ -1094,8 +2534,11 @@
       footerEl.appendChild(box);
       return;
     }
-    if (loading) {
-      footerEl.textContent = '正在加载收藏…';
+    if (loadingMore) {
+      footerEl.textContent = '正在加载更多…';
+      return;
+    }
+    if (loading && !state.hasLoaded) {
       return;
     }
     if (state.hasLoaded && !state.items.length) {
@@ -1128,12 +2571,38 @@
 
   function renderListView() {
     renderHeader();
-    renderCats();
-    renderTagBar();
+    if (!state.selectMode) {
+      renderCats();
+      renderTagBar();
+    }
     mainEl.innerHTML = '';
     var wrap = document.createElement('div');
     wrap.className = 'list-wrap';
-    state.items.forEach(function (it) { wrap.appendChild(buildFavCard(it)); });
+    state.items.forEach(function (it) {
+      var card = buildFavCard(it);
+      if (state.selectMode) {
+        var row = document.createElement('div');
+        row.className = 'select-row';
+        var chk = document.createElement('span');
+        var on = !!state.selectedFavIds[it.id];
+        chk.className = 'sel-chk' + (on ? ' on' : '');
+        if (on) chk.appendChild(makeIconSpan('done', 13));
+        row.appendChild(chk);
+        row.appendChild(card);
+        row.addEventListener('click', function () {
+          var next = !state.selectedFavIds[it.id];
+          if (next) state.selectedFavIds[it.id] = true;
+          else delete state.selectedFavIds[it.id];
+          chk.className = 'sel-chk' + (next ? ' on' : '');
+          chk.innerHTML = '';
+          if (next) chk.appendChild(makeIconSpan('done', 13));
+          updateSelectHeaderAndDock();
+        });
+        wrap.appendChild(row);
+      } else {
+        wrap.appendChild(card);
+      }
+    });
     mainEl.appendChild(wrap);
     renderFooter('');
   }
@@ -1160,24 +2629,73 @@
     head.className = 'detail-head';
     var leftH = document.createElement('span');
     leftH.className = 'detail-type-pill';
-    leftH.textContent = (TYPE_ICONS[fav.type] || '📦') + ' ' + (fav.typeLabel || '收藏') + (fav.sourceName ? (' · ' + fav.sourceName) : '');
+    leftH.appendChild(makeIconSpan(typeIconName(fav.type), 15));
+    var leftLbl = document.createElement('span');
+    leftLbl.textContent = (fav.typeLabel || '收藏') + (fav.sourceName ? (' · ' + fav.sourceName) : '');
+    leftH.appendChild(leftLbl);
     var rightH = document.createElement('span');
+    rightH.className = 'detail-head-right';
     rightH.textContent = fav.fullDateText || fav.dateText || '';
     head.appendChild(leftH);
     head.appendChild(rightH);
     card.appendChild(head);
 
-    if (fav.title) {
-      var dt = document.createElement('div');
-      dt.className = 'detail-title';
-      dt.textContent = fav.title;
-      card.appendChild(dt);
+    var isTextLike = fav.type === 'text' || fav.type === 'note';
+    var combinedText = '';
+    if (fav.title && fav.description && fav.description !== fav.title) {
+      combinedText = fav.title + '\n\n' + fav.description;
+    } else {
+      combinedText = fav.description || fav.title || '';
     }
-    if (fav.description && fav.description !== fav.title) {
-      var db = document.createElement('div');
-      db.className = 'detail-body';
-      db.textContent = fav.description;
-      card.appendChild(db);
+    var isMd = isTextLike && hasMarkdownSyntax(combinedText);
+
+    if (isTextLike && combinedText) {
+      var tools = document.createElement('div');
+      tools.className = 'detail-tools';
+      if (isMd) {
+        var modeBtn = document.createElement('button');
+        modeBtn.type = 'button';
+        modeBtn.className = 'detail-tool-btn' + (!state.detailRawMode ? ' active' : '');
+        modeBtn.textContent = state.detailRawMode ? 'Markdown 视图' : '查看原文';
+        modeBtn.addEventListener('click', function () {
+          state.detailRawMode = !state.detailRawMode;
+          renderDetailView();
+        });
+        tools.appendChild(modeBtn);
+      }
+      var cpBtn = document.createElement('button');
+      cpBtn.type = 'button';
+      cpBtn.className = 'detail-tool-btn';
+      cpBtn.appendChild(makeIconSpan('copy', 13));
+      cpBtn.appendChild(document.createTextNode('复制'));
+      cpBtn.addEventListener('click', function () { copyTextToClipboard(combinedText); });
+      tools.appendChild(cpBtn);
+      card.appendChild(tools);
+
+      if (isMd && !state.detailRawMode) {
+        var mdWrap = document.createElement('div');
+        mdWrap.className = 'md-body';
+        mdWrap.appendChild(renderMarkdownToFragment(combinedText));
+        card.appendChild(mdWrap);
+      } else {
+        var dbPlain = document.createElement('div');
+        dbPlain.className = 'detail-body';
+        dbPlain.textContent = combinedText;
+        card.appendChild(dbPlain);
+      }
+    } else {
+      if (fav.title) {
+        var dt = document.createElement('div');
+        dt.className = 'detail-title';
+        dt.textContent = fav.title;
+        card.appendChild(dt);
+      }
+      if (fav.description && fav.description !== fav.title) {
+        var db = document.createElement('div');
+        db.className = 'detail-body';
+        db.textContent = fav.description;
+        card.appendChild(db);
+      }
     }
 
     if (fav.link && (fav.link.url || fav.link.title)) {
@@ -1207,7 +2725,8 @@
         var lbtn = document.createElement('button');
         lbtn.type = 'button';
         lbtn.className = 'detail-link-btn';
-        lbtn.textContent = '🔗 打开链接';
+        lbtn.appendChild(makeIconSpan('link', 16));
+        lbtn.appendChild(document.createTextNode('打开链接'));
         lbtn.addEventListener('click', function () { openExternalUrl(fav.link.url); });
         lbox.appendChild(lbtn);
       }
@@ -1217,12 +2736,19 @@
     if (fav.location && (fav.location.poiName || fav.location.label)) {
       var locBox = document.createElement('div');
       locBox.className = 'detail-box';
-      locBox.textContent = '📍 ' + [fav.location.poiName, fav.location.label].filter(Boolean).join(' — ');
+      var locHead = document.createElement('div');
+      locHead.className = 'detail-loc-head';
+      locHead.appendChild(makeIconSpan('location', 16));
+      var locTxt = document.createElement('span');
+      locTxt.textContent = [fav.location.poiName, fav.location.label].filter(Boolean).join(' — ');
+      locHead.appendChild(locTxt);
+      locBox.appendChild(locHead);
       if (fav.location.latitude != null && fav.location.longitude != null) {
         var coords = document.createElement('div');
         coords.style.fontSize = '12px';
         coords.style.color = 'var(--muted)';
         coords.style.marginTop = '4px';
+        coords.style.fontVariantNumeric = 'tabular-nums';
         coords.textContent = fav.location.latitude.toFixed(6) + ', ' + fav.location.longitude.toFixed(6);
         locBox.appendChild(coords);
       }
@@ -1302,7 +2828,7 @@
       pend.style.marginTop = '10px';
       pend.style.fontSize = '12.5px';
       pend.style.color = 'var(--muted)';
-      pend.textContent = '⏳ 详细内容仍在后台从微信同步，稍后点右上角刷新即可查看。';
+      pend.textContent = '详细内容仍在后台从微信同步，稍后点右上角刷新即可查看。';
       card.appendChild(pend);
     }
 
@@ -1320,7 +2846,7 @@
     editTagBtn.type = 'button';
     editTagBtn.className = 'dtag-edit-btn';
     editTagBtn.textContent = '+ 编辑标签';
-    editTagBtn.addEventListener('click', function () { openEditTagsModal(fav); });
+    editTagBtn.addEventListener('click', function () { openTagEditor([fav], 'detail'); });
     tw.appendChild(editTagBtn);
     card.appendChild(tw);
     wrap.appendChild(card);
@@ -1330,7 +2856,8 @@
     var delBtn = document.createElement('button');
     delBtn.type = 'button';
     delBtn.className = 'btn-danger';
-    delBtn.textContent = '🗑 删除这条收藏';
+    delBtn.appendChild(makeIconSpan('del', 17));
+    delBtn.appendChild(document.createTextNode('删除这条收藏'));
     delBtn.addEventListener('click', function () { openDeleteFavModal(fav); });
     acts.appendChild(delBtn);
     wrap.appendChild(acts);
@@ -1392,142 +2919,689 @@
     mainEl.appendChild(card);
   }
 
-  // --- Modals (edit tags / rename tag / delete tag / delete fav) ---
-  function openEditTagsModal(fav) {
-    var existingById = {};
-    var selectedIds = {};
-    var initialIds = {};
-    var newNames = [];
-    (fav.tags || []).forEach(function (t) {
-      if (t && t.id != null) {
-        selectedIds[t.id] = true;
-        initialIds[t.id] = true;
+  // --- Full-screen WeChat Markdown Note Editor ---
+  function updateNoteHeaderState() {
+    noteUndoBtn.disabled = state.noteUndo.length === 0;
+    noteRedoBtn.disabled = state.noteRedo.length === 0;
+    noteSaveBtn.disabled = state.noteSaving || !state.noteDraft.trim();
+    noteSaveBtn.textContent = state.noteSaving ? '保存中…' : '完成';
+    notePreviewBtn.classList.toggle('active', state.notePreview);
+    notePreviewBtn.setAttribute('aria-label', state.notePreview ? '返回编辑' : '预览 Markdown');
+    notePreviewBtn.innerHTML = '<svg width="19" height="19" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">' +
+      (state.notePreview ? SVG_PATHS.pencil : SVG_PATHS.eyes) + '</svg>';
+    noteToolbar.hidden = state.view !== 'note_editor' || state.notePreview;
+  }
+
+  function pushNoteUndo(val) {
+    if (state.noteUndo.length && state.noteUndo[state.noteUndo.length - 1] === val) return;
+    state.noteUndo.push(val);
+    if (state.noteUndo.length > 50) state.noteUndo.shift();
+    state.noteRedo = [];
+    updateNoteHeaderState();
+  }
+
+  function openNoteEditor() {
+    state.savedScroll = window.scrollY;
+    state.view = 'note_editor';
+    state.noteDraft = '';
+    state.notePreview = false;
+    state.noteUndo = [];
+    state.noteRedo = [];
+    state.noteSaving = false;
+    window.scrollTo(0, 0);
+    renderNoteEditorView(true);
+  }
+
+  function renderNoteEditorView(autoFocus) {
+    renderHeader();
+    footerEl.innerHTML = '';
+    mainEl.innerHTML = '';
+
+    var view = document.createElement('div');
+    view.className = 'note-view';
+    var wrap = document.createElement('div');
+    wrap.className = 'note-body-wrap';
+
+    if (state.notePreview) {
+      if (state.noteDraft.trim()) {
+        var md = document.createElement('div');
+        md.className = 'md-body';
+        md.appendChild(renderMarkdownToFragment(state.noteDraft));
+        wrap.appendChild(md);
+      } else {
+        var empty = document.createElement('div');
+        empty.className = 'note-preview-empty';
+        empty.textContent = '还没有输入内容，点右上角图标返回继续编写';
+        wrap.appendChild(empty);
       }
-    });
-    state.tags.forEach(function (t) { existingById[t.id] = t; });
+    } else {
+      var ta = document.createElement('textarea');
+      ta.id = 'noteTextarea';
+      ta.className = 'note-textarea';
+      ta.placeholder = '记录文字或 Markdown 笔记…';
+      ta.value = state.noteDraft;
 
-    function draw() {
-      modalSheet.innerHTML = '';
-      var mt = document.createElement('div');
-      mt.className = 'modal-title';
-      mt.textContent = '编辑收藏标签';
-      modalSheet.appendChild(mt);
+      var metaBar = document.createElement('div');
+      metaBar.className = 'note-meta-bar';
+      var hint = document.createElement('span');
+      hint.textContent = '支持 Markdown 语法 · 保存至微信收藏';
+      var cnt = document.createElement('span');
+      cnt.id = 'noteCharCount';
+      cnt.textContent = state.noteDraft.length ? (state.noteDraft.length + ' 字') : '';
+      metaBar.appendChild(hint);
+      metaBar.appendChild(cnt);
 
-      var irow = document.createElement('div');
-      irow.className = 'modal-input-row';
-      var inp = document.createElement('input');
-      inp.className = 'modal-input';
-      inp.type = 'text';
-      inp.maxLength = 28;
-      inp.placeholder = '输入新标签名（最多 28 字）';
-      var abtn = document.createElement('button');
-      abtn.type = 'button';
-      abtn.className = 'modal-add-btn';
-      abtn.textContent = '添加';
-      abtn.addEventListener('click', function () {
-        var val = (inp.value || '').trim();
-        if (!val) return;
-        var hit = state.tags.find(function (t) { return t.name === val; });
-        if (hit) {
-          selectedIds[hit.id] = true;
-        } else if (newNames.indexOf(val) < 0) {
-          newNames.push(val);
+      ta.addEventListener('input', function () {
+        var prev = state.noteDraft;
+        state.noteDraft = ta.value;
+        cnt.textContent = state.noteDraft.length ? (state.noteDraft.length + ' 字') : '';
+        if (noteUndoTimer) clearTimeout(noteUndoTimer);
+        noteUndoTimer = setTimeout(function () { pushNoteUndo(prev); }, 450);
+        updateNoteHeaderState();
+      });
+
+      // Smart Enter continuation for lists & checklists
+      ta.addEventListener('keydown', function (e) {
+        if (e.key !== 'Enter' || e.shiftKey || e.isComposing) return;
+        var pos = ta.selectionStart;
+        if (pos !== ta.selectionEnd) return;
+        var val = ta.value;
+        var lineStart = val.lastIndexOf('\n', pos - 1) + 1;
+        var line = val.slice(lineStart, pos);
+        var todoM = /^(\s*[-*]\s+\[[ xX]\]\s+)(.*)$/.exec(line);
+        var ulM = !todoM ? /^(\s*[-*]\s+)(.*)$/.exec(line) : null;
+        var olM = /^(\s*)(\d+)(\.\s+)(.*)$/.exec(line);
+        if (!todoM && !ulM && !olM) return;
+        e.preventDefault();
+        pushNoteUndo(val);
+        var nextPrefix = '';
+        var isEmptyItem = false;
+        if (todoM) {
+          isEmptyItem = !todoM[2].trim();
+          nextPrefix = todoM[1].replace(/\[[xX]\]/, '[ ]');
+        } else if (ulM) {
+          isEmptyItem = !ulM[2].trim();
+          nextPrefix = ulM[1];
+        } else if (olM) {
+          isEmptyItem = !olM[4].trim();
+          nextPrefix = olM[1] + String(parseInt(olM[2], 10) + 1) + olM[3];
         }
-        inp.value = '';
-        draw();
-      });
-      irow.appendChild(inp);
-      irow.appendChild(abtn);
-      modalSheet.appendChild(irow);
-
-      var errEl = document.createElement('div');
-      errEl.className = 'modal-err';
-      errEl.hidden = true;
-      modalSheet.appendChild(errEl);
-
-      var chips = document.createElement('div');
-      chips.className = 'modal-chips';
-      state.tags.forEach(function (tg) {
-        var ch = document.createElement('button');
-        ch.type = 'button';
-        ch.className = 'modal-chip' + (selectedIds[tg.id] ? ' selected' : '');
-        ch.textContent = (selectedIds[tg.id] ? '✓ ' : '') + tg.name;
-        ch.addEventListener('click', function () {
-          if (selectedIds[tg.id]) delete selectedIds[tg.id];
-          else selectedIds[tg.id] = true;
-          draw();
-        });
-        chips.appendChild(ch);
-      });
-      newNames.forEach(function (nm) {
-        var ch = document.createElement('button');
-        ch.type = 'button';
-        ch.className = 'modal-chip selected';
-        ch.textContent = '✓ ' + nm + '（新建）';
-        ch.addEventListener('click', function () {
-          newNames = newNames.filter(function (x) { return x !== nm; });
-          draw();
-        });
-        chips.appendChild(ch);
-      });
-      modalSheet.appendChild(chips);
-
-      var foot = document.createElement('div');
-      foot.className = 'modal-foot';
-      var cancel = document.createElement('button');
-      cancel.type = 'button';
-      cancel.className = 'modal-btn cancel';
-      cancel.textContent = '取消';
-      cancel.addEventListener('click', closeModal);
-      var save = document.createElement('button');
-      save.type = 'button';
-      save.className = 'modal-btn primary';
-      save.textContent = '保存';
-      save.addEventListener('click', async function () {
-        var addTags = [];
-        var removeTags = [];
-        Object.keys(selectedIds).forEach(function (k) {
-          var id = parseInt(k, 10);
-          if (!initialIds[id]) addTags.push(id);
-        });
-        newNames.forEach(function (nm) { addTags.push(nm); });
-        Object.keys(initialIds).forEach(function (k) {
-          var id = parseInt(k, 10);
-          if (!selectedIds[id]) removeTags.push(id);
-        });
-        if (!addTags.length && !removeTags.length) {
-          closeModal();
-          showToast('标签没有变化');
-          return;
+        if (isEmptyItem) {
+          ta.value = val.slice(0, lineStart) + val.slice(pos);
+          ta.selectionStart = ta.selectionEnd = lineStart;
+        } else {
+          var ins = '\n' + nextPrefix;
+          ta.value = val.slice(0, pos) + ins + val.slice(pos);
+          ta.selectionStart = ta.selectionEnd = pos + ins.length;
         }
-        save.disabled = true;
-        save.textContent = '保存中…';
-        try {
-          var res = await apiCall({
-            action: 'edit_tags',
-            favId: fav.id,
-            addTags: addTags,
-            removeTags: removeTags
-          });
-          if (res.item) state.detail = res.item;
-          closeModal();
-          renderDetailView();
-          showToast(res.message || '已保存标签');
-        } catch (e) {
-          errEl.textContent = e.message || '保存失败';
-          errEl.hidden = false;
-          save.disabled = false;
-          save.textContent = '保存';
-        }
+        state.noteDraft = ta.value;
+        cnt.textContent = state.noteDraft.length ? (state.noteDraft.length + ' 字') : '';
+        updateNoteHeaderState();
       });
-      foot.appendChild(cancel);
-      foot.appendChild(save);
-      modalSheet.appendChild(foot);
+
+      wrap.appendChild(ta);
+      wrap.appendChild(metaBar);
+      if (autoFocus) {
+        setTimeout(function () { try { ta.focus(); } catch (e) {} }, 40);
+      }
     }
 
-    draw();
+    view.appendChild(wrap);
+    mainEl.appendChild(view);
+  }
+
+  function applyMarkdownAction(kind) {
+    var ta = document.getElementById('noteTextarea');
+    if (!ta) return;
+    var val = ta.value;
+    var start = ta.selectionStart;
+    var end = ta.selectionEnd;
+    pushNoteUndo(val);
+
+    function commit(newVal, selStart, selEnd) {
+      ta.value = newVal;
+      state.noteDraft = newVal;
+      ta.focus();
+      ta.setSelectionRange(selStart, selEnd);
+      var cnt = document.getElementById('noteCharCount');
+      if (cnt) cnt.textContent = newVal.length ? (newVal.length + ' 字') : '';
+      updateNoteHeaderState();
+    }
+
+    if (kind === 'bold') {
+      var sel = val.slice(start, end) || '加粗文字';
+      var wrapped = '**' + sel + '**';
+      commit(val.slice(0, start) + wrapped + val.slice(end), start + 2, start + 2 + sel.length);
+      return;
+    }
+
+    if (kind === 'code') {
+      var csel = val.slice(start, end);
+      if (csel.indexOf('\n') >= 0) {
+        var block = '\n```\n' + csel + '\n```\n';
+        commit(val.slice(0, start) + block + val.slice(end), start + 5, start + 5 + csel.length);
+      } else {
+        var inner = csel || '代码';
+        commit(val.slice(0, start) + '`' + inner + '`' + val.slice(end), start + 1, start + 1 + inner.length);
+      }
+      return;
+    }
+
+    if (kind === 'hr') {
+      var prefix = (start > 0 && val[start - 1] !== '\n') ? '\n' : '';
+      var hrStr = prefix + '---\n';
+      commit(val.slice(0, start) + hrStr + val.slice(end), start + hrStr.length, start + hrStr.length);
+      return;
+    }
+
+    if (kind === 'time') {
+      var d = new Date();
+      var pad = function (n) { return n < 10 ? ('0' + n) : String(n); };
+      var stamp = d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes());
+      commit(val.slice(0, start) + stamp + val.slice(end), start + stamp.length, start + stamp.length);
+      return;
+    }
+
+    // Line-prefix actions: heading / ol / ul / todo
+    var lineStart = val.lastIndexOf('\n', start - 1) + 1;
+    var lineEnd = val.indexOf('\n', end);
+    if (lineEnd < 0) lineEnd = val.length;
+    var lineText = val.slice(lineStart, lineEnd);
+
+    if (kind === 'heading') {
+      var hm = /^(#{1,3})\s+/.exec(lineText);
+      var newLine;
+      if (!hm) newLine = '# ' + lineText;
+      else if (hm[1].length < 3) newLine = hm[1] + '# ' + lineText.slice(hm[0].length);
+      else newLine = lineText.slice(hm[0].length);
+      var delta = newLine.length - lineText.length;
+      commit(val.slice(0, lineStart) + newLine + val.slice(lineEnd), Math.max(lineStart, start + delta), Math.max(lineStart, end + delta));
+      return;
+    }
+
+    var prefixMap = {ol: '1. ', ul: '- ', todo: '- [ ] '};
+    var pfx = prefixMap[kind] || '- ';
+    if (kind === 'ol') {
+      var prevNl = lineStart > 1 ? val.lastIndexOf('\n', lineStart - 2) : -1;
+      var prevLine = lineStart > 0 ? val.slice(prevNl + 1, lineStart - 1) : '';
+      var pm = /^\s*(\d+)\.\s+/.exec(prevLine);
+      if (pm) pfx = String(parseInt(pm[1], 10) + 1) + '. ';
+    }
+    var stripped = lineText.replace(/^(?:#{1,3}\s+|[-*]\s+\[[ xX]\]\s+|[-*]\s+|\d+\.\s+)/, '');
+    var toggled = (lineText.indexOf(pfx) === 0) ? stripped : (pfx + stripped);
+    var d2 = toggled.length - lineText.length;
+    commit(val.slice(0, lineStart) + toggled + val.slice(lineEnd), Math.max(lineStart, start + d2), Math.max(lineStart, end + d2));
+  }
+
+  noteToolbar.addEventListener('click', function (e) {
+    var btn = e.target.closest ? e.target.closest('.tb-btn') : null;
+    if (!btn) return;
+    var kind = btn.getAttribute('data-md');
+    if (kind) applyMarkdownAction(kind);
+  });
+
+  noteUndoBtn.addEventListener('click', function () {
+    if (!state.noteUndo.length) return;
+    state.noteRedo.push(state.noteDraft);
+    state.noteDraft = state.noteUndo.pop();
+    var ta = document.getElementById('noteTextarea');
+    if (ta) {
+      ta.value = state.noteDraft;
+      var cnt = document.getElementById('noteCharCount');
+      if (cnt) cnt.textContent = state.noteDraft.length ? (state.noteDraft.length + ' 字') : '';
+    } else if (state.notePreview) {
+      renderNoteEditorView(false);
+    }
+    updateNoteHeaderState();
+  });
+
+  noteRedoBtn.addEventListener('click', function () {
+    if (!state.noteRedo.length) return;
+    state.noteUndo.push(state.noteDraft);
+    state.noteDraft = state.noteRedo.pop();
+    var ta = document.getElementById('noteTextarea');
+    if (ta) {
+      ta.value = state.noteDraft;
+      var cnt = document.getElementById('noteCharCount');
+      if (cnt) cnt.textContent = state.noteDraft.length ? (state.noteDraft.length + ' 字') : '';
+    } else if (state.notePreview) {
+      renderNoteEditorView(false);
+    }
+    updateNoteHeaderState();
+  });
+
+  notePreviewBtn.addEventListener('click', function () {
+    state.notePreview = !state.notePreview;
+    renderNoteEditorView(!state.notePreview);
+  });
+
+  noteSaveBtn.addEventListener('click', async function () {
+    var val = state.noteDraft.trim();
+    if (!val || state.noteSaving) return;
+    state.noteSaving = true;
+    updateNoteHeaderState();
+    try {
+      var res = await apiCall({action: 'add_text', text: val});
+      state.noteSaving = false;
+      state.noteDraft = '';
+      state.view = 'list';
+      showToast(res.message || '已保存到微信收藏');
+      if (res.item && !state.search && state.tagId == null && (!state.cat || state.cat === 'text')) {
+        state.items = [res.item].concat(state.items.filter(function (x) { return x.id !== res.item.id; }));
+        state.hasLoaded = true;
+        renderListView();
+      } else {
+        loadList({reset: true});
+      }
+    } catch (e) {
+      state.noteSaving = false;
+      updateNoteHeaderState();
+      showToast((e && e.message) || '保存失败');
+    }
+  });
+
+  function openDiscardNoteModal() {
+    modalSheet.innerHTML = '';
+    var mt = document.createElement('div');
+    mt.className = 'modal-title';
+    mt.textContent = '放弃这条未保存的笔记？';
+    var mm = document.createElement('div');
+    mm.className = 'modal-msg';
+    mm.textContent = '退出后当前编辑内容不会被保存。';
+    var foot = document.createElement('div');
+    foot.className = 'modal-foot';
+    var stay = document.createElement('button');
+    stay.type = 'button';
+    stay.className = 'modal-btn cancel';
+    stay.textContent = '继续编辑';
+    stay.addEventListener('click', closeModal);
+    var leave = document.createElement('button');
+    leave.type = 'button';
+    leave.className = 'modal-btn danger';
+    leave.textContent = '放弃并返回';
+    leave.addEventListener('click', function () {
+      closeModal();
+      state.noteDraft = '';
+      state.view = 'list';
+      renderListView();
+      window.scrollTo(0, state.savedScroll || 0);
+    });
+    foot.appendChild(stay);
+    foot.appendChild(leave);
+    modalSheet.appendChild(mt);
+    modalSheet.appendChild(mm);
+    modalSheet.appendChild(foot);
     modalMask.hidden = false;
   }
+
+  addFavBtn.addEventListener('click', openNoteEditor);
+
+  // --- Full-screen WeChat "编辑标签" page (single item & multi-select batch) ---
+  function openTagEditor(favs, returnView) {
+    var list = (favs || []).filter(Boolean);
+    if (!list.length) return;
+    var favIds = list.map(function (f) { return f.id; });
+    var initialIds = {};
+    var selectedIds = {};
+    if (list.length === 1) {
+      (list[0].tags || []).forEach(function (t) {
+        if (t && t.id != null) {
+          initialIds[t.id] = true;
+          selectedIds[t.id] = true;
+        }
+      });
+    } else {
+      // Batch mode: pre-select tags common to ALL selected items
+      var counts = {};
+      list.forEach(function (f) {
+        var seen = {};
+        (f.tags || []).forEach(function (t) {
+          if (t && t.id != null && !seen[t.id]) {
+            seen[t.id] = true;
+            counts[t.id] = (counts[t.id] || 0) + 1;
+          }
+        });
+      });
+      Object.keys(counts).forEach(function (k) {
+        if (counts[k] === list.length) {
+          initialIds[k] = true;
+          selectedIds[k] = true;
+        }
+      });
+    }
+    state.tagEd = {
+      favIds: favIds,
+      returnView: returnView || 'list',
+      initialIds: initialIds,
+      selectedIds: selectedIds,
+      newNames: [],
+      query: '',
+      saving: false
+    };
+    state.view = 'tag_editor';
+    window.scrollTo(0, 0);
+    renderTagEditorView(true);
+  }
+
+  function computeTagEdDiff() {
+    var ed = state.tagEd;
+    var addTags = [];
+    var removeTags = [];
+    if (!ed) return {addTags: addTags, removeTags: removeTags};
+    Object.keys(ed.selectedIds).forEach(function (k) {
+      var id = parseInt(k, 10);
+      if (!ed.initialIds[id]) addTags.push(id);
+    });
+    ed.newNames.forEach(function (nm) { addTags.push(nm); });
+    Object.keys(ed.initialIds).forEach(function (k) {
+      var id = parseInt(k, 10);
+      if (!ed.selectedIds[id]) removeTags.push(id);
+    });
+    return {addTags: addTags, removeTags: removeTags};
+  }
+
+  function updateTagDoneState() {
+    var ed = state.tagEd;
+    if (!ed) return;
+    var diff = computeTagEdDiff();
+    var hasTyped = !!(ed.query && ed.query.trim());
+    var dirty = diff.addTags.length > 0 || diff.removeTags.length > 0 || hasTyped;
+    tagDoneBtn.disabled = ed.saving || !dirty;
+    tagDoneBtn.textContent = ed.saving ? '保存中…' : '完成';
+  }
+
+  function commitTagQuery() {
+    var ed = state.tagEd;
+    if (!ed) return;
+    var val = (ed.query || '').trim();
+    if (!val) return;
+    if (val.length > 28) {
+      showToast('标签名称最多 28 个字符');
+      return;
+    }
+    var hit = state.tags.find(function (t) { return t.name === val; });
+    if (hit) {
+      ed.selectedIds[hit.id] = true;
+    } else if (ed.newNames.indexOf(val) < 0) {
+      ed.newNames.push(val);
+    }
+    ed.query = '';
+    renderTagEditorView(true);
+  }
+
+  function renderTagEditorView(autoFocus) {
+    renderHeader();
+    footerEl.innerHTML = '';
+    mainEl.innerHTML = '';
+    var ed = state.tagEd;
+    if (!ed) return;
+
+    var view = document.createElement('div');
+    view.className = 'tag-editor-view';
+
+    var box = document.createElement('div');
+    box.className = 'tag-input-box';
+
+    state.tags.forEach(function (tg) {
+      if (!ed.selectedIds[tg.id]) return;
+      var pill = document.createElement('button');
+      pill.type = 'button';
+      pill.className = 'tag-sel-pill';
+      pill.textContent = tg.name + ' ×';
+      pill.addEventListener('click', function () {
+        delete ed.selectedIds[tg.id];
+        renderTagEditorView(false);
+      });
+      box.appendChild(pill);
+    });
+
+    ed.newNames.forEach(function (nm) {
+      var pill = document.createElement('button');
+      pill.type = 'button';
+      pill.className = 'tag-sel-pill';
+      pill.textContent = nm + ' ×';
+      pill.addEventListener('click', function () {
+        ed.newNames = ed.newNames.filter(function (x) { return x !== nm; });
+        renderTagEditorView(false);
+      });
+      box.appendChild(pill);
+    });
+
+    var inp = document.createElement('input');
+    inp.id = 'tagSearchInput';
+    inp.className = 'tag-search-input';
+    inp.type = 'text';
+    inp.maxLength = 28;
+    inp.placeholder = '搜索或新增标签';
+    inp.value = ed.query || '';
+    box.appendChild(inp);
+    view.appendChild(box);
+
+    var createHost = document.createElement('div');
+    var allHost = document.createElement('div');
+    view.appendChild(createHost);
+    view.appendChild(allHost);
+
+    function drawSuggestions() {
+      createHost.innerHTML = '';
+      allHost.innerHTML = '';
+      var q = (ed.query || '').trim();
+      var qLow = q.toLowerCase();
+      var exact = state.tags.some(function (t) { return t.name === q; }) || ed.newNames.indexOf(q) >= 0;
+      if (q && !exact) {
+        var crow = document.createElement('button');
+        crow.type = 'button';
+        crow.className = 'tag-create-row';
+        crow.textContent = '+ 新建标签「' + q + '」';
+        crow.addEventListener('click', commitTagQuery);
+        createHost.appendChild(crow);
+      }
+
+      var filtered = state.tags.filter(function (t) {
+        return !qLow || String(t.name || '').toLowerCase().indexOf(qLow) >= 0;
+      });
+      if (filtered.length) {
+        var wrap = document.createElement('div');
+        wrap.className = 'tag-all-wrap';
+        var title = document.createElement('div');
+        title.className = 'tag-all-title';
+        title.textContent = '全部标签';
+        wrap.appendChild(title);
+        var grid = document.createElement('div');
+        grid.className = 'tag-all-grid';
+        filtered.forEach(function (tg) {
+          var ch = document.createElement('button');
+          ch.type = 'button';
+          var on = !!ed.selectedIds[tg.id];
+          ch.className = 'tag-choice-pill' + (on ? ' selected' : '');
+          ch.textContent = tg.name;
+          ch.addEventListener('click', function () {
+            if (ed.selectedIds[tg.id]) delete ed.selectedIds[tg.id];
+            else ed.selectedIds[tg.id] = true;
+            renderTagEditorView(false);
+          });
+          grid.appendChild(ch);
+        });
+        wrap.appendChild(grid);
+        allHost.appendChild(wrap);
+      } else if (!q) {
+        var hint = document.createElement('div');
+        hint.className = 'tag-editor-hint';
+        hint.textContent = '输入标签名按回车即可新建，对收藏进行分类管理';
+        allHost.appendChild(hint);
+      }
+      updateTagDoneState();
+    }
+
+    inp.addEventListener('input', function () {
+      ed.query = inp.value;
+      drawSuggestions();
+    });
+    inp.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter' || e.key === ',' || e.key === '，') {
+        e.preventDefault();
+        commitTagQuery();
+      } else if (e.key === 'Backspace' && !inp.value) {
+        if (ed.newNames.length) {
+          ed.newNames.pop();
+          renderTagEditorView(true);
+        } else {
+          var keys = Object.keys(ed.selectedIds);
+          if (keys.length) {
+            delete ed.selectedIds[keys[keys.length - 1]];
+            renderTagEditorView(true);
+          }
+        }
+      }
+    });
+
+    drawSuggestions();
+    mainEl.appendChild(view);
+    if (autoFocus) {
+      setTimeout(function () { try { inp.focus(); } catch (e) {} }, 40);
+    }
+  }
+
+  function closeTagEditor() {
+    var ed = state.tagEd;
+    var ret = (ed && ed.returnView) || 'list';
+    state.tagEd = null;
+    if (ret === 'detail' && state.detail) {
+      state.view = 'detail';
+      renderDetailView();
+    } else {
+      state.view = 'list';
+      renderListView();
+      window.scrollTo(0, state.savedScroll || 0);
+    }
+  }
+
+  tagDoneBtn.addEventListener('click', async function () {
+    var ed = state.tagEd;
+    if (!ed || ed.saving) return;
+    if (ed.query && ed.query.trim()) {
+      var val = ed.query.trim();
+      if (val.length > 28) {
+        showToast('标签名称最多 28 个字符');
+        return;
+      }
+      var hit = state.tags.find(function (t) { return t.name === val; });
+      if (hit) ed.selectedIds[hit.id] = true;
+      else if (ed.newNames.indexOf(val) < 0) ed.newNames.push(val);
+      ed.query = '';
+    }
+    var diff = computeTagEdDiff();
+    if (!diff.addTags.length && !diff.removeTags.length) {
+      closeTagEditor();
+      showToast('标签没有变化');
+      return;
+    }
+    ed.saving = true;
+    updateTagDoneState();
+    try {
+      if (ed.favIds.length === 1) {
+        var fid = ed.favIds[0];
+        var res = await apiCall({
+          action: 'edit_tags',
+          favId: fid,
+          addTags: diff.addTags,
+          removeTags: diff.removeTags
+        });
+        if (res.item) {
+          if (state.detail && state.detail.id === fid) state.detail = res.item;
+          state.items = state.items.map(function (x) {
+            return x.id === fid ? Object.assign({}, x, {tags: res.item.tags || []}) : x;
+          });
+        }
+        showToast(res.message || '已保存标签');
+        closeTagEditor();
+      } else {
+        var bres = await apiCall({
+          action: 'batch_edit_tags',
+          favIds: ed.favIds,
+          addTags: diff.addTags,
+          removeTags: diff.removeTags
+        });
+        state.tagEd = null;
+        state.selectMode = false;
+        state.selectedFavIds = {};
+        state.view = 'list';
+        showToast(bres.message || '已更新标签');
+        loadList({reset: true});
+      }
+    } catch (e) {
+      ed.saving = false;
+      updateTagDoneState();
+      showToast((e && e.message) || '保存标签失败');
+    }
+  });
+
+  function openBatchDeleteModal() {
+    var ids = selectedIdList();
+    if (!ids.length) return;
+    modalSheet.innerHTML = '';
+    var mt = document.createElement('div');
+    mt.className = 'modal-title';
+    mt.textContent = '删除已选的 ' + ids.length + ' 条收藏？';
+    var mm = document.createElement('div');
+    mm.className = 'modal-msg';
+    mm.textContent = '删除后会同步从微信收藏夹移除，无法恢复。';
+    var errEl = document.createElement('div');
+    errEl.className = 'modal-err';
+    errEl.hidden = true;
+    var foot = document.createElement('div');
+    foot.className = 'modal-foot';
+    var cancel = document.createElement('button');
+    cancel.type = 'button';
+    cancel.className = 'modal-btn cancel';
+    cancel.textContent = '取消';
+    cancel.addEventListener('click', closeModal);
+    var confirm = document.createElement('button');
+    confirm.type = 'button';
+    confirm.className = 'modal-btn danger';
+    confirm.textContent = '确认删除';
+    confirm.addEventListener('click', async function () {
+      confirm.disabled = true;
+      confirm.textContent = '删除中…';
+      try {
+        var res = await apiCall({action: 'batch_delete_fav', favIds: ids});
+        closeModal();
+        var delMap = {};
+        (res.deletedIds || ids).forEach(function (id) { delMap[id] = true; });
+        state.items = state.items.filter(function (x) { return !delMap[x.id]; });
+        state.selectMode = false;
+        state.selectedFavIds = {};
+        syncAvailableTypesFromItems();
+        showToast(res.message || '已删除收藏');
+        renderListView();
+      } catch (e) {
+        errEl.textContent = (e && e.message) || '批量删除失败';
+        errEl.hidden = false;
+        confirm.disabled = false;
+        confirm.textContent = '确认删除';
+      }
+    });
+    foot.appendChild(cancel);
+    foot.appendChild(confirm);
+    modalSheet.appendChild(mt);
+    modalSheet.appendChild(mm);
+    modalSheet.appendChild(errEl);
+    modalSheet.appendChild(foot);
+    modalMask.hidden = false;
+  }
+
+  dockTagBtn.addEventListener('click', function () {
+    var ids = selectedIdList();
+    if (!ids.length) return;
+    var picked = state.items.filter(function (x) { return state.selectedFavIds[x.id]; });
+    state.savedScroll = window.scrollY;
+    openTagEditor(picked, 'list');
+  });
+  dockDelBtn.addEventListener('click', openBatchDeleteModal);
+  cancelTextBtn.addEventListener('click', function () {
+    if (state.view === 'tag_editor') closeTagEditor();
+    else if (state.selectMode) exitSelectMode();
+  });
 
   function openDeleteFavModal(fav) {
     modalSheet.innerHTML = '';
@@ -1559,6 +3633,7 @@
         closeModal();
         showToast(res.message || '已删除');
         state.items = state.items.filter(function (x) { return x.id !== fav.id; });
+        syncAvailableTypesFromItems();
         state.detail = null;
         state.view = 'list';
         renderListView();
@@ -1577,71 +3652,6 @@
     modalSheet.appendChild(foot);
     modalMask.hidden = false;
   }
-
-  function openAddTextModal() {
-    modalSheet.innerHTML = '';
-    var mt = document.createElement('div');
-    mt.className = 'modal-title';
-    mt.textContent = '新建文字收藏';
-
-    var ta = document.createElement('textarea');
-    ta.className = 'modal-textarea';
-    ta.placeholder = '输入要保存到微信收藏夹的文字内容…';
-
-    var errEl = document.createElement('div');
-    errEl.className = 'modal-err';
-    errEl.hidden = true;
-
-    var foot = document.createElement('div');
-    foot.className = 'modal-foot';
-    var cancel = document.createElement('button');
-    cancel.type = 'button';
-    cancel.className = 'modal-btn cancel';
-    cancel.textContent = '取消';
-    cancel.addEventListener('click', closeModal);
-
-    var save = document.createElement('button');
-    save.type = 'button';
-    save.className = 'modal-btn primary';
-    save.textContent = '保存收藏';
-    save.addEventListener('click', async function () {
-      var val = ta.value.trim();
-      if (!val) {
-        errEl.textContent = '收藏内容不能为空';
-        errEl.hidden = false;
-        return;
-      }
-      save.disabled = true;
-      save.textContent = '保存中…';
-      errEl.hidden = true;
-      try {
-        var res = await apiCall({action: 'add_text', text: val});
-        closeModal();
-        showToast(res.message || '已添加到微信收藏');
-        if (res.item && !state.search && state.tagId == null && (!state.cat || state.cat === 'text')) {
-          state.items = [res.item].concat(state.items.filter(function (x) { return x.id !== res.item.id; }));
-          renderListView();
-        } else {
-          loadList({reset: true});
-        }
-      } catch (e) {
-        errEl.textContent = (e && e.message) || '保存失败';
-        errEl.hidden = false;
-        save.disabled = false;
-        save.textContent = '保存收藏';
-      }
-    });
-
-    foot.appendChild(cancel);
-    foot.appendChild(save);
-    modalSheet.appendChild(mt);
-    modalSheet.appendChild(ta);
-    modalSheet.appendChild(errEl);
-    modalSheet.appendChild(foot);
-    modalMask.hidden = false;
-    setTimeout(function () { try { ta.focus(); } catch (e) {} }, 40);
-  }
-  if (addFavBtn) addFavBtn.addEventListener('click', openAddTextModal);
 
   function openRenameTagModal(tg) {
     modalSheet.innerHTML = '';
@@ -1744,112 +3754,71 @@
     modalMask.hidden = false;
   }
 
-  function openAddTextModal() {
-    modalSheet.innerHTML = '';
-    var mt = document.createElement('div');
-    mt.className = 'modal-title';
-    mt.textContent = '新建文字收藏';
-
-    var ta = document.createElement('textarea');
-    ta.className = 'modal-textarea';
-    ta.placeholder = '输入要保存到微信收藏夹的文字内容…';
-
-    var errEl = document.createElement('div');
-    errEl.className = 'modal-err';
-    errEl.hidden = true;
-
-    var foot = document.createElement('div');
-    foot.className = 'modal-foot';
-    var cancel = document.createElement('button');
-    cancel.type = 'button';
-    cancel.className = 'modal-btn cancel';
-    cancel.textContent = '取消';
-    cancel.addEventListener('click', closeModal);
-
-    var save = document.createElement('button');
-    save.type = 'button';
-    save.className = 'modal-btn primary';
-    save.textContent = '保存收藏';
-    save.addEventListener('click', async function () {
-      var val = ta.value.trim();
-      if (!val) {
-        errEl.textContent = '收藏内容不能为空';
-        errEl.hidden = false;
-        return;
-      }
-      save.disabled = true;
-      save.textContent = '保存中…';
-      errEl.hidden = true;
-      try {
-        var res = await apiCall({action: 'add_text', text: val});
-        closeModal();
-        showToast(res.message || '已添加到微信收藏');
-        if (res.item && !state.search && state.tagId == null && (!state.cat || state.cat === 'text')) {
-          state.items = [res.item].concat(state.items.filter(function (x) { return x.id !== res.item.id; }));
-          renderListView();
-        } else {
-          loadList({reset: true});
-        }
-      } catch (e) {
-        errEl.textContent = (e && e.message) || '保存失败';
-        errEl.hidden = false;
-        save.disabled = false;
-        save.textContent = '保存收藏';
-      }
-    });
-
-    foot.appendChild(cancel);
-    foot.appendChild(save);
-    modalSheet.appendChild(mt);
-    modalSheet.appendChild(ta);
-    modalSheet.appendChild(errEl);
-    modalSheet.appendChild(foot);
-    modalMask.hidden = false;
-    setTimeout(function () { try { ta.focus(); } catch (e) {} }, 40);
-  }
-  if (addFavBtn) addFavBtn.addEventListener('click', openAddTextModal);
-
   // --- Data loaders ---
   async function loadList(opts) {
-    if (loading) return;
-    loading = true;
-    refreshBtn.classList.add('spinning');
-    if (opts.reset) {
+    var isReset = !!(opts && opts.reset);
+    if (!isReset && (loading || loadingMore)) return;
+    var seq = ++loadSeq;
+    if (isReset) {
+      loading = true;
+      loadingMore = false;
       state.nextCursor = null;
-      if (!state.items.length) renderListView();
+      refreshBtn.classList.add('spinning');
+      renderHeader();
+      renderCats();
+      renderTagBar();
+      if (!state.hasLoaded) renderSkeletons();
+    } else {
+      loadingMore = true;
     }
     renderFooter('');
     try {
       var data;
       if (state.search) {
         data = await apiCall({action: 'search', query: state.search});
+        if (seq !== loadSeq) return;
         state.items = data.items || [];
         state.nextCursor = null;
       } else {
         var req = {action: 'list', limit: 20};
-        if (!opts.reset && state.nextCursor) req.cursor = state.nextCursor;
+        if (!isReset && state.nextCursor) req.cursor = state.nextCursor;
         if (state.tagId != null) req.tag = state.tagId;
         else if (state.cat && state.cat !== 'tags') req.type = state.cat;
         data = await apiCall(req);
+        if (seq !== loadSeq) return;
         if (data.usage) state.usage = data.usage;
         var incoming = data.items || [];
-        if (opts.reset) {
+        if (isReset) {
           state.items = incoming;
         } else {
           var seen = {};
           state.items.forEach(function (x) { seen[x.id] = true; });
           incoming.forEach(function (x) { if (!seen[x.id]) state.items.push(x); });
         }
+        if (Array.isArray(data.availableTypes)) {
+          var amap = {};
+          data.availableTypes.forEach(function (cid) { if (cid) amap[cid] = true; });
+          state.availableTypes = amap;
+        } else if (!state.cat && state.tagId == null) {
+          state.items.forEach(function (x) {
+            var cid = favCatId(x && x.type);
+            if (cid) state.availableTypes[cid] = true;
+          });
+        }
         state.nextCursor = data.nextCursor || null;
       }
+      loading = false;
+      loadingMore = false;
+      refreshBtn.classList.remove('spinning');
       state.hasLoaded = true;
       renderListView();
     } catch (e) {
+      if (seq !== loadSeq) return;
+      loading = false;
+      loadingMore = false;
+      refreshBtn.classList.remove('spinning');
       renderListView();
       renderFooter((e && e.message) || '读取收藏失败');
-    } finally {
-      loading = false;
-      refreshBtn.classList.remove('spinning');
     }
   }
 
@@ -1857,23 +3826,25 @@
     state.view = 'detail';
     state.favId = fid;
     state.detail = null;
+    state.detailRawMode = false;
     loading = true;
     refreshBtn.classList.add('spinning');
     window.scrollTo(0, 0);
     renderDetailView();
     try {
       var data = await apiCall({action: 'detail', favId: fid});
+      loading = false;
+      refreshBtn.classList.remove('spinning');
       state.detail = data.item || null;
       renderDetailView();
     } catch (e) {
+      loading = false;
+      refreshBtn.classList.remove('spinning');
       mainEl.innerHTML = '';
       var box = document.createElement('div');
       box.className = 'state-box err';
       box.textContent = (e && e.message) || '读取收藏详情失败';
       mainEl.appendChild(box);
-    } finally {
-      loading = false;
-      refreshBtn.classList.remove('spinning');
     }
   }
 
@@ -1896,11 +3867,26 @@
 
   // --- Controls ---
   function handleFavBack() {
+    if (!popoverMask.hidden) {
+      closePopover();
+      return;
+    }
     if (!modalMask.hidden) {
       closeModal();
       return;
     }
-    if (state.view === 'list') return;
+    if (state.view === 'tag_editor') {
+      closeTagEditor();
+      return;
+    }
+    if (state.view === 'list') {
+      if (state.selectMode) exitSelectMode();
+      return;
+    }
+    if (state.view === 'note_editor' && state.noteDraft.trim()) {
+      openDiscardNoteModal();
+      return;
+    }
     state.view = 'list';
     state.favId = null;
     if (!state.hasLoaded) {
@@ -1947,7 +3933,7 @@
       try { window.Telegram.WebApp.onEvent('backButtonClicked', fire); } catch (e) {}
     }
   })(handleFavBack);
-  tagsMgrBtn.addEventListener('click', function () { openTagMgr(); });
+
   refreshBtn.addEventListener('click', function () {
     if (loading) return;
     if (state.view === 'detail' && state.favId != null) openDetail(state.favId);
@@ -1955,9 +3941,16 @@
     else loadList({reset: true});
   });
 
+  function syncSearchBoxState() {
+    var hasVal = !!(searchInput.value && searchInput.value.length > 0);
+    searchBox.classList.toggle('has-value', hasVal);
+    searchClear.hidden = !hasVal;
+  }
+  searchInput.addEventListener('focus', function () { searchBox.classList.add('focused'); });
+  searchInput.addEventListener('blur', function () { searchBox.classList.remove('focused'); });
   searchInput.addEventListener('input', function () {
+    syncSearchBoxState();
     var val = (searchInput.value || '').trim();
-    searchClear.hidden = !val;
     if (searchTimer) clearTimeout(searchTimer);
     searchTimer = setTimeout(function () {
       if (state.search !== val) {
@@ -1970,20 +3963,20 @@
     if (e.key === 'Enter') {
       if (searchTimer) clearTimeout(searchTimer);
       state.search = (searchInput.value || '').trim();
-      searchClear.hidden = !state.search;
+      syncSearchBoxState();
       loadList({reset: true});
     }
   });
   searchClear.addEventListener('click', function () {
     searchInput.value = '';
-    searchClear.hidden = true;
+    syncSearchBoxState();
     state.search = '';
     loadList({reset: true});
   });
 
   if ('IntersectionObserver' in window) {
     var io = new IntersectionObserver(function (entries) {
-      if (entries[0] && entries[0].isIntersecting && state.view === 'list' && state.nextCursor && !state.search && !loading) {
+      if (entries[0] && entries[0].isIntersecting && state.view === 'list' && state.nextCursor && !state.search && !loading && !loadingMore) {
         loadList({reset: false});
       }
     }, {rootMargin: '220px'});
