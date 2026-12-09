@@ -26,12 +26,12 @@ from bridge.wechat import Media, WeChatClient
 
 
 class LazyImportTests(unittest.TestCase):
-    def test_importing_core_skips_callweb_aiohttp_web_article_curl_cffi_pil_draw_font_segno_and_rlottie(self):
+    def test_importing_core_skips_webapp_aiohttp_web_article_curl_cffi_pil_draw_font_segno_and_rlottie(self):
         code = (
             "import sys, bridge.core, bridge.cards, bridge.stickers; "
             "bridge.cards.extract_text_link('hello https://example.com'); "
             "bad = [m for m in ("
-            "'bridge.callweb', 'aiohttp.web', 'bridge.article', 'curl_cffi', 'rlottie_python', "
+            "'bridge.webapp', 'aiohttp.web', 'bridge.article', 'curl_cffi', 'rlottie_python', "
             "'PIL.ImageFont', 'PIL.ImageDraw', 'PIL.ImageChops', 'segno'"
             ") if m in sys.modules]; "
             "assert not bad, f'eagerly imported: {bad}'"
@@ -73,7 +73,7 @@ class ClientAndStoreMemoryTests(unittest.TestCase):
                 self.assertEqual(b_topics.bot._entity_cache_limit, core.TG_ENTITY_CACHE_LIMIT)
                 self.assertEqual(b_topics.bot.session._conn.execute("PRAGMA cache_size").fetchone()[0], -512)
                 self.assertEqual(b_topics.bot.session._conn.execute("PRAGMA temp_store").fetchone()[0], 1)
-                self.assertIsNone(b_topics.call_web)
+                self.assertIsNone(b_topics.web_app)
             finally:
                 asyncio.run(b_topics.close())
 

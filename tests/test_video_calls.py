@@ -1,4 +1,4 @@
-"""Tests for WeChat video calling support (CallWeb + Calls Protocol v3 + Telegram commands)."""
+"""Tests for WeChat video calling support (WebApp + Calls Protocol v3 + Telegram commands)."""
 from __future__ import annotations
 
 import asyncio
@@ -27,7 +27,7 @@ from tests.test_v3_compat import _FakeV3MediaSocket
 
 class Wxv1BrowserCodecTests(unittest.TestCase):
     def test_wxv1_pack_unpack_roundtrip_and_rejects_audio_pcm(self):
-        from bridge.callweb import WXV1_MAGIC, decode_wxv1_frame, encode_wxv1_frame
+        from bridge.webapp import WXV1_MAGIC, decode_wxv1_frame, encode_wxv1_frame
 
         payload = b"\x00\x00\x00\x01\x67\x42\x00\x1e"
         raw = encode_wxv1_frame(
@@ -65,7 +65,7 @@ class CallWebVideoTests(unittest.IsolatedAsyncioTestCase):
             TelegramConfig(api_id=1, api_hash="x", bot_token="123:abc"),
             BridgeConfig(
                 create_interval_seconds=0, sync_avatar=False,
-                call_web_url="http://127.0.0.1/wxcall", call_web_listen="127.0.0.1:0",
+                web_app_url="http://127.0.0.1/wxcall", web_app_listen="127.0.0.1:0",
             ),
             Path(self.tmp.name) / "config.toml",
         )
@@ -111,9 +111,9 @@ class CallWebVideoTests(unittest.IsolatedAsyncioTestCase):
             return self.media, self.ready_payload
 
         self.b.wx.call_media = call_media
-        await self.b.call_web.start()
+        await self.b.web_app.start()
         self.http = aiohttp.ClientSession()
-        self.base = f"http://127.0.0.1:{self.b.call_web.bound_port}/wxcall"
+        self.base = f"http://127.0.0.1:{self.b.web_app.bound_port}/wxcall"
         await self.b.handle_call_event({
             "type": "hello", "protocolVersion": 3, "clientId": "ctl-v3", "conferenceInvitations": [],
             "capabilities": {
@@ -166,7 +166,7 @@ class CallWebVideoTests(unittest.IsolatedAsyncioTestCase):
         raise AssertionError("condition not met")
 
     async def test_answer_direct_video_call_relays_video_camera_toggle_and_keyframes(self):
-        from bridge.callweb import decode_wxv1_frame, encode_wxv1_frame
+        from bridge.webapp import decode_wxv1_frame, encode_wxv1_frame
 
         self.daemon.add_thread("wxid_alice", "Alice")
 
@@ -513,7 +513,7 @@ class CallWebVideoTests(unittest.IsolatedAsyncioTestCase):
             return None
 
         self.sock.on_command = on_cmd
-        vtoken = self.b.call_web.token_for_dial(req, video=True)
+        vtoken = self.b.web_app.token_for_dial(req, video=True)
         ws = await self._page(vtoken)
         try:
             await self._next_json(ws)
@@ -705,7 +705,7 @@ class CallWebVideoTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("clear_video", fc)
 
     async def test_video_backpressure_drops_pframes_and_recovers_on_keyframe(self):
-        from bridge.callweb import VIDEO_WS_MAX_BUFFER, decode_wxv1_frame, encode_wxv1_frame
+        from bridge.webapp import VIDEO_WS_MAX_BUFFER, decode_wxv1_frame, encode_wxv1_frame
 
         self.daemon.add_thread("wxid_alice", "Alice")
 
@@ -731,7 +731,7 @@ class CallWebVideoTests(unittest.IsolatedAsyncioTestCase):
             await ws.send_json({"type": "answer", "cameraEnabled": True,
                                 "videoCaps": {"sendCodecs": ["h264", "jpeg"], "receiveCodecs": ["h264", "jpeg"]}})
             await self._next_json(ws, pred=lambda m: m.get("phase") == "active")
-            sess = self.b.call_web.sessions["vid-bp"]
+            sess = self.b.web_app.sessions["vid-bp"]
             assert sess.active_ws is not None
 
             # Simulate browser socket write buffer congestion (> VIDEO_WS_MAX_BUFFER)
@@ -795,7 +795,7 @@ class CallWebVideoTests(unittest.IsolatedAsyncioTestCase):
             await ws.close()
 
     async def test_clear_video_v4_advances_generation_and_restarts_video_send_track(self):
-        from bridge.callweb import encode_wxv1_frame
+        from bridge.webapp import encode_wxv1_frame
 
         self.daemon.add_thread("wxid_alice", "Alice")
         self.sock.protocol_version = 4
@@ -901,7 +901,7 @@ class CallWebVideoTests(unittest.IsolatedAsyncioTestCase):
             await ws.close()
 
     async def test_uplink_video_congestion_triggers_throttled_clear_video_on_v4_only(self):
-        from bridge.callweb import VIDEO_WS_MAX_BUFFER, encode_wxv1_frame
+        from bridge.webapp import VIDEO_WS_MAX_BUFFER, encode_wxv1_frame
 
         self.daemon.add_thread("wxid_alice", "Alice")
         self.sock.protocol_version = 4
@@ -955,11 +955,11 @@ class CallWebVideoTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(parsed["payload"], b"\x00\x00\x00\x01\x65fresh_idr")
 
             # Detached /media must refuse call.clear_video
-            sess = self.b.call_web.sessions["vid-cong-v4"]
+            sess = self.b.web_app.sessions["vid-cong-v4"]
             orig_media = sess.media
             sess.media = None
             try:
-                self.assertFalse(await self.b.call_web.clear_video(sess))
+                self.assertFalse(await self.b.web_app.clear_video(sess))
             finally:
                 sess.media = orig_media
         finally:
@@ -983,8 +983,8 @@ class CallWebVideoTests(unittest.IsolatedAsyncioTestCase):
 
         self.sock.on_command = on_cmd
         self.ready_payload["receiveTracks"][1]["format"].update(codec="jpeg", mode="transcoded")
-        with mock.patch("bridge.callweb.AUDIO_CHECK_SECONDS", 0.05), \
-                self.assertLogs("bridge.callweb", level="INFO") as logs:
+        with mock.patch("bridge.webapp.calls.AUDIO_CHECK_SECONDS", 0.05), \
+                self.assertLogs("bridge.webapp", level="INFO") as logs:
             await self.b.handle_call_event({"type": "call.offered", "offer": {
                 "callId": "vid-nov", "revision": 2, "kind": "direct", "callType": "video", "callerId": "wxid_alice"}})
             token = _button_urls(self.b.bot.sent[-1])[0].rsplit("/", 1)[1]
@@ -1174,8 +1174,8 @@ class CallWebVideoTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_call_watch_visibility_detach_reattach_and_per_track_on_v360(self):
         from unittest import mock
-        from bridge import callweb
-        from bridge.callweb import decode_wxv1_frame
+        from bridge.webapp import calls as web_calls
+        from bridge.webapp import decode_wxv1_frame
 
         self.daemon.daemon_version = "3.6.0"
         self.daemon.add_thread("wxid_alice", "Alice")
@@ -1193,8 +1193,8 @@ class CallWebVideoTests(unittest.IsolatedAsyncioTestCase):
             return None
 
         self.sock.on_command = on_cmd
-        with mock.patch.object(callweb, "AUDIO_CHECK_SECONDS", 0.08), \
-                self.assertLogs("bridge.callweb", level="INFO") as logs:
+        with mock.patch.object(web_calls, "AUDIO_CHECK_SECONDS", 0.08), \
+                self.assertLogs("bridge.webapp", level="INFO") as logs:
             await self.b.handle_call_event({"type": "call.offered", "offer": {
                 "callId": "vid-watch", "revision": 2, "kind": "direct", "callType": "video", "callerId": "wxid_alice"}})
             token = _button_urls(self.b.bot.sent[-1])[0].rsplit("/", 1)[1]

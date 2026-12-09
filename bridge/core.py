@@ -19,7 +19,7 @@ from telethon import Button, TelegramClient, errors, events, functions, types, u
 
 from . import cards, stickers, tghtml, tgtransfer, wechat
 from .botapi import BotApiClient, BotApiFileTooBigError, RequestChatButton
-from .calls import CallsMixin, _callweb
+from .calls import CallsMixin, _webapp
 from .commands import CommandsMixin, _callback_msg_id, _split_command
 from .config import Config
 from .contacts import ContactsMixin, friendly as contact_error
@@ -142,7 +142,7 @@ from .wechat import (
 )
 
 if TYPE_CHECKING:  # pragma: no cover
-    from .callweb import CallWeb
+    from .webapp import WebApp
 
 log = logging.getLogger("bridge")
 
@@ -272,9 +272,9 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
         self._orphan_call_states: dict[str, dict] = {}
         self._reject_ready_holds: int = 0
         b = cfg.bridge
-        self.call_web: CallWeb | None = (
-            _callweb().CallWeb(self, b.call_web_url, b.call_web_listen, b.call_web_app)
-            if b.call_web_url else None)
+        self.web_app: WebApp | None = (
+            _webapp().WebApp(self, b.web_app_url, b.web_app_listen, b.web_app_name)
+            if b.web_app_url else None)
         self.stt: CloudflareWhisperClient | None = (
             CloudflareWhisperClient(
                 b.cf_account_id,
@@ -446,22 +446,22 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
 
     def _reader_link(self, link: dict | None) -> str | None:
         """t.me Mini App link that opens a link card in the Mini App (None = plain URL)."""
-        if self.call_web is None or not (url := _link_url(link)):
+        if self.web_app is None or not (url := _link_url(link)):
             return None
         try:
-            return self.call_web.article_link(url)
+            return self.web_app.article_link(url)
         except Exception:
             log.exception("Could not create a reader link for %s", url)
             return None
 
     def _card_buttons(self, link: dict | None, app_type: int | None) -> list | None:
         open_url = self._reader_link(link)
-        in_place = bool(open_url) and self.call_web.reader_kind(_link_url(link)) == "link"
+        in_place = bool(open_url) and self.web_app.reader_kind(_link_url(link)) == "link"
         return _link_buttons(link, app_type, open_url, original=in_place)
 
     def _history_link(self, msg: dict) -> str | None:
         """Mini App / web viewer URL for a `49/19` or `49/40` combined chat-history message."""
-        if self.call_web is None or msg.get("type") != APP:
+        if self.web_app is None or msg.get("type") != APP:
             return None
         if msg.get("appMessageType") not in (APP_FORWARDED, APP_BIG_XML):
             return None
@@ -470,7 +470,7 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
             return None
         try:
             hid = self.store.history_id(msg_id, str(msg.get("threadId") or ""), msg.get("serverId"))
-            return self.call_web.history_link(hid)
+            return self.web_app.history_link(hid)
         except Exception:
             log.exception("Could not create a chat-history link for %s", msg_id)
             return None
@@ -509,11 +509,11 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
         tasks = [self.event_loop(), self.wechat_monitor()]
         if self.cfg.bridge.call_notifications:
             tasks.append(self.calls_loop())
-        if self.call_web is not None:
+        if self.web_app is not None:
             try:
-                await self.call_web.start()
+                await self.web_app.start()
             except OSError as e:
-                log.error("Could not start the call answering page on %s: %s", self.cfg.bridge.call_web_listen, e)
+                log.error("Could not start the Web App server on %s: %s", self.cfg.bridge.web_app_listen, e)
         await asyncio.gather(*tasks)
 
     async def on_bot_private(self, event) -> None:
@@ -633,8 +633,8 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
             task.cancel()
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
-        if self.call_web is not None:
-            await self.call_web.stop()
+        if self.web_app is not None:
+            await self.web_app.stop()
         if self.stt is not None:
             await self.stt.close()
         if self._calls_sock is not None:

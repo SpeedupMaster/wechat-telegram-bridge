@@ -78,16 +78,20 @@ class BridgeConfig:
     max_media_mb: int = 200
     tg_transfer_workers: int = 0  # 0 = auto (4-8 parallel 512 KiB MTProto connections), 1 = stock Telethon, 2-16 = cap
     call_notifications: bool = True
-    # Answering WeChat calls in a Telegram Mini App / web page (empty URL = off):
-    # call_web_url is the public HTTPS address your reverse proxy forwards to call_web_listen.
-    call_web_url: str = ""
-    call_web_listen: str = "127.0.0.1:8780"
-    call_web_app: str = ""  # optional BotFather Mini App short name: buttons open t.me/<bot>/<app> instead
+    # Telegram Mini App / web server (calls, chat history, Moments, Favorites, link readers; empty URL = off):
+    # web_app_url is the public HTTPS address your reverse proxy forwards to web_app_listen.
+    web_app_url: str = ""
+    web_app_listen: str = "127.0.0.1:8780"
+    web_app_name: str = ""  # optional BotFather Mini App short name: buttons open t.me/<bot>/<app> instead
+    # Deprecated aliases retained for backwards compatibility with older configs/callers:
+    call_web_url: str | None = field(default=None, repr=False, compare=False)
+    call_web_listen: str | None = field(default=None, repr=False, compare=False)
+    call_web_app: str | None = field(default=None, repr=False, compare=False)
     link_card_images: bool = True
     # Deprecated, ignored: Official Account articles are no longer fetched; their cards open the original page in
     # place like any other link (links_in_app). Still accepted so existing config files keep loading.
     article_reader: bool = True
-    # With call_web_app set, Xiaohongshu notes open in a built-in reader Mini App (no link prompt; video plays
+    # With web_app_name set, Xiaohongshu notes open in a built-in reader Mini App (no link prompt; video plays
     # inline); falls back to the original page when blocked.
     xhs_reader: bool = True
     # Douyin video cards open Douyin's official embed player in the same Mini App (图文/profiles open the link).
@@ -179,13 +183,25 @@ class BridgeConfig:
         self.create_interval_seconds = create_interval
         if not isinstance(self.skip_threads, list) or not all(isinstance(x, str) for x in self.skip_threads):
             raise ValueError(f"[bridge] skip_threads must be a list of strings, not {self.skip_threads!r}")
-        self.call_web_url = str(self.call_web_url or "").strip().rstrip("/")
-        if self.call_web_url and not self.call_web_url.lower().startswith(("https://", "http://")):
-            raise ValueError(f"[bridge] call_web_url must start with https://, not {self.call_web_url!r}")
-        self.call_web_app = str(self.call_web_app or "").strip().strip("/")
-        host, sep, port = str(self.call_web_listen or "").strip().rpartition(":")
+        if not self.web_app_url and self.call_web_url is not None:
+            self.web_app_url = self.call_web_url
+        if self.web_app_listen == "127.0.0.1:8780" and self.call_web_listen is not None:
+            self.web_app_listen = self.call_web_listen
+        if not self.web_app_name and self.call_web_app is not None:
+            self.web_app_name = self.call_web_app
+        self.web_app_url = str(self.web_app_url or "").strip().rstrip("/")
+        if self.web_app_url and not self.web_app_url.lower().startswith(("https://", "http://")):
+            raise ValueError(f"[bridge] web_app_url must start with https://, not {self.web_app_url!r}")
+        self.web_app_name = str(self.web_app_name or "").strip().strip("/")
+        listen = str(self.web_app_listen or "").strip()
+        host, sep, port = listen.rpartition(":")
         if not sep or not port.isdigit() or not host or not (0 <= int(port) <= 65535):
-            raise ValueError(f"[bridge] call_web_listen must look like \"127.0.0.1:8780\", not {self.call_web_listen!r}")
+            raise ValueError(f"[bridge] web_app_listen must look like \"127.0.0.1:8780\", not {self.web_app_listen!r}")
+        self.web_app_listen = listen
+        # Keep deprecated alias attributes mirrored so legacy readers continue working.
+        self.call_web_url = self.web_app_url
+        self.call_web_listen = self.web_app_listen
+        self.call_web_app = self.web_app_name
         self.article_proxy = str(self.article_proxy or "").strip()
         if self.article_proxy and not self.article_proxy.lower().startswith(
                 ("http://", "https://", "socks5://", "socks5h://")):
@@ -285,9 +301,13 @@ ENV = {
     "TG_FORUM_CHAT": ("bridge", "forum_chat"),
     "BRIDGE_OFFICIAL_ACCOUNTS": ("bridge", "bridge_official_accounts"),
     "TG_OA_FORUM_CHAT": ("bridge", "official_accounts_forum_chat"),
-    "CALL_WEB_URL": ("bridge", "call_web_url"),
-    "CALL_WEB_LISTEN": ("bridge", "call_web_listen"),
-    "CALL_WEB_APP": ("bridge", "call_web_app"),
+    # Legacy CALL_WEB_* aliases come first so WEB_APP_* takes precedence when both are set.
+    "CALL_WEB_URL": ("bridge", "web_app_url"),
+    "CALL_WEB_LISTEN": ("bridge", "web_app_listen"),
+    "CALL_WEB_APP": ("bridge", "web_app_name"),
+    "WEB_APP_URL": ("bridge", "web_app_url"),
+    "WEB_APP_LISTEN": ("bridge", "web_app_listen"),
+    "WEB_APP_NAME": ("bridge", "web_app_name"),
     "ARTICLE_PROXY": ("bridge", "article_proxy"),
     "CF_ACCOUNT_ID": ("bridge", "cf_account_id"),
     "CF_API_TOKEN": ("bridge", "cf_api_token"),
@@ -301,6 +321,11 @@ ENV = {
 }
 INT_KEYS = {"api_id", "forum_chat", "official_accounts_forum_chat", "tg_transfer_workers"}
 BOOL_KEYS = {"auto_relogin", "bridge_official_accounts", "emoji_to_wechat"}
+_LEGACY_BRIDGE_KEYS = {
+    "call_web_url": "web_app_url",
+    "call_web_listen": "web_app_listen",
+    "call_web_app": "web_app_name",
+}
 
 
 def _parse_bool(var: str, value: str) -> bool:
@@ -328,6 +353,13 @@ def load_config(path: str | Path, environ: dict | None = None) -> Config:
     if path.is_file():
         with path.open("rb") as f:
             raw = tomllib.load(f)
+    if isinstance(raw.get("bridge"), dict):
+        braw = raw["bridge"]
+        for old_key, new_key in _LEGACY_BRIDGE_KEYS.items():
+            if old_key in braw:
+                old_val = braw.pop(old_key)
+                if new_key not in braw or not str(braw.get(new_key) or "").strip():
+                    braw[new_key] = old_val
     for var, (section, key) in ENV.items():
         value = environ.get(var, "").strip()
         if value:

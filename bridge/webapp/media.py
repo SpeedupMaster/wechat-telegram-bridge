@@ -1,0 +1,255 @@
+"""Shared web media helpers (Range parsing, MIME sniffing, attachment headers) and avatar proxy cache."""
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+import re
+import time
+from urllib.parse import quote
+
+from ..formatting import _avatar_photo
+from ..wechat import is_group_id, is_wecom_group_id
+
+log = logging.getLogger(__name__)
+
+_RANGE_RE = re.compile(r"^\s*bytes=(\d*)-(\d*)\s*$")
+
+
+def _sniff_web_image_mime(raw: bytes, fallback: str = "image/jpeg") -> str:
+    if raw.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if raw[:6] in (b"GIF87a", b"GIF89a"):
+        return "image/gif"
+    if len(raw) >= 12 and raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
+        return "image/webp"
+    if raw.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    fb = (fallback or "").split(";")[0].strip().lower()
+    return fb if fb.startswith("image/") and fb != "image/x-wxgf" else "image/jpeg"
+
+
+def _parse_single_range(header: str | None, total: int) -> tuple[int, int] | None | str:
+    """Parse a single HTTP `Range` header -> `(start, end)` inclusive, `None` if absent, or `'invalid'`."""
+    if not header:
+        return None
+    m = _RANGE_RE.match(header)
+    if not m or total <= 0:
+        return "invalid"
+    raw_start, raw_end = m.group(1), m.group(2)
+    if not raw_start and not raw_end:
+        return "invalid"
+    if not raw_start:
+        suffix = int(raw_end)
+        if suffix <= 0:
+            return "invalid"
+        return max(0, total - suffix), total - 1
+    start = int(raw_start)
+    if start >= total:
+        return "invalid"
+    end = min(total - 1, int(raw_end)) if raw_end else total - 1
+    if end < start:
+        return "invalid"
+    return start, end
+
+
+def _content_disposition_attachment(filename: str) -> str:
+    clean = re.sub(r'[\x00-\x1f\x7f"\\]', "_", os.path.basename((filename or "file.bin").replace("\\", "/"))).strip()
+    if not clean:
+        clean = "file.bin"
+    ascii_name = "".join(ch if 32 <= ord(ch) < 127 and ch not in '";\\' else "_" for ch in clean).strip(" ._")
+    if not ascii_name:
+        ext = os.path.splitext(clean)[1]
+        ascii_ext = "".join(ch for ch in ext if 32 <= ord(ch) < 127 and ch not in '";\\') if len(ext) <= 16 else ""
+        ascii_name = "file" + ascii_ext
+    return f'attachment; filename="{ascii_name}"; filename*=UTF-8\'\'{quote(clean, safe="")}'
+
+
+class WebAvatarMixin:
+    """Cached WeChat avatar fetch/decode shared by the History and Moments Mini Apps."""
+
+    def _remember_openim_room(self, uid: str, room_id: str) -> None:
+        if not uid or not uid.endswith("@openim") or not is_group_id(room_id):
+            return
+        cur = [r for r in self._openim_rooms.get(uid, ()) if r != room_id]
+        cur.insert(0, room_id)
+        self._openim_rooms[uid] = cur[:4]
+        self._openim_rooms.move_to_end(uid)
+        while len(self._openim_rooms) > 256:
+            self._openim_rooms.popitem(last=False)
+
+    async def _discover_openim_rooms(self, uid: str, *, exclude: set[str] | None = None) -> list[str]:
+        """Find group chats (`@im.chatroom` / `@chatroom`) that contain OpenIM member `uid`."""
+        skip = set(exclude or ())
+        found: list[str] = []
+
+        def add_found(room: str) -> None:
+            if room and is_group_id(room) and room not in skip and room not in found:
+                found.append(room)
+
+        for tid, cached_uid in list(getattr(self.bridge, "names", {}).keys()):
+            if cached_uid == uid and is_group_id(tid):
+                add_found(tid)
+        if found:
+            return found
+
+        cand_im: list[str] = []
+        cand_std: list[str] = []
+        seen_cands: set[str] = set(skip)
+
+        def add_cand(room: str) -> None:
+            if not room or not is_group_id(room) or room in seen_cands:
+                return
+            seen_cands.add(room)
+            if is_wecom_group_id(room):
+                cand_im.append(room)
+            else:
+                cand_std.append(room)
+
+        try:
+            for tid, _, _ in self.bridge._link_rows():
+                add_cand(tid)
+        except Exception:
+            pass
+        try:
+            for th in await self.bridge.wx.list_threads(limit=100):
+                if isinstance(th, dict):
+                    add_cand(str(th.get("id") or "").strip())
+        except Exception:
+            pass
+        if len(cand_im) + len(cand_std) < 25:
+            try:
+                for grp in await self.bridge.wx.search_groups("", limit=50):
+                    if isinstance(grp, dict):
+                        add_cand(str(grp.get("id") or grp.get("roomId") or "").strip())
+            except Exception:
+                pass
+
+        for room in (cand_im + cand_std)[:30]:
+            try:
+                member = await self.bridge.wx.group_member(room, uid)
+            except Exception:
+                member = None
+            if isinstance(member, dict):
+                mid = str(member.get("id") or member.get("username") or "").strip()
+                if not mid or mid == uid:
+                    add_found(room)
+                    if len(found) >= 2:
+                        break
+        return found
+
+    async def _get_history_avatar(
+        self,
+        uid: str,
+        *,
+        room_ids: tuple[str, ...] = (),
+        source_msg_ids: tuple[str, ...] = (),
+    ) -> tuple[bytes, str] | None:
+        """Return `(image_bytes, content_type)` for `uid`, refreshing via `agent-wechat` on cache miss."""
+        now = time.monotonic()
+        cached = self._avatar_cache.get(uid)
+        if cached is not None:
+            if now < cached[2]:
+                self._avatar_cache.move_to_end(uid)
+                return cached[0], cached[1]
+            self._avatar_cache.pop(uid, None)
+
+        task = self._avatar_fetches.get(uid)
+        if task is None:
+            task = asyncio.create_task(
+                self._fetch_and_decode_avatar(uid, room_ids=room_ids, source_msg_ids=source_msg_ids)
+            )
+            self._avatar_fetches[uid] = task
+            task.add_done_callback(lambda _t, k=uid: self._avatar_fetches.pop(k, None))
+        return await asyncio.shield(task)
+
+    async def _fetch_and_decode_avatar(
+        self,
+        uid: str,
+        *,
+        room_ids: tuple[str, ...] = (),
+        source_msg_ids: tuple[str, ...] = (),
+    ) -> tuple[bytes, str] | None:
+        raw = await self.bridge.wx.avatar(uid)
+        last_why = ""
+        if not raw and getattr(self.bridge, "wx_ready", True):
+            if uid.endswith("@openim"):
+                candidates: list[str] = []
+
+                def add_room(rid: str) -> None:
+                    if rid and is_group_id(rid) and rid not in candidates:
+                        candidates.append(rid)
+
+                for rid in room_ids:
+                    add_room(rid)
+                for rid in self._openim_rooms.get(uid, ()):
+                    add_room(rid)
+                for tid, cached_uid in list(getattr(self.bridge, "names", {}).keys()):
+                    if cached_uid == uid and is_group_id(tid):
+                        add_room(tid)
+                if not candidates and source_msg_ids:
+                    for mid in source_msg_ids[:2]:
+                        try:
+                            src_msg = await self.bridge.wx.message(mid)
+                        except Exception:
+                            continue
+                        if isinstance(src_msg, dict):
+                            add_room(str(src_msg.get("threadId") or "").strip())
+                            if candidates:
+                                break
+
+                tried_rooms: set[str] = set()
+                if candidates:
+                    for rid in candidates[:2]:
+                        tried_rooms.add(rid)
+                        raw, last_why = await self.bridge.wx.fetch_avatar(
+                            uid, wait=15.0, retry_delays=(0.4, 0.8, 1.5), room_id=rid,
+                        )
+                        if raw:
+                            self._remember_openim_room(uid, rid)
+                            break
+                    if not raw:
+                        raw, last_why = await self.bridge.wx.fetch_avatar(
+                            uid, wait=15.0, retry_delays=(0.4, 0.8, 1.5),
+                        )
+                else:
+                    raw, last_why = await self.bridge.wx.fetch_avatar(
+                        uid, wait=15.0, retry_delays=(0.4, 0.8, 1.5),
+                    )
+
+                if not raw:
+                    for rid in (await self._discover_openim_rooms(uid, exclude=tried_rooms))[:2]:
+                        tried_rooms.add(rid)
+                        raw, last_why = await self.bridge.wx.fetch_avatar(
+                            uid, wait=15.0, retry_delays=(0.4, 0.8, 1.5), room_id=rid,
+                        )
+                        if raw:
+                            self._remember_openim_room(uid, rid)
+                            break
+            else:
+                raw, last_why = await self.bridge.wx.fetch_avatar(
+                    uid, wait=15.0, retry_delays=(0.4, 0.8, 1.5),
+                )
+        if not raw:
+            if last_why:
+                log.info("History avatar unavailable for %s: %s", uid, last_why)
+            return None
+        if raw.startswith(b"wxgf"):
+            try:
+                raw = await asyncio.to_thread(_avatar_photo, raw, 160)
+                content_type = "image/jpeg"
+            except Exception:
+                return None
+        elif raw.startswith(b"\x89PNG\r\n\x1a\n"):
+            content_type = "image/png"
+        elif raw.startswith(b"GIF8"):
+            content_type = "image/gif"
+        elif raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
+            content_type = "image/webp"
+        else:
+            content_type = "image/jpeg"
+        self._avatar_cache[uid] = (raw, content_type, time.monotonic() + 600.0)
+        self._avatar_cache.move_to_end(uid)
+        while len(self._avatar_cache) > 128:
+            self._avatar_cache.popitem(last=False)
+        return raw, content_type

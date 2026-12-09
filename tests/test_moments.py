@@ -14,7 +14,7 @@ from urllib.parse import urlencode
 import aiohttp
 import httpx
 
-from bridge.callweb import CallWeb
+from bridge.webapp import WebApp
 from bridge.config import BridgeConfig, Config, TelegramConfig, WeChatConfig
 from bridge.core import Bridge
 from bridge.moments import _format_location
@@ -371,9 +371,9 @@ class MomentsMiniAppTests(unittest.IsolatedAsyncioTestCase):
             BridgeConfig(
                 create_interval_seconds=0,
                 sync_avatar=False,
-                call_web_url="https://example.com/wxcall",
-                call_web_listen="127.0.0.1:0",
-                call_web_app="app",
+                web_app_url="https://example.com/wxcall",
+                web_app_listen="127.0.0.1:0",
+                web_app_name="app",
             ),
             Path(self.tmp.name) / "config.toml",
         )
@@ -424,13 +424,13 @@ class MomentsMiniAppTests(unittest.IsolatedAsyncioTestCase):
         )
         self.daemon.media_blobs[("10000000000003", 0)] = (b"0123456789ABCDEFVIDEO", "video/mp4")
 
-        await self.b.call_web.start()
-        self.base = f"http://127.0.0.1:{self.b.call_web.bound_port}/wxcall"
+        await self.b.web_app.start()
+        self.base = f"http://127.0.0.1:{self.b.web_app.bound_port}/wxcall"
         self.http = aiohttp.ClientSession()
 
     async def asyncTearDown(self):
         await self.http.close()
-        await self.b.call_web.stop()
+        await self.b.web_app.stop()
         await self.b.close()
         self.b.store.db.close()
         self.tmp.cleanup()
@@ -493,21 +493,21 @@ class MomentsMiniAppTests(unittest.IsolatedAsyncioTestCase):
         ticket = data["ticket"]
 
         # 5) Avatar proxy serves BOB's avatar and rejects unauthorized uid
-        async with self.http.get(f"http://127.0.0.1:{self.b.call_web.bound_port}{p0['authorAvatarUrl']}") as r:
+        async with self.http.get(f"http://127.0.0.1:{self.b.web_app.bound_port}{p0['authorAvatarUrl']}") as r:
             self.assertEqual(r.status, 200)
             self.assertEqual(await r.read(), AVATAR)
         async with self.http.get(f"{self.base}/moments/feed/avatar/wxid_stranger?ticket={ticket}") as r:
             self.assertEqual(r.status, 403)
 
         # 6) Media proxy serves full JPEG image and supports Range 206 for video streaming
-        async with self.http.get(f"http://127.0.0.1:{self.b.call_web.bound_port}{p0['media'][0]['fullUrl']}") as r:
+        async with self.http.get(f"http://127.0.0.1:{self.b.web_app.bound_port}{p0['media'][0]['fullUrl']}") as r:
             self.assertEqual(r.status, 200)
             self.assertEqual(r.content_type, "image/jpeg")
             self.assertEqual(await r.read(), b"\xff\xd8\xff\xe0FAKE_JPEG_DATA")
 
         vid_url = data["items"][1]["media"][0]["fullUrl"]
         async with self.http.get(
-            f"http://127.0.0.1:{self.b.call_web.bound_port}{vid_url}",
+            f"http://127.0.0.1:{self.b.web_app.bound_port}{vid_url}",
             headers={"Range": "bytes=0-9"},
         ) as r:
             self.assertEqual(r.status, 206)
@@ -518,12 +518,12 @@ class MomentsMiniAppTests(unittest.IsolatedAsyncioTestCase):
         async with self.http.get(f"{self.base}/moments/feed/media/99999999999999/0?ticket={ticket}") as r:
             self.assertEqual(r.status, 403)
 
-        # 8) Plain HTTPS signed URL mode when call_web_app is empty
-        plain_cw = CallWeb(self.b, "https://example.com/wxcall", "127.0.0.1:0", "")
-        signed_url = plain_cw.moments_link()
+        # 8) Plain HTTPS signed URL mode when web_app_name is empty
+        plain_wa = WebApp(self.b, "https://example.com/wxcall", "127.0.0.1:0", "")
+        signed_url = plain_wa.moments_link()
         self.assertIn("https://example.com/wxcall/moments/feed?sig=", signed_url)
         sig = signed_url.split("sig=", 1)[1]
-        self.b.call_web.app_name = ""
+        self.b.web_app.app_name = ""
         async with self.http.post(f"{self.base}/moments/feed/data", json={"sig": sig}) as r:
             self.assertEqual(r.status, 200)
 

@@ -140,10 +140,10 @@ class MomentsMixin:
         return sid
 
     def _moments_web_url(self, *, author: str = "", moment_id: str = "") -> str | None:
-        cw = getattr(self, "call_web", None)
-        if cw is None:
+        wa = getattr(self, "web_app", None)
+        if wa is None:
             return None
-        return cw.moments_link(author=author, moment_id=moment_id)
+        return wa.moments_link(author=author, moment_id=moment_id)
 
     async def _moment_person_name(self, uid: str | None, fallback: str | None = None) -> str:
         uid_s = str(uid or "").strip()

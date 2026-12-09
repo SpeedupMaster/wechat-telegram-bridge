@@ -34,10 +34,10 @@ _PEER_UNANSWERED_TEXT = {
 }
 
 
-def _callweb():
-    """Lazily import bridge.callweb (and aiohttp) only when the Mini App / call page is used."""
-    from . import callweb
-    return callweb
+def _webapp():
+    """Lazily import bridge.webapp (and aiohttp) only when the Web App / Mini App is used."""
+    from . import webapp
+    return webapp
 
 
 class CallsMixin:
@@ -142,8 +142,8 @@ class CallsMixin:
         elif etype == "call.invitation_result":
             await self._on_invitation_result(event)
         elif etype in ("track.added", "track.updated", "track.removed"):
-            if self.call_web is not None:
-                await self.call_web.on_track_event(event)
+            if self.web_app is not None:
+                await self.web_app.on_track_event(event)
         elif etype == "call.control":
             await self._on_call_control(event)
         elif etype == "call.peer_status":
@@ -236,7 +236,7 @@ class CallsMixin:
             lines.append(when)
         text = _card(title, lines) + self._render_group_progress(entry)
         rows: list[list] = []
-        web = self.call_web
+        web = self.web_app
         if not entry["terminal"]:
             # One button per row: full-width buttons are much easier to hit on a phone.
             if entry["stage"] in ("pending", "offered"):
@@ -321,8 +321,8 @@ class CallsMixin:
             participant_id=str(event.get("participantId") or ""),
             self_wxid=self._self_wxid,
         )
-        if self.call_web is not None:
-            await self.call_web.push_state(entry)
+        if self.web_app is not None:
+            await self.web_app.push_state(entry)
 
     async def _on_peer_status(self, event: dict) -> None:
         """Direct-call peer signaling status (agent-wechat >= 3.3): rings, rejects, busy, no answer, hung up."""
@@ -468,9 +468,9 @@ class CallsMixin:
         return True
 
     async def _sync_call_msg(self, entry: dict) -> None:
-        if self.call_web is not None:
+        if self.web_app is not None:
             try:
-                await self.call_web.on_entry_changed(entry)
+                await self.web_app.on_entry_changed(entry)
             except Exception:
                 log.exception("Could not update the call page for %s", entry.get("call_id"))
         if entry["terminal"] and entry.get("direction") == "outgoing" and entry["kind"] == "conference":
@@ -520,7 +520,7 @@ class CallsMixin:
         if len(self._active_calls) <= 200:
             return
         for cid, entry in list(self._active_calls.items()):
-            if entry["terminal"] and not (self.call_web and self.call_web.has_session(cid)):
+            if entry["terminal"] and not (self.web_app and self.web_app.has_session(cid)):
                 self._active_calls.pop(cid, None)
                 self._call_tokens.pop(entry["token"], None)
             if len(self._active_calls) <= 150:
@@ -706,7 +706,7 @@ class CallsMixin:
         await self._sync_call_msg(entry)
 
     def _render_invite(self, inv: dict) -> tuple[str, list | None]:
-        web = self.call_web
+        web = self.web_app
         if inv.get("call_type") == "video":
             title = "📹 <b>微信群视频通话邀请</b>"
         elif web is not None and web.can_video(True):
@@ -730,8 +730,8 @@ class CallsMixin:
             if old.get("joined_call"):
                 continue  # the invitation message now shows the call we joined
             old["status_text"] = "⚪ 邀请已结束或已过期"
-            if self.call_web is not None:
-                await self.call_web.on_invite_changed(old)
+            if self.web_app is not None:
+                await self.web_app.on_invite_changed(old)
             text, _ = self._render_invite(old)
             try:
                 await self.bot.edit_message(old["chat_id"], old["msg_id"], text, buttons=None,
@@ -801,15 +801,15 @@ class CallsMixin:
             return
         call_id = self._call_tokens.get(token)
         entry = self._active_calls.get(call_id) if call_id else None
-        if not entry or entry["terminal"] or self.call_web is None:
+        if not entry or entry["terminal"] or self.web_app is None:
             await event.answer("通话已结束")
             if entry:
                 await self._sync_call_msg(entry)
             return
         await event.answer("正在挂断…")
         try:
-            await self.call_web.hangup(entry)
-        except _callweb().CallActionError as e:
+            await self.web_app.hangup(entry)
+        except _webapp().CallActionError as e:
             await self._report_call_reject_failure(entry, str(e))
 
     async def _reject_call(self, entry: dict) -> None:
@@ -887,8 +887,8 @@ class CallsMixin:
             if held:
                 self._reject_ready_holds = max(0, getattr(self, "_reject_ready_holds", 1) - 1)
             if readied and not sock.closed:
-                if self.call_web is not None:
-                    await self.call_web.withdraw_readiness()
+                if self.web_app is not None:
+                    await self.web_app.withdraw_readiness()
                 elif getattr(self, "_reject_ready_holds", 0) == 0:
                     try:
                         await sock.command({
@@ -928,14 +928,14 @@ class CallsMixin:
         conf = is_group_id(thread_id)
         if thread_id == "filehelper" or thread_id.startswith("gh_"):
             return "文件传输助手和公众号不能接听微信电话。"
-        if self.call_web is None:
-            return ("没有配置通话页面（<code>CALL_WEB_URL</code>），无法在 Telegram 打微信电话。"
-                    "配置方法见 README「在 Telegram 接听与拨打微信语音通话」。")
+        if self.web_app is None:
+            return ("没有配置 Mini App 服务地址（<code>WEB_APP_URL</code>），无法在 Telegram 打微信电话。"
+                    "配置方法见 README「配置 Telegram Mini App 与网页服务」。")
         if not self.wx_ready:
             return "🔐 微信尚未登录，登录后再打电话。"
         if self._calls_sock is None or self._calls_sock.closed:
             return "通话信令未连接（agent-wechat 通话功能不可用或正在重连），请稍后重试。"
-        if not self.call_web.can_dial(conf):
+        if not self.web_app.can_dial(conf):
             what = "群语音通话" if conf else "语音通话"
             return f"当前 agent-wechat 不支持发起微信{what}，请检查 daemon 版本或通话能力。"
         return ""
@@ -945,7 +945,7 @@ class CallsMixin:
             return self._render_group_dial(req)
         text = _card("📞 <b>微信语音通话</b>",
                      [f"呼叫：<b>{_esc(req['name'])}</b>", f"状态：{req['status_text']}"])
-        web = self.call_web
+        web = self.web_app
         if not req["live"] or web is None:
             return text, None
         if web.can_dial(False, video=True):
@@ -976,7 +976,7 @@ class CallsMixin:
             lines.append("邀请：尚未选择")
         lines.append(f"状态：{req['status_text']}")
         text = _card(title, lines)
-        web = self.call_web
+        web = self.web_app
         if not req["live"] or web is None:
             return text, None
         did = req["dial_id"]
@@ -1069,7 +1069,7 @@ class CallsMixin:
                 await self.bot.send_message(chat_id, f"没有匹配「{_esc(query)}」的群成员", parse_mode="html",
                                             reply_to=reply_to)
                 return
-            picked = picked[:_callweb().MAX_INVITEES]
+            picked = picked[:_webapp().MAX_INVITEES]
             ids = {m["id"] for m in picked}
             req.update(
                 members=picked + [m for m in members if m["id"] not in ids],  # matches first
@@ -1098,8 +1098,8 @@ class CallsMixin:
         task.add_done_callback(self._notice_tasks.discard)
 
     async def _sync_dial_msg(self, req: dict) -> None:
-        if self.call_web is not None:
-            await self.call_web.on_dial_changed(req)
+        if self.web_app is not None:
+            await self.web_app.on_dial_changed(req)
         text, buttons = self._render_dial(req)
         key = self._render_key(text, buttons)
         if req.get("_last_render") == key:
@@ -1127,7 +1127,7 @@ class CallsMixin:
             return
         if req.get("invite_call"):
             entry = self._active_calls.get(req["invite_call"])
-            if entry is None or self.call_web is None or not self.call_web.can_invite(entry):
+            if entry is None or self.web_app is None or not self.web_app.can_invite(entry):
                 await event.answer("群通话已结束")
                 await self._close_dial_request(req, "⚪ 群通话已结束，无法再邀请")
                 return
@@ -1136,7 +1136,7 @@ class CallsMixin:
                 return
         selected: list[str] = req["selected"]
         members: list[dict] = req["members"]
-        limit = _callweb().MAX_INVITEES
+        limit = _webapp().MAX_INVITEES
         note = None
         if op.startswith("t") and op[1:].isdigit() and int(op[1:]) < len(members):
             cid = members[int(op[1:])]["id"]
@@ -1166,7 +1166,7 @@ class CallsMixin:
         await self._sync_dial_msg(req)
 
     async def _expire_dial(self, req: dict) -> None:
-        await asyncio.sleep(_callweb().DIAL_REQUEST_TTL)
+        await asyncio.sleep(_webapp().calls.DIAL_REQUEST_TTL)
         while req.get("dialing"):
             await asyncio.sleep(1.0)
         if req["live"] and not req.get("call_id"):
@@ -1234,8 +1234,8 @@ class CallsMixin:
         req["expire_task"] = None
         if task is not None and not task.done() and task is not asyncio.current_task():
             task.cancel()
-        if self.call_web is not None:
-            await self.call_web.on_dial_changed(req)
+        if self.web_app is not None:
+            await self.web_app.on_dial_changed(req)
         text, _ = self._render_dial(req)
         req.pop("members", None)
         if names := req.get("names"):
@@ -1279,7 +1279,7 @@ class CallsMixin:
             return
         call_id = self._call_tokens.get(token)
         entry = self._active_calls.get(call_id) if call_id else None
-        web = self.call_web
+        web = self.web_app
         if not entry or web is None or not web.can_invite(entry):
             await event.answer("群通话已结束，或当前 agent-wechat 不支持追加邀请", alert=True)
             if entry:
@@ -1333,8 +1333,8 @@ class CallsMixin:
         req["dialing"] = True  # before the first await: a double tap must not invite twice
         await event.answer("正在发送邀请…")
         try:
-            await self.call_web.invite(entry, selected, req["names"])
-        except _callweb().CallActionError as e:
+            await self.web_app.invite(entry, selected, req["names"])
+        except _webapp().CallActionError as e:
             req["dialing"] = False
             await self._report(req["chat_id"], req["msg_id"], f"邀请失败：{e}")
             return

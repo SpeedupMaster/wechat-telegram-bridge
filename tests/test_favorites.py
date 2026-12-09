@@ -417,9 +417,9 @@ class FavoritesMiniAppTests(unittest.IsolatedAsyncioTestCase):
             BridgeConfig(
                 create_interval_seconds=0,
                 sync_avatar=False,
-                call_web_url="https://example.com/wxcall",
-                call_web_listen="127.0.0.1:0",
-                call_web_app="app",
+                web_app_url="https://example.com/wxcall",
+                web_app_listen="127.0.0.1:0",
+                web_app_name="app",
             ),
             Path(self.tmp.name) / "config.toml",
         )
@@ -469,13 +469,13 @@ class FavoritesMiniAppTests(unittest.IsolatedAsyncioTestCase):
         self.daemon.add_fav(105, "image", title="风景照")
         self.daemon.add_fav(106, "video", title="旅行片段")
 
-        await self.b.call_web.start()
-        self.base = f"http://127.0.0.1:{self.b.call_web.bound_port}/wxcall"
+        await self.b.web_app.start()
+        self.base = f"http://127.0.0.1:{self.b.web_app.bound_port}/wxcall"
         self.http = aiohttp.ClientSession()
 
     async def asyncTearDown(self):
         await self.http.close()
-        await self.b.call_web.stop()
+        await self.b.web_app.stop()
         await self.b.close()
         self.b.store.db.close()
         self.tmp.cleanup()
@@ -633,8 +633,8 @@ class FavoritesMiniAppTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(101, self.daemon.fav_by_id)
 
     async def test_favorites_plain_https_signed_url_mode(self):
-        self.b.call_web.app_name = ""
-        url = self.b.call_web.favorites_link()
+        self.b.web_app.app_name = ""
+        url = self.b.web_app.favorites_link()
         self.assertTrue(url.startswith("https://example.com/wxcall/favorites/list?sig="))
         sig = parse_qs(urlsplit(url).query)["sig"][0]
 

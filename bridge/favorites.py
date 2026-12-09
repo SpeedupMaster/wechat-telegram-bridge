@@ -174,10 +174,10 @@ class FavoritesMixin:
     def _favorites_web_url(
         self, *, fav_id: int | None = None, tag: int | None = None, fav_type: str = "",
     ) -> str | None:
-        cw = getattr(self, "call_web", None)
-        if not cw:
+        wa = getattr(self, "web_app", None)
+        if not wa:
             return None
-        return cw.favorites_link(fav_id=fav_id, tag=tag, fav_type=fav_type)
+        return wa.favorites_link(fav_id=fav_id, tag=tag, fav_type=fav_type)
 
     def _new_fav_session(
         self, *, tag: int | None = None, tag_name: str = "", fav_type: str | None = None,

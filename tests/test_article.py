@@ -1,4 +1,4 @@
-"""Shared Mini App reader: fetch session, caches, reader / handoff pages, and the CallWeb reader routes.
+"""Shared Mini App reader: fetch session, caches, reader / handoff pages, and the WebApp reader routes.
 
 WeChat Official Account articles are not fetched any more: their card buttons open the original page in place.
 """
@@ -167,12 +167,12 @@ class ReaderWebTests(unittest.IsolatedAsyncioTestCase):
         import aiohttp
         self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         cfg = Config(WeChatConfig(token="t"), TelegramConfig(api_id=1, api_hash="x", bot_token="123:abc"),
-                     BridgeConfig(create_interval_seconds=0, sync_avatar=False, call_web_app="app",
-                                  call_web_url="http://127.0.0.1/wxcall", call_web_listen="127.0.0.1:0"),
+                     BridgeConfig(create_interval_seconds=0, sync_avatar=False, web_app_name="app",
+                                  web_app_url="http://127.0.0.1/wxcall", web_app_listen="127.0.0.1:0"),
                      Path(self.tmp.name) / "config.toml")
         self.b = Bridge(cfg, user_client=None, bot_client=None)
         self.b.bot_me = SimpleNamespace(username="mybot")
-        self.web = self.b.call_web
+        self.web = self.b.web_app
         await self.web.start()
         self.http = aiohttp.ClientSession()
         self.base = f"http://127.0.0.1:{self.web.bound_port}/wxcall"
@@ -222,7 +222,7 @@ class ReaderWebTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("retry=1", text)
 
     def test_call_tokens_never_look_like_reader_links(self):
-        with mock.patch("bridge.callweb.secrets.token_urlsafe", side_effect=["r_abc", "r_def", "callTok"]):
+        with mock.patch("bridge.webapp.calls.secrets.token_urlsafe", side_effect=["r_abc", "r_def", "callTok"]):
             self.assertEqual(self.web._new_token("call", "c1"), "callTok")
 
     async def test_reader_page(self):

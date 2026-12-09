@@ -1327,7 +1327,7 @@ class ForwardsMixin:
             and len(entries) == 1
             and entries[0]["wx_msg"].get("type") == APP
             and entries[0]["wx_msg"].get("appMessageType") in (APP_FORWARDED, APP_BIG_XML)
-            and self.call_web is not None
+            and self.web_app is not None
         )
         should_replace_tg = mode == "combine" or is_single_history_card
 

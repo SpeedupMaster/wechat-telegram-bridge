@@ -247,15 +247,15 @@ class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
         )
         self._card_patcher.start()
         await self.make_bridge(
-            call_web_url="http://127.0.0.1/wxcall",
-            call_web_listen="127.0.0.1:0",
-            call_web_app="app",
+            web_app_url="http://127.0.0.1/wxcall",
+            web_app_listen="127.0.0.1:0",
+            web_app_name="app",
         )
 
     async def make_bridge(self, **bridge_kw):
         if getattr(self, "b", None) is not None:
-            if self.b.call_web is not None:
-                await self.b.call_web.stop()
+            if self.b.web_app is not None:
+                await self.b.web_app.stop()
             await self.b.close()
             self.b.store.db.close()
         self.bot_token = "123456:secret-bot-tok"
@@ -284,18 +284,18 @@ class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
         self.b.wx_ready = True
         self.b.tg_ready.set()
         await self.b.wx.resolve_account()
-        if self.b.call_web is not None:
-            await self.b.call_web.start()
+        if self.b.web_app is not None:
+            await self.b.web_app.start()
             if self.http is None:
                 self.http = aiohttp.ClientSession()
-            self.base = f"http://127.0.0.1:{self.b.call_web.bound_port}/wxcall"
+            self.base = f"http://127.0.0.1:{self.b.web_app.bound_port}/wxcall"
 
     async def asyncTearDown(self):
         self._card_patcher.stop()
         if self.http is not None:
             await self.http.close()
-        if self.b.call_web is not None:
-            await self.b.call_web.stop()
+        if self.b.web_app is not None:
+            await self.b.web_app.stop()
         await self.b.close()
         self.b.store.db.close()
         self.tmp.cleanup()
@@ -403,7 +403,7 @@ class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(av_url.startswith("/wxcall/history/"))
 
         # Avatar proxy serves image bytes for participant and rejects unknown wxid
-        async with self.http.get(f"http://127.0.0.1:{self.b.call_web.bound_port}{av_url}") as resp:
+        async with self.http.get(f"http://127.0.0.1:{self.b.web_app.bound_port}{av_url}") as resp:
             self.assertEqual(resp.status, 200)
             self.assertEqual(await resp.read(), AVATAR)
 
@@ -481,14 +481,14 @@ class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
 
         # First fetch triggers POST /avatars/{uid}/refresh automatically and serves 200 PNG
         for av_path in (av_peer, av_self):
-            async with self.http.get(f"http://127.0.0.1:{self.b.call_web.bound_port}{av_path}") as resp:
+            async with self.http.get(f"http://127.0.0.1:{self.b.web_app.bound_port}{av_path}") as resp:
                 self.assertEqual(resp.status, 200)
                 self.assertEqual(await resp.read(), AVATAR)
         self.assertEqual(set(self.daemon.avatar_refreshed), {"wxid_demo_chen", "wxid_self"})
 
-        # Second fetch is served from CallWeb's in-memory avatar cache without hitting daemon again
+        # Second fetch is served from WebApp's in-memory avatar cache without hitting daemon again
         refreshes_before = len(self.daemon.avatar_refreshed)
-        async with self.http.get(f"http://127.0.0.1:{self.b.call_web.bound_port}{av_peer}") as resp:
+        async with self.http.get(f"http://127.0.0.1:{self.b.web_app.bound_port}{av_peer}") as resp:
             self.assertEqual(resp.status, 200)
         self.assertEqual(len(self.daemon.avatar_refreshed), refreshes_before)
 
@@ -592,9 +592,9 @@ class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
         from telethon import types as tl_types
 
         await self.make_bridge(
-            call_web_url="http://127.0.0.1/wxcall",
-            call_web_listen="127.0.0.1:0",
-            call_web_app="",
+            web_app_url="http://127.0.0.1/wxcall",
+            web_app_listen="127.0.0.1:0",
+            web_app_name="",
         )
         self.daemon.add_thread("wxid_alice", "Alice")
         self.b.store.link("wxid_alice", -830, "Alice")
@@ -671,9 +671,9 @@ class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
         from telethon import types as tl_types
 
         await self.make_bridge(
-            call_web_url="http://127.0.0.1/wxcall",
-            call_web_listen="127.0.0.1:0",
-            call_web_app="wxcall",
+            web_app_url="http://127.0.0.1/wxcall",
+            web_app_listen="127.0.0.1:0",
+            web_app_name="wxcall",
             forward_outgoing=False,
         )
         self.b.bot_only = True
@@ -924,7 +924,7 @@ class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(payload["items"][1]["timeText"], "16:11")
         media_url = payload["items"][1]["mediaUrl"]
         self.assertTrue(media_url.startswith("/wxcall/history/"))
-        async with self.http.get(f"http://127.0.0.1:{self.b.call_web.bound_port}{media_url}") as resp:
+        async with self.http.get(f"http://127.0.0.1:{self.b.web_app.bound_port}{media_url}") as resp:
             self.assertEqual(resp.status, 200)
             self.assertEqual(await resp.read(), pic_png)
 
@@ -1265,9 +1265,9 @@ class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
 
         # (a) wx.message(loc) returns 404 & forward_outgoing=False -> still renders immediately as user-owned card
         await self.make_bridge(
-            call_web_url="http://127.0.0.1/wxcall",
-            call_web_listen="127.0.0.1:0",
-            call_web_app="app",
+            web_app_url="http://127.0.0.1/wxcall",
+            web_app_listen="127.0.0.1:0",
+            web_app_name="app",
             forward_outgoing=False,
         )
         self.daemon.add_thread("wxid_alice", "Alice")
@@ -1329,7 +1329,7 @@ class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
         self.assertIs(compact_msg.kwargs.get("link_preview"), False)
 
         # (c) call_web=None -> user sends expandable blockquote chunks (never bot)
-        self.b.call_web = None
+        self.b.web_app = None
         await self.b.on_tg_message(tg_event(
             -881, 965, t1.message,
             fwd_from=tl_types.MessageFwdHeader(
@@ -1474,9 +1474,9 @@ class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
         from telethon import errors, types as tl_types
 
         await self.make_bridge(
-            call_web_url="http://127.0.0.1/wxcall",
-            call_web_listen="127.0.0.1:0",
-            call_web_app="app",
+            web_app_url="http://127.0.0.1/wxcall",
+            web_app_listen="127.0.0.1:0",
+            web_app_name="app",
             forward_outgoing=False,
         )
         self.daemon.add_thread("wxid_alice", "Alice")
@@ -1622,9 +1622,9 @@ class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
         from telethon import types as tl_types
 
         await self.make_bridge(
-            call_web_url="http://127.0.0.1/wxcall",
-            call_web_listen="127.0.0.1:0",
-            call_web_app="app",
+            web_app_url="http://127.0.0.1/wxcall",
+            web_app_listen="127.0.0.1:0",
+            web_app_name="app",
             forward_outgoing=False,
         )
         self.daemon.add_contact("wxid_self", "演示账号小七", nickname="演示账号小七")
@@ -1768,7 +1768,7 @@ class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(p_a["items"][0]["senderId"], uid_a)
         av_a = p_a["items"][0]["avatarUrl"]
         self.assertTrue(av_a)
-        async with self.http.get(f"http://127.0.0.1:{self.b.call_web.bound_port}{av_a}") as resp:
+        async with self.http.get(f"http://127.0.0.1:{self.b.web_app.bound_port}{av_a}") as resp:
             self.assertEqual(resp.status, 200)
             self.assertEqual(await resp.read(), AVATAR)
         self.assertIn((uid_a, {"roomId": room_a}), self.daemon.avatar_refresh_requests)
@@ -1830,7 +1830,7 @@ class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
             p_b = await resp.json()
         self.assertEqual(p_b["items"][0]["senderId"], uid_b)
         async with self.http.get(
-            f"http://127.0.0.1:{self.b.call_web.bound_port}{p_b['items'][0]['avatarUrl']}"
+            f"http://127.0.0.1:{self.b.web_app.bound_port}{p_b['items'][0]['avatarUrl']}"
         ) as resp:
             self.assertEqual(resp.status, 200)
             self.assertEqual(await resp.read(), AVATAR)
@@ -1883,7 +1883,7 @@ class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
         for it in p_c["items"]:
             self.assertTrue(it["avatarUrl"])
             async with self.http.get(
-                f"http://127.0.0.1:{self.b.call_web.bound_port}{it['avatarUrl']}"
+                f"http://127.0.0.1:{self.b.web_app.bound_port}{it['avatarUrl']}"
             ) as resp:
                 self.assertEqual(resp.status, 200)
                 self.assertEqual(await resp.read(), AVATAR)
@@ -1919,7 +1919,7 @@ class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(resp.status, 200)
             p_d1 = await resp.json()
         async with self.http.get(
-            f"http://127.0.0.1:{self.b.call_web.bound_port}{p_d1['items'][0]['avatarUrl']}"
+            f"http://127.0.0.1:{self.b.web_app.bound_port}{p_d1['items'][0]['avatarUrl']}"
         ) as resp:
             self.assertEqual(resp.status, 200)
             self.assertEqual(await resp.read(), AVATAR)
@@ -1952,7 +1952,7 @@ class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
             p_d2 = await resp.json()
         self.assertEqual(p_d2["items"][0]["senderId"], uid_d_cross)
         async with self.http.get(
-            f"http://127.0.0.1:{self.b.call_web.bound_port}{p_d2['items'][0]['avatarUrl']}"
+            f"http://127.0.0.1:{self.b.web_app.bound_port}{p_d2['items'][0]['avatarUrl']}"
         ) as resp:
             self.assertEqual(resp.status, 200)
             self.assertEqual(await resp.read(), AVATAR)
@@ -2333,7 +2333,7 @@ class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
         items = payload["items"]
         self.assertEqual(payload["dateText"], "2026年12月6日")
         self.assertEqual(len(items), 5)
-        host = f"http://127.0.0.1:{self.b.call_web.bound_port}"
+        host = f"http://127.0.0.1:{self.b.web_app.bound_port}"
 
         # 1) Image thumbnail and full image (standard fallback on -5103017)
         async with self.http.get(host + items[0]["thumbUrl"]) as r:
@@ -2385,7 +2385,7 @@ class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(r.status, 403)
         async with self.http.get(f"{self.base}/history/{hid}/item/bad_id/media?ticket={ticket}") as r:
             self.assertEqual(r.status, 404)
-        self.b.call_web._history_allowed.clear()
+        self.b.web_app._history_allowed.clear()
         async with self.http.get(host + nested["nestedItems"][0]["mediaUrl"]) as r:
             self.assertEqual(r.status, 200)
             self.assertEqual(await r.read(), nested_img)
@@ -2630,7 +2630,7 @@ class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(ch_img_item["thumbUrl"])
         self.assertEqual(ch_img_item["mediaUrl"], "")
 
-        host = f"http://127.0.0.1:{self.b.call_web.bound_port}"
+        host = f"http://127.0.0.1:{self.b.web_app.bound_port}"
         self.daemon.content_requests.clear()
 
         # 1) GIF sticker served with image/gif and cached on 2nd fetch
@@ -2682,13 +2682,13 @@ class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await r.read(), ch_photo_cover)
 
         # 5) Cold allowlist eviction still rehydrates and serves sticker & Channels media
-        self.b.call_web._history_allowed.clear()
-        self.b.call_web._history_sticker_cache.clear()
-        self.b.call_web._history_sticker_cache_bytes = 0
+        self.b.web_app._history_allowed.clear()
+        self.b.web_app._history_sticker_cache.clear()
+        self.b.web_app._history_sticker_cache_bytes = 0
         async with self.http.get(host + items[2]["mediaUrl"]) as r:
             self.assertEqual(r.status, 200)
             self.assertEqual(await r.read(), shared_sticker_png)
-        self.b.call_web._history_allowed.clear()
+        self.b.web_app._history_allowed.clear()
         async with self.http.get(host + ch_vid_item["thumbUrl"]) as r:
             self.assertEqual(r.status, 200)
             self.assertEqual(await r.read(), ch_cover_png)
@@ -2831,7 +2831,7 @@ class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
             payload = await resp.json()
 
         items = payload["items"]
-        host = f"http://127.0.0.1:{self.b.call_web.bound_port}"
+        host = f"http://127.0.0.1:{self.b.web_app.bound_port}"
 
         # Item 0 (self sticker, exact second) & Item 1 (peer sticker, unique minute) recovered!
         self.assertTrue(items[0]["mediaUrl"])
@@ -2900,11 +2900,11 @@ class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(synth_payload["items"][1]["mediaUrl"])
 
         # Evict allowlist and verify pre-commit synthetic media still streams via rehydration
-        self.b.call_web._history_allowed.clear()
+        self.b.web_app._history_allowed.clear()
         async with self.http.get(host + synth_payload["items"][0]["mediaUrl"]) as r:
             self.assertEqual(r.status, 200)
             self.assertEqual(await r.read(), st_peer_png)
-        self.b.call_web._history_allowed.clear()
+        self.b.web_app._history_allowed.clear()
         async with self.http.get(host + synth_payload["items"][1]["mediaUrl"], headers={"Range": "bytes=0-9"}) as r:
             self.assertEqual(r.status, 206)
             self.assertEqual(await r.read(), ch_mp4[:10])

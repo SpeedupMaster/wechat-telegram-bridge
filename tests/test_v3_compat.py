@@ -347,7 +347,7 @@ class CallWebV3Tests(unittest.IsolatedAsyncioTestCase):
             TelegramConfig(api_id=1, api_hash="x", bot_token="123:abc"),
             BridgeConfig(
                 create_interval_seconds=0, sync_avatar=False,
-                call_web_url="http://127.0.0.1/wxcall", call_web_listen="127.0.0.1:0",
+                web_app_url="http://127.0.0.1/wxcall", web_app_listen="127.0.0.1:0",
             ),
             Path(self.tmp.name) / "config.toml",
         )
@@ -387,9 +387,9 @@ class CallWebV3Tests(unittest.IsolatedAsyncioTestCase):
             }
 
         self.b.wx.call_media = call_media
-        await self.b.call_web.start()
+        await self.b.web_app.start()
         self.http = aiohttp.ClientSession()
-        self.base = f"http://127.0.0.1:{self.b.call_web.bound_port}/wxcall"
+        self.base = f"http://127.0.0.1:{self.b.web_app.bound_port}/wxcall"
         await self.b.handle_call_event({
             "type": "hello", "protocolVersion": 3, "clientId": "ctl-v3", "conferenceInvitations": [],
             "capabilities": {"directAudio": True, "directVideo": True, "conferenceJoin": True, "conferenceAudio": True},
@@ -496,7 +496,7 @@ class CallWebV3Tests(unittest.IsolatedAsyncioTestCase):
             await ws.close()
 
     async def test_media_close_racing_before_call_ended_does_not_report_disconnect(self):
-        import bridge.callweb as callweb
+        from bridge.webapp import calls as callweb
 
         self.assertGreaterEqual(callweb.MEDIA_CLOSE_GRACE_SECONDS, 5.0)
         ws = await self._answer_voice_call("race-call-1")
@@ -510,7 +510,7 @@ class CallWebV3Tests(unittest.IsolatedAsyncioTestCase):
                 await self.b.handle_call_event({"type": "call.state", "call": {
                     "callId": "race-call-1", "revision": 4, "kind": "direct", "callType": "voice",
                     "direction": "incoming", "state": "ended", "ownedByThisClient": True}})
-                await self._until(lambda: not self.b.call_web.has_session("race-call-1"))
+                await self._until(lambda: not self.b.web_app.has_session("race-call-1"))
             # Neither an error message nor a spurious hangup was sent
             new_texts = [m.text for m in self.b.bot.sent[before_sent:]]
             self.assertFalse(any("通话音频连接已断开" in t for t in new_texts), new_texts)
@@ -520,7 +520,7 @@ class CallWebV3Tests(unittest.IsolatedAsyncioTestCase):
             await ws.close()
 
     async def test_media_close_without_call_ended_reports_disconnect_and_hangs_up(self):
-        import bridge.callweb as callweb
+        from bridge.webapp import calls as callweb
 
         ws = await self._answer_voice_call("drop-call-1")
         try:

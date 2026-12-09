@@ -7,9 +7,9 @@
 ```text
 微信服务器 ⇄ agent-wechat (127.0.0.1:6174) ⇄ telegram-bridge (MTProto) ⇄ Telegram（你的账号 + Bot）
                                                     │
-                                     (可选) CallWeb (127.0.0.1:8780)
+                                     (可选) WebApp (127.0.0.1:8780)
                                                     ⇅
-                                     HTTPS 反代 / Cloudflare Tunnel ⇄ Telegram Mini App 语音通话
+                                     HTTPS 反代 / Cloudflare Tunnel ⇄ Telegram Mini App（通话 / 聊天记录 / 朋友圈 / 收藏 / 阅读器）
 ```
 
 ---
@@ -20,7 +20,7 @@
 - [运行模式：群组模式 vs 话题模式](#运行模式群组模式-vs-话题模式)
 - [快速开始（Docker Compose）](#快速开始docker-compose)
 - [日常使用与机器人命令](#日常使用与机器人命令)
-- [在 Telegram 接听与拨打微信语音通话（可选）](#在-telegram-接听与拨打微信语音通话可选)
+- [配置 Telegram Mini App 与网页服务（可选）](#配置-telegram-mini-app-与网页服务可选)
 - [配置说明](#配置说明)
 - [运维与数据管理](#运维与数据管理)
 - [本地运行与开发](#本地运行与开发)
@@ -208,8 +208,8 @@ docker compose logs telegram-bridge | grep "PAIRING CODE"
 | `/requests` | 查看待处理的微信好友请求，点名字展开卡片后一键通过；没有待处理时显示等待对方通过的请求 |
 | `/transfers [in \| out]` | 查看待处理的微信转账列表（待我收款 / 等待对方收款），点按展开详情卡并二次确认收款或退还（收款/退还需 `admin` 权限与 `agent-wechat >= 4.1.0`） |
 | `/labels [add \| rename \| del \| refresh]` | 查看与管理微信联系人标签：列出全部标签、查看标签下好友、新建/重命名/删除与从微信同步（写操作需 `admin` 权限与 `agent-wechat >= 4.1.0`） |
-| `/fav [关键词 \| 类型 \| ID \| tags]` | 浏览、按标签/类型筛选与搜索微信收藏夹，查看链接/笔记/位置/聊天记录详情，编辑收藏标签与删除条目；配置 `CALL_WEB_URL` 后附带仿微信官方 UI 的 Mini App 浏览入口（别名 `/favorites`，写操作需 `admin` 权限与 `agent-wechat >= 4.1.0`） |
-| `/moments [好友名 \| me \| 动态ID]` | 浏览微信朋友圈最新动态、自己或指定好友的相册，查看详情、点赞、评论与拉取原图/视频；配置 `CALL_WEB_URL` 后附带仿微信官方 UI 的 Mini App 浏览入口（别名 `/pyq`，需 `agent-wechat >= 4.1.0`） |
+| `/fav [关键词 \| 类型 \| ID \| tags]` | 浏览、按标签/类型筛选与搜索微信收藏夹，查看链接/笔记/位置/聊天记录详情，编辑收藏标签与删除条目；配置 `WEB_APP_URL` 后附带仿微信官方 UI 的 Mini App 浏览入口（别名 `/favorites`，写操作需 `admin` 权限与 `agent-wechat >= 4.1.0`） |
+| `/moments [好友名 \| me \| 动态ID]` | 浏览微信朋友圈最新动态、自己或指定好友的相册，查看详情、点赞、评论与拉取原图/视频；配置 `WEB_APP_URL` 后附带仿微信官方 UI 的 Mini App 浏览入口（别名 `/pyq`，需 `agent-wechat >= 4.1.0`） |
 | `/add 微信号 [验证消息]` | 按微信号搜索微信用户，预览确认后发送好友请求（可选「仅聊天」）；已是好友时直接给出发起聊天按钮 |
 | `/newgroup 关键词 … [\| 群名]` | 按关键词搜索好友并勾选（至少 2 位）新建微信群；只匹配到一位好友的关键词会自动勾选 |
 | `/syncnames` | 从微信重新同步全部好友资料与备注（不自动修改 Telegram 标题，完成后列出标题与微信不一致的会话） |
@@ -256,11 +256,15 @@ docker compose logs telegram-bridge | grep "PAIRING CODE"
 
 ---
 
-## 在 Telegram 接听与拨打微信语音通话（可选）
+## 配置 Telegram Mini App 与网页服务（可选）
+
+为内置网页服务（默认仅监听本机 `127.0.0.1:8780`）配置一个公网 **HTTPS** 地址（`WEB_APP_URL`，完全兼容旧变量名 `CALL_WEB_URL`）后，即可一次性解锁 **微信语音/视频通话、合并转发聊天记录预览、朋友圈/收藏夹仿微信 Mini App 浏览，以及小红书/抖音/B 站/网页内嵌阅读器**。
+
+### 在 Telegram 接听与拨打微信语音/视频通话
 
 默认情况下，收到微信语音/视频来电或群语音邀请时，对应群/话题会收到实时通知并提供「**📵 拒接**」按钮。通话卡片上的联系人优先显示你在微信里设置的**备注**（没有备注才显示昵称）；接通后显示接通时间（按每个查看者自己的时区显示），结束后显示通话时长，群通话较长的邀请名单会自动折叠，点开即可展开。
 
-如果进一步为通话服务（默认仅监听本机 `127.0.0.1:8780`）配置一个公网 **HTTPS** 地址，来电通知下方会额外出现「**📞 接听**」（单聊语音）、「**📹 接听**」（单聊视频，需 `agent-wechat >= 3.0.0`）或「**📞 加入**」（群语音/群视频）按钮，点开即可通过 Telegram Mini App 网页使用手机/电脑麦克风与摄像头与微信端实时通话（支持 WebCodecs H.264 直通与 Canvas JPEG 自动兜底、摄像头开关、前后镜头切换、画中画自览与群视频多人宫格）。
+配置公网 HTTPS 地址后，来电通知下方会额外出现「**📞 接听**」（单聊语音）、「**📹 接听**」（单聊视频，需 `agent-wechat >= 3.0.0`）或「**📞 加入**」（群语音/群视频）按钮，点开即可通过 Telegram Mini App 网页使用手机/电脑麦克风与摄像头与微信端实时通话（支持 WebCodecs H.264 直通与 Canvas JPEG 自动兜底、摄像头开关、前后镜头切换、画中画自览与群视频多人宫格）。
 
 配置好通话页面后，也可以**主动给微信好友打电话**：在单聊对应的群/话题里发送 `/call`（若 daemon 支持视频会同时提供「**📞 语音呼叫**」与「**📹 视频呼叫**」），点按钮打开通话页面，再点「呼叫」并授权麦克风/摄像头后才会真正拨出（摄像头未授权时会自动降级为仅语音接入）。对方响铃时页面和卡片上都可以取消；对方接听后与接听来电的体验完全一致（静音、摄像头开关、挂断、20 秒内重新进入）。呼叫卡片 10 分钟内未使用会自动失效，也可以点「✖️ 取消」作废。
 
@@ -279,7 +283,7 @@ docker compose logs telegram-bridge | grep "PAIRING CODE"
    - **Service Type**：选择 `HTTP`，**URL** 填写 `127.0.0.1:8780`
 3. 在项目的 `.env` 文件中添加：
    ```ini
-   CALL_WEB_URL=https://call.example.com
+   WEB_APP_URL=https://app.example.com
    COMPOSE_PROFILES=cloudflare
    CF_TUNNEL_TOKEN=eyJ...
    ```
@@ -303,25 +307,25 @@ docker compose logs telegram-bridge | grep "PAIRING CODE"
      }
      ```
    - **Nginx 注意事项**：需显式开启 WebSocket 升级头（`proxy_http_version 1.1; proxy_set_header Upgrade $http_upgrade; proxy_set_header Connection "upgrade";`）并将 `proxy_read_timeout` 调大至 `3600s`。支持挂载在子路径下（如 `https://example.com/wxcall`，转发时需保留路径前缀）。
-3. 在 `.env` 中设置 `CALL_WEB_URL=https://call.example.com`，并执行 `docker compose up -d --no-deps telegram-bridge`。
+3. 在 `.env` 中设置 `WEB_APP_URL=https://app.example.com`，并执行 `docker compose up -d --no-deps telegram-bridge`。
 
 ### 注册为 Telegram Mini App（推荐）
 
-配置好 `CALL_WEB_URL` 后，推荐在 [@BotFather](https://t.me/BotFather) 处注册 Mini App，以获得最佳的内嵌打开体验与双重身份校验：
+配置好 `WEB_APP_URL` 后，推荐在 [@BotFather](https://t.me/BotFather) 处注册 Mini App，以获得最佳的内嵌打开体验与双重身份校验：
 
-1. 私聊 `@BotFather` 发送 `/newapp`，选择你的机器人，按提示填写标题与简介，**Web App URL** 填入你的 `CALL_WEB_URL`（如 `https://call.example.com`），最后设置一个短名称（short name，例如 `call`）。
+1. 私聊 `@BotFather` 发送 `/newapp`，选择你的机器人，按提示填写标题与简介，**Web App URL** 填入你的 `WEB_APP_URL`（如 `https://app.example.com`），最后设置一个短名称（short name，例如 `app`）。
 2. 在 `.env` 中填入该短名称并重启桥接容器：
    ```ini
-   CALL_WEB_APP=call
+   WEB_APP_NAME=app
    ```
    ```bash
    docker compose up -d --no-deps telegram-bridge
    ```
-- **注册后**：「📞 接听」按钮会直接在 Telegram 内以原生 Mini App 弹出，并额外通过 Telegram 签名校验访问者是否为桥接主人本人。
-- **不注册时**：「📞 接听」按钮作为普通链接在内置浏览器中打开，依靠链接内的一次性高强度随机令牌进行鉴权。
-- **合并转发聊天记录预览**：收到或通过 Telegram 原生多选转发合并发出的微信聊天记录（`49/19` / `49/40`），消息气泡会渲染为微信同款白底摘要卡片并附带「**📜 查看聊天记录**」Mini App 入口（收到的记录由机器人附带按钮；MTProto 群组模式下原生转发合并发出的卡片直接归属你本人发出并通过 Bot Inline 模式附带按钮）；点开即可在 Mini App 内查看仿微信原生的详情列表，基于 `agent-wechat >= 4.0.0` 的结构化 `chatHistory` 与条目媒体接口，支持匹配真实微信头像、同发送者连续发言合并头像、嵌套聊天记录逐层点开，以及直接预览/放大图片、在线播放视频与下载文件附件（`agent-wechat >= 4.1.0` 亦支持仅含企业微信地址的历史记录条目媒体）。未配置 `CALL_WEB_URL` 时自动回退为 Telegram 可折叠引用块展示。
-- **朋友圈 Mini App 浏览（`agent-wechat >= 4.1.0`）**：配置 `CALL_WEB_URL` 后，`/moments`（别名 `/pyq`）与好友 `/contact` 卡片的「📸 朋友圈」按钮直接提供仿微信官方 UI 的 Mini App 浏览页——包含封面与滚动吸顶顶栏、真实头像、长文「全文/收起」、原生单图/4 图 2×2/九宫格与可滑动原图灯箱、视频流式播放、灰底点赞评论气泡、点头像进入好友相册及下滑无限翻页；未配置 `CALL_WEB_URL` 时自动回退为 Telegram 内联卡片浏览。
-- **收藏夹 Mini App 浏览（`agent-wechat >= 4.1.0`）**：配置 `CALL_WEB_URL` 后，`/fav`（别名 `/favorites`）列表、详情与标签页会附带仿微信官方 UI 的 Mini App 入口——包含灰底白卡列表、实时关键词搜索、分类横条（小程序 / 图片与视频 / 链接 / 笔记 / 文件 / 聊天记录 / 位置 / 标签）、无限滚动与空间用量展示、完整详情页（链接跳转、位置坐标、聊天记录与彩色扩展名附件元数据）、可视化勾选/新建收藏标签、标签重命名/删除与二次确认删除收藏；未配置 `CALL_WEB_URL` 时自动回退为 Telegram 内联卡片浏览。
+- **注册后**：「📞 接听」等 Mini App 入口按钮会直接在 Telegram 内以原生 Mini App 弹出，并额外通过 Telegram 签名校验访问者是否为桥接主人本人。
+- **不注册时**：按钮作为普通链接在内置浏览器中打开，依靠链接内的一次性高强度随机令牌或 HMAC 签名进行鉴权。
+- **合并转发聊天记录预览**：收到或通过 Telegram 原生多选转发合并发出的微信聊天记录（`49/19` / `49/40`），消息气泡会渲染为微信同款白底摘要卡片并附带「**📜 查看聊天记录**」Mini App 入口（收到的记录由机器人附带按钮；MTProto 群组模式下原生转发合并发出的卡片直接归属你本人发出并通过 Bot Inline 模式附带按钮）；点开即可在 Mini App 内查看仿微信原生的详情列表，基于 `agent-wechat >= 4.0.0` 的结构化 `chatHistory` 与条目媒体接口，支持匹配真实微信头像、同发送者连续发言合并头像、嵌套聊天记录逐层点开，以及直接预览/放大图片、在线播放视频与下载文件附件（`agent-wechat >= 4.1.0` 亦支持仅含企业微信地址的历史记录条目媒体）。未配置 `WEB_APP_URL` 时自动回退为 Telegram 可折叠引用块展示。
+- **朋友圈 Mini App 浏览（`agent-wechat >= 4.1.0`）**：配置 `WEB_APP_URL` 后，`/moments`（别名 `/pyq`）与好友 `/contact` 卡片的「📸 朋友圈」按钮直接提供仿微信官方 UI 的 Mini App 浏览页——包含封面与滚动吸顶顶栏、真实头像、长文「全文/收起」、原生单图/4 图 2×2/九宫格与可滑动原图灯箱、视频流式播放、灰底点赞评论气泡、点头像进入好友相册及下滑无限翻页；未配置 `WEB_APP_URL` 时自动回退为 Telegram 内联卡片浏览。
+- **收藏夹 Mini App 浏览（`agent-wechat >= 4.1.0`）**：配置 `WEB_APP_URL` 后，`/fav`（别名 `/favorites`）列表、详情与标签页会附带仿微信官方 UI 的 Mini App 入口——包含灰底白卡列表、实时关键词搜索、分类横条（小程序 / 图片与视频 / 链接 / 笔记 / 文件 / 聊天记录 / 位置 / 标签）、无限滚动与空间用量展示、完整详情页（链接跳转、位置坐标、聊天记录与彩色扩展名附件元数据）、可视化勾选/新建收藏标签、标签重命名/删除与二次确认删除收藏；未配置 `WEB_APP_URL` 时自动回退为 Telegram 内联卡片浏览。
 - **公众号文章**：注册 Mini App 后，公众号文章卡片的「📄 阅读全文」按钮在 Mini App 内原地打开微信原文（与下面「其他链接卡片」相同），不再弹出「打开此链接？」确认；服务端不抓取文章，排版、视频、互动区均由微信页面原样呈现。旧版本的 `article_reader` 选项已废弃，保留在配置中不会报错。
 - **小红书阅读页**：小红书笔记卡片（`xhslink.com` 分享链接或 `xiaohongshu.com` 笔记）也会在同一个 Mini App 中打开：收到卡片时服务端立即以移动端页面预抓取笔记（分享链接的 `xsec_token` 会过期），视频直接在页面内播放、图文按原图展示，并附正文与点赞/收藏数；所用图片与视频地址不会随 token 过期，缓存后可长期查看。若服务器被小红书拦截（登录墙、链接已过期），Mini App 会原地跳转到原笔记。可用 `xhs_reader = false` 单独关闭。
 - **抖音视频**：抖音视频卡片（包括「复制打开抖音」口令分享）同样走这个 Mini App，在抖音官方嵌入播放器（`open.douyin.com`）中全屏播放，作者、文案与点赞数由播放器自带。服务端只解析一次 `v.douyin.com` 短链的跳转来拿视频 ID，不下载抖音页面；图文作品、主页链接或已删除的视频会原地跳转到原链接。播放器底部的「去抖音观看」推广条为官方组件自带。可用 `douyin_reader = false` 单独关闭。
@@ -354,9 +358,9 @@ docker compose logs telegram-bridge | grep "PAIRING CODE"
 | `TG_FORUM_CHAT` | 否 | `0` | `topics` 模式下的话题群 ID（`-100...`），留空可在群内发 `/forum` 指定 |
 | `BRIDGE_OFFICIAL_ACCOUNTS` | 否 | `true` | 是否桥接微信公众号/服务号推送 |
 | `TG_OA_FORUM_CHAT` | 否 | `0` | 可选：将公众号/服务号单独收进指定话题群（`-100...`，每个公众号一个独立话题），留空也可在话题群里发 `/oaforum` 指定 |
-| `CALL_WEB_URL` | 否 | 空 | 微信语音接听页面的公网 HTTPS 地址，留空则关闭网页接听 |
-| `CALL_WEB_LISTEN` | 否 | `127.0.0.1:8780` | 语音接听页面在容器/宿主机本机监听的地址与端口 |
-| `CALL_WEB_APP` | 否 | 空 | `@BotFather` `/newapp` 注册的 Mini App 短名称 |
+| `WEB_APP_URL` | 否 | 空 | Telegram Mini App 与网页服务的公网 HTTPS 地址（留空则关闭；向下兼容旧变量名 `CALL_WEB_URL`） |
+| `WEB_APP_LISTEN` | 否 | `127.0.0.1:8780` | Mini App 网页服务在容器/宿主机本机监听的地址与端口（向下兼容 `CALL_WEB_LISTEN`） |
+| `WEB_APP_NAME` | 否 | 空 | `@BotFather` `/newapp` 注册的 Mini App 短名称（向下兼容 `CALL_WEB_APP`） |
 | `ARTICLE_PROXY` | 否 | 空 | 仅用于阅读页抓取（小红书笔记、解析抖音与 B 站短链）的独立代理（与 `TG_PROXY` 独立），留空直连 |
 | `CF_ACCOUNT_ID` | 否 | 空 | Cloudflare 账号 ID（与 `CF_API_TOKEN` 同时填写启用语音消息下方「📝 转文字」按钮） |
 | `CF_API_TOKEN` | 否 | 空 | Cloudflare API Token（需 `Workers AI: Read` 权限；每日 10,000 neurons 免费额度） |
@@ -502,7 +506,6 @@ python -m unittest discover -s tests -v
 │   ├── bilibili.py        # 哔哩哔哩视频短链解析与官方嵌入播放器页面
 │   ├── botapi.py          # 免 TG_API_ID/TG_API_HASH 的轻量 Telegram HTTP Bot API 客户端
 │   ├── calls.py           # 微信音视频来电与群通话信令状态机、来电拒接与 /call 发起
-│   ├── callweb.py         # Telegram Mini App 微信音视频通话服务端与实时音视频 WebSocket 中转
 │   ├── cards.py           # 微信链接分享横向图文卡片渲染与平台品牌识别（基于 Pillow）
 │   ├── commands.py        # 私聊与群/话题管理命令、/forum /oaforum 设置及交互式绑定选择器
 │   ├── config.py          # 环境变量与 config.toml 配置解析及校验
@@ -511,20 +514,39 @@ python -m unittest discover -s tests -v
 │   ├── douyin.py          # 抖音视频短链解析与官方嵌入播放器页面
 │   ├── embed.py           # 嵌入播放器通用的短链重定向解析与页面渲染
 │   ├── emojis.py          # 微信内置表情代码（简/繁/英、斜杠、PUA）与 Unicode Emoji 双向映射
+│   ├── favorites.py       # 微信收藏夹 /fav 浏览、搜索、详情、标签编辑与删除
 │   ├── formatting.py      # 消息正文/引用/链接卡片/视频号格式化、帮助文案、命令菜单与 @提及解析
-│   ├── groups.py          # 微信群管理：/group 资料卡、建群、改名、邀请/移出成员、免打扰、清空公告、退群
+│   ├── forwards.py        # Telegram 原生多选合并转发、单条转发与微信聊天记录摘要渲染
+│   ├── groups.py          # 微信群管理：/group 资料卡、群备注、群公告、群二维码、建群、改名、邀请/移出、退群
+│   ├── labels.py          # 微信联系人标签展示、勾选编辑与 /labels 管理
 │   ├── login.py           # Bot 交互式引导配对、Telegram 内联键盘/扫码登录、微信重登逻辑
 │   ├── mem.py             # 运行期内存裁剪辅助（glibc malloc_trim 限频调用）
-│   ├── stickers.py        # Telegram 贴纸与微信原生表情（含 WXGF 动图）双向转换及缓存
+│   ├── moments.py         # 微信朋友圈 /moments（/pyq）动态与好友相册浏览、原图/视频拉取
+│   ├── stickers.py        # Telegram 贴纸与微信原生表情（含 WXGF v0-v5 动图）双向转换及缓存
 │   ├── store.py           # SQLite 状态存储（事件游标、群组/话题映射、双向消息 ID 映射与容量治理）
+│   ├── stt.py             # Cloudflare Workers AI 微信语音转文字客户端
 │   ├── tghtml.py          # Telethon HTML 解析扩展（<tg-time> 日期实体与 UTF-16 安全分片）
 │   ├── tgtransfer.py      # Telegram 大文件 512 KiB 多连接并发下载/上传与速率统计
+│   ├── transfers.py       # 待处理微信转账列表与入站转账二次确认收款/退还
 │   ├── wechat.py          # agent-wechat HTTP/SSE/WS 异步客户端、流式媒体下载与断点续传
 │   ├── xhs.py             # 小红书笔记抓取与内置阅读页解析
-│   └── web/               # Mini App 静态前端模板（通话页、AudioWorklet、阅读页、跳转与播放器）
+│   ├── webapp/            # Telegram Mini App & 网页服务端（aiohttp）
+│   │   ├── __init__.py    # 公共接口与常量导出
+│   │   ├── server.py      # WebApp 核心服务器、路由注册、生命周期与 startapp 分发
+│   │   ├── auth.py        # initData 校验、handoff ticket、HMAC 签名与前缀定义
+│   │   ├── media.py       # 共享头像缓存代理、Range 解析与 MIME 嗅探
+│   │   ├── calls.py       # CallSession、WXV1/WXCM 帧编解码与实时音视频 WebSocket 中转
+│   │   ├── history.py     # 合并聊天记录（49/19）解析、贴纸/视频号恢复与条目媒体代理
+│   │   ├── moments.py     # 朋友圈 Mini App 数据增强与原图/视频流代理
+│   │   ├── favorites.py   # 收藏夹 Mini App 列表、搜索、详情与标签/删除 RPC
+│   │   └── reader.py      # 小红书/抖音/B 站/外链阅读器与原地跳转路由
+│   └── web/               # Mini App 静态前端模板
 │       ├── __init__.py    # 静态模板内存缓存加载器
 │       ├── call.html      # 音视频通话 Mini App 前端页面
 │       ├── worklet.js     # 浏览器端 PCM16 AudioWorklet 处理器
+│       ├── history.html   # 合并聊天记录仿微信详情页
+│       ├── moments.html   # 朋友圈仿微信浏览页
+│       ├── favorites.html # 收藏夹仿微信浏览与标签管理页
 │       ├── reader.html    # 小红书内置阅读页模板
 │       ├── redirect.html  # Mini App 原地跳转模板
 │       └── player.html    # 抖音/B 站官方嵌入播放器切换页模板

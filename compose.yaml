@@ -103,8 +103,12 @@ services:
       TG_FORUM_CHAT: ${TG_FORUM_CHAT:-}
       BRIDGE_OFFICIAL_ACCOUNTS: ${BRIDGE_OFFICIAL_ACCOUNTS:-}
       TG_OA_FORUM_CHAT: ${TG_OA_FORUM_CHAT:-}
-      # optional: answer WeChat calls in a Telegram Mini App. The page listens on CALL_WEB_LISTEN
-      # (loopback by default); put an HTTPS reverse proxy for CALL_WEB_URL in front of it (see README).
+      # optional: Telegram Mini App & web server (calls, chat history, Moments, Favorites, link readers).
+      # Listens on WEB_APP_LISTEN (loopback by default); put an HTTPS reverse proxy for WEB_APP_URL in front.
+      WEB_APP_URL: ${WEB_APP_URL:-}
+      WEB_APP_LISTEN: ${WEB_APP_LISTEN:-}
+      WEB_APP_NAME: ${WEB_APP_NAME:-}
+      # Deprecated aliases (kept so existing .env files with CALL_WEB_* continue working seamlessly):
       CALL_WEB_URL: ${CALL_WEB_URL:-}
       CALL_WEB_LISTEN: ${CALL_WEB_LISTEN:-}
       CALL_WEB_APP: ${CALL_WEB_APP:-}
@@ -136,7 +140,7 @@ services:
         condition: service_started
     restart: unless-stopped
 
-  # Optional: Cloudflare Tunnel in front of the call answering page (CALL_WEB_URL), instead of
+  # Optional: Cloudflare Tunnel in front of the Mini App web server (WEB_APP_URL), instead of
   # Caddy/nginx. Needs no open ports and no certificate on the VPS. Turn it on with
   # COMPOSE_PROFILES=cloudflare and CF_TUNNEL_TOKEN in .env, and point the tunnel's public
   # hostname at http://127.0.0.1:8780 in the Cloudflare dashboard (see README).

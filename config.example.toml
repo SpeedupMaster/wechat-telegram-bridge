@@ -3,7 +3,7 @@
 #   本地运行：复制到项目根目录的 config.toml
 # 环境变量（.env）会覆盖这里的同名设置：TG_API_ID、TG_API_HASH、TG_BOT_TOKEN、TG_PROXY、TG_BOT_API_URL、
 # WECHAT_URL、WECHAT_TOKEN、WECHAT_TOKEN_FILE、WECHAT_ACCOUNT、BRIDGE_DATA_DIR、BRIDGE_MODE、TG_FORUM_CHAT、
-# BRIDGE_OFFICIAL_ACCOUNTS、TG_OA_FORUM_CHAT、CALL_WEB_URL、CALL_WEB_LISTEN、CALL_WEB_APP、
+# BRIDGE_OFFICIAL_ACCOUNTS、TG_OA_FORUM_CHAT、WEB_APP_URL、WEB_APP_LISTEN、WEB_APP_NAME、
 # ARTICLE_PROXY、CF_ACCOUNT_ID、CF_API_TOKEN、VOICE_STT_MODEL、VOICE_STT_LANGUAGE、VOICE_STT_PROMPT、
 # VOICE_STT_PROXY、EMOJI_TO_WECHAT、AUTO_RELOGIN、TG_TRANSFER_WORKERS
 
@@ -64,13 +64,14 @@ max_media_mb = 200
 # tg_transfer_workers = 0
 # 实时转发微信语音/视频来电通知，并提供一键拒接按钮（需 agent-wechat >= 3.0.0）
 call_notifications = true
-# 在 Telegram 里接听微信语音通话（环境变量 CALL_WEB_URL / CALL_WEB_LISTEN / CALL_WEB_APP）：
-#   call_web_url    通话页面的公网 HTTPS 地址（反向代理到 call_web_listen），留空 = 关闭接听，只保留拒接
-#   call_web_listen 通话页面在本机监听的地址
-#   call_web_app    可选：@BotFather /newapp 创建的 Mini App 短名称，填了以后按钮以 Mini App 方式打开
-# call_web_url = "https://call.example.com"
-# call_web_listen = "127.0.0.1:8780"
-# call_web_app = ""
+# Telegram Mini App 与网页服务：承载微信音视频通话、合并聊天记录预览、朋友圈/收藏夹浏览与链接阅读器
+# （环境变量 WEB_APP_URL / WEB_APP_LISTEN / WEB_APP_NAME，向下兼容旧版 CALL_WEB_URL / CALL_WEB_LISTEN / CALL_WEB_APP）：
+#   web_app_url    服务的公网 HTTPS 地址（反向代理到 web_app_listen），留空 = 关闭网页/Mini App 功能
+#   web_app_listen 服务在本机监听的地址
+#   web_app_name   可选：@BotFather /newapp 创建的 Mini App 短名称，填了以后按钮以 Mini App 方式打开
+# web_app_url = "https://app.example.com"
+# web_app_listen = "127.0.0.1:8780"
+# web_app_name = ""
 # 将微信链接分享（小红书、公众号、抖音/抖音极速版口令、网页等）渲染为微信风格卡片图并附带直达按钮
 link_card_images = true
 # 小红书笔记卡片同样走内置阅读页：视频直接内嵌播放、图文按原图展示；收到卡片时即预抓取（分享链接的 xsec_token 会过期）

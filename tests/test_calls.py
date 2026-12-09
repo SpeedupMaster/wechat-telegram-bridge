@@ -1,4 +1,4 @@
-"""Tests for WeChat incoming/outgoing calls, CallWeb Mini App, and call media WebSocket."""
+"""Tests for WeChat incoming/outgoing calls, WebApp Mini App, and call media WebSocket."""
 from __future__ import annotations
 
 import asyncio
@@ -136,9 +136,9 @@ class CallBridgeTests(unittest.IsolatedAsyncioTestCase):
         self.daemon.add_thread("wxid_alice", "Alice")
         self.b.store.link("wxid_alice", -700, "Alice")
         self.b.wx_ready = True
-        self.assertIsNone(self.b.call_web)
+        self.assertIsNone(self.b.web_app)
         await self.b.on_tg_message(tg_event(-700, 10, "/call"))
-        self.assertIn("CALL_WEB_URL", self.b.bot.sent[-1].text)
+        self.assertIn("WEB_APP_URL", self.b.bot.sent[-1].text)
 
     async def test_call_lifecycle_updates_and_pending_cancelled(self):
         self.daemon.add_thread("wxid_bob", "Bob")
@@ -510,7 +510,7 @@ class CallWebTests(unittest.IsolatedAsyncioTestCase):
         self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         cfg = Config(WeChatConfig(token="secret-token"), TelegramConfig(api_id=1, api_hash="x", bot_token="123:abc"),
                      BridgeConfig(create_interval_seconds=0, sync_avatar=False,
-                                  call_web_url="http://127.0.0.1/wxcall", call_web_listen="127.0.0.1:0"),
+                                  web_app_url="http://127.0.0.1/wxcall", web_app_listen="127.0.0.1:0"),
                      Path(self.tmp.name) / "config.toml")
         self.daemon = FakeDaemon()
         self.b = Bridge(cfg, user_client=FakeUser(), bot_client=FakeBot())
@@ -539,9 +539,9 @@ class CallWebTests(unittest.IsolatedAsyncioTestCase):
                                                    "format": {"sampleRate": 16000, "channels": 1, "frameMs": 20}}]}
 
         self.b.wx.call_media = call_media
-        await self.b.call_web.start()
+        await self.b.web_app.start()
         self.http = aiohttp.ClientSession()
-        self.base = f"http://127.0.0.1:{self.b.call_web.bound_port}/wxcall"
+        self.base = f"http://127.0.0.1:{self.b.web_app.bound_port}/wxcall"
         await self.b.handle_call_event({
             "type": "hello", "protocolVersion": 3, "clientId": "ctl-1", "conferenceInvitations": [],
             "capabilities": {"directAudio": True, "conferenceJoin": True, "conferenceAudio": True},
@@ -579,7 +579,7 @@ class CallWebTests(unittest.IsolatedAsyncioTestCase):
         raise AssertionError("condition not met")
 
     def test_verify_init_data(self):
-        from bridge.callweb import verify_init_data
+        from bridge.webapp import verify_init_data
         good = _init_data("123:abc", 999)
         self.assertEqual(verify_init_data(good, "123:abc"), 999)
         self.assertIsNone(verify_init_data(good, "123:other"))
@@ -681,7 +681,7 @@ class CallWebTests(unittest.IsolatedAsyncioTestCase):
             if m.type == aiohttp.WSMsgType.BINARY:
                 got = m.data
         self.assertEqual(got, struct.pack("<I", 2) + b"\x01\x00\x02\x00")
-        sess = self.b.call_web.sessions["call-1"]  # flow counters behind the "no sound" log lines
+        sess = self.b.web_app.sessions["call-1"]  # flow counters behind the "no sound" log lines
         self.assertEqual((sess.rx_chunks, sess.rx_to_page, sess.tx_chunks), (1, 1, 1))
 
         # mute -> call.mute; the daemon then moves the send track to a new generation
@@ -712,7 +712,7 @@ class CallWebTests(unittest.IsolatedAsyncioTestCase):
         # readiness advertised for the pending offer is withdrawn once the call is over
         self.assertEqual(self.sock.commands[-1]["type"], "call.ready")
         self.assertFalse(self.sock.commands[-1]["ready"])
-        self.assertFalse(self.b.call_web.has_session("call-1"))
+        self.assertFalse(self.b.web_app.has_session("call-1"))
         await ws.close()
 
     async def test_unknown_token_video_call_and_answered_elsewhere(self):
@@ -758,7 +758,7 @@ class CallWebTests(unittest.IsolatedAsyncioTestCase):
         await ws.close()
 
     async def test_join_group_call_and_auto_hangup_when_page_closes(self):
-        import bridge.callweb as callweb
+        from bridge.webapp import calls as callweb
         self.daemon.add_thread("123@chatroom", "Team", kind="group")
 
         async def on_cmd(cmd):
@@ -807,7 +807,7 @@ class CallWebTests(unittest.IsolatedAsyncioTestCase):
         await self._until(lambda: "自动挂断" in msg.text)
 
     async def test_reconnecting_page_takes_over_within_grace(self):
-        import bridge.callweb as callweb
+        from bridge.webapp import calls as callweb
         self.daemon.add_thread("wxid_alice", "Alice")
 
         async def on_cmd(cmd):
@@ -841,7 +841,7 @@ class CallWebTests(unittest.IsolatedAsyncioTestCase):
         finally:
             callweb.DETACH_GRACE_SECONDS = saved
         self.assertNotIn("call.hangup", [c["type"] for c in self.sock.commands])
-        self.assertTrue(self.b.call_web.has_session("c-9"))
+        self.assertTrue(self.b.web_app.has_session("c-9"))
         await ws2.close()
 
     # ---------------------------------------------------------------- outgoing calls
@@ -987,7 +987,7 @@ class CallWebTests(unittest.IsolatedAsyncioTestCase):
         await ws.close()
 
     async def test_dial_unanswered_busy_cancel_and_expiry(self):
-        import bridge.callweb as callweb
+        from bridge.webapp import calls as callweb
         chat = self._link_alice()
 
         # The other side never picks up
@@ -1796,7 +1796,7 @@ class CallConcurrencyAndCrashHardeningTests(unittest.IsolatedAsyncioTestCase):
             TelegramConfig(api_id=1, api_hash="x", bot_token="123:abc"),
             BridgeConfig(
                 create_interval_seconds=0, sync_avatar=False,
-                call_web_url="http://127.0.0.1/wxcall", call_web_listen="127.0.0.1:0",
+                web_app_url="http://127.0.0.1/wxcall", web_app_listen="127.0.0.1:0",
             ),
             Path(self.tmp.name) / "config.toml",
         )
@@ -1815,9 +1815,9 @@ class CallConcurrencyAndCrashHardeningTests(unittest.IsolatedAsyncioTestCase):
         await self.b.wx.resolve_account()
         self.sock = _FakeCallsSocket()
         self.b._calls_sock = self.sock
-        await self.b.call_web.start()
+        await self.b.web_app.start()
         self.http = aiohttp.ClientSession()
-        self.base = f"http://127.0.0.1:{self.b.call_web.bound_port}/wxcall"
+        self.base = f"http://127.0.0.1:{self.b.web_app.bound_port}/wxcall"
         await self.b.handle_call_event({
             "type": "hello", "protocolVersion": 3, "clientId": "ctl-race", "conferenceInvitations": [],
             "capabilities": {"directAudio": True, "directVideo": True},
@@ -1867,7 +1867,7 @@ class CallConcurrencyAndCrashHardeningTests(unittest.IsolatedAsyncioTestCase):
         entry_a = self.b._active_calls["call-a"]
         entry_b = self.b._active_calls["call-b"]
 
-        ans_task = asyncio.create_task(self.b.call_web.answer(entry_b, None))
+        ans_task = asyncio.create_task(self.b.web_app.answer(entry_b, None))
         await asyncio.wait_for(b_ready_sent.wait(), timeout=2.0)
 
         # Reject Call A while Call B is still awaiting offered_event (before Call B enters sessions)
@@ -1878,7 +1878,7 @@ class CallConcurrencyAndCrashHardeningTests(unittest.IsolatedAsyncioTestCase):
         # Now let Call B finish answering and then end -> readiness is cleanly withdrawn at the end
         release_b_offer.set()
         await asyncio.wait_for(ans_task, timeout=2.0)
-        self.assertTrue(self.b.call_web.has_session("call-b"))
+        self.assertTrue(self.b.web_app.has_session("call-b"))
         await self.b.handle_call_event({"type": "call.state", "call": {
             "callId": "call-b", "revision": 3, "kind": "direct", "callType": "voice",
             "direction": "incoming", "state": "ended", "ownedByThisClient": True}})
@@ -1908,7 +1908,7 @@ class CallConcurrencyAndCrashHardeningTests(unittest.IsolatedAsyncioTestCase):
         await self.b.handle_call_event({"type": "call.offered", "offer": {
             "callId": "crash-1", "revision": 2, "kind": "direct", "callType": "voice", "callerId": "wxid_alice"}})
         entry = self.b._active_calls["crash-1"]
-        await self.b.call_web.answer(entry, None)
+        await self.b.web_app.answer(entry, None)
 
         for _ in range(100):
             if any(c["type"] == "call.hangup" for c in self.sock.commands):
@@ -1919,7 +1919,7 @@ class CallConcurrencyAndCrashHardeningTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_media_capacity_error_names_reason_when_call_drops(self):
         from unittest import mock
-        import bridge.callweb as callweb
+        from bridge.webapp import calls as callweb
         from tests.fakes import _FakeMediaSocket
         self.daemon.add_thread("wxid_alice", "Alice")
         media = _FakeMediaSocket()
@@ -1957,9 +1957,9 @@ class CallConcurrencyAndCrashHardeningTests(unittest.IsolatedAsyncioTestCase):
             "callId": "cap-1", "revision": 2, "kind": "direct", "callType": "voice", "callerId": "wxid_alice"}})
         entry = self.b._active_calls["cap-1"]
         with mock.patch.object(callweb, "MEDIA_CLOSE_GRACE_SECONDS", 0):
-            await self.b.call_web.answer(entry, None)
+            await self.b.web_app.answer(entry, None)
             await until(lambda: bool(media.sent))  # track.start sent: media attached
-            with self.assertLogs("bridge.callweb", level="WARNING") as logs:
+            with self.assertLogs("bridge.webapp", level="WARNING") as logs:
                 media.queue.put_nowait({"type": "call.error", "code": "capacity"})
                 media.queue.put_nowait(None)  # daemon closes the socket
                 await until(lambda: any(c["type"] == "call.hangup" for c in self.sock.commands))
@@ -1967,7 +1967,7 @@ class CallConcurrencyAndCrashHardeningTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any("通话音频连接已断开：发往微信的音频积压" in m.text for m in self.b.bot.sent))
 
     async def test_same_origin_worklet_csp_and_page_audio_diag_logged_on_no_mic(self):
-        import bridge.callweb as callweb
+        from bridge.webapp import calls as callweb
         from tests.fakes import _FakeMediaSocket, _button_urls, _init_data
 
         async with self.http.get(self.base + "/worklet.js") as rw:
@@ -2018,7 +2018,7 @@ class CallConcurrencyAndCrashHardeningTests(unittest.IsolatedAsyncioTestCase):
         try:
             await ws.send_json({"type": "auth", "token": token, "initData": _init_data("123:abc", 999)})
             await asyncio.wait_for(ws.receive(), timeout=2.0)
-            with self.assertLogs("bridge.callweb", level="INFO") as cm:
+            with self.assertLogs("bridge.webapp", level="INFO") as cm:
                 await ws.send_json({"type": "answer"})
                 await ws.send_json({
                     "type": "diag",
@@ -2085,7 +2085,7 @@ class CallConcurrencyAndCrashHardeningTests(unittest.IsolatedAsyncioTestCase):
         try:
             await ws.send_json({"type": "auth", "token": token, "initData": _init_data("123:abc", 999)})
             await asyncio.wait_for(ws.receive(), timeout=2.0)
-            with self.assertLogs("bridge.callweb", level="INFO") as cm:
+            with self.assertLogs("bridge.webapp", level="INFO") as cm:
                 await ws.send_json({"type": "answer"})
                 while True:
                     m = json.loads((await asyncio.wait_for(ws.receive(), timeout=2.0)).data)
@@ -2113,7 +2113,7 @@ class CallConcurrencyAndCrashHardeningTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_silent_mic_chunks_warn_with_diag_and_ending_retains_media_until_ended(self):
         import struct
-        import bridge.callweb as callweb
+        from bridge.webapp import calls as callweb
         from tests.fakes import _FakeMediaSocket, _button_urls, _init_data
 
         self.daemon.add_thread("wxid_alice", "Alice")
@@ -2152,7 +2152,7 @@ class CallConcurrencyAndCrashHardeningTests(unittest.IsolatedAsyncioTestCase):
         try:
             await ws.send_json({"type": "auth", "token": token, "initData": _init_data("123:abc", 999)})
             await asyncio.wait_for(ws.receive(), timeout=2.0)
-            with self.assertLogs("bridge.callweb", level="INFO") as cm:
+            with self.assertLogs("bridge.webapp", level="INFO") as cm:
                 await ws.send_json({"type": "answer"})
                 while True:
                     m = json.loads((await asyncio.wait_for(ws.receive(), timeout=2.0)).data)
@@ -2218,7 +2218,7 @@ class TxBacklogTrimTests(unittest.TestCase):
     """The bridge mirrors agent-wechat's wall-clock-paced uplink queue and drops surplus mic audio."""
 
     def _session(self):
-        from bridge.callweb import CallSession
+        from bridge.webapp import CallSession
         sess = SimpleNamespace(rate=16000, tx_trimmed_samples=0, _tx_backlog=0.0, _tx_backlog_at=0.0)
         return sess, lambda n, peak: CallSession._trim_tx_backlog(sess, n, peak)
 
@@ -2226,7 +2226,7 @@ class TxBacklogTrimTests(unittest.TestCase):
         from unittest import mock
         sess, trim = self._session()
         clock = [100.0]
-        with mock.patch("bridge.callweb.time.monotonic", lambda: clock[0]):
+        with mock.patch("bridge.webapp.calls.time.monotonic", lambda: clock[0]):
             for _ in range(500):  # 10 s of 20 ms chunks at exactly real time
                 self.assertFalse(trim(320, 9000))
                 clock[0] += 0.02
@@ -2234,9 +2234,9 @@ class TxBacklogTrimTests(unittest.TestCase):
 
     def test_burst_trims_quiet_chunks_first_then_any_above_hard_limit(self):
         from unittest import mock
-        from bridge.callweb import TX_BACKLOG_HARD_MS, TX_BACKLOG_SOFT_MS
+        from bridge.webapp import TX_BACKLOG_HARD_MS, TX_BACKLOG_SOFT_MS
         sess, trim = self._session()
-        with mock.patch("bridge.callweb.time.monotonic", lambda: 50.0):
+        with mock.patch("bridge.webapp.calls.time.monotonic", lambda: 50.0):
             loud_ok = sum(not trim(320, 9000) for _ in range(TX_BACKLOG_SOFT_MS // 20))
             self.assertEqual(loud_ok, TX_BACKLOG_SOFT_MS // 20)
             self.assertTrue(trim(320, 0))  # quiet chunk above the soft limit: dropped
@@ -2248,10 +2248,10 @@ class TxBacklogTrimTests(unittest.TestCase):
 
     def test_slow_drift_stays_bounded(self):
         from unittest import mock
-        from bridge.callweb import TX_BACKLOG_HARD_MS
+        from bridge.webapp import TX_BACKLOG_HARD_MS
         sess, trim = self._session()
         clock = [0.0]
-        with mock.patch("bridge.callweb.time.monotonic", lambda: clock[0]):
+        with mock.patch("bridge.webapp.calls.time.monotonic", lambda: clock[0]):
             for i in range(15000):  # 5 min, page clock 0.5 % fast, every other chunk silent (iOS)
                 trim(320, 0 if i % 2 else 9000)
                 clock[0] += 0.02 / 1.005
