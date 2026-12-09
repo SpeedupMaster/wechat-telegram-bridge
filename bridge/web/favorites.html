@@ -1064,7 +1064,7 @@
   function renderHeader() {
     var isList = state.view === 'list';
     listControls.hidden = !isList;
-    backBtn.hidden = isList;
+    backBtn.hidden = inTg || isList;
     if (inTg) postTg('web_app_setup_back_button', {is_visible: !isList});
     tagsMgrBtn.hidden = state.view === 'tag_mgr';
     if (addFavBtn) addFavBtn.hidden = !isList;

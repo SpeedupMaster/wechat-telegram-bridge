@@ -2860,17 +2860,19 @@
     bar.className = 'subbar';
     var left = document.createElement('div');
     left.className = 'subbar-left';
-    var back = document.createElement('button');
-    back.className = 'nav-text-btn';
-    back.type = 'button';
-    if (state.enteredLabelsFromProfile) {
-      back.appendChild(makeSvg(19, 19, '<polyline points="15 18 9 12 15 6"/>'));
-      back.appendChild(document.createTextNode('返回'));
-    } else {
-      back.textContent = '资料';
+    if (!inTg || !state.enteredLabelsFromProfile) {
+      var back = document.createElement('button');
+      back.className = 'nav-text-btn';
+      back.type = 'button';
+      if (state.enteredLabelsFromProfile) {
+        back.appendChild(makeSvg(19, 19, '<polyline points="15 18 9 12 15 6"/>'));
+        back.appendChild(document.createTextNode('返回'));
+      } else {
+        back.textContent = '资料';
+      }
+      back.addEventListener('click', goBack);
+      left.appendChild(back);
     }
-    back.addEventListener('click', goBack);
-    left.appendChild(back);
 
     var title = document.createElement('div');
     title.className = 'subbar-title';
@@ -2939,13 +2941,15 @@
     bar.className = 'subbar canvas';
     var left = document.createElement('div');
     left.className = 'subbar-left';
-    var back = document.createElement('button');
-    back.className = 'nav-text-btn';
-    back.type = 'button';
-    back.appendChild(makeSvg(19, 19, '<polyline points="15 18 9 12 15 6"/>'));
-    back.appendChild(document.createTextNode('返回'));
-    back.addEventListener('click', goBack);
-    left.appendChild(back);
+    if (!inTg) {
+      var back = document.createElement('button');
+      back.className = 'nav-text-btn';
+      back.type = 'button';
+      back.appendChild(makeSvg(19, 19, '<polyline points="15 18 9 12 15 6"/>'));
+      back.appendChild(document.createTextNode('返回'));
+      back.addEventListener('click', goBack);
+      left.appendChild(back);
+    }
 
     var title = document.createElement('div');
     title.className = 'subbar-title';
@@ -3046,7 +3050,7 @@
     mainEl.textContent = '';
 
     if (state.loading) {
-      if (backToPrev) mainEl.appendChild(makeBackSubbar('好友资料'));
+      if (backToPrev && !inTg) mainEl.appendChild(makeBackSubbar('好友资料'));
       var box = document.createElement('div');
       box.className = 'state-box';
       var sp = document.createElement('div');
@@ -3058,7 +3062,7 @@
     }
 
     if (state.error || !state.contact) {
-      if (backToPrev) mainEl.appendChild(makeBackSubbar('好友资料'));
+      if (backToPrev && !inTg) mainEl.appendChild(makeBackSubbar('好友资料'));
       var ebox = document.createElement('div');
       ebox.className = 'state-box';
       ebox.textContent = state.error || '无法读取好友资料';
@@ -3078,7 +3082,7 @@
     } else if (state.view === 'label_mgr') {
       mainEl.appendChild(renderLabelMgrView());
     } else {
-      if (backToPrev) mainEl.appendChild(makeBackSubbar('好友资料'));
+      if (backToPrev && !inTg) mainEl.appendChild(makeBackSubbar('好友资料'));
       mainEl.appendChild(renderProfileView());
     }
   }

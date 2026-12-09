@@ -1974,7 +1974,7 @@
     left.className = 'subbar-left';
     if (customLeftEl) {
       left.appendChild(customLeftEl);
-    } else {
+    } else if (!inTg) {
       var back = document.createElement('button');
       back.className = 'nav-text-btn';
       back.type = 'button';

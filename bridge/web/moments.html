@@ -2670,13 +2670,17 @@
   }
   backBtn.addEventListener('click', handleMomentsBack);
 
+  function canNavigateBack() {
+    return navStack.length > 0 || state.mode !== 'feed' || backToPrev;
+  }
+
   (function bindTgBackButton(handler) {
     var lastAt = 0;
     function fire() {
       var now = Date.now();
       if (now - lastAt < 160) return;
       lastAt = now;
-      if (!backBtn.hidden || backToPrev) handler();
+      if (canNavigateBack()) handler();
     }
     window.Telegram = window.Telegram || {};
     window.Telegram.WebView = window.Telegram.WebView || {};
@@ -2720,7 +2724,7 @@
       ptrContent.style.transform = '';
     }
     document.addEventListener('touchstart', function (ev) {
-      if (backBtn.hidden || !lb.hidden || !composerMask.hidden || !sheetMask.hidden || ev.touches.length !== 1) return;
+      if (!canNavigateBack() || !lb.hidden || !composerMask.hidden || !sheetMask.hidden || ev.touches.length !== 1) return;
       var t = ev.touches[0];
       if (t.clientX > EDGE_ZONE) return;
       tracking = true; locked = false; armed = false;
@@ -3517,8 +3521,8 @@
     var hideCover = state.mode === 'single' || state.mode === 'notices';
     coverEl.hidden = hideCover;
     feedEl.style.paddingTop = hideCover ? 'calc(46px + var(--safe-top))' : '0';
-    var canBack = navStack.length > 0 || state.mode !== 'feed' || backToPrev;
-    backBtn.hidden = !canBack;
+    var canBack = canNavigateBack();
+    backBtn.hidden = inTg || !canBack;
     if (inTg) postTg('web_app_setup_back_button', {is_visible: canBack});
     noticesBtn.hidden = !(state.mode === 'feed' && state.noticesSupported);
     noticesDot.hidden = !(state.unreadNotices > 0);

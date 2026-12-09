@@ -937,7 +937,7 @@
 
   function syncBackUi() {
     var deep = navStack.length > 1;
-    backBtn.hidden = !deep;
+    backBtn.hidden = inTg || !deep;
     if (inTg) post('web_app_setup_back_button', {is_visible: deep});
   }
 

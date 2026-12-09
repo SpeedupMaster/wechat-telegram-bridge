@@ -2119,13 +2119,15 @@
     bar.className = 'subbar' + (isCanvas ? ' canvas' : '');
     var left = document.createElement('div');
     left.className = 'subbar-left';
-    var back = document.createElement('button');
-    back.className = 'nav-text-btn';
-    back.type = 'button';
-    back.appendChild(makeSvg(19, 19, '<polyline points="15 18 9 12 15 6"/>'));
-    back.appendChild(document.createTextNode('返回'));
-    back.addEventListener('click', goBack);
-    left.appendChild(back);
+    if (!inTg) {
+      var back = document.createElement('button');
+      back.className = 'nav-text-btn';
+      back.type = 'button';
+      back.appendChild(makeSvg(19, 19, '<polyline points="15 18 9 12 15 6"/>'));
+      back.appendChild(document.createTextNode('返回'));
+      back.addEventListener('click', goBack);
+      left.appendChild(back);
+    }
 
     var title = document.createElement('div');
     title.className = 'subbar-title';
@@ -2811,7 +2813,7 @@
     mainEl.textContent = '';
 
     if (state.loading) {
-      if (backToPrev) mainEl.appendChild(makeSubbar('群聊信息', null, true));
+      if (backToPrev && !inTg) mainEl.appendChild(makeSubbar('群聊信息', null, true));
       var box = document.createElement('div');
       box.className = 'state-box';
       var sp = document.createElement('div');
@@ -2823,7 +2825,7 @@
     }
 
     if (state.error || !state.group) {
-      if (backToPrev) mainEl.appendChild(makeSubbar('群聊信息', null, true));
+      if (backToPrev && !inTg) mainEl.appendChild(makeSubbar('群聊信息', null, true));
       var ebox = document.createElement('div');
       ebox.className = 'state-box';
       ebox.textContent = state.error || '无法读取群聊资料';
@@ -2844,7 +2846,7 @@
     else if (state.view === 'qr') mainEl.appendChild(renderQrView());
     else if (state.view === 'announcement') mainEl.appendChild(renderAnnouncementView());
     else {
-      if (backToPrev) mainEl.appendChild(makeSubbar('群聊信息', null, true));
+      if (backToPrev && !inTg) mainEl.appendChild(makeSubbar('群聊信息', null, true));
       mainEl.appendChild(renderMainView());
     }
   }

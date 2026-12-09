@@ -623,11 +623,18 @@ class DirectoryMiniAppTests(unittest.IsolatedAsyncioTestCase):
         from bridge.web import load_text
 
         # All Mini App HTML templates wire TelegramGameProxy.receiveEvent & TelegramGameProxy_receiveEvent
+        # and avoid duplicating an in-page Back button when Telegram's native BackButton is shown (`inTg`)
         for page in ("contact.html", "group.html", "directory.html", "moments.html", "history.html", "favorites.html"):
             src = load_text(page)
             self.assertIn("TelegramGameProxy.receiveEvent", src, page)
             self.assertIn("TelegramGameProxy_receiveEvent", src, page)
             self.assertIn("web_app_setup_back_button", src, page)
+        self.assertIn("if (backToPrev && !inTg)", load_text("contact.html"))
+        self.assertIn("if (backToPrev && !inTg)", load_text("group.html"))
+        self.assertIn("else if (!inTg)", load_text("directory.html"))
+        self.assertIn("backBtn.hidden = inTg || !canBack", load_text("moments.html"))
+        self.assertIn("backBtn.hidden = inTg || !deep", load_text("history.html"))
+        self.assertIn("backBtn.hidden = inTg || isList", load_text("favorites.html"))
         self.assertIn("wxDirCache:", load_text("directory.html"))
 
         # 1) Background prewarm fills directory cache, labels cache, and seeds complete friend contacts
