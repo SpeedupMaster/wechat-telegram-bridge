@@ -1144,7 +1144,7 @@
 <body>
 <div class="app-shell" id="appShell">
   <div class="edge-back-pill" id="edgeBackPill" aria-hidden="true">
-    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
+    <svg width="10" height="20" viewBox="0 0 12 24" fill="currentColor"><path fill-rule="evenodd" d="M10 19.438L8.955 20.5l-7.666-7.79a1.02 1.02 0 0 1 0-1.42L8.955 3.5L10 4.563L2.682 12z"/></svg>
   </div>
   <div class="view-stage" id="viewStage">
     <main id="main"></main>
@@ -1415,17 +1415,24 @@
     wrap.innerHTML = '<svg width="' + w + '" height="' + h + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">' + innerHtml + '</svg>';
     return wrap;
   }
-  function makeChevron() { return makeSvg(16, 16, '<polyline points="9 18 15 12 9 6"/>', 'chev'); }
-  function makeCheck() { return makeSvg(18, 18, '<polyline points="20 6 9 17 4 12"/>', 'check-mark'); }
+  function makeFillSvg(w, h, innerHtml, cls, vb) {
+    var wrap = document.createElement('span');
+    wrap.className = cls ? ('ico-wrap ' + cls) : 'ico-wrap';
+    wrap.innerHTML = '<svg width="' + w + '" height="' + h + '" viewBox="' + (vb || '0 0 24 24') + '" fill="currentColor" aria-hidden="true">' + innerHtml + '</svg>';
+    return wrap;
+  }
+  function makeBackIcon(h) {
+    var sz = h || 20;
+    return makeFillSvg(Math.round(sz / 2), sz, '<path fill-rule="evenodd" d="M10 19.438L8.955 20.5l-7.666-7.79a1.02 1.02 0 0 1 0-1.42L8.955 3.5L10 4.563L2.682 12z"/>', '', '0 0 12 24');
+  }
+  function makeChevron() { return makeFillSvg(8, 16, '<path fill-rule="evenodd" transform="rotate(180 6 12)" d="M10 19.438L8.955 20.5l-7.666-7.79a1.02 1.02 0 0 1 0-1.42L8.955 3.5L10 4.563L2.682 12z"/>', 'chev', '0 0 12 24'); }
+  function makeCheck() { return makeFillSvg(19, 19, '<path fill-rule="evenodd" d="m8.864 16.617l-5.303-5.303l-1.061 1.06l5.657 5.657a1 1 0 0 0 1.414 0L21.238 6.364l-1.06-1.06L8.864 16.616z"/>', 'check-mark'); }
   function makeCopyIcon() { return makeSvg(12.5, 12.5, '<rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>'); }
   function makeRefreshSvg(size) {
-    return makeSvg(
-      size || 16,
-      size || 16,
-      '<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/>' +
-      '<path d="M21 3v5h-5"/>' +
-      '<path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/>' +
-      '<path d="M8 16H3v5"/>'
+    return makeFillSvg(
+      size || 18,
+      size || 18,
+      '<path fill-rule="evenodd" d="M11.577 5.211a7.8 7.8 0 1 0 5.938 2.274l.849-.849a9 9 0 1 1-7.195-2.598l-1.19-1.19l.85-.848l2.474 2.475a.5.5 0 0 1 0 .707l-.495.495l-1.98 1.98l-.848-.849z"/>'
     );
   }
   function makeMomentsIcon() {
@@ -2668,11 +2675,11 @@
     var list = document.createElement('div');
     list.className = 'action-list';
 
-    function makeCallOpt(label, iconPaths, callType) {
+    function makeCallOpt(label, iconEl, callType) {
       var btn = document.createElement('button');
       btn.className = 'action-item';
       btn.type = 'button';
-      btn.appendChild(makeSvg(20, 20, iconPaths));
+      btn.appendChild(iconEl);
       btn.appendChild(document.createTextNode(label));
       btn.addEventListener('click', async function () {
         btn.disabled = true;
@@ -2687,12 +2694,12 @@
 
     list.appendChild(makeCallOpt(
       '视频通话',
-      '<polygon points="23 7 16 12 23 17 23 7"/><rect x="1" y="5" width="15" height="14" rx="2" ry="2"/>',
+      makeFillSvg(21, 21, '<path fill-rule="evenodd" d="M3.2 6.7v10.6h12.6V6.7zM3 5.5h13a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1v-11a1 1 0 0 1 1-1m16.2 7.923l2.6 2.08V8.497l-2.6 2.08zM18 10l3.375-2.7A1 1 0 0 1 23 8.08v7.84a1 1 0 0 1-1.625.78L18 14z"/>'),
       'video'
     ));
     list.appendChild(makeCallOpt(
       '语音通话',
-      '<path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/>',
+      makeSvg(20, 20, '<path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/>'),
       'voice'
     ));
 
@@ -3238,27 +3245,27 @@
         var msgCell = document.createElement('button');
         msgCell.className = 'cell tap cell-action';
         msgCell.type = 'button';
-        msgCell.appendChild(makeSvg(
-          19, 19,
-          '<path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/>'
+        msgCell.appendChild(makeFillSvg(
+          20, 20,
+          '<path fill-rule="evenodd" d="M10.503 17.8H20.5a.3.3 0 0 0 .3-.3v-12a.3.3 0 0 0-.3-.3h-17a.3.3 0 0 0-.3.3v12a.3.3 0 0 0 .3.3h4.7v2.303zM11 19l-2.293 2.293A1 1 0 0 1 7 20.586V19H3.5A1.5 1.5 0 0 1 2 17.5v-12A1.5 1.5 0 0 1 3.5 4h17A1.5 1.5 0 0 1 22 5.5v12a1.5 1.5 0 0 1-1.5 1.5z"/>'
         ));
         msgCell.appendChild(document.createTextNode('发消息'));
         msgCell.addEventListener('click', openContactChat);
         grpAct.appendChild(msgCell);
       }
 
-    if (c.canCall) {
-      var callCell = document.createElement('button');
-      callCell.className = 'cell tap cell-action';
-      callCell.type = 'button';
-      callCell.appendChild(makeSvg(
-        19, 19,
-        '<polygon points="23 7 16 12 23 17 23 7"/><rect x="1" y="5" width="15" height="14" rx="2" ry="2"/>'
-      ));
-      callCell.appendChild(document.createTextNode('音视频通话'));
-      callCell.addEventListener('click', openCallSheet);
-      grpAct.appendChild(callCell);
-    }
+      if (c.canCall) {
+        var callCell = document.createElement('button');
+        callCell.className = 'cell tap cell-action';
+        callCell.type = 'button';
+        callCell.appendChild(makeFillSvg(
+          20, 20,
+          '<path fill-rule="evenodd" d="M3.2 6.7v10.6h12.6V6.7zM3 5.5h13a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1v-11a1 1 0 0 1 1-1m16.2 7.923l2.6 2.08V8.497l-2.6 2.08zM18 10l3.375-2.7A1 1 0 0 1 23 8.08v7.84a1 1 0 0 1-1.625.78L18 14z"/>'
+        ));
+        callCell.appendChild(document.createTextNode('音视频通话'));
+        callCell.addEventListener('click', openCallSheet);
+        grpAct.appendChild(callCell);
+      }
 
     secAct.appendChild(grpAct);
     wrap.appendChild(secAct);
@@ -3476,7 +3483,7 @@
       back.className = 'nav-text-btn';
       back.type = 'button';
       if (state.enteredLabelsFromProfile) {
-        back.appendChild(makeSvg(19, 19, '<polyline points="15 18 9 12 15 6"/>'));
+        back.appendChild(makeBackIcon(20));
         back.appendChild(document.createTextNode('返回'));
       } else {
         back.textContent = '资料';
@@ -3510,7 +3517,7 @@
 
     var sb = document.createElement('div');
     sb.className = 'search-box';
-    sb.appendChild(makeSvg(16, 16, '<circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>', 'search-ico'));
+    sb.appendChild(makeFillSvg(17, 17, '<path fill-rule="evenodd" d="m16.31 15.561l4.114 4.115l-.848.848l-4.123-4.123a7 7 0 1 1 .857-.84M16.8 11a5.8 5.8 0 1 0-11.6 0a5.8 5.8 0 0 0 11.6 0"/>', 'search-ico'));
     var inp = document.createElement('input');
     inp.className = 'search-input';
     inp.type = 'search';
@@ -3556,7 +3563,7 @@
       var back = document.createElement('button');
       back.className = 'nav-text-btn';
       back.type = 'button';
-      back.appendChild(makeSvg(19, 19, '<polyline points="15 18 9 12 15 6"/>'));
+      back.appendChild(makeBackIcon(20));
       back.appendChild(document.createTextNode('返回'));
       back.addEventListener('click', goBack);
       left.appendChild(back);
@@ -3638,7 +3645,7 @@
     var backBtn = document.createElement('button');
     backBtn.className = 'nav-text-btn';
     backBtn.type = 'button';
-    backBtn.appendChild(makeSvg(18, 18, '<polyline points="15 18 9 12 15 6"/>'));
+    backBtn.appendChild(makeBackIcon(20));
     backBtn.appendChild(document.createTextNode('返回'));
     backBtn.addEventListener('click', goBack);
     left.appendChild(backBtn);

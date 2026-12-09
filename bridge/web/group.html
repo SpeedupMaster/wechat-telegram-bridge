@@ -948,7 +948,7 @@
 <body>
 <div class="app-shell" id="appShell">
   <div class="edge-back-pill" id="edgeBackPill" aria-hidden="true">
-    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
+    <svg width="10" height="20" viewBox="0 0 12 24" fill="currentColor"><path fill-rule="evenodd" d="M10 19.438L8.955 20.5l-7.666-7.79a1.02 1.02 0 0 1 0-1.42L8.955 3.5L10 4.563L2.682 12z"/></svg>
   </div>
   <div class="view-stage" id="viewStage">
     <main id="main"></main>
@@ -1189,24 +1189,35 @@
     wrap.innerHTML = '<svg width="' + w + '" height="' + h + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">' + innerHtml + '</svg>';
     return wrap;
   }
-  function makeChevron() { return makeSvg(16, 16, '<polyline points="9 18 15 12 9 6"/>', 'chev chev-slot'); }
+  function makeFillSvg(w, h, innerHtml, cls, vb) {
+    var wrap = document.createElement('span');
+    wrap.className = cls ? ('ico-wrap ' + cls) : 'ico-wrap';
+    wrap.innerHTML = '<svg width="' + w + '" height="' + h + '" viewBox="' + (vb || '0 0 24 24') + '" fill="currentColor" aria-hidden="true">' + innerHtml + '</svg>';
+    return wrap;
+  }
+  function makeBackIcon() {
+    return makeFillSvg(10, 20, '<path fill-rule="evenodd" d="M10 19.438L8.955 20.5l-7.666-7.79a1.02 1.02 0 0 1 0-1.42L8.955 3.5L10 4.563L2.682 12z"/>', '', '0 0 12 24');
+  }
+  function makeSearchIcon() {
+    return makeFillSvg(17, 17, '<path fill-rule="evenodd" d="m16.31 15.561l4.114 4.115l-.848.848l-4.123-4.123a7 7 0 1 1 .857-.84M16.8 11a5.8 5.8 0 1 0-11.6 0a5.8 5.8 0 0 0 11.6 0"/>', 'search-ico');
+  }
+  function makeDoneIcon(size) {
+    return makeFillSvg(size || 14, size || 14, '<path fill-rule="evenodd" d="m8.864 16.617l-5.303-5.303l-1.061 1.06l5.657 5.657a1 1 0 0 0 1.414 0L21.238 6.364l-1.06-1.06L8.864 16.616z"/>');
+  }
+  function makeChevron() { return makeFillSvg(8, 16, '<path fill-rule="evenodd" transform="rotate(180 6 12)" d="M10 19.438L8.955 20.5l-7.666-7.79a1.02 1.02 0 0 1 0-1.42L8.955 3.5L10 4.563L2.682 12z"/>', 'chev chev-slot', '0 0 12 24'); }
   function makeCopyIcon() { return makeSvg(13, 13, '<rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>', 'chev chev-slot'); }
   function makeQrIcon() {
-    return makeSvg(
-      17,
-      17,
-      '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/>' +
-      '<rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3h-3zM20 14h1v3h-1zM14 20h7v1h-7z"/>'
+    return makeFillSvg(
+      19,
+      19,
+      '<path fill-rule="evenodd" d="M11 19h2v2h-2zm8-8h2v2h-2zm-8 4h2v2h-2zm4-4h2v2h-2zM4 3h8a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1m.2 1.2v7.6h7.6V4.2zM7 7h2v2H7zm9-4h4a1 1 0 0 1 1 1v4a1 1 0 0 1-1 1h-4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1m.2 4.8h3.6V4.2h-3.6zM16 15h4a1 1 0 0 1 1 1v4a1 1 0 0 1-1 1h-4a1 1 0 0 1-1-1v-4a1 1 0 0 1 1-1m.2 4.8h3.6v-3.6h-3.6zM4 15h4a1 1 0 0 1 1 1v4a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-4a1 1 0 0 1 1-1m.2 4.8h3.6v-3.6H4.2z"/>'
     );
   }
   function makeRefreshSvg(size) {
-    return makeSvg(
-      size || 16,
-      size || 16,
-      '<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/>' +
-      '<path d="M21 3v5h-5"/>' +
-      '<path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/>' +
-      '<path d="M8 16H3v5"/>'
+    return makeFillSvg(
+      size || 18,
+      size || 18,
+      '<path fill-rule="evenodd" d="M11.577 5.211a7.8 7.8 0 1 0 5.938 2.274l.849-.849a9 9 0 1 1-7.195-2.598l-1.19-1.19l.85-.848l2.474 2.475a.5.5 0 0 1 0 .707l-.495.495l-1.98 1.98l-.848-.849z"/>'
     );
   }
 
@@ -1840,7 +1851,7 @@
       addTile.setAttribute('aria-label', '邀请成员');
       var addBox = document.createElement('div');
       addBox.className = 'm-action-box';
-      addBox.appendChild(makeSvg(22, 22, '<line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>'));
+      addBox.appendChild(makeFillSvg(24, 24, '<path fill-rule="evenodd" d="M11.25 11.25V3.5h1.5v7.75h7.75v1.5h-7.75v7.75h-1.5v-7.75H3.5v-1.5z"/>'));
       var addLbl = document.createElement('div');
       addLbl.className = 'm-name';
       addLbl.textContent = '邀请';
@@ -2123,7 +2134,7 @@
       var back = document.createElement('button');
       back.className = 'nav-text-btn';
       back.type = 'button';
-      back.appendChild(makeSvg(19, 19, '<polyline points="15 18 9 12 15 6"/>'));
+      back.appendChild(makeBackIcon());
       back.appendChild(document.createTextNode('返回'));
       back.addEventListener('click', goBack);
       left.appendChild(back);
@@ -2243,7 +2254,7 @@
     body.className = 'list-body';
     var sb = document.createElement('div');
     sb.className = 'search-box';
-    sb.appendChild(makeSvg(16, 16, '<circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>', 'search-ico'));
+    sb.appendChild(makeSearchIcon());
     var inp = document.createElement('input');
     inp.className = 'search-input';
     inp.type = 'search';
@@ -2332,7 +2343,7 @@
       row.type = 'button';
       var chk = document.createElement('span');
       chk.className = 'chk-circle' + (on ? ' on' : '');
-      if (on) chk.appendChild(makeSvg(13, 13, '<polyline points="20 6 9 17 4 12"/>'));
+      if (on) chk.appendChild(makeDoneIcon(14));
       row.appendChild(chk);
       row.appendChild(makeAvatarNode(c.avatarUrl, c.nameRendered || c.name, c.id, 'row-av', ''));
       var info = document.createElement('div');
@@ -2393,7 +2404,7 @@
     body.className = 'list-body';
     var sb = document.createElement('div');
     sb.className = 'search-box';
-    sb.appendChild(makeSvg(16, 16, '<circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>', 'search-ico'));
+    sb.appendChild(makeSearchIcon());
     var inp = document.createElement('input');
     inp.className = 'search-input';
     inp.type = 'search';
@@ -2492,7 +2503,7 @@
       row.type = 'button';
       var chk = document.createElement('span');
       chk.className = 'chk-circle' + (on ? ' on danger' : '');
-      if (on) chk.appendChild(makeSvg(13, 13, '<polyline points="20 6 9 17 4 12"/>'));
+      if (on) chk.appendChild(makeDoneIcon(14));
       row.appendChild(chk);
       row.appendChild(makeAvatarNode(m.avatarUrl, m.nameRendered || m.name, m.id, 'row-av', ''));
       var info = document.createElement('div');
@@ -2550,7 +2561,7 @@
     body.className = 'list-body';
     var sb = document.createElement('div');
     sb.className = 'search-box';
-    sb.appendChild(makeSvg(16, 16, '<circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>', 'search-ico'));
+    sb.appendChild(makeSearchIcon());
     var inp = document.createElement('input');
     inp.className = 'search-input';
     inp.type = 'search';
