@@ -218,10 +218,12 @@ HELP = (
     "• <code>/card</code> [关键词 | me] — 向当前会话发送微信名片（好友、公众号或本人，别名 <code>/sharecard</code>）\n"
     "• <code>/pat</code> [成员 | me] — 拍一拍好友或群成员（回复消息可直接拍发送者，也可点选成员）\n"
     "• <code>/jielong</code> 标题 | 第一条 — 发起微信群接龙（回复接龙发 <code>/jielong 内容</code> 或点「➕ 参与接龙」参与）\n"
-    "• <code>/remark</code> 新备注 — 修改微信好友备注（<code>/remark -</code> 清除）\n"
+    "• <code>/remark</code> 新备注 — 修改好友备注或群私有备注（<code>/remark -</code> 清除）\n"
     "• <code>/call</code> [成员] — 给好友打微信语音/视频电话；在微信群里勾选成员发起群语音/视频通话（需配置通话页面）\n"
     "• <code>/members</code> [关键词] — 列出微信群成员，点按复制 <code>@名字</code>（别名 <code>/at</code>）\n"
-    "• <code>/group</code> — 微信群资料与管理：免打扰、邀请/移出成员、清空公告、退群\n"
+    "• <code>/group</code> — 微信群资料与管理：免打扰、保存到通讯录、群二维码、邀请/移出成员、清空公告、退群\n"
+    "• <code>/announce</code> 公告内容 — 发布或清空微信群公告（<code>/announce -</code> 清空，仅群主/管理员）\n"
+    "• <code>/groupqr</code> — 实时获取当前微信群的邀请二维码\n"
     "• <code>/invite</code> [关键词] / <code>/kick</code> [关键词] — 邀请好友进群 / 移出群成员\n"
     "• <code>/groupname</code> 新群名 · <code>/myname</code> 昵称 — 改微信群名 / 我的群昵称\n"
     "• <code>/mute</code> · <code>/unmute</code> — 开启/关闭微信消息免打扰；<code>/leave</code> — 退出微信群\n"
@@ -247,10 +249,12 @@ GROUP_HELP = (
     "• <code>/card</code> [关键词 | me] — 向当前会话发送微信名片（好友、公众号或本人，别名 <code>/sharecard</code>）\n"
     "• <code>/pat</code> [成员 | me] — 拍一拍好友或群成员（回复消息可直接拍发送者，也可点选成员）\n"
     "• <code>/jielong</code> 标题 | 第一条 — 发起微信群接龙（回复接龙发 <code>/jielong 内容</code> 或点「➕ 参与接龙」参与）\n"
-    "• <code>/remark</code> 新备注 — 修改微信好友备注（<code>/remark -</code> 清除）\n"
+    "• <code>/remark</code> 新备注 — 修改好友备注或群私有备注（<code>/remark -</code> 清除）\n"
     "• <code>/call</code> [成员] — 给好友打微信语音/视频电话；在微信群里勾选成员发起群语音/视频通话\n"
     "• <code>/members</code> [关键词] — 查看群成员并点按复制 <code>@名字</code>（别名 <code>/at</code>）\n"
-    "• <code>/group</code> — 微信群资料与管理（免打扰、邀请/移出成员、清空公告、退群）\n"
+    "• <code>/group</code> — 微信群资料与管理（免打扰、保存通讯录、群二维码、邀请/移出成员、清空公告、退群）\n"
+    "• <code>/announce</code> 公告内容 — 发布或清空微信群公告（<code>/announce -</code> 清空，仅群主/管理员）\n"
+    "• <code>/groupqr</code> — 实时获取微信群邀请二维码\n"
     "• <code>/invite</code> · <code>/kick</code> [关键词] — 邀请好友进群 / 移出群成员\n"
     "• <code>/groupname</code> 新群名 · <code>/myname</code> 昵称 — 改微信群名 / 我的群昵称\n"
     "• <code>/mute</code> · <code>/unmute</code> — 微信免打扰；<code>/leave</code> — 退出微信群\n"
@@ -288,10 +292,12 @@ TOPIC_HELP = (
     "• <code>/card</code> [关键词 | me] — 向当前会话发送微信名片（好友、公众号或本人，别名 <code>/sharecard</code>）\n"
     "• <code>/pat</code> [成员 | me] — 拍一拍好友或群成员（回复消息可直接拍发送者，也可点选成员）\n"
     "• <code>/jielong</code> 标题 | 第一条 — 发起微信群接龙（回复接龙发 <code>/jielong 内容</code> 或点「➕ 参与接龙」参与）\n"
-    "• <code>/remark</code> 新备注 — 修改微信好友备注（<code>/remark -</code> 清除）\n"
+    "• <code>/remark</code> 新备注 — 修改好友备注或群私有备注（<code>/remark -</code> 清除）\n"
     "• <code>/call</code> [成员] — 给好友打微信语音/视频电话；在微信群里勾选成员发起群语音/视频通话（需配置通话页面）\n"
     "• <code>/members</code> [关键词] — 列出微信群成员，点按复制 <code>@名字</code>（别名 <code>/at</code>）\n"
-    "• <code>/group</code> — 微信群资料与管理：免打扰、邀请/移出成员、清空公告、退群\n"
+    "• <code>/group</code> — 微信群资料与管理：免打扰、保存到通讯录、群二维码、邀请/移出成员、清空公告、退群\n"
+    "• <code>/announce</code> 公告内容 — 发布或清空微信群公告（<code>/announce -</code> 清空，仅群主/管理员）\n"
+    "• <code>/groupqr</code> — 实时获取当前微信群的邀请二维码\n"
     "• <code>/invite</code> [关键词] / <code>/kick</code> [关键词] — 邀请好友进群 / 移出群成员\n"
     "• <code>/groupname</code> 新群名 · <code>/myname</code> 昵称 — 改微信群名 / 我的群昵称\n"
     "• <code>/mute</code> · <code>/unmute</code> — 开启/关闭微信消息免打扰；<code>/leave</code> — 退出微信群\n"
@@ -316,10 +322,12 @@ TOPIC_GROUP_HELP = (
     "• <code>/card</code> [关键词 | me] — 向当前会话发送微信名片（好友、公众号或本人，别名 <code>/sharecard</code>）\n"
     "• <code>/pat</code> [成员 | me] — 拍一拍好友或群成员（回复消息可直接拍发送者，也可点选成员）\n"
     "• <code>/jielong</code> 标题 | 第一条 — 发起微信群接龙（回复接龙发 <code>/jielong 内容</code> 或点「➕ 参与接龙」参与）\n"
-    "• <code>/remark</code> 新备注 — 修改微信好友备注（<code>/remark -</code> 清除）\n"
+    "• <code>/remark</code> 新备注 — 修改好友备注或群私有备注（<code>/remark -</code> 清除）\n"
     "• <code>/call</code> [成员] — 给好友打微信语音/视频电话；在微信群里勾选成员发起群语音/视频通话\n"
     "• <code>/members</code> [关键词] — 查看群成员并点按复制 <code>@名字</code>（别名 <code>/at</code>）\n"
-    "• <code>/group</code> — 微信群资料与管理（免打扰、邀请/移出成员、清空公告、退群）\n"
+    "• <code>/group</code> — 微信群资料与管理（免打扰、保存通讯录、群二维码、邀请/移出成员、清空公告、退群）\n"
+    "• <code>/announce</code> 公告内容 — 发布或清空微信群公告（<code>/announce -</code> 清空，仅群主/管理员）\n"
+    "• <code>/groupqr</code> — 实时获取微信群邀请二维码\n"
     "• <code>/invite</code> · <code>/kick</code> [关键词] — 邀请好友进群 / 移出群成员\n"
     "• <code>/groupname</code> 新群名 · <code>/myname</code> 昵称 — 改微信群名 / 我的群昵称\n"
     "• <code>/mute</code> · <code>/unmute</code> — 微信免打扰；<code>/leave</code> — 退出微信群\n"
@@ -364,10 +372,12 @@ GROUP_BOT_COMMANDS = [
     ("card", "发送微信名片（好友、公众号或本人）"),
     ("pat", "拍一拍好友或群成员"),
     ("jielong", "发起或参与微信群接龙"),
-    ("remark", "修改微信好友备注"),
+    ("remark", "修改好友备注或群私有备注"),
     ("call", "给好友打微信语音/视频电话或发起群通话"),
     ("members", "查看群成员（点按复制 @名字）"),
     ("group", "微信群资料与管理"),
+    ("announce", "发布或清空微信群公告"),
+    ("groupqr", "获取微信群邀请二维码"),
     ("invite", "邀请好友进微信群"),
     ("kick", "把成员移出微信群"),
     ("groupname", "修改微信群名"),
@@ -405,10 +415,12 @@ TOPIC_GROUP_BOT_COMMANDS = [
     ("card", "发送微信名片（好友、公众号或本人）"),
     ("pat", "拍一拍好友或群成员"),
     ("jielong", "发起或参与微信群接龙"),
-    ("remark", "修改微信好友备注"),
+    ("remark", "修改好友备注或群私有备注"),
     ("call", "给好友打微信语音/视频电话或发起群通话"),
     ("members", "查看群成员（点按复制 @名字）"),
     ("group", "微信群资料与管理"),
+    ("announce", "发布或清空微信群公告"),
+    ("groupqr", "获取微信群邀请二维码"),
     ("invite", "邀请好友进微信群"),
     ("kick", "把成员移出微信群"),
     ("groupname", "修改微信群名"),

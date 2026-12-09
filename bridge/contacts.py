@@ -204,13 +204,16 @@ class ContactsMixin:
 
     # --- remarks: /remark in a chat, /syncnames in private ----------------------------
     async def cmd_remark(self, chat_id: int, reply_to: int | None, wx_id: str, arg: str) -> None:
-        async def say(text: str) -> None:
-            await self.bot.send_message(chat_id, text, parse_mode="html", reply_to=reply_to, link_preview=False)
+        async def say(text: str, buttons=None) -> None:
+            await self.bot.send_message(
+                chat_id, text, parse_mode="html", buttons=buttons, reply_to=reply_to, link_preview=False,
+            )
 
-        if is_group_id(wx_id):
-            return await say("这是微信群聊，<code>/remark</code> 只能改好友的备注。")
         if not self.wx_ready:
             return await say("🔐 微信尚未登录，登录后再改备注。")
+        if is_group_id(wx_id):
+            await self._cmd_group_remark(say, wx_id, arg)
+            return
         arg = arg.strip()
         try:
             contact = await self.wx.contact(wx_id)

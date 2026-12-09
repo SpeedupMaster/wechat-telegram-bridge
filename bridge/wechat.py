@@ -791,6 +791,14 @@ class WeChatClient:
     async def rename_group(self, room: str, name: str, key: str) -> dict:
         return await self._group_mutation("PATCH", f"groups/{_id(room)}", key, {"name": name})
 
+    async def set_group_remark(self, room: str, remark: str, key: str | None = None) -> dict:
+        """Set (or with `""`, clear) your private remark for a group (agent-wechat >= 4.1.0)."""
+        return await self._group_mutation("PATCH", f"groups/{_id(room)}", key, {"remark": remark})
+
+    async def set_group_saved_to_contacts(self, room: str, saved: bool, key: str | None = None) -> dict:
+        """Save a group to or remove it from Contacts (agent-wechat >= 4.1.0)."""
+        return await self._group_mutation("PATCH", f"groups/{_id(room)}", key, {"savedToContacts": bool(saved)})
+
     async def leave_group(self, room: str, key: str) -> dict:
         return await self._group_mutation("POST", f"groups/{_id(room)}/leave", key)
 
@@ -803,8 +811,21 @@ class WeChatClient:
     async def set_my_group_name(self, room: str, name: str, key: str | None = None) -> dict:
         return await self._group_mutation("PUT", f"groups/{_id(room)}/my-name", key, {"displayName": name})
 
+    async def set_group_announcement(self, room: str, text: str, key: str) -> dict:
+        """Publish a text-only group announcement (owner/admin only, agent-wechat >= 4.1.0)."""
+        return await self._group_mutation("PUT", f"groups/{_id(room)}/announcement", key, {"text": text})
+
     async def clear_group_announcement(self, room: str, key: str | None = None) -> dict:
         return await self._group_mutation("DELETE", f"groups/{_id(room)}/announcement", key)
+
+    async def group_qr_code(self, room: str) -> tuple[bytes, str, str]:
+        """Fetch a joined group's live invite QR code `(bytes, mime, qr_url)` (agent-wechat >= 4.1.0)."""
+        r = await self._req("GET", self._a(f"groups/{_id(room)}/qr-code"), raw=True, timeout=_SEND_TIMEOUT)
+        mime = r.headers.get("content-type", "image/png").split(";")[0].strip().lower()
+        if not mime.startswith("image/") or not r.content:
+            raise WeChatError(502, "group_qr_code_unavailable", True)
+        qr_url = (r.headers.get("x-qr-code-url") or "").strip()
+        return r.content, mime, qr_url
 
     async def set_thread_muted(self, thread_id: str, muted: bool, key: str | None = None) -> dict:
         return await self._group_mutation("PUT", f"threads/{_id(thread_id)}/notifications", key,

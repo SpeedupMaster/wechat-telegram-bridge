@@ -342,14 +342,16 @@ class ContactsTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("已清除备注", self.b.bot.sent[-1].text)
         self.assertEqual(self.b._link_title("wxid_cat"), "Cat Nick")
 
-        # Missing privacyVersion and WeChat groups can't take a remark
+        # Missing privacyVersion on a contact fails cleanly; WeCom external groups are rejected without touching contacts API
         self.daemon.contacts["wxid_cat"].pop("privacyVersion")
         await self.b.on_tg_message(tg_event(-620, 14, "/remark 喵"))
         self.assertIn("读不到资料版本", self.b.bot.sent[-1].text)
-        self.daemon.add_thread("8@chatroom", "Team", kind="group")
-        self.b.store.link("8@chatroom", -621, "👥 Team")
+        self.daemon.add_thread("8@im.chatroom", "WeCom Team", kind="group")
+        self.b.store.link("8@im.chatroom", -621, "👥 WeCom Team")
+        calls_before = len(self.daemon.request_calls)
         await self.b.on_tg_message(tg_event(-621, 15, "/remark 喵"))
-        self.assertIn("只能改好友的备注", self.b.bot.sent[-1].text)
+        self.assertIn("只支持普通微信群", self.b.bot.sent[-1].text)
+        self.assertEqual(len(self.daemon.request_calls), calls_before)
 
     async def test_syncnames_pulls_the_catalog_without_renaming_chats(self):
         self.daemon.add_thread("wxid_dan", "Dan Nick")

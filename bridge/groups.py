@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import html
+import io
 import logging
 import secrets
 
@@ -16,12 +17,15 @@ from telethon import Button
 
 from .contacts import CONTACT_ERRORS
 from .emojis import replace_wx_emojis
-from .wechat import OP_DONE, OP_OK, WeChatError, is_group_id
+from .wechat import OP_DONE, OP_OK, WeChatError, _ext, is_group_id, is_wecom_group_id
 
 log = logging.getLogger("groups")
 
 # Commands handled here inside a bridged chat (group or topic).
-GROUP_COMMANDS = ("/group", "/groupinfo", "/groupname", "/myname", "/invite", "/kick", "/mute", "/unmute", "/leave")
+GROUP_COMMANDS = (
+    "/group", "/groupinfo", "/groupname", "/myname", "/announce", "/groupqr",
+    "/invite", "/kick", "/mute", "/unmute", "/leave",
+)
 
 GROUP_ERRORS = {
     "forbidden": "daemon 令牌没有 admin 权限，不能修改群（请给桥接用的令牌加上 admin 范围）",
@@ -52,9 +56,11 @@ GROUP_ERRORS = {
     "group_qr_code_unavailable": "暂时无法获取该群二维码，请稍后再试",
 }
 
-PICK_PAGE = 10        # members shown per picker page (two per row)
-PICK_MAX = 40         # WeChat takes at most 40 members per change
-NAME_MAX_BYTES = 512  # group name / my display name limit
+PICK_PAGE = 10            # members shown per picker page (two per row)
+PICK_MAX = 40             # WeChat takes at most 40 members per change
+NAME_MAX_BYTES = 512      # group name / my display name limit
+GROUP_REMARK_MAX_BYTES = 256   # private group remark limit (agent-wechat v4.1.0)
+ANNOUNCEMENT_MAX_CHARS = 2000  # text-only group announcement limit (agent-wechat v4.1.0)
 _SYSTEM_IDS = {"filehelper", "weixin", "fmessage", "medianote", "floatbottle", "newsapp", "qqmail", "qmessage"}
 
 
@@ -156,6 +162,10 @@ class GroupsMixin:
                 await self._cmd_rename(say, thread_id, arg)
             elif cmd == "/myname":
                 await self._cmd_my_name(say, thread_id, arg)
+            elif cmd == "/announce":
+                await self._cmd_announce(say, thread_id, arg)
+            elif cmd == "/groupqr":
+                await self._send_group_qr(chat_id, reply_to, thread_id)
             elif cmd == "/invite":
                 text, buttons = await self._start_pick("invite", thread_id, arg)
                 await say(text, buttons)
@@ -238,6 +248,9 @@ class GroupsMixin:
         lines.append(f"我的群昵称：{_esc(g.get('myDisplayName')) or '（未设置）'}")
         muted = g.get("muted")
         lines.append("消息免打扰：" + ("🔕 已开启" if muted else "🔔 未开启" if muted is False else "❔ 未知"))
+        saved = g.get("savedToContacts")
+        if saved is not None:
+            lines.append("通讯录：" + ("⭐ 已保存到通讯录" if saved else "未保存"))
         announcement = replace_wx_emojis((g.get("announcement") or "").strip())
         if announcement:
             short = announcement if len(announcement) <= 300 else announcement[:300] + "…"
@@ -247,7 +260,8 @@ class GroupsMixin:
             lines += ["", "⚠️ 你已经不在这个群里了。"]
         if note:
             lines += ["", note]
-        lines += ["", "💡 <code>/groupname 新群名</code> 改群名 · <code>/myname 昵称</code> 改我的群昵称"]
+        lines += ["", "💡 <code>/groupname</code> 改群名 · <code>/myname</code> 改群昵称 · "
+                      "<code>/remark</code> 改群备注 · <code>/announce</code> 发公告"]
 
         def tok(action: str, **kw) -> bytes:
             return self._make_ui_token({"action": action, "room": room, "title": title, **kw})
@@ -257,6 +271,10 @@ class GroupsMixin:
             Button.inline("🔄 从微信刷新", tok("gp_refresh")),
         ]]
         if in_group is not False:
+            buttons.append([
+                Button.inline("✖️ 移出通讯录" if saved else "⭐ 保存到通讯录", tok("gp_save", saved=not saved)),
+                Button.inline("📱 群二维码", tok("gp_qr")),
+            ])
             buttons.append([Button.inline("➕ 邀请成员", tok("gp_pick", kind="invite")),
                             Button.inline("➖ 移出成员", tok("gp_pick", kind="kick"))])
             last = []
@@ -322,6 +340,102 @@ class GroupsMixin:
             await say(f"✅ 已把我在本群的昵称改为「{_esc(target)}」" if target else "✅ 已清除我在本群的昵称")
         else:
             await self._say_outcome(say, status, detail, str(op.get("id") or ""), what, forget_room=room)
+
+    async def _cmd_group_remark(self, say, room: str, arg: str) -> None:
+        if is_wecom_group_id(room):
+            await say(f"⚠️ {GROUP_ERRORS['ordinary_group_required']}")
+            return
+        raw = arg.strip()
+        try:
+            g = await self.wx.group(room)
+        except WeChatError as e:
+            await say(f"⚠️ 读取群资料失败：{_esc(_api_error(e))}")
+            return
+        current = str(g.get("remark") or "").strip()
+        if not raw:
+            now = f"当前群备注：<b>{_esc(current)}</b>" if current else "当前没有群备注"
+            await say(f"{now}\n\n发送 <code>/remark 新备注</code> 修改群备注（仅自己可见），<code>/remark -</code> 清除。")
+            return
+        target = "" if raw in ("-", "－") else raw
+        if len(target.encode()) > GROUP_REMARK_MAX_BYTES:
+            await say(f"群备注太长了（最多 {GROUP_REMARK_MAX_BYTES} 字节）")
+            return
+        if target == current:
+            await say("群备注没有变化。")
+            return
+        what = "修改群备注" if target else "清除群备注"
+        try:
+            op = await self.wx.set_group_remark(room, target)
+        except WeChatError as e:
+            await say(f"⚠️ {what}失败：{_esc(_api_error(e))}")
+            return
+        status, detail = op_outcome(op)
+        if status == "ok":
+            self._forget_names(room)
+            noun = self._thread_noun(room)
+            done = f"已把群备注改为 <b>{_esc(target)}</b>" if target else "已清除群备注"
+            follow = f"，{noun}标题会跟着更新" if self.cfg.bridge.auto_rename else ""
+            await say(f"✅ {done}（仅自己可见）{follow}。")
+            await self.on_wx_profile_changed(room, asked=True)
+        else:
+            await self._say_outcome(say, status, detail, str(op.get("id") or ""), what)
+
+    async def _cmd_announce(self, say, room: str, arg: str) -> None:
+        text = arg.strip()
+        if not text:
+            try:
+                current = replace_wx_emojis((await self.wx.group(room)).get("announcement") or "").strip()
+            except WeChatError:
+                current = ""
+            msg = (
+                "📢 <b>发布微信群公告</b>\n\n"
+                f"用法：<code>/announce 公告内容</code>（支持换行，最多 {ANNOUNCEMENT_MAX_CHARS} 字）\n"
+                "发送 <code>/announce -</code> 可清空群公告。\n"
+                "仅群主和群管理员可操作，发布后会通知群内所有成员。"
+            )
+            if current:
+                short = current if len(current) <= 300 else current[:300] + "…"
+                msg += f"\n\n📌 <b>当前群公告</b>\n{_esc(short)}"
+            await say(msg)
+            return
+        g = await self.wx.group(room)
+        if why := self._not_manager(g):
+            await say(f"⚠️ {why}")
+            return
+        if text in ("-", "－"):
+            op = await self.wx.clear_group_announcement(room, f"grp-clear-{secrets.token_hex(8)}")
+            status, detail = op_outcome(op)
+            if status == "ok":
+                await say("🧹 已清空群公告。")
+            else:
+                await self._say_outcome(say, status, detail, str(op.get("id") or ""), "清空群公告")
+            return
+        if len(text) > ANNOUNCEMENT_MAX_CHARS:
+            await say(f"群公告太长了（最多 {ANNOUNCEMENT_MAX_CHARS} 字）")
+            return
+        key = f"grp-announce-{secrets.token_hex(8)}"
+        op = await self.wx.set_group_announcement(room, text, key)
+        status, detail = op_outcome(op)
+        if status == "ok":
+            await say("📢 已发布群公告。")
+        else:
+            await self._say_outcome(say, status, detail, str(op.get("id") or ""), "发布群公告")
+
+    async def _send_group_qr(self, chat_id: int, reply_to: int | None, room: str, title: str = "") -> None:
+        data, mime, _qr_url = await self.wx.group_qr_code(room)
+        if not title:
+            try:
+                g = await self.wx.group(room)
+                title = g.get("displayName") or g.get("name") or room
+            except WeChatError:
+                title = room
+        ext = _ext(mime)
+        if ext == ".bin":
+            ext = ".png"
+        buf = io.BytesIO(data)
+        buf.name = f"group-qr{ext}"
+        caption = f"📱 <b>{_esc(title)}</b> 群邀请二维码\n\n有效期约 7 天，实时从微信获取，不会本地保存。"
+        await self.bot.send_file(chat_id, buf, caption=caption, parse_mode="html", reply_to=reply_to)
 
     def _check_buttons(self, op_id: str, what: str, *, forget_room: str = "") -> list | None:
         if not op_id:
@@ -494,6 +608,8 @@ class GroupsMixin:
         action = payload.get("action")
         handler = {
             "gp_mute": self._ui_mute,
+            "gp_save": self._ui_save,
+            "gp_qr": self._ui_qr,
             "gp_refresh": self._ui_refresh,
             "gp_card": self._ui_card,
             "gp_pick": self._ui_pick_open,
@@ -536,6 +652,33 @@ class GroupsMixin:
         note = ("🔕 已开启消息免打扰" if muted else "🔔 已关闭消息免打扰") if status == "ok" else f"⚠️ {_esc(detail)}"
         text, buttons = await self.group_card(p["room"], note=note)
         await self._edit_ui_msg(event, text, buttons)
+
+    async def _ui_save(self, event, p: dict) -> None:
+        saved = bool(p.get("saved"))
+        await event.answer("正在设置…")
+        op = await self.wx.set_group_saved_to_contacts(p["room"], saved)
+        status, detail = op_outcome(op)
+        note = ("⭐ 已保存到通讯录" if saved else "已从通讯录移除") if status == "ok" else f"⚠️ {_esc(detail)}"
+        text, buttons = await self.group_card(p["room"], note=note)
+        await self._edit_ui_msg(event, text, buttons)
+
+    async def _ui_qr(self, event, p: dict) -> None:
+        await event.answer("正在获取群二维码…")
+        room = p["room"]
+        dest = self._dest_for_thread(room)
+        if dest is not None:
+            chat_id, reply_to = dest
+        else:
+            chat_id = getattr(event, "chat_id", None)
+            reply_to = self._topic_for(chat_id, room) if chat_id is not None else None
+        if chat_id is None:
+            await self._edit_ui_msg(event, "⚠️ 无法确定发送目标，请直接在群里发送 <code>/groupqr</code>。")
+            return
+        try:
+            await self._send_group_qr(chat_id, reply_to, room, p.get("title") or "")
+        except WeChatError as e:
+            text, buttons = await self.group_card(room, note=f"⚠️ 获取群二维码失败：{_esc(_api_error(e))}")
+            await self._edit_ui_msg(event, text, buttons)
 
     async def _ui_refresh(self, event, p: dict) -> None:
         await event.answer("正在从微信刷新…")

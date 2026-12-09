@@ -27,13 +27,18 @@ class GroupDaemon(FakeDaemon):
         self.refreshed: list[str] = []
         self.mutation_error: tuple[int, str] | None = None
         self.members_error: tuple[int, str] | None = None
+        self.qr_error: tuple[int, str] | None = None
+        self.qr_bytes: bytes = b"\x89PNG\r\n\x1a\nFAKE_GROUP_QR"
+        self.qr_url: str = "https://weixin.qq.com/g/demo123"
+        self.qr_fetches: list[str] = []
         self.member_lookup: dict[tuple[str, str], dict | None] = {}
 
     def add_group(self, gid, name, **extra):
         self.add_thread(gid, name, kind="group")
         self.groups[gid] = {"id": gid, "roomId": gid, "name": name, "displayName": name, "remark": None,
                             "ownerId": "wxid_owner", "administratorIds": [], "muted": False,
-                            "myDisplayName": None, "announcement": None, "isInGroup": True, **extra}
+                            "savedToContacts": False, "myDisplayName": None, "announcement": None,
+                            "isInGroup": True, **extra}
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         path = request.url.path.removeprefix("/v1/")
@@ -55,6 +60,8 @@ class GroupDaemon(FakeDaemon):
                 (rest[0] == "threads" and len(rest) == 3 and rest[2] == "notifications")
                 or (rest[0] == "groups" and len(rest) == 3 and rest[2] == "my-name" and m == "PUT")
                 or (rest[0] == "groups" and len(rest) == 3 and rest[2] == "announcement" and m == "DELETE")
+                or (rest[0] == "groups" and len(rest) == 2 and m == "PATCH"
+                    and isinstance(body, dict) and "name" not in body)
             )
             if not repeatable:
                 assert key, "visible group changes need an Idempotency-Key"
@@ -65,6 +72,17 @@ class GroupDaemon(FakeDaemon):
                 self.groups[rest[1]]["muted"] = body["muted"]
             if op["state"] == "succeeded" and rest[:3:2] == ["groups", "my-name"] and rest[1] in self.groups:
                 self.groups[rest[1]]["myDisplayName"] = body["displayName"] or None
+            if op["state"] == "succeeded" and rest[0] == "groups" and len(rest) == 2 and m == "PATCH" and rest[1] in self.groups:
+                g = self.groups[rest[1]]
+                if "remark" in body:
+                    g["remark"] = body["remark"] or None
+                    g["displayName"] = g["remark"] or g["name"] or rest[1]
+                    if rest[1] in self.threads:
+                        self.threads[rest[1]]["displayName"] = g["displayName"]
+                if "savedToContacts" in body:
+                    g["savedToContacts"] = bool(body["savedToContacts"])
+            if op["state"] == "succeeded" and rest[:3:2] == ["groups", "announcement"] and rest[1] in self.groups:
+                self.groups[rest[1]]["announcement"] = body["text"] if m == "PUT" else None
             return httpx.Response(202, json={"id": "gmop", "state": "queued"})
         if rest[:1] == ["operations"] and len(rest) == 2 and m == "GET":
             oid = rest[1]
@@ -81,6 +99,15 @@ class GroupDaemon(FakeDaemon):
             return httpx.Response(202, json={"id": "gmop", "state": "queued"})
         if rest[0] == "group-mutations":
             raise AssertionError("removed in agent-wechat v4.1.0 (#1057): must not call /group-mutations/by-idempotency-key")
+        if rest[0] == "groups" and len(rest) == 3 and rest[2] == "qr-code" and m == "GET":
+            self.qr_fetches.append(rest[1])
+            if self.qr_error:
+                st, code = self.qr_error
+                return httpx.Response(st, json={"error": {"code": code}})
+            hdrs = {"content-type": "image/png"}
+            if self.qr_url:
+                hdrs["x-qr-code-url"] = self.qr_url
+            return httpx.Response(200, content=self.qr_bytes, headers=hdrs)
         if rest[0] == "groups" and len(rest) == 2 and m == "GET":
             g = self.groups.get(rest[1])
             return httpx.Response(200, json=g) if g else httpx.Response(404, json={"error": {"code": "not_found"}})
@@ -173,8 +200,10 @@ class GroupTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("管理员：Adam", card.text)
         self.assertIn("周五读书会", card.text)
         self.assertIn("🔔 未开启", card.text)
+        self.assertIn("通讯录：未保存", card.text)
         self.assertEqual(self.labels(card.kwargs["buttons"]),
-                         ["🔕 开启免打扰", "🔄 从微信刷新", "➕ 邀请成员", "➖ 移出成员", "🧹 清空群公告", "🚪 退出群聊"])
+                         ["🔕 开启免打扰", "🔄 从微信刷新", "⭐ 保存到通讯录", "📱 群二维码",
+                          "➕ 邀请成员", "➖ 移出成员", "🧹 清空群公告", "🚪 退出群聊"])
 
         cb = await self.click(card.kwargs["buttons"], "开启免打扰")
         self.assertEqual(self.daemon.mutations[-1][:3], ("PUT", f"threads/{ROOM}/notifications", {"muted": True}))
@@ -463,6 +492,111 @@ class GroupTests(unittest.IsolatedAsyncioTestCase):
         await self.b.handle_event({"cursor": "13", "kind": "message.committed",
                                    "data": {"messageId": "g_cleared", "threadId": ROOM, "origin": "live"}})
         self.assertIn("<b>阿哲本名</b>：", self.b.bot.sent[-1].text)
+
+    async def test_group_remark_command_sets_clears_and_updates_title(self):
+        usage = await self.send("/remark")
+        self.assertIn("当前没有群备注", usage.text)
+        self.assertEqual(self.daemon.mutations, [])
+
+        # Set private group remark (repeatable: no idempotency key needed)
+        done = await self.send("/remark 读书小分队")
+        self.assertEqual(self.daemon.mutations[-1], ("PATCH", f"groups/{ROOM}", {"remark": "读书小分队"}, None))
+        self.assertIn("已把群备注改为 <b>读书小分队</b>", done.text)
+        self.assertEqual(self.b._link_title(ROOM), "👥 读书小分队")
+
+        # Same remark -> no-op
+        same = await self.send("/remark 读书小分队")
+        self.assertIn("群备注没有变化", same.text)
+        self.assertEqual(len(self.daemon.mutations), 1)
+
+        # Too long (> 256 bytes) -> rejected locally
+        too_long = await self.send("/remark " + "字" * 90)
+        self.assertIn("256 字节", too_long.text)
+        self.assertEqual(len(self.daemon.mutations), 1)
+
+        # Clear remark -> sends {"remark": ""} and restores shared name
+        cleared = await self.send("/remark -")
+        self.assertEqual(self.daemon.mutations[-1], ("PATCH", f"groups/{ROOM}", {"remark": ""}, None))
+        self.assertIn("已清除群备注", cleared.text)
+        self.assertEqual(self.b._link_title(ROOM), "👥 Book Club")
+
+    async def test_group_save_to_contacts_toggle(self):
+        card = await self.send("/group")
+        cb = await self.click(card.kwargs["buttons"], "保存到通讯录")
+        self.assertEqual(self.daemon.mutations[-1], ("PATCH", f"groups/{ROOM}", {"savedToContacts": True}, None))
+        self.assertIn("⭐ 已保存到通讯录", cb.edits[-1][0])
+        self.assertIn("✖️ 移出通讯录", self.labels(cb.edits[-1][1]["buttons"]))
+
+        cb2 = await self.click(cb.edits[-1][1]["buttons"], "移出通讯录")
+        self.assertEqual(self.daemon.mutations[-1], ("PATCH", f"groups/{ROOM}", {"savedToContacts": False}, None))
+        self.assertIn("已从通讯录移除", cb2.edits[-1][0])
+        self.assertIn("通讯录：未保存", cb2.edits[-1][0])
+        self.assertIn("⭐ 保存到通讯录", self.labels(cb2.edits[-1][1]["buttons"]))
+
+    async def test_group_qr_code_button_and_command(self):
+        card = await self.send("/group")
+        await self.click(card.kwargs["buttons"], "群二维码")
+        self.assertEqual(self.daemon.qr_fetches, [ROOM])
+        qr_msg = self.b.bot.sent[-1]
+        self.assertEqual(qr_msg.chat, self.chat)
+        self.assertIsNotNone(qr_msg.file)
+        self.assertEqual(qr_msg.file.name, "group-qr.png")
+        self.assertEqual(qr_msg.file.read(), self.daemon.qr_bytes)
+        self.assertIn("Book Club", qr_msg.kwargs["caption"])
+        self.assertIn("7 天", qr_msg.kwargs["caption"])
+
+        # Direct /groupqr command
+        qr_cmd = await self.send("/groupqr")
+        self.assertEqual(len(self.daemon.qr_fetches), 2)
+        self.assertIsNotNone(qr_cmd.file)
+        self.assertEqual(qr_cmd.file.name, "group-qr.png")
+
+        # Error handling for both card button and command
+        self.b.wx._read_retry_delays = ()
+        self.daemon.qr_error = (502, "group_qr_code_unavailable")
+        cb_err = await self.click(card.kwargs["buttons"], "群二维码")
+        self.assertIn("暂时无法获取该群二维码", cb_err.edits[-1][0])
+        cmd_err = await self.send("/groupqr")
+        self.assertIn("暂时无法获取该群二维码", cmd_err.text)
+
+    async def test_group_announce_command_publish_clear_permissions_and_review(self):
+        # Usage shows current announcement
+        usage = await self.send("/announce")
+        self.assertIn("/announce 公告内容", usage.text)
+        self.assertIn("周五读书会", usage.text)
+        self.assertEqual(self.daemon.mutations, [])
+
+        # Non-manager refused before calling API
+        refused = await self.send("/announce 明晚八点开会")
+        self.assertIn("只有群主或群管理员", refused.text)
+        self.assertEqual(self.daemon.mutations, [])
+
+        # Promote self to owner -> publish multiline announcement (keyed!)
+        self.daemon.groups[ROOM]["ownerId"] = "wxid_me"
+        too_long = await self.send("/announce " + "a" * 2001)
+        self.assertIn("2000 字", too_long.text)
+        self.assertEqual(self.daemon.mutations, [])
+
+        pub = await self.send("/announce 第一行通知\n第二行详情")
+        method, path, body, key = self.daemon.mutations[-1]
+        self.assertEqual((method, path, body), ("PUT", f"groups/{ROOM}/announcement", {"text": "第一行通知\n第二行详情"}))
+        self.assertTrue(key and key.startswith("grp-announce-"))
+        self.assertIn("已发布群公告", pub.text)
+        self.assertEqual(self.daemon.groups[ROOM]["announcement"], "第一行通知\n第二行详情")
+
+        # Clear via `/announce -`
+        clr = await self.send("/announce -")
+        self.assertEqual(self.daemon.mutations[-1][:2], ("DELETE", f"groups/{ROOM}/announcement"))
+        self.assertIn("已清空群公告", clr.text)
+        self.assertIsNone(self.daemon.groups[ROOM]["announcement"])
+
+        # Lost reply on publish -> needs_review with op_id check button
+        self.daemon.op = {"state": "needs_review", "result": {"remoteOutcome": "unknown"}}
+        rev = await self.send("/announce 重要提醒")
+        self.assertIn("不要重复操作", rev.text)
+        self.daemon.ops_by_id["gmop"] = {"id": "gmop", "state": "succeeded", "result": {"remoteOutcome": "accepted"}}
+        chk = await self.click(rev.kwargs["buttons"], "查看结果")
+        self.assertIn("发布群公告已完成", chk.edits[-1][0])
 
 
 if __name__ == "__main__":
