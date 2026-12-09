@@ -423,7 +423,7 @@
     text-align: center;
   }
 
-  /* Video card (poster preview -> inline playback in place) */
+  /* Video card (refined poster preview -> aspect-matched custom inline player) */
   .video-card {
     position: relative;
     display: inline-block;
@@ -431,13 +431,18 @@
     max-height: 260px;
     min-width: 120px;
     min-height: 140px;
-    border-radius: 2px;
+    border-radius: 6px;
     overflow: hidden;
-    background: #1a1d22;
+    background: #14171c;
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.14);
     cursor: pointer;
     line-height: 0;
+    -webkit-tap-highlight-color: transparent;
   }
-  .video-card img {
+  [data-theme="dark"] .video-card {
+    box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.08);
+  }
+  .video-card > img {
     display: block;
     max-width: 196px;
     max-height: 260px;
@@ -447,90 +452,415 @@
     height: auto;
     object-fit: cover;
   }
-  .video-card.playing {
-    display: block;
-    width: 100%;
-    max-width: 360px;
-    max-height: none;
-    min-width: 0;
-    min-height: 0;
-    border-radius: 4px;
-    background: #000000;
-    cursor: default;
-  }
-  .video-card.playing video {
-    display: block;
-    width: 100%;
-    max-height: 440px;
-    min-height: 160px;
-    object-fit: contain;
-    background: #000000;
-  }
-  .video-status {
+  .video-scrim {
     position: absolute;
-    left: 50%;
-    top: 50%;
-    transform: translate(-50%, -50%);
-    padding: 5px 11px;
-    border-radius: 4px;
-    background: rgba(0, 0, 0, 0.62);
-    color: rgba(255, 255, 255, 0.92);
-    font-size: 12.5px;
-    line-height: 1.35;
-    white-space: nowrap;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 46px;
+    background: linear-gradient(to top, rgba(0, 0, 0, 0.5), rgba(0, 0, 0, 0));
     pointer-events: none;
-  }
-  .video-status[hidden] { display: none; }
-  .video-err {
-    padding: 28px 14px;
-    text-align: center;
-    color: rgba(255, 255, 255, 0.78);
-    font-size: 13px;
-    line-height: 1.45;
-    cursor: pointer;
-  }
-  .video-codec-note {
-    padding: 6px 10px;
-    background: rgba(255, 255, 255, 0.08);
-    color: rgba(255, 255, 255, 0.75);
-    font-size: 12px;
-    line-height: 1.35;
   }
   .video-play {
     position: absolute;
     left: 50%;
     top: 50%;
     transform: translate(-50%, -50%);
-    width: 46px;
-    height: 46px;
+    width: 48px;
+    height: 48px;
     border-radius: 50%;
     border: 1.5px solid rgba(255, 255, 255, 0.9);
-    background: rgba(0, 0, 0, 0.28);
+    background: rgba(0, 0, 0, 0.4);
+    color: rgba(255, 255, 255, 0.96);
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    pointer-events: none;
+    transition: transform 0.16s ease, background 0.16s ease;
+  }
+  .video-play svg { margin-left: 2px; }
+  @media (hover: hover) {
+    .video-card:not(.playing):hover .video-play {
+      transform: translate(-50%, -50%) scale(1.07);
+      background: rgba(0, 0, 0, 0.56);
+    }
+  }
+  .video-card:not(.playing):active .video-play {
+    transform: translate(-50%, -50%) scale(0.93);
+  }
+  .video-dur {
+    position: absolute;
+    right: 7px;
+    bottom: 7px;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: rgba(0, 0, 0, 0.56);
+    color: #ffffff;
+    font-size: 11px;
+    font-weight: 500;
+    line-height: 1.35;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: 0.2px;
+    pointer-events: none;
+  }
+
+  /* Active custom inline video player */
+  .video-card.playing {
+    display: block;
+    max-width: 100%;
+    max-height: none;
+    min-width: 184px;
+    min-height: 140px;
+    border-radius: 8px;
+    background: #0b0c0e;
+    box-shadow: 0 6px 22px rgba(0, 0, 0, 0.22);
+    cursor: default;
+    line-height: normal;
+    user-select: none;
+    -webkit-user-select: none;
+    touch-action: manipulation;
+  }
+  [data-theme="dark"] .video-card.playing {
+    box-shadow: 0 6px 24px rgba(0, 0, 0, 0.48), 0 0 0 1px rgba(255, 255, 255, 0.09);
+  }
+  .video-card.playing:fullscreen,
+  .video-card.playing:-webkit-full-screen {
+    width: 100vw !important;
+    height: 100vh !important;
+    max-width: none !important;
+    max-height: none !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    background: #000000 !important;
+  }
+  .vp-stage {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #0b0c0e;
+  }
+  .vp-poster {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    pointer-events: none;
+    transition: opacity 0.2s ease;
+    z-index: 1;
+  }
+  .vp-poster.hidden-frame { opacity: 0; }
+  .vp-video {
+    position: relative;
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    background: transparent;
+    z-index: 2;
+  }
+  .video-card.audio-only .vp-video { opacity: 0; pointer-events: none; }
+
+  .vp-top {
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    z-index: 5;
+    padding: 8px 8px 20px;
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 8px;
+    background: linear-gradient(to bottom, rgba(0, 0, 0, 0.62) 0%, rgba(0, 0, 0, 0.2) 64%, rgba(0, 0, 0, 0) 100%);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.18s ease;
+  }
+  .video-card.controls-open .vp-top,
+  .video-card.is-paused .vp-top,
+  .video-card.is-ended .vp-top,
+  .video-card.is-buffering .vp-top,
+  .video-card.is-error .vp-top,
+  .video-card.audio-only .vp-top {
+    opacity: 1;
+    pointer-events: auto;
+  }
+  .vp-top-left, .vp-top-right {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+  .vp-badge {
+    border: 0;
+    padding: 4px 9px;
+    border-radius: 999px;
+    background: rgba(0, 0, 0, 0.56);
+    color: rgba(255, 255, 255, 0.9);
+    font-size: 11px;
+    font-weight: 500;
+    line-height: 1.3;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 156px;
+    cursor: pointer;
+    box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.12);
+  }
+  .vp-badge[hidden] { display: none; }
+  .vp-icon-btn {
+    border: 0;
+    width: 30px;
+    height: 30px;
+    border-radius: 50%;
+    background: rgba(0, 0, 0, 0.48);
+    color: #ffffff;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    flex: 0 0 auto;
+    padding: 0;
+    transition: background 0.14s ease, transform 0.12s ease;
+  }
+  @media (hover: hover) {
+    .vp-icon-btn:hover { background: rgba(0, 0, 0, 0.72); }
+  }
+  .vp-icon-btn:active { transform: scale(0.9); background: rgba(0, 0, 0, 0.76); }
+
+  .vp-center {
+    position: absolute;
+    inset: 0;
+    z-index: 4;
     display: flex;
     align-items: center;
     justify-content: center;
     pointer-events: none;
   }
-  .video-play::after {
-    content: "";
-    display: block;
-    width: 0;
-    height: 0;
-    margin-left: 3px;
-    border-style: solid;
-    border-width: 8px 0 8px 14px;
-    border-color: transparent transparent transparent rgba(255, 255, 255, 0.95);
+  .vp-spinner-wrap {
+    width: 46px;
+    height: 46px;
+    border-radius: 50%;
+    background: rgba(0, 0, 0, 0.5);
+    display: flex;
+    align-items: center;
+    justify-content: center;
   }
-  .video-dur {
-    position: absolute;
-    right: 6px;
-    bottom: 6px;
-    padding: 1px 5px;
-    border-radius: 3px;
-    background: rgba(0, 0, 0, 0.52);
+  .vp-spinner-wrap[hidden] { display: none; }
+  .vp-spinner {
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    border: 2.2px solid rgba(255, 255, 255, 0.24);
+    border-top-color: #ffffff;
+    animation: vp-spin 0.75s linear infinite;
+  }
+  @keyframes vp-spin {
+    to { transform: rotate(360deg); }
+  }
+  .vp-big-btn {
+    pointer-events: none;
+    border: 1.5px solid rgba(255, 255, 255, 0.88);
+    width: 50px;
+    height: 50px;
+    border-radius: 50%;
+    background: rgba(0, 0, 0, 0.46);
     color: #ffffff;
-    font-size: 11px;
-    line-height: 1.3;
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.34);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    padding: 0;
+    opacity: 0;
+    transform: scale(0.92);
+    transition: opacity 0.16s ease, transform 0.16s ease, background 0.14s ease;
+  }
+  .vp-big-btn[hidden] { display: none; }
+  .video-card.is-paused .vp-big-btn svg { margin-left: 2px; }
+  .video-card.is-paused .vp-big-btn,
+  .video-card.touch-controls .vp-big-btn {
+    opacity: 1;
+    transform: scale(1);
+    pointer-events: auto;
+  }
+  @media (hover: hover) {
+    .vp-big-btn:hover { background: rgba(0, 0, 0, 0.66); }
+  }
+  .vp-big-btn:active { transform: scale(0.92); }
+
+  .vp-ended, .vp-err-box {
+    position: absolute;
+    inset: 0;
+    z-index: 4;
+    background: rgba(0, 0, 0, 0.54);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+    padding: 16px;
+    pointer-events: auto;
+  }
+  .vp-ended[hidden], .vp-err-box[hidden] { display: none; }
+  .vp-ended-acts, .vp-err-acts {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+  .vp-err-text {
+    color: rgba(255, 255, 255, 0.9);
+    font-size: 12.5px;
+    line-height: 1.45;
+    text-align: center;
+  }
+  .vp-pill {
+    border: 1px solid rgba(255, 255, 255, 0.24);
+    background: rgba(255, 255, 255, 0.14);
+    color: #ffffff;
+    font-size: 13px;
+    font-weight: 500;
+    line-height: 1;
+    padding: 8px 14px;
+    border-radius: 999px;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    cursor: pointer;
+    transition: background 0.14s ease, transform 0.12s ease;
+  }
+  .vp-pill.primary {
+    border-color: rgba(255, 255, 255, 0.9);
+    background: rgba(255, 255, 255, 0.92);
+    color: #111111;
+  }
+  @media (hover: hover) {
+    .vp-pill:hover { background: rgba(255, 255, 255, 0.24); }
+    .vp-pill.primary:hover { background: #ffffff; }
+  }
+  .vp-pill:active { transform: scale(0.95); }
+
+  .vp-bottom {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 5;
+    padding: 20px 10px 7px;
+    background: linear-gradient(to top, rgba(0, 0, 0, 0.76) 0%, rgba(0, 0, 0, 0.3) 64%, rgba(0, 0, 0, 0) 100%);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.18s ease;
+  }
+  .video-card.controls-open .vp-bottom,
+  .video-card.is-paused .vp-bottom,
+  .video-card.is-buffering .vp-bottom,
+  .video-card.is-scrubbing .vp-bottom,
+  .video-card.audio-only .vp-bottom {
+    opacity: 1;
+    pointer-events: auto;
+  }
+  .video-card.is-ended .vp-bottom,
+  .video-card.is-error .vp-bottom {
+    opacity: 0;
+    pointer-events: none;
+  }
+  .vp-progress-wrap {
+    position: relative;
+    height: 20px;
+    display: flex;
+    align-items: center;
+    cursor: pointer;
+    touch-action: none;
+  }
+  .vp-track {
+    position: relative;
+    width: 100%;
+    height: 3px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.26);
+    transition: height 0.12s ease;
+  }
+  .vp-progress-wrap:hover .vp-track,
+  .video-card.is-scrubbing .vp-track {
+    height: 5px;
+  }
+  .vp-buf, .vp-fill {
+    position: absolute;
+    left: 0;
+    top: 0;
+    bottom: 0;
+    width: 0%;
+    border-radius: 999px;
+    pointer-events: none;
+  }
+  .vp-buf { background: rgba(255, 255, 255, 0.36); }
+  .vp-fill { background: #ffffff; }
+  .vp-thumb {
+    position: absolute;
+    top: 50%;
+    left: 0%;
+    width: 11px;
+    height: 11px;
+    margin-left: -5.5px;
+    margin-top: -5.5px;
+    border-radius: 50%;
+    background: #ffffff;
+    box-shadow: 0 1px 5px rgba(0, 0, 0, 0.48);
+    pointer-events: none;
+    transform: scale(0.85);
+    transition: transform 0.12s ease;
+  }
+  .vp-progress-wrap:hover .vp-thumb,
+  .video-card.is-scrubbing .vp-thumb {
+    transform: scale(1.18);
+  }
+  .vp-bar-row {
+    margin-top: 2px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .vp-bar-left, .vp-bar-right {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+  .vp-bar-btn {
+    border: 0;
+    width: 28px;
+    height: 28px;
+    border-radius: 6px;
+    background: transparent;
+    color: rgba(255, 255, 255, 0.94);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    padding: 0;
+    flex: 0 0 auto;
+    transition: background 0.14s ease, transform 0.12s ease;
+  }
+  .vp-bar-btn[hidden] { display: none; }
+  @media (hover: hover) {
+    .vp-bar-btn:hover { background: rgba(255, 255, 255, 0.16); }
+  }
+  .vp-bar-btn:active { transform: scale(0.9); background: rgba(255, 255, 255, 0.22); }
+  .vp-time {
+    color: rgba(255, 255, 255, 0.9);
+    font-size: 11.5px;
+    font-weight: 500;
+    line-height: 1;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    letter-spacing: 0.2px;
   }
 
   /* Share card (link / Official Account article / Channels) */
@@ -1453,8 +1783,60 @@
     }
   }, {passive: true});
 
-  // Inline video playback (single active player, pauses automatically when scrolled offscreen)
-  var activeVideo = null; // {card, video, restore}
+  // Inline video playback (aspect-matched custom player, single active player, instant restore)
+  var VP_ICONS = {
+    play: '<svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5.6v12.8c0 .8.88 1.28 1.55.85l10.1-6.4a1 1 0 0 0 0-1.7L9.55 4.75A1 1 0 0 0 8 5.6z"/></svg>',
+    playSm: '<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5.6v12.8c0 .8.88 1.28 1.55.85l10.1-6.4a1 1 0 0 0 0-1.7L9.55 4.75A1 1 0 0 0 8 5.6z"/></svg>',
+    pause: '<svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6.5" y="5" width="4" height="14" rx="1.4"/><rect x="13.5" y="5" width="4" height="14" rx="1.4"/></svg>',
+    pauseSm: '<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6.5" y="5" width="4" height="14" rx="1.4"/><rect x="13.5" y="5" width="4" height="14" rx="1.4"/></svg>',
+    volOn: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" fill="currentColor" stroke="none"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>',
+    volOff: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" fill="currentColor" stroke="none"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg>',
+    close: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>',
+    fsEnter: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>',
+    fsExit: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4 14 10 14 10 20"/><polyline points="20 10 14 10 14 4"/><line x1="14" y1="10" x2="21" y2="3"/><line x1="3" y1="21" x2="10" y2="14"/></svg>',
+    replay: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg>'
+  };
+
+  function formatVideoTime(sec) {
+    if (typeof sec !== 'number' || !isFinite(sec) || sec < 0) return '0:00';
+    var s = Math.floor(sec);
+    var m = Math.floor(s / 60);
+    var r = s % 60;
+    return m + ':' + (r < 10 ? '0' : '') + r;
+  }
+
+  function fitPlayingVideoBox(w, h, parentEl) {
+    var availW = Math.max(184, Math.min((parentEl && parentEl.clientWidth) || 340, 440));
+    var vh = Math.max(420, window.innerHeight || 720);
+    var nw = Number(w), nh = Number(h);
+    var ratio = (nw > 0 && nh > 0 && isFinite(nw) && isFinite(nh)) ? (nw / nh) : (16 / 9);
+    var isDesktop = availW >= 390;
+    var maxW, maxH;
+    if (ratio < 0.85) {
+      maxW = Math.min(availW, isDesktop ? 310 : 280);
+      maxH = Math.min(Math.round(vh * (isDesktop ? 0.64 : 0.56)), isDesktop ? 480 : 420);
+    } else if (ratio <= 1.15) {
+      maxW = Math.min(availW, isDesktop ? 340 : 310);
+      maxH = maxW;
+    } else {
+      maxW = Math.min(availW, isDesktop ? 420 : availW);
+      maxH = Math.min(Math.round(vh * 0.54), 360);
+    }
+    var rw = maxW;
+    var rh = Math.round(rw / ratio);
+    if (rh > maxH) {
+      rh = maxH;
+      rw = Math.round(rh * ratio);
+    }
+    if (rw < 190) {
+      rw = Math.min(availW, 190);
+      rh = Math.min(maxH, Math.round(rw / ratio));
+    }
+    if (rh < 140) rh = 140;
+    return {w: rw, h: rh};
+  }
+
+  var activeVideo = null; // {card, video, restore, cleanup, togglePlay, toggleMute, seekBy}
   var videoOffscreenIo = ('IntersectionObserver' in window) ? new IntersectionObserver(function (entries) {
     if (!activeVideo) return;
     for (var i = 0; i < entries.length; i++) {
@@ -1471,71 +1853,597 @@
     if (videoOffscreenIo) {
       try { videoOffscreenIo.unobserve(cur.card); } catch (e) {}
     }
+    if (cur.cleanup) {
+      try { cur.cleanup(); } catch (e) {}
+    }
+    try {
+      var fsEl = document.fullscreenElement || document.webkitFullscreenElement;
+      if (fsEl && (fsEl === cur.card || cur.card.contains(fsEl))) {
+        if (document.exitFullscreen) document.exitFullscreen().catch(function () {});
+        else if (document.webkitExitFullscreen) document.webkitExitFullscreen();
+      }
+    } catch (e) {}
     try { cur.video.pause(); } catch (e) {}
     cur.video.removeAttribute('src');
     try { cur.video.load(); } catch (e) {}
+    cur.card.style.width = '';
+    cur.card.style.height = '';
+    cur.card.classList.remove(
+      'playing', 'controls-open', 'touch-controls',
+      'is-paused', 'is-ended', 'is-buffering', 'is-error', 'is-scrubbing', 'audio-only'
+    );
     if (cur.restore) cur.restore();
   }
 
-  function startInlineVideo(vcard, vm, posterUrl, restorePoster) {
+  function startInlineVideo(vcard, vm, posterUrl, restorePoster, posterDims) {
     var url = vm.fullUrl || vm.thumbUrl;
     if (!url) return;
     stopActiveVideo();
 
-    vcard.classList.add('playing');
+    var curW = (vm.width > 0 && vm.height > 0) ? vm.width : (posterDims && posterDims.w > 0 ? posterDims.w : 0);
+    var curH = (vm.width > 0 && vm.height > 0) ? vm.height : (posterDims && posterDims.h > 0 ? posterDims.h : 0);
+    function applyBoxSize() {
+      if (document.fullscreenElement === vcard || document.webkitFullscreenElement === vcard) return;
+      var box = fitPlayingVideoBox(curW, curH, vcard.parentElement);
+      vcard.style.width = box.w + 'px';
+      vcard.style.height = box.h + 'px';
+    }
+
+    vcard.classList.add('playing', 'controls-open', 'is-buffering');
     vcard.innerHTML = '';
+    applyBoxSize();
+
+    var stage = document.createElement('div');
+    stage.className = 'vp-stage';
+
+    var posterImg = null;
+    if (posterUrl) {
+      posterImg = document.createElement('img');
+      posterImg.className = 'vp-poster';
+      posterImg.alt = '';
+      posterImg.onload = function () {
+        if (!curW && posterImg.naturalWidth > 0 && posterImg.naturalHeight > 0) {
+          curW = posterImg.naturalWidth;
+          curH = posterImg.naturalHeight;
+          applyBoxSize();
+        }
+      };
+      posterImg.src = posterUrl;
+      stage.appendChild(posterImg);
+    }
 
     var video = document.createElement('video');
-    video.controls = true;
+    video.className = 'vp-video';
+    video.controls = false;
     video.playsInline = true;
     video.setAttribute('playsinline', '');
     video.setAttribute('webkit-playsinline', '');
     video.preload = 'auto';
     if (posterUrl) video.poster = posterUrl;
-    if (vm.width > 0 && vm.height > 0) {
-      video.style.aspectRatio = vm.width + ' / ' + vm.height;
+    stage.appendChild(video);
+
+    // Top bar: H.265 audio-only badge + mute + collapse/restore button
+    var topBar = document.createElement('div');
+    topBar.className = 'vp-top';
+    var topLeft = document.createElement('div');
+    topLeft.className = 'vp-top-left';
+    var codecBadge = document.createElement('button');
+    codecBadge.type = 'button';
+    codecBadge.className = 'vp-badge';
+    codecBadge.hidden = true;
+    codecBadge.textContent = '仅音频 · 编码不支持';
+    codecBadge.title = '当前客户端不支持 H.265 画面编码，仅播放音频';
+    codecBadge.addEventListener('click', function (e) {
+      e.stopPropagation();
+      showToast('当前客户端不支持 H.265 画面，可在手机端查看画面');
+    });
+    topLeft.appendChild(codecBadge);
+
+    var topRight = document.createElement('div');
+    topRight.className = 'vp-top-right';
+    var muteBtn = document.createElement('button');
+    muteBtn.type = 'button';
+    muteBtn.className = 'vp-icon-btn';
+    muteBtn.setAttribute('aria-label', '静音');
+    muteBtn.title = '静音 (M)';
+    muteBtn.innerHTML = VP_ICONS.volOn;
+
+    var closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'vp-icon-btn';
+    closeBtn.setAttribute('aria-label', '收起视频');
+    closeBtn.title = '收起并恢复封面 (Esc)';
+    closeBtn.innerHTML = VP_ICONS.close;
+    topRight.appendChild(muteBtn);
+    topRight.appendChild(closeBtn);
+    topBar.appendChild(topLeft);
+    topBar.appendChild(topRight);
+    stage.appendChild(topBar);
+
+    // Center overlay: buffering spinner / play-pause circle / ended actions / error box
+    var center = document.createElement('div');
+    center.className = 'vp-center';
+    var spinWrap = document.createElement('div');
+    spinWrap.className = 'vp-spinner-wrap';
+    var spin = document.createElement('div');
+    spin.className = 'vp-spinner';
+    spinWrap.appendChild(spin);
+
+    var bigBtn = document.createElement('button');
+    bigBtn.type = 'button';
+    bigBtn.className = 'vp-big-btn';
+    bigBtn.setAttribute('aria-label', '播放');
+    bigBtn.innerHTML = VP_ICONS.play;
+    bigBtn.hidden = true;
+    center.appendChild(spinWrap);
+    center.appendChild(bigBtn);
+    stage.appendChild(center);
+
+    var endedBox = document.createElement('div');
+    endedBox.className = 'vp-ended';
+    endedBox.hidden = true;
+    var endedActs = document.createElement('div');
+    endedActs.className = 'vp-ended-acts';
+    var replayBtn = document.createElement('button');
+    replayBtn.type = 'button';
+    replayBtn.className = 'vp-pill primary';
+    replayBtn.innerHTML = VP_ICONS.replay + '<span>重播</span>';
+    var collapseEndBtn = document.createElement('button');
+    collapseEndBtn.type = 'button';
+    collapseEndBtn.className = 'vp-pill';
+    collapseEndBtn.innerHTML = VP_ICONS.close + '<span>收起</span>';
+    endedActs.appendChild(replayBtn);
+    endedActs.appendChild(collapseEndBtn);
+    endedBox.appendChild(endedActs);
+    stage.appendChild(endedBox);
+
+    var errBox = document.createElement('div');
+    errBox.className = 'vp-err-box';
+    errBox.hidden = true;
+    var errText = document.createElement('div');
+    errText.className = 'vp-err-text';
+    errText.textContent = '视频无法加载或已过期';
+    var errActs = document.createElement('div');
+    errActs.className = 'vp-err-acts';
+    var retryBtn = document.createElement('button');
+    retryBtn.type = 'button';
+    retryBtn.className = 'vp-pill primary';
+    retryBtn.textContent = '重试';
+    var collapseErrBtn = document.createElement('button');
+    collapseErrBtn.type = 'button';
+    collapseErrBtn.className = 'vp-pill';
+    collapseErrBtn.textContent = '收起';
+    errActs.appendChild(retryBtn);
+    errActs.appendChild(collapseErrBtn);
+    errBox.appendChild(errText);
+    errBox.appendChild(errActs);
+    stage.appendChild(errBox);
+
+    // Bottom bar: scrubbable progress bar + play/pause + time + fullscreen
+    var bottomBar = document.createElement('div');
+    bottomBar.className = 'vp-bottom';
+    var progWrap = document.createElement('div');
+    progWrap.className = 'vp-progress-wrap';
+    progWrap.setAttribute('role', 'slider');
+    progWrap.setAttribute('aria-label', '播放进度');
+    var track = document.createElement('div');
+    track.className = 'vp-track';
+    var bufEl = document.createElement('div');
+    bufEl.className = 'vp-buf';
+    var fillEl = document.createElement('div');
+    fillEl.className = 'vp-fill';
+    var thumbEl = document.createElement('div');
+    thumbEl.className = 'vp-thumb';
+    track.appendChild(bufEl);
+    track.appendChild(fillEl);
+    track.appendChild(thumbEl);
+    progWrap.appendChild(track);
+
+    var barRow = document.createElement('div');
+    barRow.className = 'vp-bar-row';
+    var barLeft = document.createElement('div');
+    barLeft.className = 'vp-bar-left';
+    var playBtn = document.createElement('button');
+    playBtn.type = 'button';
+    playBtn.className = 'vp-bar-btn';
+    playBtn.setAttribute('aria-label', '暂停');
+    playBtn.innerHTML = VP_ICONS.pauseSm;
+    var timeEl = document.createElement('span');
+    timeEl.className = 'vp-time';
+    var fallbackDur = (typeof vm.durationSeconds === 'number' && vm.durationSeconds > 0) ? vm.durationSeconds : 0;
+    timeEl.textContent = '0:00 / ' + formatVideoTime(fallbackDur);
+    barLeft.appendChild(playBtn);
+    barLeft.appendChild(timeEl);
+
+    var barRight = document.createElement('div');
+    barRight.className = 'vp-bar-right';
+    var fsBtn = document.createElement('button');
+    fsBtn.type = 'button';
+    fsBtn.className = 'vp-bar-btn';
+    fsBtn.setAttribute('aria-label', '全屏播放');
+    fsBtn.title = '全屏播放';
+    fsBtn.innerHTML = VP_ICONS.fsEnter;
+    var canCustomFs = !!(vcard.requestFullscreen || vcard.webkitRequestFullscreen);
+    var canNativeFs = typeof video.webkitEnterFullscreen === 'function';
+    if (!canCustomFs && !canNativeFs) fsBtn.hidden = true;
+    barRight.appendChild(fsBtn);
+
+    barRow.appendChild(barLeft);
+    barRow.appendChild(barRight);
+    bottomBar.appendChild(progWrap);
+    bottomBar.appendChild(barRow);
+    stage.appendChild(bottomBar);
+    vcard.appendChild(stage);
+
+    var hideTimer = null;
+    var pointerHoverBar = false;
+    var scrubbing = false;
+    var audioOnly = false;
+    var lastPointerType = (window.matchMedia && window.matchMedia('(pointer: coarse)').matches) ? 'touch' : 'mouse';
+    var alive = true;
+
+    function getDuration() {
+      if (isFinite(video.duration) && video.duration > 0) return video.duration;
+      return fallbackDur;
     }
 
-    var statusEl = document.createElement('div');
-    statusEl.className = 'video-status';
-    statusEl.textContent = '视频加载中…';
+    function clearHideTimer() {
+      if (hideTimer) { clearTimeout(hideTimer); hideTimer = null; }
+    }
 
-    var codecNoted = false;
-    function hideStatus() { statusEl.hidden = true; }
-    video.addEventListener('loadeddata', hideStatus);
-    video.addEventListener('playing', hideStatus);
-    video.addEventListener('loadedmetadata', function () {
-      if (!codecNoted && video.videoWidth === 0 && video.duration > 0) {
-        codecNoted = true;
-        hideStatus();
-        var note = document.createElement('div');
-        note.className = 'video-codec-note';
-        note.textContent = '当前客户端不支持该视频画面编码（可能为 H.265），仅播放音频';
-        vcard.appendChild(note);
+    function scheduleHideControls(delay) {
+      clearHideTimer();
+      if (!alive || video.paused || video.ended || scrubbing || pointerHoverBar || audioOnly) return;
+      if (vcard.classList.contains('is-buffering') || vcard.classList.contains('is-error')) return;
+      hideTimer = setTimeout(function () {
+        hideTimer = null;
+        if (!alive || video.paused || video.ended || scrubbing || pointerHoverBar || audioOnly) return;
+        vcard.classList.remove('controls-open', 'touch-controls');
+      }, delay || 2400);
+    }
+
+    function showControls(forTouch, delay) {
+      vcard.classList.add('controls-open');
+      if (forTouch) vcard.classList.add('touch-controls');
+      scheduleHideControls(delay);
+    }
+
+    function syncPlayState() {
+      var paused = video.paused || video.ended;
+      var ended = !!video.ended;
+      vcard.classList.toggle('is-paused', paused && !ended && !vcard.classList.contains('is-error'));
+      vcard.classList.toggle('is-ended', ended);
+      endedBox.hidden = !ended;
+      playBtn.innerHTML = paused ? VP_ICONS.playSm : VP_ICONS.pauseSm;
+      playBtn.setAttribute('aria-label', paused ? '播放' : '暂停');
+      bigBtn.innerHTML = paused ? VP_ICONS.play : VP_ICONS.pause;
+      bigBtn.setAttribute('aria-label', paused ? '播放' : '暂停');
+      bigBtn.hidden = ended || !spinWrap.hidden || !errBox.hidden;
+      if (paused) clearHideTimer();
+      else scheduleHideControls(lastPointerType === 'touch' ? 2400 : 2000);
+    }
+
+    function syncMuteState() {
+      var muted = !!video.muted;
+      muteBtn.innerHTML = muted ? VP_ICONS.volOff : VP_ICONS.volOn;
+      muteBtn.setAttribute('aria-label', muted ? '取消静音' : '静音');
+      muteBtn.title = muted ? '取消静音 (M)' : '静音 (M)';
+    }
+
+    function syncProgress(overridePct) {
+      var dur = getDuration();
+      var pct = 0;
+      var cur = video.currentTime || 0;
+      if (typeof overridePct === 'number') {
+        pct = Math.max(0, Math.min(1, overridePct));
+        cur = pct * dur;
+      } else if (dur > 0) {
+        pct = Math.max(0, Math.min(1, cur / dur));
       }
+      var pStr = (pct * 100).toFixed(2) + '%';
+      fillEl.style.width = pStr;
+      thumbEl.style.left = pStr;
+      timeEl.textContent = formatVideoTime(cur) + ' / ' + formatVideoTime(dur);
+      try {
+        if (dur > 0 && video.buffered && video.buffered.length) {
+          var end = video.buffered.end(video.buffered.length - 1);
+          bufEl.style.width = (Math.max(0, Math.min(1, end / dur)) * 100).toFixed(2) + '%';
+        }
+      } catch (e) {}
+    }
+
+    function setBuffering(on) {
+      vcard.classList.toggle('is-buffering', !!on);
+      spinWrap.hidden = !on;
+      bigBtn.hidden = !!on || !endedBox.hidden || !errBox.hidden;
+    }
+
+    function revealVideoFrame() {
+      setBuffering(false);
+      if (posterImg && !audioOnly && video.videoWidth > 0) {
+        posterImg.classList.add('hidden-frame');
+      }
+    }
+
+    function togglePlay() {
+      if (!errBox.hidden) return;
+      if (video.ended) {
+        try { video.currentTime = 0; } catch (e) {}
+        endedBox.hidden = true;
+        vcard.classList.remove('is-ended');
+      }
+      if (video.paused || video.ended) {
+        try {
+          var p = video.play();
+          if (p && p.catch) p.catch(function () { setBuffering(false); syncPlayState(); });
+        } catch (e) { setBuffering(false); syncPlayState(); }
+      } else {
+        try { video.pause(); } catch (e) {}
+      }
+    }
+
+    function toggleMute() {
+      video.muted = !video.muted;
+      syncMuteState();
+    }
+
+    function seekBy(delta) {
+      var dur = getDuration();
+      if (!dur) return;
+      var next = Math.max(0, Math.min(dur, (video.currentTime || 0) + delta));
+      try { video.currentTime = next; } catch (e) {}
+      syncProgress();
+      showControls(lastPointerType === 'touch', 2200);
+    }
+
+    function toggleFullscreen() {
+      if (audioOnly) return;
+      var fsEl = document.fullscreenElement || document.webkitFullscreenElement;
+      if (fsEl && (fsEl === vcard || vcard.contains(fsEl))) {
+        if (document.exitFullscreen) document.exitFullscreen().catch(function () {});
+        else if (document.webkitExitFullscreen) document.webkitExitFullscreen();
+        return;
+      }
+      if (canCustomFs) {
+        try {
+          var fn = vcard.requestFullscreen || vcard.webkitRequestFullscreen;
+          var res = fn.call(vcard);
+          if (res && res.catch) res.catch(function () {
+            if (canNativeFs) { try { video.webkitEnterFullscreen(); } catch (e) {} }
+          });
+        } catch (e) {
+          if (canNativeFs) { try { video.webkitEnterFullscreen(); } catch (e2) {} }
+        }
+      } else if (canNativeFs) {
+        try { video.webkitEnterFullscreen(); } catch (e) {}
+      }
+    }
+
+    function onFsChange() {
+      var isFs = (document.fullscreenElement === vcard || document.webkitFullscreenElement === vcard);
+      fsBtn.innerHTML = isFs ? VP_ICONS.fsExit : VP_ICONS.fsEnter;
+      fsBtn.setAttribute('aria-label', isFs ? '退出全屏' : '全屏播放');
+      fsBtn.title = isFs ? '退出全屏' : '全屏播放';
+      if (!isFs) applyBoxSize();
+    }
+    document.addEventListener('fullscreenchange', onFsChange);
+    document.addEventListener('webkitfullscreenchange', onFsChange);
+    window.addEventListener('resize', applyBoxSize);
+
+    // Media events
+    video.addEventListener('loadedmetadata', function () {
+      if (!alive) return;
+      if (video.videoWidth > 0 && video.videoHeight > 0) {
+        curW = video.videoWidth;
+        curH = video.videoHeight;
+        applyBoxSize();
+      } else if (video.duration > 0) {
+        audioOnly = true;
+        vcard.classList.add('audio-only', 'controls-open');
+        codecBadge.hidden = false;
+        fsBtn.hidden = true;
+        setBuffering(false);
+        clearHideTimer();
+      }
+      syncProgress();
+    });
+    video.addEventListener('loadeddata', function () {
+      if (!alive) return;
+      revealVideoFrame();
+      syncProgress();
+    });
+    video.addEventListener('playing', function () {
+      if (!alive) return;
+      revealVideoFrame();
+      syncPlayState();
+    });
+    video.addEventListener('play', function () { if (alive) syncPlayState(); });
+    video.addEventListener('pause', function () { if (alive) syncPlayState(); });
+    video.addEventListener('waiting', function () {
+      if (!alive || video.paused || video.ended) return;
+      setBuffering(true);
+    });
+    video.addEventListener('canplay', function () {
+      if (!alive) return;
+      setBuffering(false);
+    });
+    video.addEventListener('timeupdate', function () {
+      if (!alive || scrubbing) return;
+      syncProgress();
+    });
+    video.addEventListener('progress', function () {
+      if (!alive || scrubbing) return;
+      syncProgress();
+    });
+    video.addEventListener('volumechange', function () { if (alive) syncMuteState(); });
+    video.addEventListener('ended', function () {
+      if (!alive) return;
+      setBuffering(false);
+      syncProgress(1);
+      syncPlayState();
     });
     video.addEventListener('error', function () {
-      if (!activeVideo || activeVideo.video !== video) return;
-      hideStatus();
-      vcard.innerHTML = '';
-      var err = document.createElement('div');
-      err.className = 'video-err';
-      err.textContent = '视频无法加载或已过期，点按重试';
-      err.addEventListener('click', function (e) {
-        e.stopPropagation();
-        startInlineVideo(vcard, vm, posterUrl, restorePoster);
-      });
-      vcard.appendChild(err);
+      if (!alive || !activeVideo || activeVideo.video !== video) return;
+      setBuffering(false);
+      clearHideTimer();
+      vcard.classList.add('is-error', 'controls-open');
+      vcard.classList.remove('is-paused', 'is-ended');
+      bigBtn.hidden = true;
+      endedBox.hidden = true;
+      errBox.hidden = false;
     });
 
-    video.src = url;
-    vcard.appendChild(video);
-    vcard.appendChild(statusEl);
+    // Controls bindings
+    closeBtn.addEventListener('click', function (e) { e.stopPropagation(); stopActiveVideo(); });
+    collapseEndBtn.addEventListener('click', function (e) { e.stopPropagation(); stopActiveVideo(); });
+    collapseErrBtn.addEventListener('click', function (e) { e.stopPropagation(); stopActiveVideo(); });
+    replayBtn.addEventListener('click', function (e) { e.stopPropagation(); togglePlay(); });
+    retryBtn.addEventListener('click', function (e) {
+      e.stopPropagation();
+      startInlineVideo(vcard, vm, posterUrl, restorePoster, posterDims);
+    });
+    muteBtn.addEventListener('click', function (e) { e.stopPropagation(); toggleMute(); });
+    playBtn.addEventListener('click', function (e) { e.stopPropagation(); togglePlay(); });
+    bigBtn.addEventListener('click', function (e) { e.stopPropagation(); togglePlay(); });
+    fsBtn.addEventListener('click', function (e) { e.stopPropagation(); toggleFullscreen(); });
 
-    activeVideo = {card: vcard, video: video, restore: restorePoster};
+    topBar.addEventListener('mouseenter', function () { pointerHoverBar = true; clearHideTimer(); });
+    topBar.addEventListener('mouseleave', function () { pointerHoverBar = false; scheduleHideControls(1600); });
+    bottomBar.addEventListener('mouseenter', function () { pointerHoverBar = true; clearHideTimer(); });
+    bottomBar.addEventListener('mouseleave', function () { pointerHoverBar = false; scheduleHideControls(1600); });
+
+    stage.addEventListener('pointerdown', function (e) {
+      lastPointerType = e.pointerType || 'mouse';
+    });
+    stage.addEventListener('mousemove', function () {
+      if (lastPointerType === 'touch') return;
+      showControls(false, 2200);
+    });
+    stage.addEventListener('mouseleave', function () {
+      if (lastPointerType === 'touch' || video.paused || video.ended || scrubbing || audioOnly) return;
+      vcard.classList.remove('controls-open');
+      clearHideTimer();
+    });
+    stage.addEventListener('click', function (e) {
+      if (e.target.closest('button, .vp-progress-wrap, .vp-ended, .vp-err-box')) return;
+      e.stopPropagation();
+      if (audioOnly) { togglePlay(); return; }
+      if (lastPointerType === 'touch') {
+        if (video.paused) {
+          togglePlay();
+        } else if (vcard.classList.contains('controls-open')) {
+          vcard.classList.remove('controls-open', 'touch-controls');
+          clearHideTimer();
+        } else {
+          showControls(true, 3000);
+        }
+      } else {
+        togglePlay();
+      }
+    });
+    stage.addEventListener('dblclick', function (e) {
+      if (lastPointerType === 'touch') return;
+      if (e.target.closest('button, .vp-progress-wrap, .vp-ended, .vp-err-box')) return;
+      e.stopPropagation();
+      toggleFullscreen();
+    });
+
+    // Progress bar pointer scrubbing (touch + mouse)
+    function pctFromClientX(clientX) {
+      var rect = track.getBoundingClientRect();
+      if (!rect.width) return 0;
+      return Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+    }
+    function commitScrub(clientX) {
+      var pct = pctFromClientX(clientX);
+      syncProgress(pct);
+      var dur = getDuration();
+      if (dur > 0) {
+        try { video.currentTime = pct * dur; } catch (e) {}
+      }
+    }
+    progWrap.addEventListener('pointerdown', function (e) {
+      e.stopPropagation();
+      if (e.cancelable) e.preventDefault();
+      scrubbing = true;
+      vcard.classList.add('is-scrubbing', 'controls-open');
+      clearHideTimer();
+      try { progWrap.setPointerCapture(e.pointerId); } catch (err) {}
+      commitScrub(e.clientX);
+    });
+    progWrap.addEventListener('pointermove', function (e) {
+      if (!scrubbing) return;
+      e.stopPropagation();
+      commitScrub(e.clientX);
+    });
+    function finishScrub(e) {
+      if (!scrubbing) return;
+      e.stopPropagation();
+      commitScrub(e.clientX);
+      scrubbing = false;
+      vcard.classList.remove('is-scrubbing');
+      scheduleHideControls(2200);
+    }
+    progWrap.addEventListener('pointerup', finishScrub);
+    progWrap.addEventListener('pointercancel', finishScrub);
+    progWrap.addEventListener('click', function (e) { e.stopPropagation(); });
+
+    video.src = url;
+    activeVideo = {
+      card: vcard,
+      video: video,
+      restore: restorePoster,
+      togglePlay: togglePlay,
+      toggleMute: toggleMute,
+      seekBy: seekBy,
+      cleanup: function () {
+        alive = false;
+        clearHideTimer();
+        document.removeEventListener('fullscreenchange', onFsChange);
+        document.removeEventListener('webkitfullscreenchange', onFsChange);
+        window.removeEventListener('resize', applyBoxSize);
+      }
+    };
     if (videoOffscreenIo) videoOffscreenIo.observe(vcard);
-    try { video.play().catch(function () { hideStatus(); }); } catch (e) { hideStatus(); }
+    try {
+      var playPromise = video.play();
+      if (playPromise && playPromise.catch) {
+        playPromise.catch(function () {
+          setBuffering(false);
+          syncPlayState();
+        });
+      }
+    } catch (e) {
+      setBuffering(false);
+      syncPlayState();
+    }
   }
+
+  // Desktop keyboard shortcuts (Esc collapses video/lightbox/modals; Space/Arrows/M control active video)
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape') {
+      if (!lb.hidden) { closeLightbox(); return; }
+      if (!sheetMask.hidden) { closeDeleteSheet(); return; }
+      if (!composerMask.hidden) { closeComposer(); return; }
+      if (activeVideo) { stopActiveVideo(); return; }
+      return;
+    }
+    if (!activeVideo || !lb.hidden || !sheetMask.hidden || !composerMask.hidden) return;
+    var tag = (document.activeElement && document.activeElement.tagName) || '';
+    if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+    if (e.key === ' ') {
+      e.preventDefault();
+      activeVideo.togglePlay();
+    } else if (e.key === 'ArrowLeft') {
+      e.preventDefault();
+      activeVideo.seekBy(-5);
+    } else if (e.key === 'ArrowRight') {
+      e.preventDefault();
+      activeVideo.seekBy(5);
+    } else if (e.key === 'm' || e.key === 'M') {
+      activeVideo.toggleMute();
+    }
+  });
 
   function avatarColor(seed) {
     var palette = ['#576b95', '#5b8c5a', '#b56576', '#4a7c9b', '#8d6e63', '#6d597a', '#3d7a74'];
@@ -1929,7 +2837,7 @@
     if (loading || ptrRefreshing) return false;
     if (!lb.hidden || !composerMask.hidden || !sheetMask.hidden) return false;
     if (scrollTopNow() > 0) return false;
-    if (target && target.closest && target.closest('button, a, input, textarea, video, .dots-pop')) return false;
+    if (target && target.closest && target.closest('button, a, input, textarea, video, .dots-pop, .video-card.playing')) return false;
     if (isMouse && target && target.closest &&
         target.closest('.post-text, .comment-row, .likes-row, .share-card, .post-subline')) {
       return false;
@@ -2282,11 +3190,14 @@
       var vcard = document.createElement('div');
       vcard.className = 'video-card';
       var posterOk = '';
+      var posterDims = {w: Number(vm.width) || 0, h: Number(vm.height) || 0};
       var vbox = fitMediaBox(vm.width, vm.height, 196, 260, 120, 140);
       var dstr = formatDur(vm.durationSeconds);
 
       function renderVideoPoster() {
         vcard.classList.remove('playing');
+        vcard.style.width = '';
+        vcard.style.height = '';
         vcard.innerHTML = '';
         var vimg = document.createElement('img');
         vimg.loading = 'lazy';
@@ -2296,12 +3207,22 @@
           vimg.style.width = vbox.w + 'px';
           vimg.style.height = vbox.h + 'px';
         }
-        vimg.onload = function () { posterOk = vimg.currentSrc || vimg.src; };
+        vimg.onload = function () {
+          posterOk = vimg.currentSrc || vimg.src;
+          if (!posterDims.w && vimg.naturalWidth > 0 && vimg.naturalHeight > 0) {
+            posterDims.w = vimg.naturalWidth;
+            posterDims.h = vimg.naturalHeight;
+          }
+        };
         vimg.onerror = function () { vimg.style.opacity = '0'; };
         vimg.src = vm.thumbUrl || vm.fullUrl;
         vcard.appendChild(vimg);
+        var scrim = document.createElement('div');
+        scrim.className = 'video-scrim';
+        vcard.appendChild(scrim);
         var play = document.createElement('div');
         play.className = 'video-play';
+        play.innerHTML = VP_ICONS.play;
         vcard.appendChild(play);
         if (dstr) {
           var dur = document.createElement('div');
@@ -2314,7 +3235,7 @@
       renderVideoPoster();
       vcard.addEventListener('click', function () {
         if (vcard.classList.contains('playing')) return;
-        startInlineVideo(vcard, vm, posterOk, renderVideoPoster);
+        startInlineVideo(vcard, vm, posterOk, renderVideoPoster, posterDims);
       });
       mwrap.appendChild(vcard);
       body.appendChild(mwrap);

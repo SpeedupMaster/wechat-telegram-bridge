@@ -778,12 +778,17 @@ class MomentsMiniAppTests(unittest.IsolatedAsyncioTestCase):
             n_all = await r.json()
         self.assertEqual(len(n_all["items"]), 2)
 
-        # 6) moments.html constraints remain intact
+        # 6) moments.html constraints remain intact (including refined custom video player & collapse controls)
         html_src = load_text("moments.html")
         self.assertNotIn("backdrop-filter", html_src)
         self.assertIn("delete_comment", html_src)
         self.assertIn("channels_live", html_src)
         self.assertIn("ting_listen", html_src)
+        self.assertIn("fitPlayingVideoBox", html_src)
+        self.assertIn("video.controls = false", html_src)
+        self.assertIn("收起视频", html_src)
+        self.assertIn("vp-progress-wrap", html_src)
+        self.assertIn("audio-only", html_src)
 
 
 if __name__ == "__main__":
