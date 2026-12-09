@@ -1,0 +1,1617 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<title>朋友圈</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #ffffff;
+    --fg: #191919;
+    --wx-blue: #576b95;
+    --time: #b2b2b2;
+    --divider: #ededed;
+    --nav-bg: rgba(237, 237, 237, 0.94);
+    --nav-border: rgba(0, 0, 0, 0.08);
+    --card-bg: #f7f7f7;
+    --card-active: #ececec;
+    --like-divider: rgba(0, 0, 0, 0.06);
+    --dot-bg: #f7f7f7;
+    --dot-active: #e6e6e6;
+    --pop-bg: #4c4c4c;
+    --pop-fg: #ffffff;
+    --pop-div: rgba(255, 255, 255, 0.14);
+    --avatar-bg: #d9dde3;
+    --notice: #b2b2b2;
+    --err: #d9383a;
+    --accent: #07c160;
+    --safe-top: env(safe-area-inset-top, 0px);
+    --safe-bottom: env(safe-area-inset-bottom, 0px);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #111111;
+      --fg: rgba(255, 255, 255, 0.88);
+      --wx-blue: #7d90a9;
+      --time: rgba(255, 255, 255, 0.36);
+      --divider: rgba(255, 255, 255, 0.08);
+      --nav-bg: rgba(17, 17, 17, 0.94);
+      --nav-border: rgba(255, 255, 255, 0.08);
+      --card-bg: #1f1f1f;
+      --card-active: #2a2a2a;
+      --like-divider: rgba(255, 255, 255, 0.07);
+      --dot-bg: #1f1f1f;
+      --dot-active: #2c2c2c;
+      --pop-bg: #383838;
+      --pop-fg: rgba(255, 255, 255, 0.92);
+      --pop-div: rgba(255, 255, 255, 0.12);
+      --avatar-bg: #2a2e34;
+      --notice: rgba(255, 255, 255, 0.36);
+      --err: #f07167;
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #111111;
+    --fg: rgba(255, 255, 255, 0.88);
+    --wx-blue: #7d90a9;
+    --time: rgba(255, 255, 255, 0.36);
+    --divider: rgba(255, 255, 255, 0.08);
+    --nav-bg: rgba(17, 17, 17, 0.94);
+    --nav-border: rgba(255, 255, 255, 0.08);
+    --card-bg: #1f1f1f;
+    --card-active: #2a2a2a;
+    --like-divider: rgba(255, 255, 255, 0.07);
+    --dot-bg: #1f1f1f;
+    --dot-active: #2c2c2c;
+    --pop-bg: #383838;
+    --pop-fg: rgba(255, 255, 255, 0.92);
+    --pop-div: rgba(255, 255, 255, 0.12);
+    --avatar-bg: #2a2e34;
+    --notice: rgba(255, 255, 255, 0.36);
+    --err: #f07167;
+  }
+
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: var(--bg);
+    color: var(--fg);
+  }
+  body {
+    font: 15.5px/1.48 -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB",
+          "Microsoft YaHei UI", "Microsoft YaHei", "Helvetica Neue", Arial, sans-serif;
+    -webkit-text-size-adjust: 100%;
+    -webkit-font-smoothing: antialiased;
+    overflow-wrap: break-word;
+    padding-bottom: calc(28px + var(--safe-bottom));
+  }
+
+  .app-shell {
+    max-width: 640px;
+    margin: 0 auto;
+    min-height: 100vh;
+    background: var(--bg);
+    position: relative;
+  }
+
+  /* Fixed WeChat Moments navigation bar (transparent over cover -> #EDEDED on scroll) */
+  .navbar {
+    position: fixed;
+    top: 0;
+    left: 50%;
+    transform: translateX(-50%);
+    width: 100%;
+    max-width: 640px;
+    z-index: 30;
+    height: calc(46px + var(--safe-top));
+    padding: var(--safe-top) 52px 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: transparent;
+    border-bottom: 0.5px solid transparent;
+    transition: background 0.18s ease, border-color 0.18s ease;
+  }
+  .navbar.solid {
+    background: var(--nav-bg);
+    border-bottom-color: var(--nav-border);
+    -webkit-backdrop-filter: saturate(180%) blur(18px);
+    backdrop-filter: saturate(180%) blur(18px);
+  }
+  .nav-title {
+    font-size: 16.5px;
+    font-weight: 600;
+    letter-spacing: 0.01em;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    color: var(--fg);
+    opacity: 0;
+    transition: opacity 0.18s ease;
+    pointer-events: none;
+  }
+  .navbar.solid .nav-title { opacity: 1; }
+  .nav-btn {
+    position: absolute;
+    bottom: 5px;
+    width: 36px;
+    height: 36px;
+    border: 0;
+    background: transparent;
+    color: #ffffff;
+    cursor: pointer;
+    border-radius: 8px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    transition: color 0.18s ease, background 0.14s ease, transform 0.2s ease;
+    filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.35));
+  }
+  .navbar.solid .nav-btn {
+    color: var(--fg);
+    filter: none;
+  }
+  .nav-btn:active { background: rgba(128, 128, 128, 0.18); }
+  .nav-btn.left { left: 8px; }
+  .nav-btn.right { right: 8px; }
+  .nav-btn[hidden] { display: none; }
+  .nav-btn.spinning svg { animation: spin 0.75s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  /* Cover banner matching WeChat Moments screenshot 1 */
+  .cover {
+    position: relative;
+    height: calc(252px + var(--safe-top));
+    background:
+      radial-gradient(ellipse at 22% 18%, rgba(125, 148, 175, 0.34), transparent 56%),
+      radial-gradient(ellipse at 82% 28%, rgba(87, 107, 149, 0.28), transparent 58%),
+      linear-gradient(160deg, #323b46 0%, #262d36 52%, #1d2229 100%);
+    margin-bottom: 34px;
+    user-select: none;
+  }
+  .cover::after {
+    content: "";
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 92px;
+    background: linear-gradient(to top, rgba(0, 0, 0, 0.42), transparent);
+    pointer-events: none;
+  }
+  .cover-profile {
+    position: absolute;
+    right: 14px;
+    bottom: -22px;
+    z-index: 3;
+    display: flex;
+    align-items: flex-start;
+    gap: 14px;
+    max-width: calc(100% - 28px);
+  }
+  .cover-name {
+    color: #ffffff;
+    font-size: 16.5px;
+    font-weight: 600;
+    line-height: 22px;
+    margin-top: 16px;
+    text-shadow: 0 1px 4px rgba(0, 0, 0, 0.52);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 62vw;
+  }
+  .cover-avatar {
+    width: 66px;
+    height: 66px;
+    border-radius: 7px;
+    overflow: hidden;
+    background: var(--avatar-bg);
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.16);
+    flex: 0 0 auto;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: #ffffff;
+    font-size: 24px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .cover-avatar img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+  }
+
+  /* Post list & individual WeChat Moments item */
+  .feed { padding: 0; }
+  .post {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 14px 16px 14px 14px;
+    border-bottom: 0.5px solid var(--divider);
+  }
+  .post-avatar {
+    width: 42px;
+    height: 42px;
+    border-radius: 5px;
+    overflow: hidden;
+    background: var(--avatar-bg);
+    flex: 0 0 auto;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: #ffffff;
+    font-size: 16px;
+    font-weight: 600;
+    margin-top: 1px;
+  }
+  .post-avatar img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+  }
+  .post-body {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+  .post-author {
+    display: inline-block;
+    color: var(--wx-blue);
+    font-size: 15.5px;
+    font-weight: 600;
+    line-height: 1.32;
+    cursor: pointer;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .post-author:active { opacity: 0.65; }
+
+  /* Body text + WeChat 5-line fold ("全文" / "收起") */
+  .post-text {
+    margin-top: 3px;
+    font-size: 15.5px;
+    line-height: 1.48;
+    color: var(--fg);
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+  .post-text.clamped {
+    display: -webkit-box;
+    -webkit-line-clamp: 5;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+  .fold-btn {
+    display: inline-block;
+    margin-top: 3px;
+    padding: 2px 0;
+    border: 0;
+    background: transparent;
+    color: var(--wx-blue);
+    font-size: 14.5px;
+    line-height: 1.3;
+    cursor: pointer;
+  }
+  .fold-btn:active { opacity: 0.6; }
+
+  /* Media grids: exact WeChat layout rules (1 adaptive, 4 = 2x2, others = 3-col) */
+  .media-wrap { margin-top: 8px; }
+  .media-single {
+    display: inline-block;
+    max-width: 215px;
+    max-height: 245px;
+    border-radius: 2px;
+    overflow: hidden;
+    background: var(--card-bg);
+    cursor: pointer;
+    line-height: 0;
+  }
+  .media-single img {
+    display: block;
+    max-width: 215px;
+    max-height: 245px;
+    min-width: 84px;
+    min-height: 84px;
+    width: auto;
+    height: auto;
+    object-fit: cover;
+  }
+  .media-grid {
+    display: grid;
+    gap: 5px;
+  }
+  .media-grid.g4 {
+    grid-template-columns: repeat(2, 95px);
+    width: 195px;
+  }
+  .media-grid.g9 {
+    grid-template-columns: repeat(3, 1fr);
+    max-width: 286px;
+  }
+  .media-cell {
+    position: relative;
+    aspect-ratio: 1 / 1;
+    overflow: hidden;
+    background: var(--card-bg);
+    border-radius: 1.5px;
+    cursor: pointer;
+  }
+  .media-cell img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+  }
+  .media-broken {
+    width: 100%;
+    height: 100%;
+    min-height: 84px;
+    min-width: 84px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--time);
+    font-size: 12px;
+    background: var(--card-bg);
+    padding: 8px;
+    text-align: center;
+  }
+
+  /* Video card matching screenshot 1 (Rachel) */
+  .video-card {
+    position: relative;
+    display: inline-block;
+    max-width: 196px;
+    max-height: 260px;
+    min-width: 120px;
+    min-height: 140px;
+    border-radius: 2px;
+    overflow: hidden;
+    background: #1a1d22;
+    cursor: pointer;
+    line-height: 0;
+  }
+  .video-card img {
+    display: block;
+    max-width: 196px;
+    max-height: 260px;
+    min-width: 120px;
+    min-height: 140px;
+    width: auto;
+    height: auto;
+    object-fit: cover;
+  }
+  .video-play {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    transform: translate(-50%, -50%);
+    width: 46px;
+    height: 46px;
+    border-radius: 50%;
+    border: 1.5px solid rgba(255, 255, 255, 0.9);
+    background: rgba(0, 0, 0, 0.28);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    pointer-events: none;
+  }
+  .video-play::after {
+    content: "";
+    display: block;
+    width: 0;
+    height: 0;
+    margin-left: 3px;
+    border-style: solid;
+    border-width: 8px 0 8px 14px;
+    border-color: transparent transparent transparent rgba(255, 255, 255, 0.95);
+  }
+  .video-dur {
+    position: absolute;
+    right: 6px;
+    bottom: 6px;
+    padding: 1px 5px;
+    border-radius: 3px;
+    background: rgba(0, 0, 0, 0.52);
+    color: #ffffff;
+    font-size: 11px;
+    line-height: 1.3;
+  }
+
+  /* Share card (link / Official Account article / Channels) */
+  .share-card {
+    margin-top: 8px;
+    padding: 6px 8px;
+    background: var(--card-bg);
+    border-radius: 2px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    cursor: pointer;
+    text-decoration: none;
+    color: inherit;
+    transition: background 0.12s ease;
+  }
+  .share-card:active { background: var(--card-active); }
+  .share-card.no-link { cursor: default; }
+  .share-icon {
+    width: 42px;
+    height: 42px;
+    border-radius: 2px;
+    flex: 0 0 auto;
+    background: rgba(87, 107, 149, 0.13);
+    color: var(--wx-blue);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 20px;
+  }
+  .share-info {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+  .share-title {
+    font-size: 14px;
+    line-height: 1.35;
+    color: var(--fg);
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+  .share-src {
+    margin-top: 2px;
+    font-size: 12px;
+    color: var(--time);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  /* Location & channels source line */
+  .post-subline {
+    margin-top: 6px;
+    font-size: 12px;
+    line-height: 1.35;
+    color: var(--wx-blue);
+  }
+
+  /* Bottom meta row: timestamp on left, WeChat "••" pill + slide-out popover on right */
+  .post-meta {
+    margin-top: 8px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    position: relative;
+    min-height: 22px;
+  }
+  .post-time {
+    font-size: 12px;
+    color: var(--time);
+  }
+  .meta-right {
+    position: relative;
+    display: flex;
+    align-items: center;
+  }
+  .dots-btn {
+    width: 32px;
+    height: 20px;
+    border: 0;
+    border-radius: 4px;
+    background: var(--dot-bg);
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    padding: 0;
+    transition: background 0.12s ease;
+  }
+  .dots-btn:active { background: var(--dot-active); }
+  .dots-btn span {
+    width: 4px;
+    height: 4px;
+    border-radius: 50%;
+    background: var(--wx-blue);
+    display: block;
+  }
+  .dots-pop {
+    position: absolute;
+    right: 40px;
+    top: 50%;
+    transform: translateY(-50%);
+    z-index: 10;
+    background: var(--pop-bg);
+    color: var(--pop-fg);
+    border-radius: 5px;
+    display: flex;
+    align-items: center;
+    white-space: nowrap;
+    box-shadow: 0 3px 12px rgba(0, 0, 0, 0.22);
+    overflow: hidden;
+    animation: popIn 0.13s ease-out;
+  }
+  .dots-pop[hidden] { display: none; }
+  @keyframes popIn {
+    from { opacity: 0; transform: translate(8px, -50%) scaleX(0.88); }
+    to { opacity: 1; transform: translate(0, -50%) scaleX(1); }
+  }
+  .pop-act {
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font-size: 13px;
+    padding: 8px 13px;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .pop-act:active { background: rgba(255, 255, 255, 0.12); }
+  .pop-div {
+    width: 0.5px;
+    height: 16px;
+    background: var(--pop-div);
+  }
+
+  /* Likes & comments light-gray bubble matching screenshot 2 */
+  .interact-box {
+    margin-top: 8px;
+    background: var(--card-bg);
+    border-radius: 4px;
+    overflow: hidden;
+    font-size: 14px;
+    line-height: 1.45;
+  }
+  .likes-row {
+    padding: 6px 10px;
+    color: var(--wx-blue);
+    font-weight: 500;
+    word-break: break-word;
+  }
+  .heart-ico {
+    display: inline-block;
+    width: 14px;
+    height: 14px;
+    vertical-align: -2px;
+    margin-right: 5px;
+    color: var(--wx-blue);
+  }
+  .like-name {
+    color: var(--wx-blue);
+    cursor: pointer;
+  }
+  .like-name:active { opacity: 0.6; }
+  .like-sep { color: var(--wx-blue); }
+  .comments-list {
+    padding: 6px 10px 7px;
+  }
+  .likes-row + .comments-list {
+    border-top: 0.5px solid var(--like-divider);
+  }
+  .comment-row {
+    margin: 2px 0;
+    color: var(--fg);
+    word-break: break-word;
+  }
+  .cm-name {
+    color: var(--wx-blue);
+    font-weight: 500;
+    cursor: pointer;
+  }
+  .cm-name:active { opacity: 0.6; }
+  .cm-badge {
+    color: var(--time);
+    font-size: 12.5px;
+  }
+
+  /* Footer / loading / album notice / empty & error states */
+  .footer {
+    padding: 20px 16px 24px;
+    text-align: center;
+    color: var(--notice);
+    font-size: 13px;
+  }
+  .load-more-btn {
+    border: 0;
+    background: var(--card-bg);
+    color: var(--wx-blue);
+    font-size: 14px;
+    font-weight: 500;
+    padding: 9px 22px;
+    border-radius: 18px;
+    cursor: pointer;
+  }
+  .load-more-btn:active { background: var(--card-active); }
+  .notice-line {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    color: var(--notice);
+    font-size: 12.5px;
+  }
+  .notice-line::before,
+  .notice-line::after {
+    content: "";
+    height: 0.5px;
+    width: 36px;
+    background: var(--divider);
+  }
+  .state-box {
+    padding: 48px 24px;
+    text-align: center;
+    color: var(--time);
+    font-size: 14.5px;
+  }
+  .state-box.err { color: var(--err); }
+  .retry-btn {
+    margin-top: 14px;
+    border: 0;
+    background: var(--accent);
+    color: #ffffff;
+    font-size: 14px;
+    font-weight: 500;
+    padding: 8px 20px;
+    border-radius: 6px;
+    cursor: pointer;
+  }
+
+  /* Fullscreen swipeable photo lightbox */
+  .lightbox {
+    position: fixed;
+    inset: 0;
+    z-index: 100;
+    background: rgba(0, 0, 0, 0.96);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    user-select: none;
+  }
+  .lightbox[hidden] { display: none; }
+  .lb-bar {
+    position: absolute;
+    top: var(--safe-top);
+    left: 0;
+    right: 0;
+    height: 48px;
+    padding: 0 14px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    color: #ffffff;
+    font-size: 14px;
+    z-index: 3;
+  }
+  .lb-close, .lb-nav {
+    border: 0;
+    background: rgba(255, 255, 255, 0.14);
+    color: #ffffff;
+    border-radius: 50%;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .lb-close { width: 34px; height: 34px; font-size: 20px; }
+  .lb-nav {
+    position: absolute;
+    top: 50%;
+    transform: translateY(-50%);
+    width: 38px;
+    height: 38px;
+    font-size: 22px;
+    z-index: 3;
+  }
+  .lb-nav.prev { left: 10px; }
+  .lb-nav.next { right: 10px; }
+  .lb-nav[hidden] { display: none; }
+  .lb-img {
+    max-width: 100vw;
+    max-height: calc(100vh - 96px);
+    object-fit: contain;
+    display: block;
+  }
+  .lb-spin {
+    position: absolute;
+    color: rgba(255, 255, 255, 0.72);
+    font-size: 13px;
+  }
+  .lb-spin[hidden] { display: none; }
+
+  /* Fullscreen video player modal */
+  .video-modal {
+    position: fixed;
+    inset: 0;
+    z-index: 100;
+    background: rgba(0, 0, 0, 0.96);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+  }
+  .video-modal[hidden] { display: none; }
+  .video-modal video {
+    max-width: 100vw;
+    max-height: calc(100vh - 96px);
+    background: #000000;
+  }
+  .video-msg {
+    margin-top: 12px;
+    color: rgba(255, 255, 255, 0.78);
+    font-size: 13px;
+  }
+  .video-msg[hidden] { display: none; }
+</style>
+</head>
+<body>
+<div class="app-shell">
+  <header class="navbar" id="navbar">
+    <button class="nav-btn left" id="backBtn" type="button" aria-label="返回" hidden>
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
+    </button>
+    <div class="nav-title" id="navTitle">朋友圈</div>
+    <button class="nav-btn right" id="refreshBtn" type="button" aria-label="刷新">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
+    </button>
+  </header>
+
+  <section class="cover" id="cover">
+    <div class="cover-profile">
+      <div class="cover-name" id="coverName">朋友圈</div>
+      <div class="cover-avatar" id="coverAvatar"></div>
+    </div>
+  </section>
+
+  <main class="feed" id="feed"></main>
+  <div class="footer" id="footer"></div>
+</div>
+
+<div class="lightbox" id="lightbox" hidden>
+  <div class="lb-bar">
+    <span id="lbCounter"></span>
+    <button class="lb-close" id="lbClose" type="button" aria-label="关闭">×</button>
+  </div>
+  <button class="lb-nav prev" id="lbPrev" type="button" aria-label="上一张" hidden>‹</button>
+  <button class="lb-nav next" id="lbNext" type="button" aria-label="下一张" hidden>›</button>
+  <div class="lb-spin" id="lbSpin" hidden>原图加载中…</div>
+  <img class="lb-img" id="lbImg" alt="朋友圈图片">
+</div>
+
+<div class="video-modal" id="videoModal" hidden>
+  <div class="lb-bar">
+    <span>视频播放</span>
+    <button class="lb-close" id="videoClose" type="button" aria-label="关闭">×</button>
+  </div>
+  <video id="videoPlayer" controls playsinline preload="metadata"></video>
+  <div class="video-msg" id="videoMsg" hidden></div>
+</div>
+
+<script nonce="__NONCE__">
+(function () {
+  var CFG = __CFG__;
+  var base = CFG.base || '';
+  var eid = CFG.eid || 'feed';
+  var sig = CFG.sig || '';
+
+  // Telegram Mini App initData & theme extraction (matching history.html)
+  var hp = {};
+  try {
+    location.hash.slice(1).split('&').forEach(function (kv) {
+      var i = kv.indexOf('=');
+      if (i > 0) hp[decodeURIComponent(kv.slice(0, i))] = decodeURIComponent(kv.slice(i + 1));
+    });
+  } catch (e) {}
+
+  var initData = hp.tgWebAppData || '';
+  try {
+    if (initData) sessionStorage.setItem('tgWebAppData', initData);
+    else initData = sessionStorage.getItem('tgWebAppData') || '';
+  } catch (e) {}
+
+  var inTg = !!(initData || hp.tgWebAppVersion);
+  var theme = null;
+  try {
+    var rawTheme = hp.tgWebAppThemeParams || sessionStorage.getItem('tgWebAppThemeParams');
+    if (rawTheme) {
+      sessionStorage.setItem('tgWebAppThemeParams', rawTheme);
+      theme = JSON.parse(rawTheme);
+    }
+  } catch (e) {}
+
+  var root = document.documentElement;
+  function okColor(c) { return typeof c === 'string' && /^#[0-9a-fA-F]{6}$/.test(c); }
+  function isDarkHex(c) {
+    if (!okColor(c)) return false;
+    var r = parseInt(c.slice(1, 3), 16), g = parseInt(c.slice(3, 5), 16), b = parseInt(c.slice(5, 7), 16);
+    return (r * 0.299 + g * 0.587 + b * 0.114) < 138;
+  }
+  var sysDark = !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+  var dark = (theme && okColor(theme.bg_color)) ? isDarkHex(theme.bg_color) : sysDark;
+  root.setAttribute('data-theme', dark ? 'dark' : 'light');
+
+  function postTg(type, data) {
+    try {
+      if (window.TelegramWebviewProxy && window.TelegramWebviewProxy.postEvent) {
+        window.TelegramWebviewProxy.postEvent(type, JSON.stringify(data || ''));
+      } else if (window.external && 'notify' in window.external) {
+        window.external.notify(JSON.stringify({eventType: type, eventData: data || ''}));
+      } else if (window.parent !== window) {
+        window.parent.postMessage(JSON.stringify({eventType: type, eventData: data || ''}), '*');
+      } else { return false; }
+      return true;
+    } catch (e) { return false; }
+  }
+  if (inTg) {
+    var hdrColor = dark ? '#111111' : '#323b46';
+    var bgColor = dark ? '#111111' : '#ffffff';
+    postTg('web_app_set_header_color', {color: hdrColor});
+    postTg('web_app_set_background_color', {color: bgColor});
+    postTg('web_app_expand');
+    postTg('web_app_ready');
+  }
+
+  function openExternalUrl(u) {
+    if (!u) return;
+    if (!(inTg && postTg('web_app_open_link', {url: u}))) window.open(u, '_blank', 'noopener');
+  }
+
+  var navbar = document.getElementById('navbar');
+  var navTitle = document.getElementById('navTitle');
+  var backBtn = document.getElementById('backBtn');
+  var refreshBtn = document.getElementById('refreshBtn');
+  var coverEl = document.getElementById('cover');
+  var coverName = document.getElementById('coverName');
+  var coverAvatar = document.getElementById('coverAvatar');
+  var feedEl = document.getElementById('feed');
+  var footerEl = document.getElementById('footer');
+
+  var lb = document.getElementById('lightbox');
+  var lbImg = document.getElementById('lbImg');
+  var lbCounter = document.getElementById('lbCounter');
+  var lbSpin = document.getElementById('lbSpin');
+  var lbPrev = document.getElementById('lbPrev');
+  var lbNext = document.getElementById('lbNext');
+  var lbClose = document.getElementById('lbClose');
+  var lbItems = [];
+  var lbIdx = 0;
+
+  var videoModal = document.getElementById('videoModal');
+  var videoPlayer = document.getElementById('videoPlayer');
+  var videoMsg = document.getElementById('videoMsg');
+  var videoClose = document.getElementById('videoClose');
+
+  var ticket = '';
+  var openPop = null;
+  var loading = false;
+  var navStack = []; // saved views when drilling into a friend's album
+  var state = {
+    mode: CFG.initialMomentId ? 'single' : (CFG.initialAuthor ? 'album' : 'feed'),
+    author: CFG.initialAuthor || '',
+    momentId: CFG.initialMomentId || '',
+    profile: {id: '', name: '朋友圈', avatarUrl: ''},
+    posts: [],
+    next: null,
+    notice: '',
+    hasLoaded: false
+  };
+
+  function closePop() {
+    if (openPop) {
+      openPop.hidden = true;
+      openPop = null;
+    }
+  }
+  document.addEventListener('click', function () { closePop(); });
+
+  // Sticky navbar scroll transition (screenshot 1 -> screenshot 2)
+  function updateNavbar() {
+    var solid = state.mode === 'single' || window.scrollY > 175;
+    navbar.classList.toggle('solid', solid);
+    if (inTg) {
+      postTg('web_app_set_header_color', {color: solid ? (dark ? '#111111' : '#ededed') : (dark ? '#111111' : '#323b46')});
+    }
+  }
+  window.addEventListener('scroll', updateNavbar, {passive: true});
+
+  // Lightbox with swipe support
+  function showLbItem(idx) {
+    if (!lbItems.length) return;
+    lbIdx = (idx + lbItems.length) % lbItems.length;
+    var item = lbItems[lbIdx];
+    lbCounter.textContent = lbItems.length > 1 ? ((lbIdx + 1) + ' / ' + lbItems.length) : '';
+    lbPrev.hidden = lbItems.length <= 1;
+    lbNext.hidden = lbItems.length <= 1;
+    lbSpin.hidden = false;
+    var targetSrc = item.fullUrl || item.thumbUrl;
+    var fallbackSrc = item.thumbUrl || '';
+    lbImg.onload = function () { lbSpin.hidden = true; };
+    lbImg.onerror = function () {
+      if (fallbackSrc && lbImg.src !== fallbackSrc) {
+        lbImg.src = fallbackSrc;
+      } else {
+        lbSpin.textContent = '图片加载失败';
+      }
+    };
+    lbImg.src = targetSrc;
+  }
+  function openLightbox(items, idx) {
+    lbItems = items || [];
+    if (!lbItems.length) return;
+    lbSpin.textContent = '原图加载中…';
+    lb.hidden = false;
+    showLbItem(idx || 0);
+  }
+  function closeLightbox() {
+    lb.hidden = true;
+    lbImg.removeAttribute('src');
+    lbItems = [];
+  }
+  lbClose.addEventListener('click', function (e) { e.stopPropagation(); closeLightbox(); });
+  lbPrev.addEventListener('click', function (e) { e.stopPropagation(); showLbItem(lbIdx - 1); });
+  lbNext.addEventListener('click', function (e) { e.stopPropagation(); showLbItem(lbIdx + 1); });
+  lb.addEventListener('click', function (e) {
+    if (e.target === lb || e.target === lbImg) closeLightbox();
+  });
+  var touchX = 0;
+  lb.addEventListener('touchstart', function (e) {
+    if (e.touches && e.touches.length === 1) touchX = e.touches[0].clientX;
+  }, {passive: true});
+  lb.addEventListener('touchend', function (e) {
+    if (!touchX || !e.changedTouches || !e.changedTouches.length) return;
+    var dx = e.changedTouches[0].clientX - touchX;
+    touchX = 0;
+    if (Math.abs(dx) > 48 && lbItems.length > 1) {
+      showLbItem(dx < 0 ? lbIdx + 1 : lbIdx - 1);
+    }
+  }, {passive: true});
+
+  // Video modal
+  function openVideo(url) {
+    if (!url) return;
+    videoMsg.hidden = false;
+    videoMsg.textContent = '视频加载中…';
+    videoPlayer.src = url;
+    videoModal.hidden = false;
+    try { videoPlayer.play().catch(function () {}); } catch (e) {}
+  }
+  function closeVideo() {
+    videoModal.hidden = true;
+    try { videoPlayer.pause(); } catch (e) {}
+    videoPlayer.removeAttribute('src');
+    try { videoPlayer.load(); } catch (e) {}
+    videoMsg.hidden = true;
+  }
+  videoPlayer.addEventListener('loadeddata', function () { videoMsg.hidden = true; });
+  videoPlayer.addEventListener('error', function () {
+    videoMsg.hidden = false;
+    videoMsg.textContent = '视频无法加载或已过期';
+  });
+  videoClose.addEventListener('click', function (e) { e.stopPropagation(); closeVideo(); });
+  videoModal.addEventListener('click', function (e) { if (e.target === videoModal) closeVideo(); });
+
+  function avatarColor(seed) {
+    var palette = ['#576b95', '#5b8c5a', '#b56576', '#4a7c9b', '#8d6e63', '#6d597a', '#3d7a74'];
+    var h = 0, s = String(seed || 'x');
+    for (var i = 0; i < s.length; i++) h = ((h * 31) + s.charCodeAt(i)) & 0x7fffffff;
+    return palette[h % palette.length];
+  }
+
+  function fillAvatar(el, name, url) {
+    el.innerHTML = '';
+    el.style.background = avatarColor(name);
+    var ch = (name || '?').trim().slice(0, 1) || '?';
+    if (url) {
+      var img = document.createElement('img');
+      img.loading = 'lazy';
+      img.alt = name || '';
+      img.src = url;
+      img.onerror = function () {
+        el.innerHTML = '';
+        el.textContent = ch;
+      };
+      el.appendChild(img);
+    } else {
+      el.textContent = ch;
+    }
+  }
+
+  function makeHeartSvg() {
+    var ns = 'http://www.w3.org/2000/svg';
+    var svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('class', 'heart-ico');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', 'currentColor');
+    svg.setAttribute('stroke-width', '1.8');
+    svg.setAttribute('stroke-linecap', 'round');
+    svg.setAttribute('stroke-linejoin', 'round');
+    var p = document.createElementNS(ns, 'path');
+    p.setAttribute('d', 'M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z');
+    svg.appendChild(p);
+    return svg;
+  }
+
+  function formatDur(sec) {
+    if (typeof sec !== 'number' || !isFinite(sec) || sec <= 0) return '';
+    var s = Math.round(sec);
+    var m = Math.floor(s / 60);
+    var r = s % 60;
+    return m + ':' + (r < 10 ? '0' : '') + r;
+  }
+
+  async function apiFetch(opts) {
+    var body = {
+      initData: initData,
+      sig: sig,
+      ticket: ticket
+    };
+    if (opts.author) body.author = opts.author;
+    if (opts.before) body.before = opts.before;
+    if (opts.momentId) body.momentId = opts.momentId;
+    if (opts.refresh) body.refresh = true;
+    if (opts.limit) body.limit = opts.limit;
+
+    var resp = await fetch(base + '/moments/' + encodeURIComponent(eid) + '/data', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(body)
+    });
+    var data = null;
+    try { data = await resp.json(); } catch (e) {}
+    if (!resp.ok || !data || data.error) {
+      throw new Error((data && data.error) || ('请求失败（HTTP ' + resp.status + '）'));
+    }
+    if (data.ticket) ticket = data.ticket;
+    return data;
+  }
+
+  function openAuthorAlbum(authorId, authorName) {
+    if (!authorId) return;
+    if (state.mode === 'album' && state.author === authorId) return;
+    navStack.push({
+      mode: state.mode,
+      author: state.author,
+      momentId: state.momentId,
+      profile: state.profile,
+      posts: state.posts.slice(),
+      next: state.next,
+      notice: state.notice,
+      scrollY: window.scrollY
+    });
+    state.mode = 'album';
+    state.author = authorId;
+    state.momentId = '';
+    state.profile = {id: authorId, name: authorName || authorId, avatarUrl: ''};
+    state.posts = [];
+    state.next = null;
+    state.notice = '';
+    state.hasLoaded = false;
+    window.scrollTo(0, 0);
+    loadPage({reset: true, refresh: false});
+  }
+
+  backBtn.addEventListener('click', function () {
+    closePop();
+    if (navStack.length) {
+      var prev = navStack.pop();
+      state.mode = prev.mode;
+      state.author = prev.author;
+      state.momentId = prev.momentId;
+      state.profile = prev.profile;
+      state.posts = prev.posts;
+      state.next = prev.next;
+      state.notice = prev.notice;
+      state.hasLoaded = true;
+      renderAll();
+      window.scrollTo(0, prev.scrollY || 0);
+      return;
+    }
+    if (state.mode !== 'feed') {
+      state.mode = 'feed';
+      state.author = '';
+      state.momentId = '';
+      state.posts = [];
+      state.next = null;
+      state.notice = '';
+      window.scrollTo(0, 0);
+      loadPage({reset: true, refresh: false});
+    }
+  });
+
+  refreshBtn.addEventListener('click', function () {
+    if (loading) return;
+    loadPage({reset: true, refresh: true});
+  });
+
+  coverAvatar.addEventListener('click', function () {
+    if (state.mode === 'feed' && state.profile && state.profile.id) {
+      openAuthorAlbum(state.profile.id, state.profile.name);
+    }
+  });
+
+  async function refreshSinglePost(postId, postNode) {
+    closePop();
+    try {
+      var data = await apiFetch({momentId: postId, refresh: true});
+      if (data && data.post) {
+        for (var i = 0; i < state.posts.length; i++) {
+          if (state.posts[i].id === postId) {
+            state.posts[i] = data.post;
+            break;
+          }
+        }
+        var freshNode = buildPostNode(data.post);
+        if (postNode && postNode.parentNode) {
+          postNode.parentNode.replaceChild(freshNode, postNode);
+        }
+      }
+    } catch (e) {}
+  }
+
+  function buildPostNode(post) {
+    var art = document.createElement('article');
+    art.className = 'post';
+
+    // Left avatar
+    var av = document.createElement('div');
+    av.className = 'post-avatar';
+    fillAvatar(av, post.authorName || post.author, post.authorAvatarUrl);
+    av.addEventListener('click', function () { openAuthorAlbum(post.author, post.authorName); });
+    art.appendChild(av);
+
+    // Right column
+    var body = document.createElement('div');
+    body.className = 'post-body';
+
+    var authorEl = document.createElement('div');
+    authorEl.className = 'post-author';
+    authorEl.textContent = post.authorName || post.author || '微信好友';
+    authorEl.addEventListener('click', function () { openAuthorAlbum(post.author, post.authorName); });
+    body.appendChild(authorEl);
+
+    // Text with WeChat-style 5-line fold ("全文" / "收起")
+    var txt = (post.text || '').trim();
+    if (txt) {
+      var textEl = document.createElement('div');
+      textEl.className = 'post-text';
+      textEl.textContent = txt;
+      var lineBreaks = (txt.match(/\n/g) || []).length;
+      var needsFold = txt.length > 130 || lineBreaks >= 5;
+      if (needsFold) {
+        textEl.classList.add('clamped');
+        body.appendChild(textEl);
+        var foldBtn = document.createElement('button');
+        foldBtn.type = 'button';
+        foldBtn.className = 'fold-btn';
+        foldBtn.textContent = '全文';
+        foldBtn.addEventListener('click', function () {
+          var collapsed = textEl.classList.toggle('clamped');
+          foldBtn.textContent = collapsed ? '全文' : '收起';
+        });
+        body.appendChild(foldBtn);
+      } else {
+        body.appendChild(textEl);
+      }
+    }
+
+    // Media (photos or video)
+    var media = Array.isArray(post.media) ? post.media : [];
+    var videos = media.filter(function (m) { return m && m.kind === 'video'; });
+    var photos = media.filter(function (m) { return m && m.kind !== 'video'; });
+
+    if (videos.length) {
+      var vm = videos[0];
+      var mwrap = document.createElement('div');
+      mwrap.className = 'media-wrap';
+      var vcard = document.createElement('div');
+      vcard.className = 'video-card';
+      var vimg = document.createElement('img');
+      vimg.loading = 'lazy';
+      vimg.alt = '视频封面';
+      vimg.src = vm.thumbUrl || vm.fullUrl;
+      vimg.onerror = function () { vimg.style.opacity = '0'; };
+      vcard.appendChild(vimg);
+      var play = document.createElement('div');
+      play.className = 'video-play';
+      vcard.appendChild(play);
+      var dstr = formatDur(vm.durationSeconds);
+      if (dstr) {
+        var dur = document.createElement('div');
+        dur.className = 'video-dur';
+        dur.textContent = dstr;
+        vcard.appendChild(dur);
+      }
+      vcard.addEventListener('click', function () { openVideo(vm.fullUrl || vm.thumbUrl); });
+      mwrap.appendChild(vcard);
+      body.appendChild(mwrap);
+    } else if (photos.length === 1) {
+      var p0 = photos[0];
+      var mwrap1 = document.createElement('div');
+      mwrap1.className = 'media-wrap';
+      var sbox = document.createElement('div');
+      sbox.className = 'media-single';
+      var simg = document.createElement('img');
+      simg.loading = 'lazy';
+      simg.alt = '图片';
+      simg.src = p0.thumbUrl || p0.fullUrl;
+      simg.onerror = function () {
+        if (p0.fullUrl && simg.src !== p0.fullUrl) { simg.src = p0.fullUrl; return; }
+        sbox.innerHTML = '';
+        var ph = document.createElement('div');
+        ph.className = 'media-broken';
+        ph.textContent = '图片加载失败';
+        sbox.appendChild(ph);
+      };
+      sbox.addEventListener('click', function () { openLightbox(photos, 0); });
+      sbox.appendChild(simg);
+      mwrap1.appendChild(sbox);
+      body.appendChild(mwrap1);
+    } else if (photos.length > 1) {
+      var mwrapG = document.createElement('div');
+      mwrapG.className = 'media-wrap';
+      var grid = document.createElement('div');
+      grid.className = 'media-grid ' + (photos.length === 4 ? 'g4' : 'g9');
+      photos.forEach(function (ph, idx) {
+        var cell = document.createElement('div');
+        cell.className = 'media-cell';
+        var img = document.createElement('img');
+        img.loading = 'lazy';
+        img.alt = '图片 ' + (idx + 1);
+        img.src = ph.thumbUrl || ph.fullUrl;
+        img.onerror = function () {
+          if (ph.fullUrl && img.src !== ph.fullUrl) { img.src = ph.fullUrl; return; }
+          cell.innerHTML = '';
+          var br = document.createElement('div');
+          br.className = 'media-broken';
+          br.textContent = '加载失败';
+          cell.appendChild(br);
+        };
+        cell.addEventListener('click', function () { openLightbox(photos, idx); });
+        cell.appendChild(img);
+        grid.appendChild(cell);
+      });
+      mwrapG.appendChild(grid);
+      body.appendChild(mwrapG);
+    }
+
+    // Shared link / article / Channels
+    var share = post.share;
+    if (share && (share.title || share.url)) {
+      if (share.kind === 'channels' && videos.length) {
+        // Channels video already renders thumbnail above; show WeChat-style blue source footer
+        var chLine = document.createElement('div');
+        chLine.className = 'post-subline';
+        chLine.textContent = '视频号 · ' + (share.source || share.title || '');
+        body.appendChild(chLine);
+      } else {
+        var scard = document.createElement('div');
+        scard.className = 'share-card' + (share.url ? '' : ' no-link');
+        var sico = document.createElement('div');
+        sico.className = 'share-icon';
+        sico.textContent = share.kind === 'article' ? '📄' : (share.kind === 'channels' ? '📺' : '🔗');
+        scard.appendChild(sico);
+        var sinfo = document.createElement('div');
+        sinfo.className = 'share-info';
+        var stitle = document.createElement('div');
+        stitle.className = 'share-title';
+        stitle.textContent = share.title || share.url || '分享内容';
+        sinfo.appendChild(stitle);
+        if (share.source) {
+          var ssrc = document.createElement('div');
+          ssrc.className = 'share-src';
+          ssrc.textContent = (share.kind === 'channels' ? '视频号 · ' : '') + share.source;
+          sinfo.appendChild(ssrc);
+        }
+        scard.appendChild(sinfo);
+        if (share.url) {
+          scard.addEventListener('click', function () { openExternalUrl(share.url); });
+        }
+        body.appendChild(scard);
+      }
+    }
+
+    // Location line
+    if (post.location && post.location.label) {
+      var locEl = document.createElement('div');
+      locEl.className = 'post-subline';
+      locEl.textContent = post.location.label;
+      body.appendChild(locEl);
+    }
+
+    // Meta row: time on left, WeChat "••" action pill on right
+    var meta = document.createElement('div');
+    meta.className = 'post-meta';
+    var timeEl = document.createElement('span');
+    timeEl.className = 'post-time';
+    timeEl.textContent = post.timeText || '';
+    meta.appendChild(timeEl);
+
+    var mRight = document.createElement('div');
+    mRight.className = 'meta-right';
+    var pop = document.createElement('div');
+    pop.className = 'dots-pop';
+    pop.hidden = true;
+
+    var actRefresh = document.createElement('button');
+    actRefresh.type = 'button';
+    actRefresh.className = 'pop-act';
+    actRefresh.textContent = '↻ 刷新动态';
+    actRefresh.addEventListener('click', function (e) {
+      e.stopPropagation();
+      refreshSinglePost(post.id, art);
+    });
+    pop.appendChild(actRefresh);
+
+    if (post.author && !(state.mode === 'album' && state.author === post.author)) {
+      var pdiv = document.createElement('div');
+      pdiv.className = 'pop-div';
+      pop.appendChild(pdiv);
+      var actAlbum = document.createElement('button');
+      actAlbum.type = 'button';
+      actAlbum.className = 'pop-act';
+      actAlbum.textContent = '查看相册';
+      actAlbum.addEventListener('click', function (e) {
+        e.stopPropagation();
+        closePop();
+        openAuthorAlbum(post.author, post.authorName);
+      });
+      pop.appendChild(actAlbum);
+    }
+
+    var dots = document.createElement('button');
+    dots.type = 'button';
+    dots.className = 'dots-btn';
+    dots.setAttribute('aria-label', '更多');
+    dots.appendChild(document.createElement('span'));
+    dots.appendChild(document.createElement('span'));
+    dots.addEventListener('click', function (e) {
+      e.stopPropagation();
+      var willShow = pop.hidden;
+      closePop();
+      if (willShow) {
+        pop.hidden = false;
+        openPop = pop;
+      }
+    });
+    mRight.appendChild(pop);
+    mRight.appendChild(dots);
+    meta.appendChild(mRight);
+    body.appendChild(meta);
+
+    // Likes & Comments box (screenshot 2 style)
+    var likes = Array.isArray(post.likes) ? post.likes : [];
+    var comments = Array.isArray(post.comments) ? post.comments : [];
+    if (likes.length || comments.length) {
+      var box = document.createElement('div');
+      box.className = 'interact-box';
+
+      if (likes.length) {
+        var lrow = document.createElement('div');
+        lrow.className = 'likes-row';
+        lrow.appendChild(makeHeartSvg());
+        likes.forEach(function (lk, i) {
+          if (i > 0) {
+            var sep = document.createElement('span');
+            sep.className = 'like-sep';
+            sep.textContent = '，';
+            lrow.appendChild(sep);
+          }
+          var ln = document.createElement('span');
+          ln.className = 'like-name';
+          ln.textContent = lk.name || lk.user || '';
+          ln.addEventListener('click', function () { openAuthorAlbum(lk.user, lk.name); });
+          lrow.appendChild(ln);
+        });
+        box.appendChild(lrow);
+      }
+
+      if (comments.length) {
+        var clist = document.createElement('div');
+        clist.className = 'comments-list';
+        comments.forEach(function (cm) {
+          var crow = document.createElement('div');
+          crow.className = 'comment-row';
+          var who = document.createElement('span');
+          who.className = 'cm-name';
+          who.textContent = cm.name || cm.user || '';
+          who.addEventListener('click', function () { openAuthorAlbum(cm.user, cm.name); });
+          crow.appendChild(who);
+          if (cm.replyToName || cm.replyToUser) {
+            crow.appendChild(document.createTextNode('回复'));
+            var target = document.createElement('span');
+            target.className = 'cm-name';
+            target.textContent = cm.replyToName || cm.replyToUser;
+            target.addEventListener('click', function () { openAuthorAlbum(cm.replyToUser, cm.replyToName); });
+            crow.appendChild(target);
+          }
+          crow.appendChild(document.createTextNode(': '));
+          if (cm.text) {
+            crow.appendChild(document.createTextNode(cm.text));
+          }
+          if (cm.imageCount > 0) {
+            var ib = document.createElement('span');
+            ib.className = 'cm-badge';
+            ib.textContent = (cm.text ? ' ' : '') + (cm.imageCount > 1 ? '[图片×' + cm.imageCount + ']' : '[图片]');
+            crow.appendChild(ib);
+          }
+          if (cm.stickerCount > 0) {
+            var sb = document.createElement('span');
+            sb.className = 'cm-badge';
+            sb.textContent = (cm.text || cm.imageCount > 0 ? ' ' : '') + '[表情]';
+            crow.appendChild(sb);
+          }
+          clist.appendChild(crow);
+        });
+        box.appendChild(clist);
+      }
+      body.appendChild(box);
+    }
+
+    art.appendChild(body);
+    return art;
+  }
+
+  function renderHeader() {
+    var isSingle = state.mode === 'single';
+    coverEl.hidden = isSingle;
+    feedEl.style.paddingTop = isSingle ? 'calc(46px + var(--safe-top))' : '0';
+    backBtn.hidden = !(navStack.length > 0 || state.mode !== 'feed');
+    if (state.mode === 'album') {
+      var label = (state.profile && state.profile.name) || state.author || '好友';
+      navTitle.textContent = label + '的朋友圈';
+      coverName.textContent = label;
+    } else if (state.mode === 'single') {
+      navTitle.textContent = '动态详情';
+    } else {
+      navTitle.textContent = '朋友圈';
+      coverName.textContent = (state.profile && state.profile.name) || '朋友圈';
+    }
+    fillAvatar(coverAvatar, (state.profile && state.profile.name) || '我', state.profile && state.profile.avatarUrl);
+    updateNavbar();
+  }
+
+  function renderFooter(errMsg) {
+    footerEl.innerHTML = '';
+    if (errMsg) {
+      var box = document.createElement('div');
+      box.className = 'state-box err';
+      box.textContent = errMsg;
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'retry-btn';
+      btn.textContent = '重试';
+      btn.addEventListener('click', function () {
+        loadPage({reset: state.posts.length === 0, refresh: false});
+      });
+      box.appendChild(document.createElement('br'));
+      box.appendChild(btn);
+      footerEl.appendChild(box);
+      return;
+    }
+    if (loading) {
+      footerEl.textContent = '正在加载朋友圈…';
+      return;
+    }
+    if (state.hasLoaded && !state.posts.length) {
+      var empty = document.createElement('div');
+      empty.className = 'state-box';
+      empty.textContent = state.notice || '暂无可展示的朋友圈动态';
+      footerEl.appendChild(empty);
+      return;
+    }
+    if (state.next) {
+      var more = document.createElement('button');
+      more.type = 'button';
+      more.className = 'load-more-btn';
+      more.textContent = '加载更多';
+      more.addEventListener('click', function () { loadPage({reset: false, refresh: false}); });
+      footerEl.appendChild(more);
+      return;
+    }
+    if (state.notice) {
+      var nl = document.createElement('div');
+      nl.className = 'notice-line';
+      nl.textContent = state.notice;
+      footerEl.appendChild(nl);
+    } else if (state.posts.length > 0 && state.mode !== 'single') {
+      var end = document.createElement('div');
+      end.className = 'notice-line';
+      end.textContent = '已经到底了';
+      footerEl.appendChild(end);
+    }
+  }
+
+  function renderAll() {
+    renderHeader();
+    feedEl.innerHTML = '';
+    var frag = document.createDocumentFragment();
+    state.posts.forEach(function (post) { frag.appendChild(buildPostNode(post)); });
+    feedEl.appendChild(frag);
+    renderFooter('');
+  }
+
+  async function loadPage(opts) {
+    if (loading) return;
+    loading = true;
+    refreshBtn.classList.add('spinning');
+    if (opts.reset) {
+      renderHeader();
+      if (!state.posts.length) feedEl.innerHTML = '';
+    }
+    renderFooter('');
+    try {
+      var data;
+      if (state.mode === 'single' && state.momentId) {
+        data = await apiFetch({momentId: state.momentId, refresh: !!opts.refresh});
+        if (data.profile) state.profile = data.profile;
+        state.posts = data.post ? [data.post] : [];
+        state.next = null;
+        state.notice = '';
+        state.hasLoaded = true;
+        renderAll();
+      } else {
+        data = await apiFetch({
+          author: state.mode === 'album' ? state.author : '',
+          before: opts.reset ? '' : (state.next || ''),
+          refresh: !!opts.refresh,
+          limit: 12
+        });
+        if (data.profile) state.profile = data.profile;
+        var incoming = Array.isArray(data.items) ? data.items : [];
+        if (opts.reset) {
+          state.posts = incoming;
+        } else {
+          var seen = {};
+          state.posts.forEach(function (p) { seen[p.id] = true; });
+          incoming.forEach(function (p) { if (!seen[p.id]) state.posts.push(p); });
+        }
+        state.next = data.next || null;
+        state.notice = data.notice || '';
+        state.hasLoaded = true;
+        if (opts.reset) {
+          renderAll();
+        } else {
+          renderHeader();
+          var frag = document.createDocumentFragment();
+          incoming.forEach(function (p) { frag.appendChild(buildPostNode(p)); });
+          feedEl.appendChild(frag);
+          renderFooter('');
+        }
+      }
+    } catch (e) {
+      renderHeader();
+      renderFooter(e && e.message ? e.message : '读取朋友圈失败');
+    } finally {
+      loading = false;
+      refreshBtn.classList.remove('spinning');
+      if (!footerEl.querySelector('.err')) renderFooter('');
+    }
+  }
+
+  // Auto-load next page when scrolling near bottom
+  if ('IntersectionObserver' in window) {
+    var io = new IntersectionObserver(function (entries) {
+      if (entries[0] && entries[0].isIntersecting && state.next && !loading && state.mode !== 'single') {
+        loadPage({reset: false, refresh: false});
+      }
+    }, {rootMargin: '220px'});
+    io.observe(footerEl);
+  }
+
+  loadPage({reset: true, refresh: false});
+})();
+</script>
+</body>
+</html>

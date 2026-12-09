@@ -553,8 +553,19 @@ class ContactsMixin:
             lines += ["", f"<i>朋友圈权限暂时读不到：{_esc(why)}</i>"]
         if note:
             lines += ["", note]
+        extra_row: list = []
         if relation != "non_contact" and version:
-            buttons.append([Button.inline("🏷 编辑标签", self._make_ui_token({"action": "lb_open", "wx_id": wx_id}))])
+            extra_row.append(Button.inline("🏷 编辑标签", self._make_ui_token({"action": "lb_open", "wx_id": wx_id})))
+        if relation != "non_contact":
+            cw = getattr(self, "call_web", None)
+            if cw is not None:
+                extra_row.append(Button.url("📸 朋友圈", cw.moments_link(author=wx_id)))
+            else:
+                extra_row.append(Button.inline("📸 朋友圈", self._make_ui_token({
+                    "action": "mm_album", "author": wx_id, "label": name, "from_contact": wx_id,
+                })))
+        if extra_row:
+            buttons.append(extra_row)
         last = [Button.inline("🔄 刷新", self._make_ui_token({"action": "ct_refresh", "wx_id": wx_id, "live": True}))]
         if relation == "friend":
             last.append(Button.inline("🗑 删除好友", self._make_ui_token(

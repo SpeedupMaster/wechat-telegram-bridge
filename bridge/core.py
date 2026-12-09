@@ -109,6 +109,7 @@ from .groups import GROUP_COMMANDS, GroupsMixin
 from .labels import LabelsMixin
 from .login import LoginMixin
 from .mem import maybe_trim_memory
+from .moments import MomentsMixin
 from .store import Store
 from .stt import CloudflareWhisperClient, STTError
 from .transfers import TransfersMixin
@@ -187,7 +188,7 @@ def _tune_tg_session(client: TelegramClient | None) -> None:
             pass
 
 
-class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, GroupsMixin, TransfersMixin, ForwardsMixin, CallsMixin, CommandsMixin, LoginMixin):
+class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMixin, TransfersMixin, ForwardsMixin, CallsMixin, CommandsMixin, LoginMixin):
     def __init__(self, cfg: Config, *, user_client: object = _UNSET, bot_client: object = _UNSET):
         self.cfg = cfg
         self._init_login()
@@ -261,6 +262,7 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, GroupsMixin, TransfersM
         self._label_picks: dict[str, dict] = {}  # pick id -> /contact or /labels contact label editor
         self._fav_sessions: dict[str, dict] = {}  # sid -> /fav cursor pagination state
         self._fav_tag_picks: dict[str, dict] = {}  # pid -> /fav item tag editor
+        self._moment_sessions: dict[str, dict] = {}  # sid -> /moments cursor pagination state
         self._calls_retry_sleep: float = 300.0
         self._calls_client_id: str = ""
         self._calls_caps: dict = {}
@@ -3035,6 +3037,9 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, GroupsMixin, TransfersM
                 return
             if cmd_name == "/labels":
                 await self.cmd_chat_labels(chat_id, await self._bot_reply_id(chat_id, msg.id), thread_id)
+                return
+            if cmd_name in ("/moments", "/pyq"):
+                await self.cmd_chat_moments(chat_id, await self._bot_reply_id(chat_id, msg.id), thread_id)
                 return
             if cmd_name == "/transfers":
                 await self.cmd_chat_transfers(chat_id, await self._bot_reply_id(chat_id, msg.id), thread_id, arg.strip())

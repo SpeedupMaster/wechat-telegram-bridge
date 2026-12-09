@@ -977,6 +977,52 @@ class WeChatClient:
         res = await self._req("DELETE", self._a(f"favorite-tags/{_id(str(tag_id))}"), timeout=_SEND_TIMEOUT)
         return res if isinstance(res, dict) else {}
 
+    # --- moments (agent-wechat >= 4.1.0) -----------------------------------
+    async def moments(
+        self,
+        *,
+        author: str | None = None,
+        before: str | None = None,
+        limit: int = 20,
+        refresh: bool = False,
+    ) -> dict:
+        """List the Moments feed or one author's album, newest first (`read` scope)."""
+        params: dict[str, Any] = {"limit": max(1, min(100, int(limit)))}
+        if author:
+            params["author"] = author
+        if before:
+            params["before"] = before
+        if refresh:
+            params["refresh"] = "true"
+        data = await self._req("GET", self._a("moments"), params=params, timeout=_SEND_TIMEOUT)
+        if not isinstance(data, dict):
+            return {"items": [], "next": None, "notice": None}
+        return {
+            "items": [it for it in (data.get("items") or []) if isinstance(it, dict)],
+            "next": data.get("next"),
+            "notice": data.get("notice"),
+        }
+
+    async def moment(self, moment_id: str, *, refresh: bool = False) -> dict:
+        """Read one Moments post (`read` scope; `refresh=True` re-reads from WeChat)."""
+        params = {"refresh": "true"} if refresh else None
+        data = await self._req(
+            "GET", self._a(f"moments/{_id(str(moment_id))}"), params=params, timeout=_SEND_TIMEOUT,
+        )
+        return data if isinstance(data, dict) else {}
+
+    async def moment_media(self, moment_id: str, index: int, *, variant: str = "full") -> tuple[bytes, str]:
+        """Download one photo, video or thumbnail from a Moments post (`media` scope)."""
+        params = {"variant": variant} if variant in ("full", "thumb") else None
+        r = await self._req(
+            "GET", self._a(f"moments/{_id(str(moment_id))}/media/{int(index)}/content"),
+            params=params, raw=True, timeout=_SEND_TIMEOUT,
+        )
+        mime = r.headers.get("content-type", "application/octet-stream").split(";")[0].strip().lower()
+        if not r.content:
+            raise WeChatError(502, "moment_media_unavailable", True)
+        return r.content, mime
+
     async def avatar(self, username: str) -> bytes | None:
         try:
             r = await self._req("GET", self._a(f"avatars/{_id(username)}"), raw=True)

@@ -208,6 +208,7 @@ HELP = (
     "• <code>/transfers</code> [in | out] — 查看待处理的微信转账，支持二次确认收款或退还\n"
     "• <code>/labels</code> [add | rename | del | refresh] — 查看与管理微信联系人标签\n"
     "• <code>/fav</code> [关键词 | 类型 | tags] — 浏览、搜索与管理微信收藏夹（别名 <code>/favorites</code>）\n"
+    "• <code>/moments</code> [好友名 | me | 动态ID] — 浏览微信朋友圈动态、好友相册与图片/视频（别名 <code>/pyq</code>）\n"
     "• <code>/add</code> 微信号 [验证消息] — 按微信号添加微信好友\n"
     "• <code>/newgroup</code> 关键词 关键词 [| 群名] — 勾选好友新建微信群\n"
     "• <code>/syncnames</code> — 从微信重新同步全部好友资料与备注（不改标题）\n"
@@ -223,6 +224,7 @@ HELP = (
     "• <code>/jielong</code> 标题 | 第一条 — 发起微信群接龙（回复接龙发 <code>/jielong 内容</code> 或点「➕ 参与接龙」参与）\n"
     "• <code>/remark</code> 新备注 — 修改好友备注或群私有备注（<code>/remark -</code> 清除）\n"
     "• <code>/labels</code> — 在好友单聊中快速编辑该好友的微信标签\n"
+    "• <code>/moments</code> — 在好友单聊中查看该好友的朋友圈相册（别名 <code>/pyq</code>）\n"
     "• <code>/transfers</code> [in | out | all] — 查看当前会话待处理的微信转账（收款/退还）\n"
     "• <code>/call</code> [成员] — 给好友打微信语音/视频电话；在微信群里勾选成员发起群语音/视频通话（需配置通话页面）\n"
     "• <code>/members</code> [关键词] — 列出微信群成员，点按复制 <code>@名字</code>（别名 <code>/at</code>）\n"
@@ -256,6 +258,7 @@ GROUP_HELP = (
     "• <code>/jielong</code> 标题 | 第一条 — 发起微信群接龙（回复接龙发 <code>/jielong 内容</code> 或点「➕ 参与接龙」参与）\n"
     "• <code>/remark</code> 新备注 — 修改好友备注或群私有备注（<code>/remark -</code> 清除）\n"
     "• <code>/labels</code> — 在好友单聊中快速编辑该好友的微信标签\n"
+    "• <code>/moments</code> — 在好友单聊中查看该好友的朋友圈相册（别名 <code>/pyq</code>）\n"
     "• <code>/transfers</code> [in | out | all] — 查看当前会话待处理的微信转账（收款/退还）\n"
     "• <code>/call</code> [成员] — 给好友打微信语音/视频电话；在微信群里勾选成员发起群语音/视频通话\n"
     "• <code>/members</code> [关键词] — 查看群成员并点按复制 <code>@名字</code>（别名 <code>/at</code>）\n"
@@ -287,6 +290,7 @@ TOPIC_HELP = (
     "• <code>/transfers</code> [in | out] — 查看待处理的微信转账，支持二次确认收款或退还\n"
     "• <code>/labels</code> [add | rename | del | refresh] — 查看与管理微信联系人标签\n"
     "• <code>/fav</code> [关键词 | 类型 | tags] — 浏览、搜索与管理微信收藏夹（别名 <code>/favorites</code>）\n"
+    "• <code>/moments</code> [好友名 | me | 动态ID] — 浏览微信朋友圈动态、好友相册与图片/视频（别名 <code>/pyq</code>）\n"
     "• <code>/add</code> 微信号 [验证消息] — 按微信号添加微信好友\n"
     "• <code>/newgroup</code> 关键词 关键词 [| 群名] — 勾选好友新建微信群\n"
     "• <code>/syncnames</code> — 从微信重新同步全部好友资料与备注（不改标题）\n"
@@ -304,6 +308,7 @@ TOPIC_HELP = (
     "• <code>/jielong</code> 标题 | 第一条 — 发起微信群接龙（回复接龙发 <code>/jielong 内容</code> 或点「➕ 参与接龙」参与）\n"
     "• <code>/remark</code> 新备注 — 修改好友备注或群私有备注（<code>/remark -</code> 清除）\n"
     "• <code>/labels</code> — 在好友单聊中快速编辑该好友的微信标签\n"
+    "• <code>/moments</code> — 在好友单聊中查看该好友的朋友圈相册（别名 <code>/pyq</code>）\n"
     "• <code>/transfers</code> [in | out | all] — 查看当前会话待处理的微信转账（收款/退还）\n"
     "• <code>/call</code> [成员] — 给好友打微信语音/视频电话；在微信群里勾选成员发起群语音/视频通话（需配置通话页面）\n"
     "• <code>/members</code> [关键词] — 列出微信群成员，点按复制 <code>@名字</code>（别名 <code>/at</code>）\n"
@@ -336,6 +341,7 @@ TOPIC_GROUP_HELP = (
     "• <code>/jielong</code> 标题 | 第一条 — 发起微信群接龙（回复接龙发 <code>/jielong 内容</code> 或点「➕ 参与接龙」参与）\n"
     "• <code>/remark</code> 新备注 — 修改好友备注或群私有备注（<code>/remark -</code> 清除）\n"
     "• <code>/labels</code> — 在好友单聊中快速编辑该好友的微信标签\n"
+    "• <code>/moments</code> — 在好友单聊中查看该好友的朋友圈相册（别名 <code>/pyq</code>）\n"
     "• <code>/transfers</code> [in | out | all] — 查看当前会话待处理的微信转账（收款/退还）\n"
     "• <code>/call</code> [成员] — 给好友打微信语音/视频电话；在微信群里勾选成员发起群语音/视频通话\n"
     "• <code>/members</code> [关键词] — 查看群成员并点按复制 <code>@名字</code>（别名 <code>/at</code>）\n"
@@ -375,6 +381,7 @@ PRIVATE_BOT_COMMANDS = [
     ("transfers", "查看待处理的微信转账（收款/退还）"),
     ("labels", "查看与管理微信联系人标签"),
     ("fav", "浏览、搜索与管理微信收藏夹"),
+    ("moments", "浏览微信朋友圈动态与好友相册"),
     ("add", "按微信号添加微信好友"),
     ("newgroup", "勾选好友新建微信群"),
     ("syncnames", "从微信重新同步好友备注"),
@@ -391,6 +398,7 @@ GROUP_BOT_COMMANDS = [
     ("jielong", "发起或参与微信群接龙"),
     ("remark", "修改好友备注或群私有备注"),
     ("labels", "编辑当前好友的微信标签"),
+    ("moments", "查看当前好友的朋友圈相册"),
     ("transfers", "查看待处理的微信转账（收款/退还）"),
     ("call", "给好友打微信语音/视频电话或发起群通话"),
     ("members", "查看群成员（点按复制 @名字）"),
@@ -423,6 +431,7 @@ TOPIC_PRIVATE_BOT_COMMANDS = [
     ("transfers", "查看待处理的微信转账（收款/退还）"),
     ("labels", "查看与管理微信联系人标签"),
     ("fav", "浏览、搜索与管理微信收藏夹"),
+    ("moments", "浏览微信朋友圈动态与好友相册"),
     ("add", "按微信号添加微信好友"),
     ("newgroup", "勾选好友新建微信群"),
     ("syncnames", "从微信重新同步好友备注"),
@@ -439,6 +448,7 @@ TOPIC_GROUP_BOT_COMMANDS = [
     ("jielong", "发起或参与微信群接龙"),
     ("remark", "修改好友备注或群私有备注"),
     ("labels", "编辑当前好友的微信标签"),
+    ("moments", "查看当前好友的朋友圈相册"),
     ("transfers", "查看待处理的微信转账（收款/退还）"),
     ("call", "给好友打微信语音/视频电话或发起群通话"),
     ("members", "查看群成员（点按复制 @名字）"),
