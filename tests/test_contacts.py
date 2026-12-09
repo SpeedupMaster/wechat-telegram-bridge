@@ -1144,6 +1144,136 @@ class ContactsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(stranger_ev.answered[-1]["results"], [])
         self.assertIn("card:secret", self.b._inline_cards)
 
+    async def test_v42_contact_region_dict_formatting_and_sent_card(self):
+        from unittest import mock
+        from bridge.contacts import format_contact_region
+        from tests.fakes import _png
+
+        self.assertEqual(
+            format_contact_region({"region": {"country": "CN", "province": "Guangdong", "city": "Shenzhen"}}),
+            "Guangdong Shenzhen",
+        )
+        self.assertEqual(
+            format_contact_region({"region": {"country": "CN", "province": "Beijing", "city": "Beijing"}}),
+            "Beijing",
+        )
+        self.assertEqual(
+            format_contact_region({"region": {"country": "CN", "province": None, "city": None}}),
+            "CN",
+        )
+        self.assertEqual(
+            format_contact_region({"region": {"country": "US", "province": "California", "city": "San Francisco"}}),
+            "US California San Francisco",
+        )
+        self.assertEqual(
+            format_contact_region({"region": {"country": None, "province": None, "city": None}}, fallback="上海"),
+            "上海",
+        )
+        self.assertEqual(format_contact_region({"region": "上海"}), "上海")
+
+        self.b._card_commit_wait = 0.0
+        self.daemon.add_thread("9@chatroom", "Team", kind="group")
+        self.daemon.add_contact(
+            "wxid_v42_reg", "深圳好友", nickname="Alex", alias="alex_sz", relation="friend",
+            region={"country": "CN", "province": "Guangdong", "city": "Shenzhen"},
+        )
+        self.b.store.link("9@chatroom", -711, "👥 Team")
+        with mock.patch("bridge.cards.render_contact_card", return_value=_png(800, 220, (255, 255, 255))) as render_mock:
+            await self.b.on_tg_message(tg_event(-711, 8001, "/card wxid_v42_reg"))
+        self.assertEqual(render_mock.call_args.kwargs["region"], "Guangdong Shenzhen")
+
+    async def test_v42_wecom_labels_guard_and_wecom_friend_request_flows(self):
+        from unittest import mock
+        from tests.fakes import _png
+
+        wecom_id = "25984000001@openim"
+        self.daemon.add_contact(
+            wecom_id, "陈经理", nickname="陈经理", relation="friend",
+            privacyVersion="w1", privacyUnavailable="ordinary_contact_required",
+        )
+        self.daemon.add_thread(wecom_id, "陈经理")
+        self.b.store.link(wecom_id, -712, "陈经理")
+
+        # 1) /contact card for WeCom contact hides "🏷 编辑标签" even when privacyVersion is present
+        text, buttons = await self.b.contact_card(wecom_id)
+        flat = [lbl for row in self.labels(buttons) for lbl in row]
+        self.assertNotIn("🏷 编辑标签", flat)
+        self.assertIn("🗑 删除好友", flat)
+        self.assertIn("不支持设置朋友圈权限", text)
+
+        # Label picker & /labels in WeCom chat both reject cleanly without calling contact_labels
+        p_text, p_btns = await self.b._build_contact_label_picker(wecom_id, from_card=True)
+        self.assertIn("企业微信联系人不支持设置标签", p_text)
+        self.assertIsNotNone(p_btns)
+        await self.b.on_tg_message(tg_event(-712, 8002, "/labels"))
+        self.assertIn("企业微信联系人不支持设置标签", self.b.bot.sent[-1].text)
+
+        # 2) Incoming WeCom friend request hides "🔒 通过（仅聊天）" and blocks stale chats_only callbacks
+        self.daemon.add_request(
+            "req_w1", "25984000002@openim", "王企微", "你好，来自项目群",
+            direction="incoming", actionable=True, version="v1",
+        )
+        r_text, r_btns = self.b._request_card(self.daemon.requests["req_w1"])
+        r_flat = [lbl for row in self.labels(r_btns) for lbl in row]
+        self.assertIn("✅ 通过", r_flat)
+        self.assertIn("💬 通过并聊天", r_flat)
+        self.assertNotIn("🔒 通过（仅聊天）", r_flat)
+        self.assertIn("🗑 删除记录", r_flat)
+
+        calls_before = len(self.daemon.request_calls)
+        stale_cb = _CallbackEvent(999, b"ui:stale")
+        await self.b._ui_request_accept(
+            stale_cb, {"rid": "req_w1", "name": "王企微", "peer": "25984000002@openim", "mode": "chats_only"},
+        )
+        self.assertEqual(len(self.daemon.request_calls), calls_before)
+        self.assertIn("企业微信联系人不支持该朋友权限设置", stale_cb.edits[-1][0])
+
+        # 3) /add discovering a WeCom contact hides "发送（仅聊天）" and handles wecomOutcome="added"
+        self.daemon.discovery = {
+            "source": "wecom",
+            "recipientRef": "ref_wecom_1",
+            "contactId": None,
+            "request": None,
+        }
+        self.daemon.contact_op = {
+            "id": "ctop",
+            "state": "succeeded",
+            "result": {"wecomOutcome": "added", "contactId": "25984000002@openim"},
+        }
+        disc_reply = await self.cmd("/add 25984000002@openim 你好")
+        d_flat = [lbl for row in self.labels(disc_reply[1]["buttons"]) for lbl in row]
+        self.assertIn("📨 添加企业微信联系人", d_flat)
+        self.assertNotIn("🔒 发送（仅聊天）", d_flat)
+
+        cb_add = await self.click(disc_reply[1]["buttons"], "添加企业微信联系人")
+        self.assertIn("已直接添加企业微信联系人", cb_add.edits[-1][0])
+        self.assertTrue(any("发起聊天" in lbl or "打开聊天" in lbl for row in self.labels(cb_add.edits[-1][1]["buttons"]) for lbl in row))
+
+        # 4) Received WeCom contact card (type 66) with recipientRef -> wecomOutcome="added" swaps button to open chat
+        self.daemon.add_message(
+            "m_wecom_card_add", wecom_id, body="[Shared WeCom contact]\n李企微", type_=66,
+            direction="incoming", sender=wecom_id, server="8801", createdAt="2099-01-01T00:00:00+00:00",
+            summary={
+                "kind": "contact_card", "cardKind": "wecom",
+                "nickname": "李企微", "username": "25984000003@openim",
+                "organization": "星辰科技", "recipientRef": "ref_card_wecom",
+            },
+        )
+        self.daemon.contact_op = {
+            "id": "ctop",
+            "state": "succeeded",
+            "result": {"wecomOutcome": "added", "contactId": "25984000003@openim"},
+        }
+        with mock.patch("bridge.cards.render_contact_card", return_value=_png(800, 220, (255, 255, 255))):
+            await self.b.handle_event({
+                "cursor": "99", "kind": "message.committed",
+                "data": {"messageId": "m_wecom_card_add", "threadId": wecom_id, "origin": "live", "direction": "incoming"},
+            })
+        card_msg = self.b.bot.sent[-1]
+        cb_card = await self.click(card_msg.kwargs["buttons"], "添加微信好友")
+        self.assertIn("已直接添加", cb_card.answers[-1][0])
+        self.assertTrue(any("发起聊天" in lbl or "打开聊天" in lbl for row in self.labels(cb_card.edits[-1][1]["buttons"]) for lbl in row))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -483,3 +483,55 @@ class ContactMiniAppTests(unittest.IsolatedAsyncioTestCase):
         ) as r:
             self.assertEqual(r.status, 200)
         self.assertIn(BOB, self.daemon.refresh_calls)
+
+    async def test_v42_contact_region_object_and_wecom_label_guard(self):
+        from bridge.web import load_text
+
+        owner_init = _make_init_data(self.bot_token, 999)
+        self.daemon.contacts[BOB]["region"] = {
+            "country": "CN",
+            "province": "Guangdong",
+            "city": "Shenzhen",
+        }
+        async with self.http.post(
+            f"{self.base}/contact/u_{BOB}/data",
+            json={"initData": owner_init, "action": "get"},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            bob_data = await r.json()
+        self.assertEqual(bob_data["contact"]["region"], "Guangdong Shenzhen")
+        self.assertFalse(bob_data["contact"]["isWecom"])
+        self.assertTrue(bob_data["contact"]["canEditLabels"])
+
+        # WeCom contact with v4.2.0 privacyVersion + privacyUnavailable + structured ContactRegion
+        wecom_id = "25984000001@openim"
+        self.daemon.add_contact(
+            wecom_id, "陈经理", nickname="陈经理", relation="friend",
+            privacyVersion="w1", privacyUnavailable="ordinary_contact_required",
+            region={"country": "US", "province": "California", "city": None},
+        )
+        link = self.b.web_app.contact_link(wecom_id)
+        eid = link.split("startapp=c_", 1)[1]
+        async with self.http.post(
+            f"{self.base}/contact/{eid}/data",
+            json={"initData": owner_init, "action": "get"},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            wc = await r.json()
+        self.assertTrue(wc["contact"]["isWecom"])
+        self.assertEqual(wc["contact"]["region"], "US California")
+        self.assertTrue(wc["contact"]["canEditRemark"])
+        self.assertTrue(wc["contact"]["canRemove"])
+        self.assertFalse(wc["contact"]["canEditLabels"])
+
+        # Direct save_labels RPC for WeCom contact is rejected with 400 before hitting daemon
+        self.daemon.calls.clear()
+        async with self.http.post(
+            f"{self.base}/contact/{eid}/data",
+            json={"ticket": wc["ticket"], "action": "save_labels", "labelIds": [1]},
+        ) as r:
+            self.assertEqual(r.status, 400)
+            err = await r.json()
+        self.assertIn("企业微信联系人不支持设置标签", err["error"])
+        self.assertEqual(self.daemon.calls, [])
+        self.assertIn("!c.isWecom", load_text("contact.html"))

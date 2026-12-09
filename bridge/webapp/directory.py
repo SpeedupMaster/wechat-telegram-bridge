@@ -406,6 +406,7 @@ class DirectoryWebMixin:
             merged.append({
                 "id": rid,
                 "peerId": peer,
+                "isWecom": _is_openim(peer),
                 "name": name,
                 "nameRendered": replace_wx_emojis(name),
                 "direction": direction,
@@ -828,6 +829,9 @@ class DirectoryWebMixin:
                         "message": "对方已经是你的微信好友或请求已处理",
                     })
                 version = str(req.get("version") or "")
+                peer = str(req.get("peerId") or "").strip()
+                if mode == "chats_only" and _is_openim(peer):
+                    return web.json_response({"error": friendly("wecom_privacy_unsupported")}, status=400)
                 privacy = CHATS_ONLY if mode == "chats_only" else None
                 key = f"dir-fr-accept-{_digest(rid, version)}-{mode}"
                 op = await self.bridge.wx.accept_contact_request(rid, version, key, privacy)
@@ -881,6 +885,11 @@ class DirectoryWebMixin:
                     or (req or {}).get("displayName")
                     or query
                 ).strip()
+                source = str(
+                    res.get("source")
+                    or ("wecom" if (_is_openim(query) or _is_openim(cid) or _is_openim(peer_id)) else "wechat")
+                ).strip() or "wechat"
+                is_wecom = source == "wecom"
                 return web.json_response({
                     "ticket": ticket,
                     "result": {
@@ -889,8 +898,12 @@ class DirectoryWebMixin:
                         "displayNameRendered": replace_wx_emojis(name),
                         "contactId": cid,
                         "recipientRef": ref,
+                        "source": source,
+                        "isWecom": is_wecom,
                         "request": {
                             "id": str(req.get("id") or ""),
+                            "peerId": str(req.get("peerId") or ""),
+                            "isWecom": _is_openim(str(req.get("peerId") or "")),
                             "direction": str(req.get("direction") or ""),
                             "state": str(req.get("state") or ""),
                             "actionable": bool(req.get("actionable")),
@@ -905,8 +918,11 @@ class DirectoryWebMixin:
                 ref = str(body.get("recipientRef") or "").strip()
                 greeting = str(body.get("greeting") or "").strip()
                 chats_only = bool(body.get("chatsOnly"))
+                is_wecom = bool(body.get("isWecom")) or str(body.get("source") or "").strip() == "wecom"
                 if not ref:
                     return web.json_response({"error": "搜索结果已过期，请重新搜索微信号"}, status=400)
+                if chats_only and is_wecom:
+                    return web.json_response({"error": friendly("wecom_privacy_unsupported")}, status=400)
                 if len(greeting) > 300:
                     return web.json_response({"error": "验证消息过长（最多 300 字）"}, status=400)
                 mode = "chats_only" if chats_only else "plain"
@@ -918,12 +934,28 @@ class DirectoryWebMixin:
                     return web.json_response({"error": f"发送好友请求失败：{op_error(op)}"}, status=502)
                 self.invalidate_directory()
                 reqs, pending = await self._build_requests_list(eid, ticket)
-                return web.json_response({
+                result = op.get("result") if isinstance(op.get("result"), dict) else {}
+                wecom_outcome = str(result.get("wecomOutcome") or "").strip()
+                if wecom_outcome == "added":
+                    state = await self._build_directory_state(eid, ticket, force=True)
+                    return web.json_response({
+                        "ticket": ticket,
+                        **state,
+                        "requests": reqs,
+                        "pendingRequests": pending,
+                        "wecomOutcome": "added",
+                        "addedContactId": str(result.get("contactId") or result.get("peerId") or "").strip(),
+                        "message": "已直接添加为企业微信联系人",
+                    })
+                resp = {
                     "ticket": ticket,
                     "requests": reqs,
                     "pendingRequests": pending,
                     "message": "已发送好友请求（仅聊天）" if chats_only else "已发送好友请求",
-                })
+                }
+                if wecom_outcome:
+                    resp["wecomOutcome"] = wecom_outcome
+                return web.json_response(resp)
 
             if action == "create_group":
                 raw_ids = body.get("members")
@@ -1037,7 +1069,7 @@ class DirectoryWebMixin:
                 ok_cnt = 0
                 fail_cnt = 0
                 for uid, want_in in ops_list:
-                    if is_group_id(uid):
+                    if is_group_id(uid) or _is_openim(uid):
                         fail_cnt += 1
                         continue
                     try:

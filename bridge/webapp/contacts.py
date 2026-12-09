@@ -11,8 +11,9 @@ from urllib.parse import quote
 
 from aiohttp import web
 
-from ..contacts import CHATS_ONLY, PRIVACY_FIELDS, friendly, op_error
+from ..contacts import CHATS_ONLY, PRIVACY_FIELDS, format_contact_region, friendly, op_error
 from ..emojis import replace_wx_emojis
+from ..formatting import _is_openim
 from ..labels import _sort_labels, validate_label_name
 from ..web import load_text
 from ..wechat import OP_OK, WeChatError, is_group_id
@@ -51,17 +52,7 @@ def _op_code(op: dict) -> str:
 
 
 def _clean_region(contact: dict, fallback: str = "") -> str:
-    reg = str(contact.get("region") or "").strip()
-    if reg:
-        return reg
-    parts = [str(contact.get(k) or "").strip() for k in ("province", "city")]
-    joined = " ".join(p for p in parts if p)
-    if joined:
-        return joined
-    country = str(contact.get("country") or "").strip()
-    if country:
-        return country
-    return str(fallback or "").strip()
+    return format_contact_region(contact, fallback)
 
 
 def _clean_gender(contact: dict) -> str:
@@ -381,6 +372,7 @@ class ContactsWebMixin:
         if relation != "non_contact":
             moments_url, moments_page_url = self._build_moments_urls(wx_id)
 
+        is_wecom = _is_openim(wx_id)
         avatar_url = (
             f"{self.prefix}/contact/{quote(eid)}/avatar/{quote(wx_id, safe='')}?ticket={quote(ticket, safe='')}"
         )
@@ -388,6 +380,7 @@ class ContactsWebMixin:
         return {
             "contact": {
                 "id": wx_id,
+                "isWecom": is_wecom,
                 "displayName": display_name,
                 "displayNameRendered": replace_wx_emojis(display_name),
                 "nickname": nickname,
@@ -405,7 +398,7 @@ class ContactsWebMixin:
                 "privacyVersion": version,
                 "privacyUnavailable": privacy_why,
                 "canEditRemark": bool(version),
-                "canEditLabels": bool(relation != "non_contact" and version and labels_supported),
+                "canEditLabels": bool(relation != "non_contact" and version and labels_supported and not is_wecom),
                 "canRemove": bool(relation == "friend"),
                 "labels": shown_labels,
                 "labelsSyncing": labels_syncing,
@@ -587,6 +580,12 @@ class ContactsWebMixin:
                 )
 
             if action == "save_labels":
+                if _is_openim(wx_id):
+                    return web.json_response(
+                        {"error": friendly("wecom_labels_unsupported")},
+                        status=400,
+                        headers={"Cache-Control": "no-store"},
+                    )
                 raw_ids = payload.get("labelIds")
                 if not isinstance(raw_ids, list):
                     return web.json_response(

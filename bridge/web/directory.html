@@ -1778,6 +1778,7 @@
     state.addSearching = true;
     state.addResult = null;
     state.addError = '';
+    state.addChatsOnly = false;
     render();
     try {
       var data = await apiCall({action: 'discover', query: q});
@@ -1797,11 +1798,13 @@
     state.addSending = true;
     render();
     try {
+      var isWecom = !!(state.addResult.isWecom || state.addResult.source === 'wecom');
       var data = await apiCall({
         action: 'send_request',
         recipientRef: state.addResult.recipientRef,
         greeting: state.addGreeting.trim(),
-        chatsOnly: !!state.addChatsOnly
+        isWecom: isWecom,
+        chatsOnly: isWecom ? false : !!state.addChatsOnly
       });
       applyDirState(data);
       showToast(data.message || '已发送好友请求');
@@ -1809,7 +1812,7 @@
       state.addQuery = '';
       state.addGreeting = '';
       state.addChatsOnly = false;
-      state.view = 'requests';
+      state.view = data.wecomOutcome === 'added' ? 'wecom' : 'requests';
       window.scrollTo(0, 0);
     } catch (e) {
       showToast(e.message || '发送失败');
@@ -2502,7 +2505,9 @@
           var bDel = document.createElement('button'); bDel.className = 'btn-sm danger-soft'; bDel.type = 'button';
           bDel.textContent = '删除'; bDel.disabled = state.busyAction;
           bDel.addEventListener('click', function () { deleteFriendRequest(r.id); });
-          acts.appendChild(bOk); acts.appendChild(bCo); acts.appendChild(bDel);
+          acts.appendChild(bOk);
+          if (!r.isWecom) acts.appendChild(bCo);
+          acts.appendChild(bDel);
         } else if (r.state === 'contact') {
           var tag = document.createElement('span'); tag.className = 'mini-pill green'; tag.textContent = '已添加';
           acts.appendChild(tag);
@@ -2589,9 +2594,10 @@
       head.appendChild(info);
       card.appendChild(head);
 
+      var isWecom = !!(r.isWecom || r.source === 'wecom' || (r.request && r.request.isWecom));
       if (r.contactId) {
         var note = document.createElement('div'); note.className = 'req-msg'; note.style.marginTop = '12px';
-        note.textContent = '对方已经是你的微信好友了。';
+        note.textContent = isWecom ? '对方已经是你的企业微信联系人了。' : '对方已经是你的微信好友了。';
         card.appendChild(note);
         var acts = document.createElement('div'); acts.className = 'req-actions';
         var b1 = document.createElement('button'); b1.className = 'btn-sm primary'; b1.type = 'button'; b1.textContent = '查看好友资料';
@@ -2607,9 +2613,12 @@
         var acts2 = document.createElement('div'); acts2.className = 'req-actions';
         var a1 = document.createElement('button'); a1.className = 'btn-sm primary'; a1.type = 'button'; a1.textContent = '通过请求';
         a1.addEventListener('click', function () { acceptFriendRequest(r.request.id, false); });
-        var a2 = document.createElement('button'); a2.className = 'btn-sm soft'; a2.type = 'button'; a2.textContent = '仅聊天通过';
-        a2.addEventListener('click', function () { acceptFriendRequest(r.request.id, true); });
-        acts2.appendChild(a1); acts2.appendChild(a2);
+        acts2.appendChild(a1);
+        if (!isWecom) {
+          var a2 = document.createElement('button'); a2.className = 'btn-sm soft'; a2.type = 'button'; a2.textContent = '仅聊天通过';
+          a2.addEventListener('click', function () { acceptFriendRequest(r.request.id, true); });
+          acts2.appendChild(a2);
+        }
         card.appendChild(acts2);
       } else if (!r.recipientRef) {
         var note3 = document.createElement('div'); note3.className = 'req-msg'; note3.style.marginTop = '12px';
@@ -2629,24 +2638,26 @@
         gi.addEventListener('input', function () { state.addGreeting = gi.value; });
         ib.appendChild(gi); card.appendChild(ib);
 
-        var swLine = document.createElement('div'); swLine.className = 'switch-line';
-        var swText = document.createElement('div');
-        swText.innerHTML = '<div style="font-size:15px">仅聊天</div><div style="font-size:12px;color:var(--sub)">通过后互相看不到朋友圈与状态</div>';
-        var sw = document.createElement('button');
-        sw.className = 'wx-switch'; sw.type = 'button'; sw.setAttribute('role', 'switch');
-        sw.setAttribute('aria-checked', state.addChatsOnly ? 'true' : 'false');
-        sw.addEventListener('click', function () {
-          state.addChatsOnly = !state.addChatsOnly;
+        if (!isWecom) {
+          var swLine = document.createElement('div'); swLine.className = 'switch-line';
+          var swText = document.createElement('div');
+          swText.innerHTML = '<div style="font-size:15px">仅聊天</div><div style="font-size:12px;color:var(--sub)">通过后互相看不到朋友圈与状态</div>';
+          var sw = document.createElement('button');
+          sw.className = 'wx-switch'; sw.type = 'button'; sw.setAttribute('role', 'switch');
           sw.setAttribute('aria-checked', state.addChatsOnly ? 'true' : 'false');
-          haptic('light');
-        });
-        swLine.appendChild(swText); swLine.appendChild(sw);
-        card.appendChild(swLine);
+          sw.addEventListener('click', function () {
+            state.addChatsOnly = !state.addChatsOnly;
+            sw.setAttribute('aria-checked', state.addChatsOnly ? 'true' : 'false');
+            haptic('light');
+          });
+          swLine.appendChild(swText); swLine.appendChild(sw);
+          card.appendChild(swLine);
+        }
 
         var sendBtn = document.createElement('button');
         sendBtn.className = 'primary-full-btn'; sendBtn.type = 'button';
         sendBtn.disabled = state.addSending;
-        sendBtn.textContent = state.addSending ? '正在发送…' : '发送好友请求';
+        sendBtn.textContent = state.addSending ? (isWecom ? '正在添加…' : '正在发送…') : (isWecom ? '添加企业微信联系人' : '发送好友请求');
         sendBtn.addEventListener('click', sendAddFriendRequest);
         card.appendChild(sendBtn);
       }

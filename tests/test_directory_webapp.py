@@ -655,6 +655,112 @@ class DirectoryMiniAppTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.b.web_app._bg_prewarm_enabled)
         self.assertIsNotNone(self.b.web_app._bg_cache_task)
 
+    async def test_v42_wecom_requests_discover_send_and_label_batch_guard(self):
+        from bridge.web import load_text
+
+        owner_init = _make_init_data(self.bot_token, 999)
+        wecom_req_peer = "25984000009@openim"
+        self.daemon.add_request(
+            "req_wecom", wecom_req_peer, "周企微", "同群添加",
+            direction="incoming", actionable=True, version="wv1",
+        )
+        self.daemon.add_request(
+            "req_wx", "wxid_ordinary", "普通好友", "你好",
+            direction="incoming", actionable=True, version="v1",
+        )
+        # Give existing WeCom contact a v4.2.0 privacyVersion to verify label_set_members still rejects it
+        self.daemon.contacts[WECOM_USER]["privacyVersion"] = "w1"
+        self.daemon.contacts[WECOM_USER]["privacyUnavailable"] = "ordinary_contact_required"
+
+        # 1) Requests list flags WeCom vs ordinary requests
+        async with self.http.post(
+            f"{self.base}/directory/main/data",
+            json={"initData": owner_init, "action": "requests"},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            req_data = await r.json()
+        ticket = req_data["ticket"]
+        by_id = {item["id"]: item for item in req_data["requests"]}
+        self.assertTrue(by_id["req_wecom"]["isWecom"])
+        self.assertFalse(by_id["req_wx"]["isWecom"])
+
+        # 2) accept_request with chatsOnly=True for WeCom request returns 400 without calling daemon accept
+        calls_before = len(self.daemon.request_calls)
+        async with self.http.post(
+            f"{self.base}/directory/main/data",
+            json={"ticket": ticket, "action": "accept_request", "requestId": "req_wecom", "chatsOnly": True},
+        ) as r:
+            self.assertEqual(r.status, 400)
+            err = await r.json()
+        self.assertIn("企业微信联系人不支持该朋友权限设置", err["error"])
+        self.assertEqual(len(self.daemon.request_calls), calls_before)
+
+        # 3) discover exposes source & isWecom for WeCom results
+        self.daemon.discovery = {
+            "source": "wecom",
+            "recipientRef": "ref_dir_wecom",
+            "contactId": None,
+            "request": None,
+        }
+        async with self.http.post(
+            f"{self.base}/directory/main/data",
+            json={"ticket": ticket, "action": "discover", "query": wecom_req_peer},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            disc = await r.json()
+        self.assertEqual(disc["result"]["source"], "wecom")
+        self.assertTrue(disc["result"]["isWecom"])
+
+        # 4) send_request rejects chatsOnly=True for WeCom, and refreshes directory state on wecomOutcome="added"
+        async with self.http.post(
+            f"{self.base}/directory/main/data",
+            json={
+                "ticket": ticket, "action": "send_request",
+                "recipientRef": "ref_dir_wecom", "greeting": "你好",
+                "isWecom": True, "chatsOnly": True,
+            },
+        ) as r:
+            self.assertEqual(r.status, 400)
+            err2 = await r.json()
+        self.assertIn("企业微信联系人不支持该朋友权限设置", err2["error"])
+
+        self.daemon.contact_op = {
+            "id": "ctop",
+            "state": "succeeded",
+            "result": {"wecomOutcome": "added", "contactId": wecom_req_peer},
+        }
+        self.daemon.add_contact(wecom_req_peer, "周企微", relation="friend")
+        async with self.http.post(
+            f"{self.base}/directory/main/data",
+            json={
+                "ticket": ticket, "action": "send_request",
+                "recipientRef": "ref_dir_wecom", "greeting": "",
+                "isWecom": True, "chatsOnly": False,
+            },
+        ) as r:
+            self.assertEqual(r.status, 200)
+            sent = await r.json()
+        self.assertEqual(sent["wecomOutcome"], "added")
+        self.assertEqual(sent["addedContactId"], wecom_req_peer)
+        self.assertIn("已直接添加为企业微信联系人", sent["message"])
+        self.assertTrue(any(w["id"] == wecom_req_peer for w in sent["wecom"]))
+
+        # 5) label_set_members skips WeCom contacts without calling PATCH /contacts/{wecom}
+        self.daemon.http_calls.clear()
+        async with self.http.post(
+            f"{self.base}/directory/main/data",
+            json={"ticket": ticket, "action": "label_set_members", "labelId": 1, "addIds": [WECOM_USER]},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            lb_res = await r.json()
+        self.assertIn("1 位未能修改", lb_res["message"])
+        self.assertFalse(any(m == "PATCH" and WECOM_USER in p for m, p in self.daemon.http_calls))
+
+        # 6) directory.html guards WeCom chatsOnly UI & handles wecomOutcome === 'added'
+        dir_html = load_text("directory.html")
+        self.assertIn("if (!r.isWecom) acts.appendChild(bCo);", dir_html)
+        self.assertIn("data.wecomOutcome === 'added' ? 'wecom' : 'requests'", dir_html)
+
 
 if __name__ == "__main__":
     unittest.main()

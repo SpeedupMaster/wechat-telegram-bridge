@@ -76,6 +76,11 @@ CONTACT_ERRORS = {
     "contact_label_name_taken": "已存在同名联系人标签",
     "contact_label_name_too_long": "标签名称过长",
     "contact_label_not_found": "找不到该联系人标签",
+    # agent-wechat v4.2.0: WeCom (@openim) contact codes
+    "wecom_labels_unsupported": "企业微信联系人不支持设置标签",
+    "wecom_privacy_unsupported": "企业微信联系人不支持该朋友权限设置",
+    "wecom_context_required": "查找该企业微信联系人需要所在群上下文",
+    "wecom_contact_required": "指定群聊上下文时仅支持查找企业微信联系人",
 }
 
 _CARD_SYSTEM_IDS = {
@@ -128,6 +133,40 @@ def ago(ts) -> str:
 def one_line(text, limit: int = 200) -> str:
     text = " ".join(str(text or "").split())
     return text[:limit] + "…" if len(text) > limit else text
+
+
+def format_contact_region(contact: dict | None, fallback: str = "") -> str:
+    """Format a contact's region from v4.2.0 `ContactRegion` dict or legacy string fields."""
+    if isinstance(contact, dict):
+        raw_reg = contact.get("region")
+        if isinstance(raw_reg, dict):
+            country = " ".join(str(raw_reg.get("country") or "").split())
+            province = " ".join(str(raw_reg.get("province") or "").split())
+            city = " ".join(str(raw_reg.get("city") or "").split())
+            parts: list[str] = []
+            # Omit redundant "CN" prefix when domestic province/city is present
+            if country and (not (province or city) or country.upper() != "CN"):
+                parts.append(country)
+            for p in (province, city):
+                if p and all(p.casefold() != x.casefold() for x in parts):
+                    parts.append(p)
+            if parts:
+                return " ".join(parts)
+        elif isinstance(raw_reg, str):
+            reg = " ".join(raw_reg.split())
+            if reg:
+                return reg
+        parts = []
+        for k in ("province", "city"):
+            p = " ".join(str(contact.get(k) or "").split())
+            if p and all(p.casefold() != x.casefold() for x in parts):
+                parts.append(p)
+        if parts:
+            return " ".join(parts)
+        country = " ".join(str(contact.get("country") or "").split())
+        if country:
+            return country
+    return " ".join(str(fallback or "").split())
 
 
 def _digest(*parts) -> str:
@@ -376,9 +415,14 @@ class ContactsMixin:
             buttons = [
                 [Button.inline("✅ 通过", tok("fr_accept", mode="plain")),
                  Button.inline("💬 通过并聊天", tok("fr_accept", mode="chat"))],
-                [Button.inline("🔒 通过（仅聊天）", tok("fr_accept", mode="chats_only")),
-                 Button.inline("🗑 删除记录", tok("fr_delete"))],
             ]
+            if _is_openim(peer):
+                buttons.append([Button.inline("🗑 删除记录", tok("fr_delete"))])
+            else:
+                buttons.append([
+                    Button.inline("🔒 通过（仅聊天）", tok("fr_accept", mode="chats_only")),
+                    Button.inline("🗑 删除记录", tok("fr_delete")),
+                ])
         return "\n".join(lines), buttons
 
     async def _open_chat_button(
@@ -479,12 +523,20 @@ class ContactsMixin:
 
     async def _discovery_card(self, query: str, greeting: str, res: dict) -> tuple[str, list | None]:
         req = res.get("request") if isinstance(res.get("request"), dict) else None
+        is_wecom = (
+            res.get("source") == "wecom"
+            or _is_openim(query)
+            or _is_openim((req or {}).get("peerId"))
+            or _is_openim(res.get("contactId"))
+        )
         if contact_id := res.get("contactId"):
-            return (f"🤝 <code>{_esc(query)}</code> 已经是你的微信好友了。",
+            already = "企业微信联系人" if is_wecom else "微信好友"
+            return (f"🤝 <code>{_esc(query)}</code> 已经是你的{already}了。",
                     [await self._open_chat_button(contact_id, (req or {}).get("displayName") or query)])
         if req and req.get("direction") == "incoming" and req.get("actionable"):
             return self._request_card(req, note="💡 对方已经向你发过好友请求，直接通过即可。")
-        lines = ["➕ <b>添加微信好友</b>", "", f"微信号：<code>{_esc(query)}</code>"]
+        headline = "➕ <b>添加企业微信联系人</b>" if is_wecom else "➕ <b>添加微信好友</b>"
+        lines = [headline, "", f"微信号：<code>{_esc(query)}</code>"]
         if req and req.get("state") == "request_sent":
             when = ago(req.get("updatedAt"))
             lines.append(f"📨 {when + '已' if when else '之前已'}发过请求，对方还没有通过")
@@ -498,12 +550,18 @@ class ContactsMixin:
         if not greeting:
             lines.append("💡 可以在微信号后面附上验证消息，例如 <code>/add 微信号 你好，我是…</code>")
         lines.append("⏳ 请在 10 分钟内确认发送。")
-        base = {"ref": ref, "query": query, "greeting": greeting}
-        buttons = [
-            [Button.inline("📨 发送好友请求", self._make_ui_token({"action": "add_send", "mode": "plain", **base})),
-             Button.inline("🔒 发送（仅聊天）", self._make_ui_token({"action": "add_send", "mode": "chats_only", **base}))],
-            [Button.inline("❌ 取消", self._make_ui_token({"action": "cancel"}))],
-        ]
+        base = {"ref": ref, "query": query, "greeting": greeting, "wecom": is_wecom}
+        if is_wecom:
+            buttons = [
+                [Button.inline("📨 添加企业微信联系人", self._make_ui_token({"action": "add_send", "mode": "plain", **base}))],
+                [Button.inline("❌ 取消", self._make_ui_token({"action": "cancel"}))],
+            ]
+        else:
+            buttons = [
+                [Button.inline("📨 发送好友请求", self._make_ui_token({"action": "add_send", "mode": "plain", **base})),
+                 Button.inline("🔒 发送（仅聊天）", self._make_ui_token({"action": "add_send", "mode": "chats_only", **base}))],
+                [Button.inline("❌ 取消", self._make_ui_token({"action": "cancel"}))],
+            ]
         return "\n".join(lines), buttons
 
     # --- Address Book Mini App (/contacts in private chat) ---------------------------
@@ -644,7 +702,7 @@ class ContactsMixin:
         if note:
             lines += ["", note]
         extra_row: list = []
-        if relation != "non_contact" and version:
+        if relation != "non_contact" and version and not _is_openim(wx_id):
             extra_row.append(Button.inline("🏷 编辑标签", self._make_ui_token({"action": "lb_open", "wx_id": wx_id})))
         if relation != "non_contact" and (wa := getattr(self, "web_app", None)) is not None:
             extra_row.append(Button.url("📸 朋友圈", wa.moments_link(author=wx_id)))
@@ -715,6 +773,10 @@ class ContactsMixin:
                 await self._edit_ui_msg(event, f"⚠️ {_esc(CONTACT_ERRORS['contact_request_not_actionable'])}")
             return
         version = str(req.get("version") or "")
+        target_peer = req.get("peerId") or peer
+        if mode == "chats_only" and _is_openim(target_peer):
+            await self._request_failed(event, p["rid"], friendly("wecom_privacy_unsupported"))
+            return
         await self._edit_ui_msg(event, f"⏳ 正在通过 <b>{_esc(name)}</b> 的好友请求…")
         privacy = CHATS_ONLY if mode == "chats_only" else None
         key = f"fr-accept-{_digest(p['rid'], version)}-{mode}"
@@ -787,6 +849,11 @@ class ContactsMixin:
 
     async def _ui_add_send(self, event, p: dict) -> None:
         query, mode = p.get("query") or "", p.get("mode")
+        is_wecom = bool(p.get("wecom")) or _is_openim(query)
+        if mode == "chats_only" and is_wecom:
+            await event.answer(friendly("wecom_privacy_unsupported"), alert=True)
+            await self._edit_ui_msg(event, f"⚠️ 发送失败：{_esc(friendly('wecom_privacy_unsupported'))}")
+            return
         await event.answer("正在发送…")
         await self._edit_ui_msg(event, f"⏳ 正在向 <code>{_esc(query)}</code> 发送好友请求…")
         key = f"fr-send-{_digest(p['ref'])}-{mode}"
@@ -798,6 +865,16 @@ class ContactsMixin:
             return
         if op.get("state") not in OP_OK:
             await self._edit_ui_msg(event, f"⚠️ 发送失败：{_esc(op_error(op))}")
+            return
+        result = op.get("result") if isinstance(op.get("result"), dict) else {}
+        if result.get("wecomOutcome") == "added":
+            if (wa := getattr(self, "web_app", None)) is not None:
+                wa.invalidate_directory()
+            added_id = str(
+                result.get("contactId") or result.get("peerId") or (query if _is_openim(query) else "")
+            ).strip()
+            buttons = [await self._open_chat_button(added_id, query)] if added_id else None
+            await self._edit_ui_msg(event, f"✅ 已直接添加企业微信联系人 <code>{_esc(query)}</code>。", buttons)
             return
         text = (f"📨 已向 <code>{_esc(query)}</code> 发送好友请求"
                 + ("（仅聊天）" if mode == "chats_only" else "") + "。\n"
@@ -921,6 +998,9 @@ class ContactsMixin:
         if token == "sent":
             await event.answer("已发送过好友请求，请等待对方通过")
             return
+        if token == "added":
+            await event.answer("已添加为联系人")
+            return
         if not self.wx_ready:
             await event.answer("微信还没有登录，请先 /wxlogin", alert=True)
             return
@@ -937,6 +1017,7 @@ class ContactsMixin:
                 if entry and entry[1]:
                     wx_msg_id = entry[1]
         fresh_ref = ""
+        card_username = ""
         if wx_msg_id:
             try:
                 fresh = await self.wx.message(wx_msg_id)
@@ -944,6 +1025,7 @@ class ContactsMixin:
                 fresh = None
             fsum = fresh.get("summary") if isinstance(fresh, dict) else None
             if isinstance(fsum, dict) and fsum.get("kind") == "contact_card":
+                card_username = str(fsum.get("username") or "").strip()
                 fname = (
                     str(fsum.get("nickname") or "").strip()
                     or str(fsum.get("alias") or "").strip()
@@ -990,6 +1072,22 @@ class ContactsMixin:
             await event.answer(f"⚠️ 发送失败：{reason}", alert=True)
             return
         self._card_add_tokens.pop(token, None)
+        res_obj = op.get("result") if isinstance(op.get("result"), dict) else {}
+        if res_obj.get("wecomOutcome") == "added":
+            if (wa := getattr(self, "web_app", None)) is not None:
+                wa.invalidate_directory()
+            added_id = str(
+                res_obj.get("contactId")
+                or res_obj.get("peerId")
+                or (card_username if _is_openim(card_username) else "")
+            ).strip()
+            btns = (
+                [await self._open_chat_button(added_id, name, preserve_text=True)]
+                if added_id else [[Button.inline("✅ 已添加为联系人", b"ccadd:added")]]
+            )
+            await self._edit_card_buttons(event, btns)
+            await event.answer(f"✅ 已直接添加 {name[:32]} 为企业微信联系人")
+            return
         await self._edit_card_buttons(event, [[Button.inline("📨 已发送好友请求", b"ccadd:sent")]])
         await event.answer(f"✅ 已向 {name[:32]} 发送微信好友请求")
 
@@ -1317,12 +1415,7 @@ class ContactsMixin:
         c_remark = str(contact.get("remark") or "").strip()
         c_alias = str(contact.get("alias") or "").strip()
         c_user = str(contact.get("username") or "").strip()
-        c_region = str(contact.get("region") or "").strip()
-        if not c_region:
-            reg_parts = [str(contact.get(k) or "").strip() for k in ("province", "city")]
-            c_region = " ".join(p for p in reg_parts if p)
-        if not c_region:
-            c_region = str(contact.get("country") or "").strip()
+        c_region = format_contact_region(contact)
 
         if not str(summary.get("nickname") or "").strip():
             summary["nickname"] = (

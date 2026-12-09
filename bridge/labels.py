@@ -7,7 +7,7 @@ import secrets
 from telethon import Button
 
 from .contacts import _CONTACT_OPEN_PROMPT, _esc, friendly, op_error
-from .formatting import _short
+from .formatting import _is_openim, _short
 from .wechat import OP_OK, WeChatError, is_group_id
 
 log = logging.getLogger("labels")
@@ -95,6 +95,12 @@ class LabelsMixin:
     ) -> tuple[str, list | None]:
         if is_group_id(wx_id):
             return "👥 微信群不支持联系人标签。", None
+        if _is_openim(wx_id):
+            buttons = (
+                [[Button.inline("↩️ 返回资料卡", self._make_ui_token({"action": "ct_refresh", "wx_id": wx_id}))]]
+                if from_card else None
+            )
+            return f"⚠️ {_esc(friendly('wecom_labels_unsupported'))}。", buttons
         contact = await self.wx.contact(wx_id)
         name = contact.get("displayName") or contact.get("remark") or contact.get("nickname") or wx_id
         relation = contact.get("relation")
@@ -472,6 +478,9 @@ class LabelsMixin:
             return
         if is_group_id(wx_id):
             await say("👥 微信群不支持联系人标签。请私聊机器人发送 <code>/labels</code> 管理全部标签，或在好友单聊里使用。")
+            return
+        if _is_openim(wx_id):
+            await say(f"🏢 {_esc(friendly('wecom_labels_unsupported'))}。")
             return
         if (wa := getattr(self, "web_app", None)) is not None:
             wa.maybe_prewarm_contact(wx_id)

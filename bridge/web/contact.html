@@ -2316,7 +2316,7 @@
     remarkCell.appendChild(rRight);
     grpBasic.appendChild(remarkCell);
 
-    if (state.labelsSupported && c.relation !== 'non_contact') {
+    if (state.labelsSupported && c.relation !== 'non_contact' && !c.isWecom) {
       var lblCell = document.createElement(c.canEditLabels ? 'button' : 'div');
       lblCell.className = 'cell' + (c.canEditLabels ? ' tap' : '');
       if (c.canEditLabels) lblCell.type = 'button';
