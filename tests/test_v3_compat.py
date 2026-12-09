@@ -2058,6 +2058,64 @@ class PaymentExpiryV370Tests(unittest.IsolatedAsyncioTestCase):
             self.assertNotEqual(friendly(code), code)
             self.assertNotEqual(group_error(code), code)
 
+    def test_v410_error_code_translations(self):
+        from bridge.contacts import CONTACT_ERRORS, friendly
+        from bridge.formatting import MEDIA_REASONS
+        from bridge.groups import GROUP_ERRORS, group_error
+
+        for code in (
+            "wxgf_unsupported",
+            "wxgf_key_picture_missing",
+            "media_metadata_invalid",
+            "group_qr_code_unavailable",
+            "contact_label_id_invalid",
+            "contact_label_id_repeated",
+            "contact_label_name_empty",
+            "contact_label_name_invalid_character",
+            "contact_label_name_taken",
+            "contact_label_name_too_long",
+            "contact_label_not_found",
+            "transfer_status_unavailable",
+            "transfer_target_unavailable",
+            "real_name_required",
+            "favorite_not_found",
+            "favorite_tag_not_found",
+            "invalid_favorite_tag",
+            "invalid_favorite_type",
+            "favorite_change_rejected",
+            "favorite_change_uncertain",
+            "invalid_moments_request",
+            "moment_not_found",
+            "moment_media_unavailable",
+            "moments_media_download_failed",
+            "moments_media_integrity_failed",
+            "moments_media_key_missing",
+            "moments_media_source_invalid",
+            "moments_media_source_not_allowed",
+            "moments_media_too_large",
+            "moments_rejected",
+            "moments_reply_invalid",
+            "moments_request_failed",
+        ):
+            self.assertIn(code, MEDIA_REASONS)
+            self.assertNotEqual(MEDIA_REASONS[code], code)
+
+        for code in (
+            "contact_label_id_invalid",
+            "contact_label_id_repeated",
+            "contact_label_name_empty",
+            "contact_label_name_invalid_character",
+            "contact_label_name_taken",
+            "contact_label_name_too_long",
+            "contact_label_not_found",
+        ):
+            self.assertIn(code, CONTACT_ERRORS)
+            self.assertNotEqual(friendly(code), code)
+            self.assertNotEqual(group_error(code), code)
+
+        self.assertIn("group_qr_code_unavailable", GROUP_ERRORS)
+        self.assertNotEqual(group_error("group_qr_code_unavailable"), "group_qr_code_unavailable")
+
 
 
 

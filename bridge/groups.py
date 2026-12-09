@@ -48,6 +48,8 @@ GROUP_ERRORS = {
     "session_superseded": "微信登录会话已更新，请稍后再试",
     "push_session_superseded": "微信连接状态已更新，请稍后再试",
     "authorization_generation_changed": "微信登录状态已变更，请重试",
+    # agent-wechat v4.1.0
+    "group_qr_code_unavailable": "暂时无法获取该群二维码，请稍后再试",
 }
 
 PICK_PAGE = 10        # members shown per picker page (two per row)

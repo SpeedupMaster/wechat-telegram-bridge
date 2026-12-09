@@ -68,6 +68,14 @@ CONTACT_ERRORS = {
     "session_superseded": "微信登录会话已更新，请稍后再试",
     "push_session_superseded": "微信连接状态已更新，请稍后再试",
     "authorization_generation_changed": "微信登录状态已变更，请重试",
+    # agent-wechat v4.1.0: contact label codes
+    "contact_label_id_invalid": "联系人标签 ID 无效",
+    "contact_label_id_repeated": "联系人标签列表包含重复项",
+    "contact_label_name_empty": "标签名称不能为空",
+    "contact_label_name_invalid_character": "标签名称包含不允许的字符",
+    "contact_label_name_taken": "已存在同名联系人标签",
+    "contact_label_name_too_long": "标签名称过长",
+    "contact_label_not_found": "找不到该联系人标签",
 }
 
 _CARD_SYSTEM_IDS = {
