@@ -858,6 +858,7 @@ class MomentsMiniAppTests(unittest.IsolatedAsyncioTestCase):
         # 6) moments.html constraints remain intact (including refined custom video player & collapse controls)
         html_src = load_text("moments.html")
         self.assertNotIn("backdrop-filter", html_src)
+        self.assertNotIn(".src !== ", html_src)
         self.assertIn("delete_comment", html_src)
         self.assertIn("channels_live", html_src)
         self.assertIn("ting_listen", html_src)
@@ -1076,14 +1077,17 @@ class MomentsMiniAppTests(unittest.IsolatedAsyncioTestCase):
         finally:
             self.daemon.media_error = None
 
-        # 11) moments.html exposes official composer & delete UI hooks without backdrop-filter
+        # 11) moments.html exposes official composer, drag-to-reorder & delete UI hooks without backdrop-filter
         html_src = load_text("moments.html")
         for needle in (
             "postBtn", "cameraSheetMask", "postOverlay", "audOverlay",
             "发表文字", "提醒谁看", "谁可以看", "create_post", "delete_post", "该朋友圈动态已被删除",
+            "body.content = opts.content", "body.visibility = opts.visibility", "body.mentions = opts.mentions",
+            "bindPhotoTileReorder", "movePhotoTileInGrid", "post-photo-ghost", "长按或拖动图片可调整顺序",
         ):
             self.assertIn(needle, html_src)
         self.assertNotIn("backdrop-filter", html_src)
+        self.assertNotIn(".src !== ", html_src)
 
     async def test_moments_media_cache_singleflight_etag_stable_ticket_prewarm_and_progressive_ui(self):
         import asyncio
@@ -1230,6 +1234,7 @@ class MomentsMiniAppTests(unittest.IsolatedAsyncioTestCase):
         ):
             self.assertIn(needle, html_src)
         self.assertNotIn("backdrop-filter", html_src)
+        self.assertNotIn(".src !== ", html_src)
 
 
 if __name__ == "__main__":
