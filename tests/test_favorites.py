@@ -900,6 +900,66 @@ class FavoritesMiniAppTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("纯文本收藏笔记", _fav_api_error(WeChatError(400, "unsupported_favorite_note", False)))
         self.assertIn("不是微信笔记", _fav_api_error(WeChatError(400, "favorite_not_a_note", False)))
 
+    async def test_v44_favorites_link_detail_share_to_moments(self):
+        from bridge.web import load_text
+
+        self.daemon.add_fav(
+            130, "link", title="收藏的好文章",
+            link={"url": "https://mp.weixin.qq.com/s/fav130", "title": "收藏的好文章", "description": "摘要"},
+        )
+        self.daemon.add_fav(131, "text", title="纯文本收藏", description="没有链接")
+        good_init = _make_init_data(self.bot_token, 999)
+
+        # On v4.3.0 daemon, canShareToMoments is False
+        self.daemon.daemon_version = "4.3.0"
+        self.b.web_app.invalidate_all_caches()
+        async with self.http.post(
+            f"{self.base}/favorites/list/data",
+            json={"action": "detail", "favId": 130, "initData": good_init},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            d43 = await r.json()
+        self.assertFalse(d43["item"]["canShareToMoments"])
+
+        # On v4.4.0 daemon, link detail enables canShareToMoments and share_to_moments returns a draft pageUrl
+        self.daemon.daemon_version = "4.4.0"
+        self.b.web_app.invalidate_all_caches()
+        async with self.http.post(
+            f"{self.base}/favorites/list/data",
+            json={"action": "detail", "favId": 130, "initData": good_init},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            d44 = await r.json()
+        self.assertTrue(d44["item"]["canShareToMoments"])
+        ticket = d44["ticket"]
+
+        async with self.http.post(
+            f"{self.base}/favorites/list/data",
+            json={"action": "share_to_moments", "favId": 130, "ticket": ticket},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            sh = await r.json()
+        self.assertTrue(sh["ok"])
+        self.assertTrue(sh["pageUrl"].startswith("/wxcall/?tgWebAppStartParam=m_s_"))
+        self.assertTrue(sh["pageUrl"].endswith("&back=1"))
+
+        # Following the returned pageUrl serves the Moments Mini App with that share draft preloaded
+        async with self.http.get(f"http://127.0.0.1:{self.b.web_app.bound_port}{sh['pageUrl']}") as r:
+            self.assertEqual(r.status, 200)
+            self.assertIn(f'"initialShareDraftId": "{sh["draftId"]}"', await r.text())
+
+        # Non-link favorite refuses share_to_moments cleanly with 400
+        async with self.http.post(
+            f"{self.base}/favorites/list/data",
+            json={"action": "share_to_moments", "favId": 131, "ticket": ticket},
+        ) as r:
+            self.assertEqual(r.status, 400)
+            self.assertIn("不包含可分享的网页链接", (await r.json())["error"])
+
+        html_src = load_text("favorites.html")
+        self.assertIn("share_to_moments", html_src)
+        self.assertIn("分享到朋友圈", html_src)
+
 
 if __name__ == "__main__":
     unittest.main()

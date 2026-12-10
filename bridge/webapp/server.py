@@ -100,6 +100,8 @@ class WebApp(
         self._moments_media_inflight: dict[tuple[str, int, str], asyncio.Task] = {}
         self._moments_prewarm_sem: asyncio.Semaphore = asyncio.Semaphore(4)
         self._moments_post_supported_cache: tuple[bool, float] | None = None
+        self._moments_share_post_supported_cache: tuple[bool, float] | None = None
+        self._moments_share_drafts: OrderedDict[str, dict] = OrderedDict()
         self._contact_entries: OrderedDict[str, tuple[str, str]] = OrderedDict()
         self._group_entries: OrderedDict[str, tuple[str, str]] = OrderedDict()
         self._group_allowed_avatars: OrderedDict[str, set[str]] = OrderedDict()
@@ -135,6 +137,7 @@ class WebApp(
         app.router.add_post(p + "/moments/{eid}/upload", self._moments_upload)
         app.router.add_get(p + "/moments/{eid}/avatar/{uid}", self._moments_avatar)
         app.router.add_get(p + "/moments/{eid}/media/{pid}/{index}", self._moments_media)
+        app.router.add_get(p + "/moments/{eid}/draft-cover/{did}", self._moments_draft_cover)
         app.router.add_get(p + "/favorites/{eid}", self._favorites_page)
         app.router.add_post(p + "/favorites/{eid}/data", self._favorites_data)
         app.router.add_get(p + "/contact/{eid}", self._contact_page)
@@ -250,6 +253,7 @@ class WebApp(
         self._moments_media_cache.clear()
         self._moments_media_cache_bytes = 0
         self._moments_post_supported_cache = None
+        self._moments_share_post_supported_cache = None
 
     async def _health(self, request: web.Request) -> web.Response:
         return web.Response(text="ok")

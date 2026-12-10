@@ -306,8 +306,42 @@ class FavoritesWebMixin:
                 fav = await self.bridge.wx.favorite(fid)
                 tags = await _safe_tags()
                 enriched = await self._enrich_fav_item(fav, detail=True)
+                if enriched.get("link") and enriched["link"].get("url"):
+                    enriched["canShareToMoments"] = await self._moments_share_post_supported([])
+                else:
+                    enriched["canShareToMoments"] = False
                 return web.json_response(
                     {"ticket": ticket, "item": enriched, "tags": tags},
+                    headers={"Cache-Control": "no-store"},
+                )
+
+            if action == "share_to_moments":
+                try:
+                    fid = int(payload.get("favId"))
+                except (TypeError, ValueError):
+                    return web.json_response({"error": "收藏 ID 无效"}, status=400, headers={"Cache-Control": "no-store"})
+                fav = await self.bridge.wx.favorite(fid)
+                link = fav.get("link") if isinstance(fav.get("link"), dict) else None
+                raw_url = str(link.get("url") or "").strip() if link else ""
+                if not raw_url.startswith(("http://", "https://")):
+                    return web.json_response(
+                        {"error": "该收藏条目不包含可分享的网页链接"},
+                        status=400,
+                        headers={"Cache-Control": "no-store"},
+                    )
+                title = str((link.get("title") if link else "") or fav.get("title") or "").strip()
+                did = self.create_moments_share_draft(
+                    url=raw_url,
+                    title=title,
+                    auto_resolve=True,
+                )
+                return web.json_response(
+                    {
+                        "ticket": ticket,
+                        "ok": True,
+                        "draftId": did,
+                        "pageUrl": self.moments_share_page_url(did, back=True),
+                    },
                     headers={"Cache-Control": "no-store"},
                 )
 

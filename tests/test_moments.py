@@ -130,20 +130,30 @@ class MomentsDaemon(FakeDaemon):
             content = body.get("content") or {}
             ckind = content.get("kind") or "text"
             media_items = []
+            share_obj = None
             if ckind == "images":
                 for i, _ in enumerate(content.get("sources") or []):
                     media_items.append({"index": i, "kind": "image", "width": 800, "height": 600, "durationSeconds": None})
             elif ckind == "video":
                 media_items.append({"index": 0, "kind": "video", "width": 720, "height": 1280, "durationSeconds": 8.0})
+            elif ckind in ("link", "article"):
+                share_obj = {
+                    "kind": ckind,
+                    "title": content.get("title") or "",
+                    "url": content.get("url") or "",
+                    "source": content.get("accountName") or "",
+                }
+                if content.get("cover"):
+                    media_items.append({"index": 0, "kind": "image", "full": False, "width": 200, "height": 200, "durationSeconds": None})
             post = {
                 "id": new_pid,
                 "author": "wxid_me",
                 "authorName": "我",
                 "createdAt": int(time.time()),
                 "text": content.get("text") or "",
-                "kind": ckind,
+                "kind": "share" if ckind in ("link", "article") else ckind,
                 "media": media_items,
-                "share": None,
+                "share": share_obj,
                 "location": None,
                 "likes": [],
                 "comments": [],
@@ -1552,6 +1562,197 @@ class MomentsMiniAppTests(unittest.IsolatedAsyncioTestCase):
             {"TG_BOT_TOKEN": "1:tok", "WECHAT_TOKEN": "wx"},
         )
         self.assertTrue(cfg_def.bridge.moment_notifications)
+
+    async def test_v44_rich_share_entries_chat_reply_resolve_link_favorites_and_ssrf_guard(self):
+        from bridge.web import load_text
+
+        owner_init = _make_init_data(self.bot_token, 999)
+
+        # 1) Capability gating: v4.3.0 reports canPostShare=False and refuses /pyq <url>
+        self.daemon.daemon_version = "4.3.0"
+        self.b.web_app.invalidate_all_caches()
+        async with self.http.post(f"{self.base}/moments/feed/data", json={"initData": owner_init}) as r:
+            self.assertEqual(r.status, 200)
+            v43 = await r.json()
+        self.assertFalse(v43["canPostShare"])
+
+        txt_old, _ = await self.private("/pyq https://example.com/news")
+        self.assertIn("4.4.0", txt_old)
+
+        # Upgrade daemon to v4.4.0 -> canPostShare=True
+        self.daemon.daemon_version = "4.4.0"
+        self.b.web_app.invalidate_all_caches()
+        async with self.http.post(f"{self.base}/moments/feed/data", json={"initData": owner_init}) as r:
+            self.assertEqual(r.status, 200)
+            v44 = await r.json()
+        self.assertTrue(v44["canPostShare"])
+        ticket = v44["ticket"]
+
+        # 2) Entry 1A: private `/pyq https://... 配文` creates a share draft Mini App button
+        txt_url, kw_url = await self.private("/pyq https://example.com/post 好文推荐")
+        self.assertIn("https://example.com/post", txt_url)
+        share_btn_url = _btn_url(kw_url["buttons"][0][0])
+        self.assertIsNotNone(share_btn_url)
+        self.assertIn("?startapp=m_s_", share_btn_url)
+        did1 = share_btn_url.split("?startapp=m_s_", 1)[1]
+
+        async with self.http.get(f"{self.base}/?tgWebAppStartParam=m_s_{did1}") as r:
+            self.assertEqual(r.status, 200)
+            self.assertIn(f'"initialShareDraftId": "{did1}"', await r.text())
+
+        async with self.http.post(f"{self.base}/moments/s_{did1}/data", json={"initData": owner_init}) as r:
+            self.assertEqual(r.status, 200)
+            d_draft1 = await r.json()
+        self.assertEqual(d_draft1["shareDraft"]["url"], "https://example.com/post")
+        self.assertEqual(d_draft1["shareDraft"]["text"], "好文推荐")
+        self.assertTrue(d_draft1["shareDraft"]["autoResolve"])
+
+        # 3) Entry 1B: replying `/pyq` to a WeChat OA article message in a GROUP chat
+        self.daemon.add_message(
+            "wx_art_1", ROOM, "[Link] 深度好文", type_=49, appMessageType=5, server="8801",
+            link={"title": "深度好文", "url": "https://mp.weixin.qq.com/s/abc123", "sourceName": "技术周刊"},
+        )
+        self.b.store.map_message(-602, "user", 501, ROOM, "wx_art_1", "8801")
+        with patch.object(self.b.wx, "download_link_thumbnail", return_value=AVATAR):
+            await self.b.on_tg_message(tg_event(-602, 502, "/pyq 强烈推荐", reply_to=501))
+        reply_msg = self.b.bot.sent[-1]
+        self.assertIn("深度好文", reply_msg.text)
+        btn_art_url = _btn_url(reply_msg.kwargs["buttons"][0][0])
+        self.assertIn("?startapp=m_s_", btn_art_url)
+        did_art = btn_art_url.split("?startapp=m_s_", 1)[1]
+
+        async with self.http.post(f"{self.base}/moments/s_{did_art}/data", json={"initData": owner_init}) as r:
+            self.assertEqual(r.status, 200)
+            d_art = await r.json()
+        sd_art = d_art["shareDraft"]
+        self.assertEqual(sd_art["kind"], "article")
+        self.assertEqual(sd_art["title"], "深度好文")
+        self.assertEqual(sd_art["accountName"], "技术周刊")
+        self.assertEqual(sd_art["text"], "强烈推荐")
+        self.assertTrue(sd_art["coverPreviewUrl"])
+        art_ticket = d_art["ticket"]
+
+        # Draft cover preview is served under same-origin ticket auth (and rejects bad tickets)
+        async with self.http.get(f"http://127.0.0.1:{self.b.web_app.bound_port}{sd_art['coverPreviewUrl']}") as r:
+            self.assertEqual(r.status, 200)
+            self.assertTrue(r.content_type.startswith("image/"))
+            self.assertTrue(len(await r.read()) > 0)
+        async with self.http.get(f"{self.base}/moments/s_{did_art}/draft-cover/{did_art}?ticket=bad") as r:
+            self.assertEqual(r.status, 403)
+
+        # Submitting the article draft uploads draft cover bytes to POST /uploads and sends kind="article"
+        uploads_before = len(self.daemon.uploads)
+        async with self.http.post(
+            f"{self.base}/moments/s_{did_art}/data",
+            json={
+                "ticket": art_ticket,
+                "action": "create_post",
+                "content": {
+                    "kind": "article",
+                    "text": "强烈推荐",
+                    "title": "深度好文",
+                    "url": "https://mp.weixin.qq.com/s/abc123",
+                    "accountName": "技术周刊",
+                    "coverDraftId": sd_art["coverDraftId"],
+                },
+                "visibility": {"kind": "everyone"},
+                "idempotencyKey": "k-share-art-1",
+            },
+        ) as r:
+            self.assertEqual(r.status, 200)
+            posted_art = await r.json()
+        self.assertTrue(posted_art["ok"])
+        self.assertEqual(len(self.daemon.uploads), uploads_before + 1)
+        last_post = next(c for c in reversed(self.daemon.calls) if c[0] == "POST" and c[1] == "moments")
+        self.assertEqual(last_post[2]["content"]["kind"], "article")
+        self.assertEqual(last_post[2]["content"]["title"], "深度好文")
+        self.assertEqual(last_post[2]["content"]["accountName"], "技术周刊")
+        self.assertTrue(last_post[2]["content"]["cover"]["source"].startswith("up_"))
+
+        # Replying `/pyq` to a plain message without a URL returns a clear guidance message
+        self.daemon.add_message("wx_plain_1", ROOM, "今天吃什么", type_=1, server="8802")
+        self.b.store.map_message(-602, "user", 503, ROOM, "wx_plain_1", "8802")
+        await self.b.on_tg_message(tg_event(-602, 504, "/pyq", reply_to=503))
+        self.assertIn("不包含可分享的网页或公众号文章链接", self.b.bot.sent[-1].text)
+
+        # 4) Entry 2: resolve_link SSRF guard rejects private/loopback/metadata hosts
+        for bad_url in (
+            "http://127.0.0.1:6174/v1/status",
+            "http://localhost/secret",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://10.0.0.1/admin",
+            "ftp://example.com/file",
+        ):
+            async with self.http.post(
+                f"{self.base}/moments/feed/data",
+                json={"ticket": ticket, "action": "resolve_link", "url": bad_url},
+            ) as r:
+                self.assertEqual(r.status, 400, bad_url)
+
+        # resolve_link parses HTML metadata + fetches cover thumbnail for public pages
+        fake_html = (
+            '<html><head><meta property="og:title" content="Agent WeChat v4.4.0"/>'
+            '<meta property="og:image" content="https://cdn.example.com/cover.png"/>'
+            '</head><body><script>var nickname = htmlDecode("开源前沿");</script></body></html>'
+        ).encode("utf-8")
+
+        async def fake_fetch(url, **kw):
+            if "cover.png" in url:
+                return AVATAR, "image/png", url
+            return fake_html, "text/html", url
+
+        with (
+            patch("bridge.webapp.moments._validate_public_url", return_value=("https://mp.weixin.qq.com/s/v44", "")),
+            patch("bridge.webapp.moments._fetch_public_bytes", side_effect=fake_fetch),
+        ):
+            async with self.http.post(
+                f"{self.base}/moments/feed/data",
+                json={"ticket": ticket, "action": "resolve_link", "url": "https://mp.weixin.qq.com/s/v44"},
+            ) as r:
+                self.assertEqual(r.status, 200)
+                resolved = await r.json()
+        link_info = resolved["link"]
+        self.assertEqual(link_info["kind"], "article")
+        self.assertEqual(link_info["title"], "Agent WeChat v4.4.0")
+        self.assertEqual(link_info["accountName"], "开源前沿")
+        self.assertTrue(link_info["coverDraftId"])
+        self.assertTrue(link_info["coverPreviewUrl"])
+
+        # Publishing a link post with a locally uploaded coverSource succeeds
+        async with self.http.post(
+            f"{self.base}/moments/feed/upload?kind=image&filename=c.png",
+            data=AVATAR,
+            headers={"X-Moments-Ticket": ticket, "Content-Type": "image/png"},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            up_cov = (await r.json())["sourceId"]
+        async with self.http.post(
+            f"{self.base}/moments/feed/data",
+            json={
+                "ticket": ticket,
+                "action": "create_post",
+                "content": {
+                    "kind": "link",
+                    "text": "分享一个工具",
+                    "title": "GitHub Repo",
+                    "url": "https://github.com/example/repo",
+                    "coverSource": up_cov,
+                },
+            },
+        ) as r:
+            self.assertEqual(r.status, 200)
+            posted_link = await r.json()
+        self.assertTrue(posted_link["ok"])
+        last_link_post = next(c for c in reversed(self.daemon.calls) if c[0] == "POST" and c[1] == "moments")
+        self.assertEqual(last_link_post[2]["content"]["kind"], "link")
+        self.assertEqual(last_link_post[2]["content"]["cover"], {"source": up_cov})
+
+        # 5) Frontend constraints & hooks in moments.html
+        html_src = load_text("moments.html")
+        for needle in ("camSheetLink", "resolve_link", "fileShareCoverInput", "shareDraft", "分享链接"):
+            self.assertIn(needle, html_src)
+        self.assertNotIn("backdrop-filter", html_src)
+        self.assertNotIn(".src !== ", html_src)
 
 
 if __name__ == "__main__":

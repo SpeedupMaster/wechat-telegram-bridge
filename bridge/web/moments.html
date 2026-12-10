@@ -1459,6 +1459,141 @@
     margin-top: 8px;
   }
   .post-media-area[hidden] { display: none; }
+  /* Rich link / article share card editor inside post composer */
+  .post-share-wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    margin-bottom: 10px;
+  }
+  .post-share-url-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .post-share-input {
+    flex: 1 1 auto;
+    min-width: 0;
+    height: 38px;
+    padding: 0 11px;
+    border: 0.5px solid var(--divider);
+    border-radius: 6px;
+    background: var(--card-bg);
+    color: var(--fg);
+    font: inherit;
+    font-size: 14px;
+    outline: none;
+  }
+  .post-share-input:focus { border-color: var(--accent); }
+  .post-share-input::placeholder { color: var(--time); }
+  .post-share-parse {
+    flex: 0 0 auto;
+    height: 38px;
+    padding: 0 13px;
+    border: 0;
+    border-radius: 6px;
+    background: var(--accent);
+    color: #ffffff;
+    font: inherit;
+    font-size: 13.5px;
+    font-weight: 500;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .post-share-parse:disabled {
+    background: var(--card-bg);
+    color: var(--time);
+    cursor: default;
+  }
+  .post-share-card {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 10px;
+    border-radius: 6px;
+    background: var(--card-bg);
+  }
+  .post-share-cover-col {
+    flex: 0 0 auto;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 5px;
+  }
+  .post-share-cover {
+    position: relative;
+    width: 56px;
+    height: 56px;
+    border-radius: 4px;
+    overflow: hidden;
+    background: rgba(87, 107, 149, 0.14);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 24px;
+    cursor: pointer;
+  }
+  .post-share-cover img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+  }
+  .post-share-cover-acts {
+    display: flex;
+    gap: 6px;
+  }
+  .post-share-cover-btn {
+    border: 0;
+    background: transparent;
+    color: var(--link);
+    font: inherit;
+    font-size: 11.5px;
+    padding: 0;
+    cursor: pointer;
+  }
+  .post-share-cover-btn.danger { color: var(--time); }
+  .post-share-fields {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .post-share-title-in {
+    width: 100%;
+    padding: 5px 8px;
+    border: 0.5px solid var(--divider);
+    border-radius: 4px;
+    background: var(--bg);
+    color: var(--fg);
+    font: inherit;
+    font-size: 14px;
+    line-height: 1.4;
+    outline: none;
+  }
+  .post-share-title-in:focus { border-color: var(--accent); }
+  .post-share-meta-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    font-size: 12px;
+    color: var(--time);
+  }
+  .post-share-badge {
+    padding: 1px 6px;
+    border-radius: 3px;
+    background: rgba(7, 193, 96, 0.14);
+    color: var(--accent);
+    font-size: 11px;
+    font-weight: 500;
+  }
+  .post-share-hint {
+    font-size: 12px;
+    color: var(--time);
+    line-height: 1.4;
+  }
   .post-photo-grid {
     position: relative;
     display: grid;
@@ -2068,6 +2203,10 @@
     <button class="sheet-btn" id="camSheetText" type="button">
       <span>发表文字</span>
     </button>
+    <button class="sheet-btn" id="camSheetLink" type="button" hidden>
+      <span>分享链接</span>
+      <span class="sheet-btn-sub">网页或公众号文章</span>
+    </button>
     <div class="sheet-gap"></div>
     <button class="sheet-btn" id="camSheetCancel" type="button">取消</button>
   </div>
@@ -2131,6 +2270,7 @@
 <input id="fileCaptureInput" type="file" accept="image/*,video/*" capture="environment" hidden>
 <input id="fileAlbumInput" type="file" accept="image/*,video/*" multiple hidden>
 <input id="fileAddPhotosInput" type="file" accept="image/*" multiple hidden>
+<input id="fileShareCoverInput" type="file" accept="image/*" hidden>
 
 <div class="lightbox" id="lightbox" hidden>
   <div class="lb-bar">
@@ -2264,6 +2404,7 @@
   var camSheetCapture = document.getElementById('camSheetCapture');
   var camSheetAlbum = document.getElementById('camSheetAlbum');
   var camSheetText = document.getElementById('camSheetText');
+  var camSheetLink = document.getElementById('camSheetLink');
   var camSheetCancel = document.getElementById('camSheetCancel');
   var postOverlay = document.getElementById('postOverlay');
   var postCancelBtn = document.getElementById('postCancelBtn');
@@ -2283,6 +2424,7 @@
   var fileCaptureInput = document.getElementById('fileCaptureInput');
   var fileAlbumInput = document.getElementById('fileAlbumInput');
   var fileAddPhotosInput = document.getElementById('fileAddPhotosInput');
+  var fileShareCoverInput = document.getElementById('fileShareCoverInput');
   var ptrIndicator = document.getElementById('ptrIndicator');
   var ptrIcon = document.getElementById('ptrIcon');
   var ptrContent = document.getElementById('ptrContent');
@@ -2340,6 +2482,8 @@
     hasLoaded: false,
     noticesSupported: false,
     canPost: false,
+    canPostShare: false,
+    shareDraftConsumed: false,
     unreadNotices: 0,
     latestNoticeAvatarUrl: '',
     notices: [],
@@ -4013,6 +4157,7 @@
 
   function openCameraSheet() {
     closePop();
+    camSheetLink.hidden = !state.canPostShare;
     cameraSheetMask.hidden = false;
     syncOverlayBackButton();
   }
@@ -4058,6 +4203,10 @@
   camSheetText.addEventListener('click', function () {
     closeCameraSheet();
     openPostComposer('text');
+  });
+  camSheetLink.addEventListener('click', function () {
+    closeCameraSheet();
+    openPostComposer('share');
   });
   camSheetCapture.addEventListener('click', function () {
     closeCameraSheet();
@@ -4112,30 +4261,52 @@
     if (postDraft) postDraft.key = newClientKey('mpost');
   }
 
-  function openPostComposer(mode, initialFiles) {
+  function isShareHttpUrl(u) {
+    return /^https?:\/\/[^\s]+$/i.test(String(u || '').trim());
+  }
+
+  function openPostComposer(mode, initialPayload) {
     closePop();
     stopActiveVideo();
+    var initShare = (mode === 'share' && initialPayload && typeof initialPayload === 'object' && !Array.isArray(initialPayload))
+      ? initialPayload
+      : null;
     postDraft = {
       mode: mode || 'text',
-      text: '',
+      text: initShare ? String(initShare.text || '') : '',
       media: [],
+      share: mode === 'share' ? {
+        kind: (initShare && initShare.kind === 'article') ? 'article' : 'link',
+        url: initShare ? String(initShare.url || '') : '',
+        title: initShare ? String(initShare.title || '') : '',
+        accountName: initShare ? String(initShare.accountName || '') : '',
+        coverDraftId: initShare ? String(initShare.coverDraftId || '') : '',
+        coverPreviewUrl: initShare ? String(initShare.coverPreviewUrl || '') : '',
+        coverSourceId: '',
+        coverLocalUrl: '',
+        coverUploading: false,
+        resolving: false,
+        hint: ''
+      } : null,
       visibility: {kind: 'everyone', users: [], labelIds: []},
       mentions: [],
       key: newClientKey('mpost'),
       submitting: false
     };
-    postTextarea.value = '';
+    postTextarea.value = postDraft.text;
     postTextarea.style.height = '';
     postOverlay.hidden = false;
     postOverlay.scrollTop = 0;
     if (inTg) postTg('web_app_set_header_color', {color: dark ? '#111111' : '#ffffff'});
-    if (initialFiles && initialFiles.length) {
-      addFilesToPostDraft(initialFiles);
+    if (mode !== 'share' && initialPayload && initialPayload.length) {
+      addFilesToPostDraft(initialPayload);
     }
     renderPostComposer();
     syncOverlayBackButton();
     if (postDraft.mode === 'text') {
       setTimeout(function () { try { postTextarea.focus(); } catch (e) {} }, 40);
+    } else if (postDraft.mode === 'share' && initShare && initShare.autoResolve && isShareHttpUrl(initShare.url)) {
+      resolveShareUrlInComposer(initShare.url, {preserveTitle: !!initShare.title, preserveCover: !!initShare.coverDraftId});
     }
   }
 
@@ -4145,6 +4316,9 @@
       postDraft.media.forEach(function (it) {
         if (it.url) { try { URL.revokeObjectURL(it.url); } catch (e) {} }
       });
+    }
+    if (postDraft && postDraft.share && postDraft.share.coverLocalUrl) {
+      try { URL.revokeObjectURL(postDraft.share.coverLocalUrl); } catch (e) {}
     }
     postDraft = null;
     postOverlay.hidden = true;
@@ -4156,11 +4330,105 @@
 
   function requestClosePostComposer() {
     if (!postDraft || postDraft.submitting) return;
-    var hasDirty = !!(postDraft.text.trim() || postDraft.media.length || postDraft.mentions.length || postDraft.visibility.kind !== 'everyone');
+    var sh = postDraft.share;
+    var hasDirty = !!(
+      postDraft.text.trim()
+      || postDraft.media.length
+      || (sh && (sh.url.trim() || sh.title.trim() || sh.coverSourceId))
+      || postDraft.mentions.length
+      || postDraft.visibility.kind !== 'everyone'
+    );
     if (hasDirty) {
       openDiscardPostSheet();
     } else {
       closePostComposer();
+    }
+  }
+
+  async function resolveShareUrlInComposer(rawUrl, opts) {
+    if (!postDraft || postDraft.mode !== 'share' || !postDraft.share) return;
+    var sh = postDraft.share;
+    var url = String(rawUrl || sh.url || '').trim();
+    if (!isShareHttpUrl(url)) {
+      showToast('请输入有效的 http:// 或 https:// 链接');
+      return;
+    }
+    sh.url = url;
+    sh.resolving = true;
+    sh.hint = '正在解析网页标题与封面…';
+    renderPostComposer();
+    try {
+      var data = await apiFetch({action: 'resolve_link', url: url});
+      if (!postDraft || postDraft.mode !== 'share' || postDraft.share !== sh) return;
+      var info = data.link || {};
+      sh.resolving = false;
+      if (info.url) sh.url = info.url;
+      sh.kind = info.kind === 'article' ? 'article' : 'link';
+      if (info.title && !(opts && opts.preserveTitle && sh.title.trim())) {
+        sh.title = info.title;
+      }
+      if (info.accountName && !sh.accountName.trim()) {
+        sh.accountName = info.accountName;
+      }
+      if (info.coverDraftId && !sh.coverSourceId && !(opts && opts.preserveCover && sh.coverDraftId)) {
+        sh.coverDraftId = info.coverDraftId;
+        sh.coverPreviewUrl = info.coverPreviewUrl || '';
+      }
+      sh.hint = info.warning || (info.fetched ? '已自动填充标题与封面，可直接配文发表' : '');
+      resetPostKey();
+      renderPostComposer();
+    } catch (e) {
+      if (!postDraft || postDraft.mode !== 'share' || postDraft.share !== sh) return;
+      sh.resolving = false;
+      sh.hint = (e && e.message) ? e.message : '未能解析该链接';
+      showToast(sh.hint);
+      renderPostComposer();
+    }
+  }
+
+  async function uploadShareCoverFile(file) {
+    if (!postDraft || postDraft.mode !== 'share' || !postDraft.share || !file) return;
+    if (!isImageFile(file)) {
+      showToast('封面仅支持图片（JPG/PNG/BMP/WebP）');
+      return;
+    }
+    var sh = postDraft.share;
+    if (sh.coverLocalUrl) { try { URL.revokeObjectURL(sh.coverLocalUrl); } catch (e) {} }
+    sh.coverLocalUrl = URL.createObjectURL(file);
+    sh.coverUploading = true;
+    renderPostComposer();
+    try {
+      var q = 'kind=image&filename=' + encodeURIComponent(file.name || 'cover.jpg');
+      var hdrs = {'Content-Type': file.type || 'application/octet-stream'};
+      if (ticket) hdrs['X-Moments-Ticket'] = ticket;
+      if (initData) hdrs['X-Moments-Init-Data'] = initData;
+      if (sig) hdrs['X-Moments-Sig'] = sig;
+      var res = await fetch(base + '/moments/' + encodeURIComponent(eid) + '/upload?' + q, {
+        method: 'POST',
+        headers: hdrs,
+        body: file,
+        cache: 'no-store'
+      });
+      var data = {};
+      try { data = await res.json(); } catch (e) {}
+      if (!res.ok || !data.sourceId) {
+        throw new Error(data.error || ('封面上传失败（' + res.status + '）'));
+      }
+      if (data.ticket) ticket = data.ticket;
+      if (!postDraft || postDraft.share !== sh) return;
+      sh.coverSourceId = data.sourceId;
+      sh.coverDraftId = '';
+      sh.coverPreviewUrl = sh.coverLocalUrl;
+      sh.coverUploading = false;
+      resetPostKey();
+      renderPostComposer();
+    } catch (e) {
+      if (!postDraft || postDraft.share !== sh) return;
+      sh.coverUploading = false;
+      if (sh.coverLocalUrl) { try { URL.revokeObjectURL(sh.coverLocalUrl); } catch (er) {} }
+      sh.coverLocalUrl = '';
+      showToast((e && e.message) ? e.message : '封面上传失败');
+      renderPostComposer();
     }
   }
 
@@ -4278,6 +4546,11 @@
   fileCaptureInput.addEventListener('change', function () { handlePickedFiles(fileCaptureInput.files); });
   fileAlbumInput.addEventListener('change', function () { handlePickedFiles(fileAlbumInput.files); });
   fileAddPhotosInput.addEventListener('change', function () { addFilesToPostDraft(fileAddPhotosInput.files); });
+  fileShareCoverInput.addEventListener('change', function () {
+    if (fileShareCoverInput.files && fileShareCoverInput.files[0]) {
+      uploadShareCoverFile(fileShareCoverInput.files[0]);
+    }
+  });
 
   function visibilitySummaryText() {
     if (!postDraft) return {text: '公开', cls: ''};
@@ -4310,6 +4583,11 @@
     if (!postDraft || postDraft.submitting) return false;
     if (postDraft.mode === 'text') {
       return !!postDraft.text.trim();
+    }
+    if (postDraft.mode === 'share') {
+      var sh = postDraft.share;
+      if (!sh || sh.resolving || sh.coverUploading) return false;
+      return isShareHttpUrl(sh.url) && !!sh.title.trim();
     }
     if (!postDraft.media.length) return false;
     return postDraft.media.every(function (it) { return it.status === 'done' && !!it.sourceId; });
@@ -4504,7 +4782,8 @@
       return;
     }
     var isTextOnly = postDraft.mode === 'text' && postDraft.media.length === 0;
-    postTopTitle.textContent = isTextOnly ? '发表文字' : '';
+    var isShareMode = postDraft.mode === 'share' && !!postDraft.share;
+    postTopTitle.textContent = isTextOnly ? '发表文字' : (isShareMode ? '分享链接' : '');
     postTextarea.className = 'post-textarea' + (isTextOnly ? '' : ' has-media');
     postSubmitBtn.disabled = !canSubmitPostDraft();
     postSubmitBtn.textContent = postDraft.submitting ? '发表中…' : '发表';
@@ -4513,6 +4792,143 @@
     postMediaArea.innerHTML = '';
     if (isTextOnly) {
       postMediaArea.hidden = true;
+    } else if (isShareMode) {
+      postMediaArea.hidden = false;
+      var sh = postDraft.share;
+      var swrap = document.createElement('div');
+      swrap.className = 'post-share-wrap';
+
+      var urlRow = document.createElement('div');
+      urlRow.className = 'post-share-url-row';
+      var urlIn = document.createElement('input');
+      urlIn.type = 'url';
+      urlIn.className = 'post-share-input';
+      urlIn.placeholder = '粘贴网页或公众号文章链接…';
+      urlIn.value = sh.url || '';
+      urlIn.disabled = postDraft.submitting || sh.resolving;
+      urlIn.addEventListener('input', function () {
+        sh.url = urlIn.value.trim();
+        sh.kind = /^https?:\/\/([^/]*\.)?mp\.weixin\.qq\.com(\/|$)/i.test(sh.url) ? 'article' : 'link';
+        resetPostKey();
+        parseBtn.disabled = postDraft.submitting || sh.resolving || !isShareHttpUrl(sh.url);
+        postSubmitBtn.disabled = !canSubmitPostDraft();
+      });
+      urlIn.addEventListener('paste', function () {
+        setTimeout(function () {
+          var v = urlIn.value.trim();
+          if (isShareHttpUrl(v) && !sh.resolving && !sh.title.trim()) {
+            resolveShareUrlInComposer(v);
+          }
+        }, 30);
+      });
+      urlRow.appendChild(urlIn);
+
+      var parseBtn = document.createElement('button');
+      parseBtn.type = 'button';
+      parseBtn.className = 'post-share-parse';
+      parseBtn.textContent = sh.resolving ? '解析中…' : '解析';
+      parseBtn.disabled = postDraft.submitting || sh.resolving || !isShareHttpUrl(sh.url);
+      parseBtn.addEventListener('click', function () { resolveShareUrlInComposer(urlIn.value); });
+      urlRow.appendChild(parseBtn);
+      swrap.appendChild(urlRow);
+
+      var scard = document.createElement('div');
+      scard.className = 'post-share-card';
+      var covCol = document.createElement('div');
+      covCol.className = 'post-share-cover-col';
+      var covBox = document.createElement('div');
+      covBox.className = 'post-share-cover';
+      covBox.title = '点击选择或更换封面';
+      if (sh.coverPreviewUrl) {
+        var cimg = document.createElement('img');
+        cimg.alt = '封面';
+        cimg.src = sh.coverPreviewUrl;
+        covBox.appendChild(cimg);
+      } else {
+        covBox.textContent = sh.kind === 'article' ? '📄' : '🔗';
+      }
+      covBox.addEventListener('click', function () {
+        if (postDraft.submitting || sh.coverUploading) return;
+        fileShareCoverInput.value = '';
+        fileShareCoverInput.click();
+      });
+      covCol.appendChild(covBox);
+
+      var covActs = document.createElement('div');
+      covActs.className = 'post-share-cover-acts';
+      var chgBtn = document.createElement('button');
+      chgBtn.type = 'button';
+      chgBtn.className = 'post-share-cover-btn';
+      chgBtn.textContent = sh.coverUploading ? '上传中' : (sh.coverPreviewUrl ? '换图' : '选封面');
+      chgBtn.disabled = postDraft.submitting || sh.coverUploading;
+      chgBtn.addEventListener('click', function () {
+        fileShareCoverInput.value = '';
+        fileShareCoverInput.click();
+      });
+      covActs.appendChild(chgBtn);
+      if (sh.coverPreviewUrl && !sh.coverUploading) {
+        var rmBtn = document.createElement('button');
+        rmBtn.type = 'button';
+        rmBtn.className = 'post-share-cover-btn danger';
+        rmBtn.textContent = '移除';
+        rmBtn.addEventListener('click', function () {
+          if (postDraft.submitting) return;
+          if (sh.coverLocalUrl) { try { URL.revokeObjectURL(sh.coverLocalUrl); } catch (e) {} }
+          sh.coverLocalUrl = '';
+          sh.coverSourceId = '';
+          sh.coverDraftId = '';
+          sh.coverPreviewUrl = '';
+          resetPostKey();
+          renderPostComposer();
+        });
+        covActs.appendChild(rmBtn);
+      }
+      covCol.appendChild(covActs);
+      scard.appendChild(covCol);
+
+      var sfields = document.createElement('div');
+      sfields.className = 'post-share-fields';
+      var titleIn = document.createElement('input');
+      titleIn.type = 'text';
+      titleIn.className = 'post-share-title-in';
+      titleIn.placeholder = '输入或解析分享卡片标题';
+      titleIn.value = sh.title || '';
+      titleIn.disabled = postDraft.submitting;
+      titleIn.addEventListener('input', function () {
+        sh.title = titleIn.value;
+        resetPostKey();
+        postSubmitBtn.disabled = !canSubmitPostDraft();
+      });
+      sfields.appendChild(titleIn);
+
+      var metaRow = document.createElement('div');
+      metaRow.className = 'post-share-meta-row';
+      var badge = document.createElement('span');
+      badge.className = 'post-share-badge';
+      badge.textContent = sh.kind === 'article' ? '公众号文章' : '网页链接';
+      metaRow.appendChild(badge);
+      if (sh.accountName) {
+        var accSp = document.createElement('span');
+        accSp.textContent = sh.accountName;
+        metaRow.appendChild(accSp);
+      } else if (isShareHttpUrl(sh.url)) {
+        try {
+          var hostSp = document.createElement('span');
+          hostSp.textContent = new URL(sh.url).hostname;
+          metaRow.appendChild(hostSp);
+        } catch (e) {}
+      }
+      sfields.appendChild(metaRow);
+      scard.appendChild(sfields);
+      swrap.appendChild(scard);
+
+      if (sh.hint) {
+        var shHint = document.createElement('div');
+        shHint.className = 'post-share-hint';
+        shHint.textContent = sh.hint;
+        swrap.appendChild(shHint);
+      }
+      postMediaArea.appendChild(swrap);
     } else {
       postMediaArea.hidden = false;
       if (postDraft.mode === 'video' && postDraft.media.length) {
@@ -4930,6 +5346,22 @@
         text: postDraft.text,
         source: postDraft.media[0].sourceId
       };
+    } else if (postDraft.mode === 'share' && postDraft.share) {
+      var shc = postDraft.share;
+      content = {
+        kind: shc.kind === 'article' ? 'article' : 'link',
+        text: postDraft.text,
+        title: shc.title.trim(),
+        url: shc.url.trim()
+      };
+      if (content.kind === 'article' && shc.accountName && shc.accountName.trim()) {
+        content.accountName = shc.accountName.trim();
+      }
+      if (shc.coverSourceId) {
+        content.coverSource = shc.coverSourceId;
+      } else if (shc.coverDraftId) {
+        content.coverDraftId = shc.coverDraftId;
+      }
     } else {
       content = {kind: 'text', text: postDraft.text};
     }
@@ -5695,6 +6127,7 @@
         data = await apiFetch({momentId: state.momentId, refresh: !!opts.refresh});
         if (data.selfId) state.selfId = data.selfId;
         if (typeof data.canPost === 'boolean') state.canPost = data.canPost;
+        if (typeof data.canPostShare === 'boolean') state.canPostShare = data.canPostShare;
         if (data.profile) state.profile = data.profile;
         state.posts = data.post ? [data.post] : [];
         state.next = null;
@@ -5710,6 +6143,7 @@
         });
         if (data.selfId) state.selfId = data.selfId;
         if (typeof data.canPost === 'boolean') state.canPost = data.canPost;
+        if (typeof data.canPostShare === 'boolean') state.canPostShare = data.canPostShare;
         if (data.profile) state.profile = data.profile;
         if (state.mode === 'feed' && opts.reset) {
           state.noticesSupported = !!data.noticesSupported;
@@ -5729,6 +6163,10 @@
         state.hasLoaded = true;
         if (opts.reset) {
           renderAll();
+          if (data.shareDraft && !state.shareDraftConsumed) {
+            state.shareDraftConsumed = true;
+            openPostComposer('share', data.shareDraft);
+          }
         } else {
           renderHeader();
           var frag = document.createDocumentFragment();

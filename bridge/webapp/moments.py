@@ -3,20 +3,26 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import html as _html
 import io
+import ipaddress
 import json
 import logging
 import os
 import re
 import secrets
+import socket
 import tempfile
 import time
 from datetime import datetime, timedelta, timezone
+from html.parser import HTMLParser
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, urljoin, urlsplit
 
+import httpx
 from aiohttp import web
 
+from .. import article as _article
 from .. import stickers
 from ..contacts import _CARD_SYSTEM_IDS
 from ..emojis import replace_wx_emojis
@@ -59,11 +65,209 @@ _MOMENTS_TICKET_MIN_REMAIN = 600.0
 _MOMENTS_PREWARM_POSTS = 6
 _MOMENTS_PREWARM_THUMBS_MAX = 18
 _MOMENTS_PREWARM_FULL_MAX = 2
+_MOMENT_SHARE_DRAFT_TTL = 7200.0
+_MOMENT_SHARE_DRAFT_MAX = 200
+_MOMENT_SHARE_URL_MAX = 4096
+_MOMENT_SHARE_TITLE_MAX = 512
+_MOMENT_SHARE_HTML_MAX_BYTES = 512 * 1024
+_MOMENT_SHARE_COVER_MAX_BYTES = 8 * 1024 * 1024
+_MOMENT_SHARE_FETCH_TIMEOUT = 8.0
+_MOMENT_SHARE_MAX_REDIRECTS = 3
+_CGNAT_NET = ipaddress.ip_network("100.64.0.0/10")
+_OA_NICKNAME_RE = re.compile(r'var\s+nickname\s*=\s*htmlDecode\(\s*"([^"]+)"\s*\)')
+_OA_MSG_TITLE_RE = re.compile(r'var\s+msg_title\s*=\s*[\'"]([^\'"]+)[\'"]\.html\(false\)')
+_OA_MSG_CDN_RE = re.compile(r'var\s+msg_cdn_url\s*=\s*"(https?://[^"]+)"')
 
 
 def _safe_http_url(raw: object) -> str:
     s = str(raw or "").strip()
-    return s if s.startswith(("http://", "https://")) else ""
+    if not s or len(s) > _MOMENT_SHARE_URL_MAX:
+        return ""
+    if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in s):
+        return ""
+    parts = urlsplit(s)
+    if parts.scheme.lower() not in ("http", "https") or not parts.hostname:
+        return ""
+    if parts.username is not None or parts.password is not None:
+        return ""
+    return s
+
+
+def _is_oa_article_url(url: str) -> bool:
+    host = (urlsplit(url).hostname or "").lower().rstrip(".")
+    return host == "mp.weixin.qq.com" or host.endswith(".mp.weixin.qq.com")
+
+
+def _is_public_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
+        ip_obj = ip_obj.ipv4_mapped
+    if isinstance(ip_obj, ipaddress.IPv4Address) and ip_obj in _CGNAT_NET:
+        return False
+    return bool(ip_obj.is_global)
+
+
+async def _validate_public_url(url: str, *, via_proxy: bool = False) -> tuple[str, str]:
+    """Validate that `url` is a public HTTP(S) URL and reject private/loopback/local hosts (SSRF guard)."""
+    clean = _safe_http_url(url)
+    if not clean:
+        return "", "请输入有效的 http:// 或 https:// 网址"
+    parts = urlsplit(clean)
+    host = (parts.hostname or "").lower().rstrip(".")
+    if not host or host == "localhost" or host.endswith((".localhost", ".local", ".internal", ".lan", ".home")):
+        return "", "不支持访问本地或内网地址"
+    try:
+        lit_ip = ipaddress.ip_address(host)
+    except ValueError:
+        lit_ip = None
+    if lit_ip is not None:
+        if not _is_public_ip(lit_ip):
+            return "", "不支持访问本地或内网地址"
+        return clean, ""
+    if "." not in host:
+        return "", "请输入完整的公网域名链接"
+    if via_proxy:
+        return clean, ""
+    port = parts.port or (443 if parts.scheme.lower() == "https" else 80)
+    try:
+        infos = await asyncio.get_running_loop().getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except OSError:
+        return "", "无法解析该链接的域名"
+    if not infos:
+        return "", "无法解析该链接的域名"
+    for info in infos:
+        addr = info[4][0]
+        try:
+            ip_obj = ipaddress.ip_address(addr)
+        except ValueError:
+            return "", "链接域名解析地址无效"
+        if not _is_public_ip(ip_obj):
+            return "", "不支持访问本地或内网地址"
+    return clean, ""
+
+
+class _LinkMetaParser(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.meta: dict[str, str] = {}
+        self._in_title = False
+        self._title_parts: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        t = tag.lower()
+        if t == "title" and not self._title_parts:
+            self._in_title = True
+            return
+        if t != "meta":
+            return
+        amap = {k.lower(): (v or "").strip() for k, v in attrs if k}
+        key = (amap.get("property") or amap.get("name") or "").lower()
+        val = amap.get("content") or ""
+        if key and val and key not in self.meta:
+            self.meta[key] = val
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag.lower() == "title":
+            self._in_title = False
+
+    def handle_data(self, data: str) -> None:
+        if self._in_title and len(self._title_parts) < 16:
+            self._title_parts.append(data)
+
+    @property
+    def title(self) -> str:
+        return " ".join("".join(self._title_parts).split()).strip()
+
+
+def _extract_html_link_meta(html_text: str, page_url: str) -> dict[str, str]:
+    """Extract title, optional OA account name, and cover image URL from HTML metadata."""
+    parser = _LinkMetaParser()
+    try:
+        parser.feed(html_text)
+        parser.close()
+    except Exception:
+        pass
+
+    meta = parser.meta
+    title = (
+        meta.get("og:title")
+        or meta.get("twitter:title")
+        or parser.title
+        or ""
+    )
+    if not title and (m := _OA_MSG_TITLE_RE.search(html_text)):
+        title = _html.unescape(m.group(1))
+    title = " ".join(title.split())[:_MOMENT_SHARE_TITLE_MAX].strip()
+
+    account_name = ""
+    if _is_oa_article_url(page_url):
+        if m := _OA_NICKNAME_RE.search(html_text):
+            account_name = _html.unescape(m.group(1)).strip()
+        if not account_name:
+            site_name = (meta.get("og:site_name") or "").strip()
+            if site_name and site_name != "微信公众平台":
+                account_name = site_name
+        if not account_name:
+            account_name = (meta.get("author") or "").strip()
+    account_name = " ".join(account_name.split())[:120].strip()
+
+    raw_cover = meta.get("og:image") or meta.get("twitter:image") or ""
+    if not raw_cover and (m := _OA_MSG_CDN_RE.search(html_text)):
+        raw_cover = _html.unescape(m.group(1))
+    cover_url = _safe_http_url(urljoin(page_url, raw_cover)) if raw_cover else ""
+    return {"title": title, "accountName": account_name, "coverUrl": cover_url}
+
+
+async def _fetch_public_bytes(
+    url: str,
+    *,
+    proxy: str = "",
+    max_bytes: int,
+    referer: str = "",
+    accept: str = "text/html,application/xhtml+xml,*/*;q=0.8",
+) -> tuple[bytes, str, str]:
+    """Fetch a public HTTP(S) resource with per-hop SSRF validation and bounded body read."""
+    via_proxy = bool(proxy)
+    cur_url, err = await _validate_public_url(url, via_proxy=via_proxy)
+    if err:
+        raise ValueError(err)
+
+    headers = {"User-Agent": _article.USER_AGENT, "Accept": accept}
+    if referer:
+        headers["Referer"] = referer
+
+    timeout = httpx.Timeout(_MOMENT_SHARE_FETCH_TIMEOUT, connect=5.0)
+    async with httpx.AsyncClient(
+        timeout=timeout,
+        follow_redirects=False,
+        proxy=proxy or None,
+        trust_env=False,
+    ) as client:
+        for _ in range(_MOMENT_SHARE_MAX_REDIRECTS + 1):
+            async with client.stream("GET", cur_url, headers=headers) as resp:
+                if resp.status_code in (301, 302, 303, 307, 308):
+                    loc = (resp.headers.get("location") or "").strip()
+                    if not loc:
+                        raise ValueError("网页重定向无效")
+                    nxt = urljoin(cur_url, loc)
+                    cur_url, err = await _validate_public_url(nxt, via_proxy=via_proxy)
+                    if err:
+                        raise ValueError(err)
+                    continue
+                if resp.status_code >= 400:
+                    raise RuntimeError(f"HTTP {resp.status_code}")
+                ct = (resp.headers.get("content-type") or "").split(";")[0].strip().lower()
+                buf = bytearray()
+                async for chunk in resp.aiter_bytes():
+                    if not chunk:
+                        continue
+                    remain = max_bytes - len(buf)
+                    if remain <= 0:
+                        break
+                    buf.extend(chunk[:remain])
+                    if len(buf) >= max_bytes:
+                        break
+                return bytes(buf), ct, cur_url
+    raise RuntimeError("重定向次数过多")
 
 
 def _is_ordinary_wx_user(uid: str) -> bool:
@@ -179,10 +383,194 @@ class MomentsWebMixin:
         sig = make_moments_sig(eid, self.bridge.cfg.telegram.bot_token)
         return f"{self.base_url}/moments/{quote(eid)}?sig={sig}"
 
+    def _prune_share_drafts(self) -> None:
+        now = time.monotonic()
+        for did, item in list(self._moments_share_drafts.items()):
+            if now - float(item.get("createdAt") or 0) > _MOMENT_SHARE_DRAFT_TTL:
+                self._moments_share_drafts.pop(did, None)
+        while len(self._moments_share_drafts) > _MOMENT_SHARE_DRAFT_MAX:
+            self._moments_share_drafts.popitem(last=False)
+
+    def _get_share_draft(self, did: str) -> dict | None:
+        if not did:
+            return None
+        draft = self._moments_share_drafts.get(did)
+        if draft is None:
+            return None
+        if time.monotonic() - float(draft.get("createdAt") or 0) > _MOMENT_SHARE_DRAFT_TTL:
+            self._moments_share_drafts.pop(did, None)
+            return None
+        self._moments_share_drafts.move_to_end(did)
+        return draft
+
+    def create_moments_share_draft(
+        self,
+        *,
+        url: str,
+        title: str = "",
+        kind: str = "",
+        account_name: str = "",
+        cover_bytes: bytes | None = None,
+        cover_mime: str = "",
+        text: str = "",
+        auto_resolve: bool = False,
+    ) -> str:
+        """Create an in-memory Moments rich-share draft (`link` or `article`) and return its draft ID."""
+        self._prune_share_drafts()
+        clean_url = _safe_http_url(url)
+        share_kind = kind if kind in ("link", "article") else ("article" if _is_oa_article_url(clean_url) else "link")
+        did = secrets.token_hex(8)
+        raw_cover: bytes | None = None
+        clean_mime = ""
+        if cover_bytes:
+            prep = _prepare_moment_image_upload(cover_bytes, "cover.jpg", cover_mime or "image/jpeg")
+            if prep is not None:
+                raw_cover, _, clean_mime = prep
+        self._moments_share_drafts[did] = {
+            "id": did,
+            "kind": share_kind,
+            "url": clean_url,
+            "title": str(title or "").strip()[:_MOMENT_SHARE_TITLE_MAX],
+            "accountName": str(account_name or "").strip()[:120],
+            "text": str(text or "").strip()[:2000],
+            "coverBytes": raw_cover,
+            "coverMime": clean_mime,
+            "coverSourceId": "",
+            "autoResolve": bool(auto_resolve),
+            "createdAt": time.monotonic(),
+        }
+        return did
+
+    def moments_share_link(self, draft_id: str) -> str:
+        """Telegram Mini App URL (`?startapp=m_s_<did>`) or signed browser URL for a share draft."""
+        eid = f"s_{draft_id}"
+        me = getattr(self.bridge, "bot_me", None)
+        if self.app_name and me and me.username:
+            return f"https://t.me/{me.username}/{quote(self.app_name)}?startapp={MOMENTS_PREFIX}{eid}"
+        sig = make_moments_sig(eid, self.bridge.cfg.telegram.bot_token)
+        return f"{self.base_url}/moments/{quote(eid)}?sig={sig}"
+
+    def moments_share_page_url(self, draft_id: str, *, back: bool = True) -> str:
+        """In-place cross-Mini-App navigation path to open a Moments share draft composer."""
+        eid = f"s_{draft_id}"
+        suffix = "&back=1" if back else ""
+        if self.app_name:
+            return f"{self.prefix}/?tgWebAppStartParam={MOMENTS_PREFIX}{quote(eid)}{suffix}"
+        sig = make_moments_sig(eid, self.bridge.cfg.telegram.bot_token)
+        return f"{self.prefix}/moments/{quote(eid)}?sig={sig}{suffix}"
+
+    def _serialize_share_draft(self, draft: dict, eid: str, ticket: str) -> dict:
+        cover_url = ""
+        cover_did = ""
+        if draft.get("coverBytes"):
+            cover_did = str(draft["id"])
+            cover_url = (
+                f"{self.prefix}/moments/{quote(eid)}/draft-cover/{quote(cover_did, safe='')}"
+                f"?ticket={quote(ticket, safe='')}"
+            )
+        return {
+            "id": str(draft["id"]),
+            "kind": str(draft.get("kind") or "link"),
+            "url": str(draft.get("url") or ""),
+            "title": str(draft.get("title") or ""),
+            "accountName": str(draft.get("accountName") or ""),
+            "text": str(draft.get("text") or ""),
+            "coverDraftId": cover_did,
+            "coverPreviewUrl": cover_url,
+            "autoResolve": bool(draft.get("autoResolve")),
+        }
+
+    async def resolve_share_link(self, raw_url: str, *, eid: str = "", ticket: str = "") -> dict:
+        """Fetch page title, OA account name, and optional cover thumbnail for a public HTTP(S) URL."""
+        proxy = str(getattr(self.bridge.cfg.bridge, "article_proxy", "") or "").strip()
+        clean_url, err = await _validate_public_url(raw_url, via_proxy=bool(proxy))
+        if err:
+            raise ValueError(err)
+
+        final_url = clean_url
+        title = ""
+        account_name = ""
+        cover_url = ""
+        fetched = False
+        warning = ""
+        try:
+            body, ct, final_url = await _fetch_public_bytes(
+                clean_url, proxy=proxy, max_bytes=_MOMENT_SHARE_HTML_MAX_BYTES,
+            )
+            if not ct or "html" in ct or "xml" in ct or "text/" in ct:
+                html_text = body.decode("utf-8", errors="replace")
+                meta = _extract_html_link_meta(html_text, final_url)
+                title = meta["title"]
+                account_name = meta["accountName"]
+                cover_url = meta["coverUrl"]
+                fetched = True
+        except ValueError:
+            raise
+        except Exception as e:
+            log.debug("Could not fetch metadata for Moments share URL %s: %s", clean_url, e)
+            warning = "未能自动读取网页标题，可手动填写后发表"
+
+        kind = "article" if _is_oa_article_url(final_url) else "link"
+        cover_bytes: bytes | None = None
+        cover_mime = ""
+        if cover_url:
+            try:
+                img_raw, img_ct, _ = await _fetch_public_bytes(
+                    cover_url,
+                    proxy=proxy,
+                    max_bytes=_MOMENT_SHARE_COVER_MAX_BYTES,
+                    referer=final_url,
+                    accept="image/*,*/*;q=0.5",
+                )
+                if img_raw:
+                    prep = await stickers.run_in_media_executor(
+                        _prepare_moment_image_upload, img_raw, "cover.jpg", img_ct or "image/jpeg",
+                    )
+                    if prep is not None:
+                        cover_bytes, _, cover_mime = prep
+            except Exception as e:
+                log.debug("Could not fetch cover image %s for Moments share: %s", cover_url, e)
+
+        cover_did = ""
+        cover_preview = ""
+        if cover_bytes:
+            cover_did = self.create_moments_share_draft(
+                url=final_url,
+                title=title,
+                kind=kind,
+                account_name=account_name,
+                cover_bytes=cover_bytes,
+                cover_mime=cover_mime,
+            )
+            if eid and ticket:
+                cover_preview = (
+                    f"{self.prefix}/moments/{quote(eid)}/draft-cover/{quote(cover_did, safe='')}"
+                    f"?ticket={quote(ticket, safe='')}"
+                )
+
+        if not title:
+            parts = urlsplit(final_url)
+            title = parts.hostname or final_url
+            if fetched and not warning:
+                warning = "网页未提供标题，已默认填入域名，可自行修改"
+
+        return {
+            "kind": kind,
+            "url": final_url,
+            "title": title,
+            "accountName": account_name,
+            "coverDraftId": cover_did,
+            "coverPreviewUrl": cover_preview,
+            "fetched": fetched,
+            "warning": warning,
+        }
+
     def _resolve_moments_entry(self, eid: str) -> tuple[str, str] | None:
         if not eid or not _MOMENT_ENTRY_RE.fullmatch(eid):
             return None
         if eid == "feed":
+            return "", ""
+        if eid.startswith("s_") and self._get_share_draft(eid[2:]) is not None:
             return "", ""
         if eid.startswith("p_") and _MOMENT_ID_RE.fullmatch(eid[2:]):
             return "", eid[2:]
@@ -198,6 +586,7 @@ class MomentsWebMixin:
         resolved = self._resolve_moments_entry(eid)
         safe_eid = eid if resolved is not None else ""
         init_author, init_mid = resolved if resolved is not None else ("", "")
+        init_share_draft = eid[2:] if (safe_eid and safe_eid.startswith("s_")) else ""
         cfg = json.dumps(
             {
                 "base": self.prefix,
@@ -205,6 +594,7 @@ class MomentsWebMixin:
                 "sig": sig,
                 "initialAuthor": init_author,
                 "initialMomentId": init_mid,
+                "initialShareDraftId": init_share_draft,
             },
             ensure_ascii=False,
         ).replace("<", "\\u003c").replace(">", "\\u003e")
@@ -302,6 +692,24 @@ class MomentsWebMixin:
         ver = await self.bridge.wx.daemon_version()
         supported = bool(ver is not None and ver >= (4, 3, 0))
         self._moments_post_supported_cache = (supported, now)
+        return supported
+
+    async def _moments_share_post_supported(self, posts: list[dict]) -> bool:
+        """Detect whether the daemon supports v4.4.0 rich share-card Moments posting (`link` / `article`)."""
+        if any(
+            isinstance(m, dict) and "full" in m
+            for p in posts if isinstance(p, dict)
+            for m in (p.get("media") or [])
+        ):
+            self._moments_share_post_supported_cache = (True, time.monotonic())
+            return True
+        now = time.monotonic()
+        cached = self._moments_share_post_supported_cache
+        if cached is not None and now - cached[1] < _MOMENT_POST_CAP_TTL:
+            return cached[0]
+        ver = await self.bridge.wx.daemon_version()
+        supported = bool(ver is not None and ver >= (4, 4, 0))
+        self._moments_share_post_supported_cache = (supported, now)
         return supported
 
     def _stable_moments_ticket(self, eid: str, incoming: str = "") -> str:
@@ -815,6 +1223,19 @@ class MomentsWebMixin:
                     headers={"Cache-Control": "no-store"},
                 )
 
+            if action == "resolve_link":
+                raw_url = str(payload.get("url") or "").strip()
+                try:
+                    info = await self.resolve_share_link(raw_url, eid=eid, ticket=ticket)
+                except ValueError as ve:
+                    return web.json_response(
+                        {"error": str(ve)}, status=400, headers={"Cache-Control": "no-store"},
+                    )
+                return web.json_response(
+                    {"ticket": ticket, "ok": True, "link": info},
+                    headers={"Cache-Control": "no-store"},
+                )
+
             if action == "create_post":
                 raw_content = payload.get("content")
                 if not isinstance(raw_content, dict):
@@ -871,6 +1292,70 @@ class MomentsWebMixin:
                         )
                     used_sources = [sid]
                     content_out = {"kind": "video", "text": raw_text, "source": sid}
+                elif ckind in ("link", "article"):
+                    share_url = _safe_http_url(raw_content.get("url"))
+                    if not share_url:
+                        return web.json_response(
+                            {"error": "请输入有效的 http:// 或 https:// 链接"},
+                            status=400, headers={"Cache-Control": "no-store"},
+                        )
+                    share_title = str(raw_content.get("title") or "").strip()
+                    if not share_title:
+                        return web.json_response(
+                            {"error": "分享卡片标题不能为空"},
+                            status=400, headers={"Cache-Control": "no-store"},
+                        )
+                    if len(share_title) > _MOMENT_SHARE_TITLE_MAX or _has_disallowed_control_chars(share_title):
+                        return web.json_response(
+                            {"error": "分享卡片标题过长或包含不支持的控制字符"},
+                            status=400, headers={"Cache-Control": "no-store"},
+                        )
+                    cover_obj: dict | None = None
+                    cover_src = str(raw_content.get("coverSource") or "").strip()
+                    cover_did = str(raw_content.get("coverDraftId") or "").strip()
+                    cover_url = _safe_http_url(raw_content.get("coverUrl"))
+                    if cover_src:
+                        if cover_src not in allowed_ups:
+                            return web.json_response(
+                                {"error": "封面图片上传已失效，请重新选择封面"},
+                                status=400, headers={"Cache-Control": "no-store"},
+                            )
+                        used_sources = [cover_src]
+                        cover_obj = {"source": cover_src}
+                    elif cover_did:
+                        draft = self._get_share_draft(cover_did)
+                        if draft is not None and draft.get("coverBytes"):
+                            up_media = Media(
+                                data=draft["coverBytes"],
+                                filename="cover.jpg",
+                                mime=draft.get("coverMime") or "image/jpeg",
+                            )
+                            up = await self.bridge.wx.upload_media(up_media)
+                            up_id = str(up.get("id") or "").strip()
+                            if not up_id:
+                                return web.json_response(
+                                    {"error": MOMENT_ERRORS["moment_cover_unavailable"]},
+                                    status=502, headers={"Cache-Control": "no-store"},
+                                )
+                            cover_obj = {"source": up_id}
+                    elif cover_url:
+                        cover_obj = {"url": cover_url}
+
+                    content_out = {
+                        "kind": ckind,
+                        "text": raw_text,
+                        "title": share_title,
+                        "url": share_url,
+                    }
+                    if ckind == "article":
+                        acc_name = str(raw_content.get("accountName") or "").strip()[:120]
+                        if acc_name and not _has_disallowed_control_chars(acc_name):
+                            content_out["accountName"] = acc_name
+                        acc_id = str(raw_content.get("account") or "").strip()[:128]
+                        if acc_id and not _has_disallowed_control_chars(acc_id):
+                            content_out["account"] = acc_id
+                    if cover_obj is not None:
+                        content_out["cover"] = cover_obj
                 else:
                     return web.json_response(
                         {"error": MOMENT_ERRORS["invalid_moment_post"]},
@@ -1037,6 +1522,7 @@ class MomentsWebMixin:
                     return web.json_response({"error": "朋友圈动态 ID 无效"}, status=400, headers={"Cache-Control": "no-store"})
                 raw_post = await self.bridge.wx.moment(moment_id, refresh=refresh)
                 post_sup = await self._moments_post_supported([raw_post])
+                share_sup = await self._moments_share_post_supported([raw_post])
                 name_cache: dict[str, str] = {}
                 enriched = await self._enrich_moment_for_web(
                     raw_post, eid, ticket, seen_uids, seen_pids, post_supported=post_sup, name_cache=name_cache,
@@ -1052,6 +1538,7 @@ class MomentsWebMixin:
                         "profile": profile,
                         "post": enriched,
                         "canPost": post_sup,
+                        "canPostShare": share_sup,
                     },
                     headers={"Cache-Control": "no-store"},
                 )
@@ -1061,6 +1548,7 @@ class MomentsWebMixin:
             )
             raw_items = page.get("items") or []
             post_sup = await self._moments_post_supported(raw_items)
+            share_sup = await self._moments_share_post_supported(raw_items)
             name_cache = {}
             items = list(await asyncio.gather(*(
                 self._enrich_moment_for_web(
@@ -1090,6 +1578,11 @@ class MomentsWebMixin:
                 except WeChatError:
                     notices_supported = False
 
+            share_draft_out = None
+            if not before and eid.startswith("s_"):
+                if draft_obj := self._get_share_draft(eid[2:]):
+                    share_draft_out = self._serialize_share_draft(draft_obj, eid, ticket)
+
             self._note_moments_allowed(eid, seen_uids, seen_pids)
             self._maybe_prewarm_moments_media(items, single_post=False)
             return web.json_response(
@@ -1105,6 +1598,8 @@ class MomentsWebMixin:
                     "unreadNotices": unread_notices,
                     "latestNoticeAvatarUrl": latest_notice_avatar,
                     "canPost": post_sup,
+                    "canPostShare": share_sup,
+                    "shareDraft": share_draft_out,
                 },
                 headers={"Cache-Control": "no-store"},
             )
@@ -1256,6 +1751,26 @@ class MomentsWebMixin:
                     tmp_path.unlink(missing_ok=True)
                 except Exception:
                     pass
+
+    async def _moments_draft_cover(self, request: web.Request) -> web.Response:
+        """Serve an in-memory share-draft cover thumbnail under same-origin CSP (`img-src 'self'`)."""
+        eid = request.match_info["eid"]
+        did = request.match_info["did"]
+        ticket = request.query.get("ticket", "")
+        bot_token = self.bridge.cfg.telegram.bot_token
+        if not verify_handoff_ticket(ticket, f"m:{eid}", bot_token):
+            return web.Response(status=403, text="forbidden")
+        draft = self._get_share_draft(did)
+        if draft is None or not draft.get("coverBytes"):
+            return web.Response(status=404, text="not found")
+        return web.Response(
+            body=draft["coverBytes"],
+            content_type=draft.get("coverMime") or "image/jpeg",
+            headers={
+                "Cache-Control": "private, max-age=300",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
 
     async def _moments_avatar(self, request: web.Request) -> web.Response:
         eid = request.match_info["eid"]

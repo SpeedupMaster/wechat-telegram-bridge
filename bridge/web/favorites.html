@@ -672,6 +672,14 @@
     gap: 6px;
   }
   .detail-link-btn:active { opacity: 0.82; }
+  .detail-link-btn.secondary {
+    margin-top: 8px;
+    background: var(--wx-green);
+  }
+  .detail-link-btn:disabled {
+    opacity: 0.55;
+    cursor: default;
+  }
   .detail-section-title {
     margin-top: 14px;
     font-size: 13px;
@@ -2751,6 +2759,32 @@
         lbtn.appendChild(document.createTextNode('打开链接'));
         lbtn.addEventListener('click', function () { openShareUrl(fav.link.url, fav.link.readerUrl || ''); });
         lbox.appendChild(lbtn);
+
+        if (fav.canShareToMoments) {
+          var sbtn = document.createElement('button');
+          sbtn.type = 'button';
+          sbtn.className = 'detail-link-btn secondary';
+          sbtn.textContent = '📸 分享到朋友圈';
+          sbtn.addEventListener('click', async function () {
+            if (sbtn.disabled) return;
+            sbtn.disabled = true;
+            sbtn.textContent = '正在准备分享卡片…';
+            try {
+              var res = await apiCall({action: 'share_to_moments', favId: fav.id});
+              if (res && res.pageUrl) {
+                pushCrossPageBack();
+                window.location.href = res.pageUrl + (inTg ? location.hash : '');
+                return;
+              }
+              throw new Error('无法打开朋友圈发布页');
+            } catch (err) {
+              sbtn.disabled = false;
+              sbtn.textContent = '📸 分享到朋友圈';
+              showToast((err && err.message) ? err.message : '准备分享失败');
+            }
+          });
+          lbox.appendChild(sbtn);
+        }
       }
       card.appendChild(lbox);
     }

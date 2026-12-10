@@ -3111,7 +3111,10 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
                 await self.cmd_chat_labels(chat_id, await self._bot_reply_id(chat_id, msg.id), thread_id)
                 return
             if cmd_name in ("/moments", "/pyq"):
-                await self.cmd_chat_moments(chat_id, await self._bot_reply_id(chat_id, msg.id), thread_id)
+                await self.cmd_chat_moments(
+                    chat_id, await self._bot_reply_id(chat_id, msg.id), thread_id,
+                    msg=msg, arg=arg, tg_side=tg_side,
+                )
                 return
             if cmd_name == "/transfers":
                 await self.cmd_chat_transfers(chat_id, await self._bot_reply_id(chat_id, msg.id), thread_id, arg.strip())

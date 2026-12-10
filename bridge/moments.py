@@ -2,16 +2,39 @@
 from __future__ import annotations
 
 import logging
+import re
 
 import httpx
 from telethon import Button, errors
 
-from .formatting import MEDIA_REASONS, _esc, _fmt_wx_text, _short
+from .formatting import MEDIA_REASONS, _esc, _fmt_wx_text, _link_url, _msg_link, _reply_target, _short
 from .wechat import WeChatError, is_group_id
 
 log = logging.getLogger("moments")
 
 _SELF_TOKENS = frozenset({"me", "self", "我", "自己"})
+_URL_IN_TEXT_RE = re.compile(r"https?://[^\s<>\"'\]\)]+")
+_URL_TRIM_TAIL = ".,;:!?，。；：！？、》】）'\""
+
+
+def _split_leading_url(raw: str) -> tuple[str, str]:
+    s = (raw or "").strip()
+    if not s.lower().startswith(("http://", "https://")):
+        return "", ""
+    parts = s.split(None, 1)
+    url = parts[0].rstrip(_URL_TRIM_TAIL)
+    if not url.lower().startswith(("http://", "https://")):
+        return "", ""
+    rest = parts[1].strip() if len(parts) > 1 else ""
+    return url, rest
+
+
+def _extract_first_http_url(text: str) -> str:
+    m = _URL_IN_TEXT_RE.search(text or "")
+    if not m:
+        return ""
+    url = m.group(0).rstrip(_URL_TRIM_TAIL)
+    return url if url.lower().startswith(("http://", "https://")) else ""
 _MOMENTS_OPEN_PROMPT = "点击下方按钮在 Mini App 中打开"
 _MOMENTS_NO_WEB_APP = (
     "没有配置 Mini App 服务地址（<code>WEB_APP_URL</code>），无法在 Telegram 浏览微信朋友圈。"
@@ -309,9 +332,32 @@ class MomentsMixin:
                     "• <code>/moments</code> — 打开朋友圈（别名 <code>/pyq</code>）\n"
                     "• <code>/moments 好友名或微信号</code> — 打开指定好友的朋友圈\n"
                     "• <code>/moments me</code> — 打开我的朋友圈\n"
-                    "• <code>/moments 动态ID</code> — 打开指定朋友圈动态\n\n"
-                    "在好友单聊中直接发送 <code>/moments</code> 或点 <code>/contact</code> 卡片上的「📸 朋友圈」也能直接打开 TA 的朋友圈。",
+                    "• <code>/moments 动态ID</code> — 打开指定朋友圈动态\n"
+                    "• <code>/pyq https://... [配文]</code> — 分享网页或公众号文章到朋友圈\n\n"
+                    "在任意桥接聊天中回复链接/公众号文章消息发送 <code>/pyq</code> 可一键转发到朋友圈；"
+                    "在好友单聊中直接发送 <code>/moments</code> 或点 <code>/contact</code> 卡片上的「📸 朋友圈」也能打开 TA 的朋友圈。",
                     parse_mode="html",
+                )
+                return
+
+            share_url, share_caption = _split_leading_url(raw)
+            if share_url:
+                if not await wa._moments_share_post_supported([]):
+                    await event.reply(
+                        "⚠️ 当前 agent-wechat 版本不支持分享链接到朋友圈（需要 >= 4.4.0）。",
+                        parse_mode="html",
+                    )
+                    return
+                did = wa.create_moments_share_draft(
+                    url=share_url,
+                    text=share_caption,
+                    auto_resolve=True,
+                )
+                await event.reply(
+                    f"点击下方按钮在朋友圈发布页中预览并发表：\n<code>{_esc(_short(share_url, 80))}</code>",
+                    parse_mode="html",
+                    buttons=[[Button.url("📸 分享链接到朋友圈", wa.moments_share_link(did))]],
+                    link_preview=False,
                 )
                 return
 
@@ -392,8 +438,17 @@ class MomentsMixin:
         except WeChatError as e:
             await event.reply(f"⚠️ 读取朋友圈失败：{_esc(_moment_api_error(e))}", parse_mode="html")
 
-    async def cmd_chat_moments(self, chat_id: int, reply_to: int | None, wx_id: str) -> None:
-        """`/moments` (alias `/pyq`) inside a bridged chat: open that friend's Moments Mini App."""
+    async def cmd_chat_moments(
+        self,
+        chat_id: int,
+        reply_to: int | None,
+        wx_id: str,
+        msg=None,
+        arg: str = "",
+        *,
+        tg_side: str = "user",
+    ) -> None:
+        """`/moments` (alias `/pyq`) inside a bridged chat: open friend's album or share a replied link/URL."""
         async def say(text: str, buttons=None) -> None:
             await self.bot.send_message(
                 chat_id, text, parse_mode="html", buttons=buttons, reply_to=reply_to, link_preview=False,
@@ -404,10 +459,71 @@ class MomentsMixin:
             await say(_MOMENTS_NO_WEB_APP)
             return
         if not self.wx_ready:
-            await say("🔐 微信尚未登录，登录后再查看朋友圈。")
+            await say("🔐 微信尚未登录，登录后再查看或分享朋友圈。")
             return
+
+        raw_arg = (arg or "").strip()
+        direct_url, direct_caption = _split_leading_url(raw_arg)
+        if direct_url:
+            if not await wa._moments_share_post_supported([]):
+                await say("⚠️ 当前 agent-wechat 版本不支持分享链接到朋友圈（需要 >= 4.4.0）。")
+                return
+            did = wa.create_moments_share_draft(url=direct_url, text=direct_caption, auto_resolve=True)
+            await say(
+                f"点击下方按钮在朋友圈发布页中预览并发表：\n<code>{_esc(_short(direct_url, 80))}</code>",
+                [[Button.url("📸 分享链接到朋友圈", wa.moments_share_link(did))]],
+            )
+            return
+
+        reply_id = _reply_target(msg) if msg is not None else None
+        if reply_id:
+            if not await wa._moments_share_post_supported([]):
+                await say("⚠️ 当前 agent-wechat 版本不支持转发链接到朋友圈（需要 >= 4.4.0）。")
+                return
+            wx_msg_id = await self._resolve_replied_wx_msg_id(chat_id, reply_id, wx_id, tg_side)
+            if not wx_msg_id:
+                await say("找不到这条消息对应的微信记录，无法转发到朋友圈。")
+                return
+            try:
+                wx_msg = await self.wx.message(wx_msg_id)
+            except WeChatError as e:
+                await say(f"⚠️ 读取原消息失败：{_esc(_moment_api_error(e))}")
+                return
+            link, _, is_native_link = _msg_link(wx_msg)
+            share_url = _link_url(link) if link else ""
+            title = str(link.get("title") or "").strip() if isinstance(link, dict) else ""
+            source_name = str(link.get("sourceName") or "").strip() if isinstance(link, dict) else ""
+            if not share_url:
+                share_url = _extract_first_http_url(str(wx_msg.get("body") or ""))
+            if not share_url:
+                await say("这条消息不包含可分享的网页或公众号文章链接（目前支持转发链接与公众号文章到朋友圈）。")
+                return
+            thumb_bytes: bytes | None = None
+            if is_native_link:
+                try:
+                    thumb_bytes = await self.wx.download_link_thumbnail(wx_msg)
+                except Exception:
+                    thumb_bytes = None
+            did = wa.create_moments_share_draft(
+                url=share_url,
+                title=title,
+                account_name=source_name,
+                cover_bytes=thumb_bytes,
+                text=raw_arg,
+                auto_resolve=not title or thumb_bytes is None,
+            )
+            preview = _fmt_wx_text(_short(title, 60)) if title else f"<code>{_esc(_short(share_url, 60))}</code>"
+            await say(
+                f"已准备好分享卡片：{preview}\n点击下方按钮在朋友圈发布页中配文并发表：",
+                [[Button.url("📸 转发到朋友圈", wa.moments_share_link(did))]],
+            )
+            return
+
         if is_group_id(wx_id):
-            await say("👥 这是微信群聊，没有群朋友圈。请私聊机器人发送 <code>/moments</code> 打开朋友圈，或在好友单聊里使用。")
+            await say(
+                "👥 这是微信群聊，没有群朋友圈。请私聊机器人发送 <code>/moments</code> 打开朋友圈，"
+                "或在群里回复链接/公众号文章消息发送 <code>/pyq</code> 转发到朋友圈。"
+            )
             return
         try:
             name = await self._moment_person_name(wx_id)
