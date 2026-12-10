@@ -56,6 +56,8 @@
         window.TelegramWebviewProxy.postEvent(type, JSON.stringify(data || ''));
       } else if (window.external && 'notify' in window.external) {
         window.external.notify(JSON.stringify({eventType: type, eventData: data || ''}));
+      } else if (window.chrome && window.chrome.webview && window.chrome.webview.postMessage) {
+        window.chrome.webview.postMessage(JSON.stringify({eventType: type, eventData: data || ''}));
       } else if (window.parent !== window) {
         window.parent.postMessage(JSON.stringify({eventType: type, eventData: data || ''}), '*');
       }
@@ -66,6 +68,18 @@
   );
   post('web_app_set_header_color', {color: bg});
   post('web_app_set_background_color', {color: bg});
+  var backToPrev = false;
+  try { backToPrev = new URLSearchParams(location.search).get('back') === '1'; } catch (e) {}
+  if (backToPrev) {
+    post('web_app_setup_back_button', {is_visible: false});
+    try {
+      var arr = JSON.parse(sessionStorage.getItem('wxMiniAppBackStack') || '[]');
+      if (Array.isArray(arr) && arr.length) {
+        arr.pop();
+        sessionStorage.setItem('wxMiniAppBackStack', JSON.stringify(arr));
+      }
+    } catch (e) {}
+  }
   post('web_app_expand');
   post('web_app_ready');
   var target = __URL_JS__;

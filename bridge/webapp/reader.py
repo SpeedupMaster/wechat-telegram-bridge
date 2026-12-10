@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import secrets
+from collections.abc import Iterable
 from urllib.parse import quote, urlsplit
 
 from aiohttp import web
@@ -17,6 +19,29 @@ log = logging.getLogger(__name__)
 # Telegram's own links already open natively; sending them through the Mini App would only get in the way.
 _NATIVE_HOSTS = ("t.me", "telegram.me", "telegram.dog", "telegram.org")
 MAX_LINK_LEN = 4096
+_INLINE_URL_RE = re.compile(r"https?://[^\s<>\"'，。！？、；：（）【】《》“”‘’]+")
+_MD_LINK_RE = re.compile(r"\[[^\]\n]+\]\((https?://[^)\s]+)\)")
+
+
+def extract_inline_urls(text: str | None) -> list[str]:
+    """Extract plain HTTP(S) URLs from message text using the same boundary rules as `history.html`."""
+    if not text:
+        return []
+    urls: list[str] = []
+    for m in _INLINE_URL_RE.finditer(text):
+        u = m.group(0)
+        while len(u) > 8 and u[-1] in ".,;!?)]}":
+            u = u[:-1]
+        if u:
+            urls.append(u)
+    return urls
+
+
+def extract_markdown_urls(text: str | None) -> list[str]:
+    """Extract HTTP(S) targets from Markdown `[label](url)` links (matching `favorites.html`)."""
+    if not text:
+        return []
+    return [m.group(1) for m in _MD_LINK_RE.finditer(text) if m.group(1)]
 
 
 def _is_plain_link(url: str | None) -> bool:
@@ -58,6 +83,30 @@ class ReaderWebMixin:
             self._prefetch(key)
         return f"https://t.me/{me.username}/{quote(self.app_name)}?startapp={READER_PREFIX}{aid}"
 
+    def reader_page_url(self, url: str | None, *, back: bool = False) -> str:
+        """Same-origin `/read/{aid}` URL for opening a link in place inside an already-open Mini App.
+
+        Follows the exact same `reader_kind` eligibility as chat link cards without triggering eager background
+        prefetching in list views. Returns `""` when the link should open outside the Mini App.
+        """
+        kind = self.reader_kind(url)
+        if kind is None:
+            return ""
+        key = articles.normalize_url(url) if kind == "fetch" else url.strip()
+        aid = self.bridge.store.article_id(key)
+        return f"{self.prefix}/read/{aid}?back=1" if back else f"{self.prefix}/read/{aid}"
+
+    def reader_links_for_urls(self, urls: Iterable[str], *, back: bool = False) -> dict[str, str]:
+        """Map each eligible raw URL to its same-origin `/read/{aid}` Mini App path."""
+        out: dict[str, str] = {}
+        for raw in urls:
+            u = (raw or "").strip()
+            if not u or u in out:
+                continue
+            if rurl := self.reader_page_url(u, back=back):
+                out[u] = rurl
+        return out
+
     def _prefetch(self, url: str) -> None:
         """Load a note while its share link's xsec_token is still fresh; the result lands in the cache."""
         try:
@@ -69,9 +118,10 @@ class ReaderWebMixin:
 
     async def _read(self, request: web.Request) -> web.Response:
         retry = request.query.get("retry", "") in ("1", "true", "yes")
-        return await self._reader_response(request.match_info["aid"], force_refresh=retry)
+        back = request.query.get("back", "") in ("1", "true", "yes")
+        return await self._reader_response(request.match_info["aid"], force_refresh=retry, back=back)
 
-    async def _reader_response(self, aid: str, *, force_refresh: bool = False) -> web.Response:
+    async def _reader_response(self, aid: str, *, force_refresh: bool = False, back: bool = False) -> web.Response:
         url = self.bridge.store.article_url(aid) if _ARTICLE_ID_RE.fullmatch(aid) else None
         nonce = secrets.token_urlsafe(12)
         status = 200
@@ -81,7 +131,7 @@ class ReaderWebMixin:
         elif self.reader_kind(url) in ("link", None):  # nothing to render: open the page itself, in place
             page = articles.render_redirect_page(url, reason="正在打开链接…", nonce=nonce, open_label="立即打开")
         else:
-            retry_url = f"{self.prefix}/read/{aid}?retry=1"
+            retry_url = f"{self.prefix}/read/{aid}?retry=1" + ("&back=1" if back else "")
             result = await self._load_article(url, force_refresh=force_refresh)
             if isinstance(result, articles.Article):
                 # embedded videos hand over to the official player page; everything else is rendered here

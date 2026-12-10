@@ -1236,6 +1236,52 @@ class MomentsMiniAppTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("backdrop-filter", html_src)
         self.assertNotIn(".src !== ", html_src)
 
+    async def test_moments_share_cards_emit_mini_app_reader_urls(self):
+        from bridge.web import load_text
+
+        oa_url = "http://mp.weixin.qq.com/s?__biz=MzA1&mid=200&idx=1&sn=xyz"
+        tg_url = "https://t.me/somechannel/9"
+        self.daemon.add_post(
+            "10000000000088", BOB, text="转发一篇公众号文章", kind="share",
+            share={"kind": "article", "title": "欧代避坑指南", "source": "欧代易检测服务", "url": oa_url},
+        )
+        self.daemon.add_post(
+            "10000000000089", BOB, text="Telegram 频道", kind="share",
+            share={"kind": "link", "title": "TG 频道", "url": tg_url},
+        )
+        owner_init = _make_init_data(self.bot_token, 999)
+        async with self.http.post(f"{self.base}/moments/feed/data", json={"initData": owner_init}) as r:
+            self.assertEqual(r.status, 200)
+            data = await r.json()
+        p_oa = next(p for p in data["items"] if p["id"] == "10000000000088")
+        p_tg = next(p for p in data["items"] if p["id"] == "10000000000089")
+
+        reader_url = p_oa["share"]["readerUrl"]
+        self.assertTrue(reader_url.startswith("/wxcall/read/") and reader_url.endswith("?back=1"), reader_url)
+        self.assertEqual(p_tg["share"]["readerUrl"], "")
+
+        # Fetching the emitted readerUrl returns the in-place redirect page for the OA article
+        async with self.http.get(f"http://127.0.0.1:{self.b.web_app.bound_port}{reader_url}") as r:
+            self.assertEqual(r.status, 200)
+            page = await r.text()
+        self.assertIn("location.replace", page)
+        self.assertIn(oa_url, page)
+
+        # Disabling links_in_app stops emitting readerUrl for plain/OA share cards
+        self.b.cfg.bridge.links_in_app = False
+        try:
+            async with self.http.post(f"{self.base}/moments/feed/data", json={"ticket": data["ticket"]}) as r:
+                self.assertEqual(r.status, 200)
+                data_off = await r.json()
+            p_oa_off = next(p for p in data_off["items"] if p["id"] == "10000000000088")
+            self.assertEqual(p_oa_off["share"]["readerUrl"], "")
+        finally:
+            self.b.cfg.bridge.links_in_app = True
+
+        html_src = load_text("moments.html")
+        self.assertIn("openShareUrl(openTarget, share.readerUrl || '')", html_src)
+        self.assertIn("window.addEventListener('pageshow'", html_src)
+
 
 if __name__ == "__main__":
     unittest.main()

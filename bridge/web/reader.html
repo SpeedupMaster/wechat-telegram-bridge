@@ -146,11 +146,28 @@ __HEAD__
         window.TelegramWebviewProxy.postEvent(type, JSON.stringify(data || ''));
       } else if (window.external && 'notify' in window.external) {
         window.external.notify(JSON.stringify({eventType: type, eventData: data || ''}));
+      } else if (window.chrome && window.chrome.webview && window.chrome.webview.postMessage) {
+        window.chrome.webview.postMessage(JSON.stringify({eventType: type, eventData: data || ''}));
       } else if (window.parent !== window) {
         window.parent.postMessage(JSON.stringify({eventType: type, eventData: data || ''}), '*');
       } else { return false; }
       return true;
     } catch (e) { return false; }
+  }
+  var backToPrev = false;
+  try {
+    backToPrev = new URLSearchParams(location.search).get('back') === '1';
+  } catch (e) {}
+  function popCrossPageBack() {
+    var prevUrl = '';
+    try {
+      var arr = JSON.parse(sessionStorage.getItem('wxMiniAppBackStack') || '[]');
+      if (Array.isArray(arr) && arr.length) {
+        prevUrl = arr.pop() || '';
+        sessionStorage.setItem('wxMiniAppBackStack', JSON.stringify(arr));
+      }
+    } catch (e) {}
+    return prevUrl;
   }
   var bg = (theme && okColor(theme.bg_color)) ? theme.bg_color : (
     window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? '#17181c' : '#ffffff'
@@ -159,6 +176,7 @@ __HEAD__
     post('web_app_set_header_color', {color: bg});
     post('web_app_set_background_color', {color: bg});
     post('web_app_set_bottom_bar_color', {color: bg});
+    post('web_app_setup_back_button', {is_visible: !!backToPrev});
     post('web_app_expand');
     post('web_app_ready');
   }
@@ -170,6 +188,58 @@ __HEAD__
       if (e.key === 'Escape' && !lb.hidden) { lb.hidden = true; lbImg.removeAttribute('src'); }
     });
   }
+  function handleReaderBack() {
+    if (lb && !lb.hidden) {
+      lb.hidden = true;
+      if (lbImg) lbImg.removeAttribute('src');
+      return;
+    }
+    if (!backToPrev) return;
+    var prevUrl = popCrossPageBack();
+    if (window.history.length > 1) {
+      window.history.back();
+      return;
+    }
+    if (prevUrl) window.location.href = prevUrl;
+  }
+  if (inTg && backToPrev) {
+    (function bindTgBackButton(handler) {
+      var lastAt = 0;
+      function fire() {
+        var now = Date.now();
+        if (now - lastAt < 160) return;
+        lastAt = now;
+        handler();
+      }
+      window.Telegram = window.Telegram || {};
+      window.Telegram.WebView = window.Telegram.WebView || {};
+      var prevWv = window.Telegram.WebView.receiveEvent;
+      window.Telegram.WebView.receiveEvent = function (eventType, eventData) {
+        if (eventType === 'back_button_pressed') fire();
+        if (typeof prevWv === 'function') prevWv(eventType, eventData);
+      };
+      window.TelegramGameProxy = window.TelegramGameProxy || {};
+      var prevProxy = window.TelegramGameProxy.receiveEvent;
+      window.TelegramGameProxy.receiveEvent = function (eventType, eventData) {
+        if (eventType === 'back_button_pressed') fire();
+        if (typeof prevProxy === 'function') prevProxy(eventType, eventData);
+      };
+      var prevGlobal = window.TelegramGameProxy_receiveEvent;
+      window.TelegramGameProxy_receiveEvent = function (eventType, eventData) {
+        if (eventType === 'back_button_pressed') fire();
+        if (typeof prevGlobal === 'function') prevGlobal(eventType, eventData);
+      };
+      window.addEventListener('message', function (ev) {
+        try {
+          var d = typeof ev.data === 'string' ? JSON.parse(ev.data) : ev.data;
+          if (d && d.eventType === 'back_button_pressed') fire();
+        } catch (e) {}
+      });
+      if (window.Telegram.WebApp && window.Telegram.WebApp.onEvent) {
+        try { window.Telegram.WebApp.onEvent('backButtonClicked', fire); } catch (e) {}
+      }
+    })(handleReaderBack);
+  }
   // External links open in Telegram's browser; internal [data-inapp] links stay inside the Mini App.
   document.addEventListener('click', function (e) {
     var img = e.target && e.target.closest ? e.target.closest('.content img') : null;
@@ -179,7 +249,19 @@ __HEAD__
       return;
     }
     var a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
-    if (!a || a.hasAttribute('data-inapp') || !/^https?:/i.test(a.href)) return;
+    if (!a || !/^https?:/i.test(a.href)) return;
+    if (a.hasAttribute('data-inapp')) {
+      if (a.classList.contains('retry')) {
+        e.preventDefault();
+        window.location.href = a.href + (inTg ? location.hash : '');
+        return;
+      }
+      if (inTg && backToPrev) {
+        post('web_app_setup_back_button', {is_visible: false});
+        popCrossPageBack();
+      }
+      return;
+    }
     e.preventDefault();
     if (!(inTg && post('web_app_open_link', {url: a.href}))) window.open(a.href, '_blank', 'noopener');
   });

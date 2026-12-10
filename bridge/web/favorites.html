@@ -1595,9 +1595,31 @@
     postTg('web_app_expand');
     postTg('web_app_ready');
   }
+  function pushCrossPageBack() {
+    try {
+      var arr = JSON.parse(sessionStorage.getItem('wxMiniAppBackStack') || '[]');
+      if (!Array.isArray(arr)) arr = [];
+      arr.push(location.href);
+      if (arr.length > 10) arr = arr.slice(-10);
+      sessionStorage.setItem('wxMiniAppBackStack', JSON.stringify(arr));
+    } catch (e) {}
+  }
   function openExternalUrl(u) {
     if (!u || !/^https?:\/\//i.test(u)) return;
     if (!(inTg && postTg('web_app_open_link', {url: u}))) window.open(u, '_blank', 'noopener');
+  }
+  function openShareUrl(u, readerUrl) {
+    if (!u || !/^https?:\/\//i.test(u)) return;
+    if (inTg && readerUrl) {
+      pushCrossPageBack();
+      window.location.href = readerUrl + location.hash;
+      return;
+    }
+    if (inTg && /^https:\/\/t\.me(\/|$)/i.test(u)) {
+      var p = u.slice('https://t.me'.length) || '/';
+      if (postTg('web_app_open_tg_link', {path_full: p})) return;
+    }
+    openExternalUrl(u);
   }
 
   // Official Tencent WeUI / TDesign inline SVG paths (no <defs> IDs)
@@ -1843,7 +1865,7 @@
     return {title: lines[0], sub: lines.slice(1).join('  ')};
   }
 
-  function appendInlineMarkdown(parent, text) {
+  function appendInlineMarkdown(parent, text, readerLinks) {
     var re = /(\*\*[^*\n]+\*\*|~~[^~\n]+~~|`[^`\n]+`|\[[^\]\n]+\]\(https?:\/\/[^)\s]+\)|\*[^*\n]+\*)/g;
     var last = 0;
     var m;
@@ -1877,7 +1899,7 @@
           (function (href) {
             a.addEventListener('click', function (ev) {
               ev.preventDefault();
-              openExternalUrl(href);
+              openShareUrl(href, readerLinks && readerLinks[href]);
             });
           })(lm[2]);
           parent.appendChild(a);
@@ -1898,7 +1920,7 @@
     }
   }
 
-  function renderMarkdownToFragment(text) {
+  function renderMarkdownToFragment(text, readerLinks) {
     var frag = document.createDocumentFragment();
     var lines = String(text || '').replace(/\r\n?/g, '\n').split('\n');
     var i = 0;
@@ -1941,7 +1963,7 @@
         var lvl = hm[1].length;
         var hEl = document.createElement('div');
         hEl.className = 'md-h' + lvl;
-        appendInlineMarkdown(hEl, hm[2]);
+        appendInlineMarkdown(hEl, hm[2], readerLinks);
         frag.appendChild(hEl);
         i++;
         continue;
@@ -1958,7 +1980,7 @@
         bq.className = 'md-quote';
         qLines.forEach(function (ql, idx) {
           if (idx > 0) bq.appendChild(document.createElement('br'));
-          appendInlineMarkdown(bq, ql);
+          appendInlineMarkdown(bq, ql, readerLinks);
         });
         frag.appendChild(bq);
         continue;
@@ -1979,7 +2001,7 @@
           if (checked) box.appendChild(makeIconSpan('done', 12));
           var txt = document.createElement('span');
           txt.className = 'md-todo-txt';
-          appendInlineMarkdown(txt, tm[2]);
+          appendInlineMarkdown(txt, tm[2], readerLinks);
           row.appendChild(box);
           row.appendChild(txt);
           todoWrap.appendChild(row);
@@ -1997,7 +2019,7 @@
           var um = /^[-*•]\s+(.*)$/.exec(lines[i].trim());
           if (!um || /^\[[ xX]\]\s+/.test(um[1])) break;
           var li = document.createElement('li');
-          appendInlineMarkdown(li, um[1]);
+          appendInlineMarkdown(li, um[1], readerLinks);
           ul.appendChild(li);
           i++;
         }
@@ -2013,7 +2035,7 @@
           var om = /^\d+\.\s+(.*)$/.exec(lines[i].trim());
           if (!om) break;
           var oli = document.createElement('li');
-          appendInlineMarkdown(oli, om[1]);
+          appendInlineMarkdown(oli, om[1], readerLinks);
           ol.appendChild(oli);
           i++;
         }
@@ -2033,7 +2055,7 @@
       p.className = 'md-p';
       pLines.forEach(function (pl, idx) {
         if (idx > 0) p.appendChild(document.createElement('br'));
-        appendInlineMarkdown(p, pl);
+        appendInlineMarkdown(p, pl, readerLinks);
       });
       frag.appendChild(p);
     }
@@ -2675,7 +2697,7 @@
       if (isMd && !state.detailRawMode) {
         var mdWrap = document.createElement('div');
         mdWrap.className = 'md-body';
-        mdWrap.appendChild(renderMarkdownToFragment(combinedText));
+        mdWrap.appendChild(renderMarkdownToFragment(combinedText, fav.readerLinks || null));
         card.appendChild(mdWrap);
       } else {
         var dbPlain = document.createElement('div');
@@ -2727,7 +2749,7 @@
         lbtn.className = 'detail-link-btn';
         lbtn.appendChild(makeIconSpan('link', 16));
         lbtn.appendChild(document.createTextNode('打开链接'));
-        lbtn.addEventListener('click', function () { openExternalUrl(fav.link.url); });
+        lbtn.addEventListener('click', function () { openShareUrl(fav.link.url, fav.link.readerUrl || ''); });
         lbox.appendChild(lbtn);
       }
       card.appendChild(lbox);
@@ -3982,6 +4004,15 @@
     }, {rootMargin: '220px'});
     io.observe(footerEl);
   }
+
+  window.addEventListener('pageshow', function (ev) {
+    if (ev.persisted && inTg) {
+      var bgHex = dark ? '#111111' : '#ededed';
+      postTg('web_app_set_header_color', {color: bgHex});
+      postTg('web_app_set_background_color', {color: bgHex});
+      renderHeader();
+    }
+  });
 
   if (state.view === 'detail' && state.favId != null) {
     openDetail(state.favId);

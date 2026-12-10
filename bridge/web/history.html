@@ -934,6 +934,7 @@
   });
 
   var navStack = [];
+  var readerLinks = {};
 
   function syncBackUi() {
     var deep = navStack.length > 1;
@@ -1044,11 +1045,12 @@
       a.href = rawUrl;
       a.textContent = rawUrl;
       a.rel = 'noopener noreferrer';
-      a.addEventListener('click', function (ev) {
-        ev.preventDefault();
-        var u = this.href;
-        if (!(inTg && post('web_app_open_link', {url: u}))) window.open(u, '_blank', 'noopener');
-      });
+      (function (u) {
+        a.addEventListener('click', function (ev) {
+          ev.preventDefault();
+          openShareUrl(u, readerLinks[u] || '');
+        });
+      })(rawUrl);
       container.appendChild(a);
       if (trail) container.appendChild(document.createTextNode(trail));
       last = m.index + m[0].length;
@@ -1129,9 +1131,33 @@
     return {tag: tag, color: colors[tag] || '#576b95'};
   }
 
+  function pushCrossPageBack() {
+    try {
+      var arr = JSON.parse(sessionStorage.getItem('wxMiniAppBackStack') || '[]');
+      if (!Array.isArray(arr)) arr = [];
+      arr.push(location.href);
+      if (arr.length > 10) arr = arr.slice(-10);
+      sessionStorage.setItem('wxMiniAppBackStack', JSON.stringify(arr));
+    } catch (e) {}
+  }
+
   function openExternalUrl(u) {
     if (!u) return;
     if (!(inTg && post('web_app_open_link', {url: u}))) window.open(u, '_blank', 'noopener');
+  }
+
+  function openShareUrl(u, readerUrl) {
+    if (!u || !/^https?:\/\//i.test(u)) return;
+    if (inTg && readerUrl) {
+      pushCrossPageBack();
+      window.location.href = readerUrl + location.hash;
+      return;
+    }
+    if (inTg && /^https:\/\/t\.me(\/|$)/i.test(u)) {
+      var p = u.slice('https://t.me'.length) || '/';
+      if (post('web_app_open_tg_link', {path_full: p})) return;
+    }
+    openExternalUrl(u);
   }
 
   function previewNestedItem(it) {
@@ -1420,7 +1446,7 @@
       lcard.appendChild(lh);
       lcard.addEventListener('click', function (ev) {
         ev.preventDefault();
-        openExternalUrl(item.url);
+        openShareUrl(item.url, item.readerUrl || '');
       });
       return lcard;
     }
@@ -1638,6 +1664,7 @@
       if (d.ticket) {
         try { sessionStorage.setItem(ticketKey, d.ticket); } catch (e) {}
       }
+      readerLinks = (d.readerLinks && typeof d.readerLinks === 'object') ? d.readerLinks : {};
       navStack = [{
         title: d.title || '聊天记录',
         dateText: d.dateText || '',
@@ -1651,6 +1678,14 @@
       showError('网络请求失败，请稍后重试');
     });
   }
+
+  window.addEventListener('pageshow', function (ev) {
+    if (ev.persisted && inTg) {
+      post('web_app_set_header_color', {color: bg});
+      post('web_app_set_background_color', {color: bg});
+      syncBackUi();
+    }
+  });
 
   loadData(false);
 })();

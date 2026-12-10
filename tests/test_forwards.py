@@ -3131,6 +3131,76 @@ class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.daemon.forwards, [])
         self.assertEqual(len(self.daemon.sends), 1)
 
+    async def test_history_viewer_emits_mini_app_reader_urls_for_links_and_inline_urls(self):
+        from bridge.web import load_text
+
+        room = "demo_links@chatroom"
+        self.daemon.add_thread(room, "链接分享群", kind="group")
+        self.daemon.add_contact("wxid_self", "我", nickname="我")
+        self.b.store.link(room, -899, "链接分享群")
+
+        oa_url = "https://mp.weixin.qq.com/s/hist_oa_1"
+        inline_url = "https://example.com/post/42"
+        tg_url = "https://t.me/demo_group/7"
+        nested_url = "https://mp.weixin.qq.com/s/hist_nested_2"
+        self.daemon.add_message(
+            "m_hist_links",
+            room,
+            "[Chat History] 链接分享记录",
+            type_=49,
+            appMessageType=19,
+            sender="wxid_alice",
+            server="9901",
+            createdAt="2026-12-09T10:00:00+08:00",
+            chatHistory={
+                "title": "链接分享记录",
+                "truncated": False,
+                "items": [
+                    {"id": "0", "kind": "link", "senderName": "Alice", "title": "公众号文章", "url": oa_url},
+                    {"id": "1", "kind": "text", "senderName": "Alice", "text": f"看看 {inline_url} 和 {tg_url}"},
+                    {"id": "2", "kind": "link", "senderName": "Alice", "title": "Telegram", "url": tg_url},
+                    {
+                        "id": "3", "kind": "chat_history", "senderName": "Alice", "title": "嵌套记录",
+                        "items": [
+                            {"id": "3_0", "kind": "link", "senderName": "Bob", "title": "嵌套文章", "url": nested_url},
+                        ],
+                    },
+                ],
+            },
+        )
+        hid = self.b.store.history_id("m_hist_links", room, "9901")
+        good_init = _make_init_data(self.bot_token, 999)
+
+        async with self.http.post(f"{self.base}/history/{hid}/data", json={"initData": good_init}) as resp:
+            self.assertEqual(resp.status, 200)
+            payload = await resp.json()
+
+        it_oa, _it_txt, it_tg, it_nested = payload["items"]
+        self.assertTrue(it_oa["readerUrl"].startswith("/wxcall/read/") and it_oa["readerUrl"].endswith("?back=1"))
+        self.assertEqual(it_tg["readerUrl"], "")
+        nested_rurl = it_nested["nestedItems"][0]["readerUrl"]
+        self.assertTrue(nested_rurl.startswith("/wxcall/read/") and nested_rurl.endswith("?back=1"))
+        self.assertIn(inline_url, payload["readerLinks"])
+        self.assertNotIn(tg_url, payload["readerLinks"])
+
+        async with self.http.get(f"http://127.0.0.1:{self.b.web_app.bound_port}{it_oa['readerUrl']}") as resp:
+            self.assertEqual(resp.status, 200)
+            self.assertIn(oa_url, await resp.text())
+
+        self.b.cfg.bridge.links_in_app = False
+        try:
+            async with self.http.post(f"{self.base}/history/{hid}/data", json={"initData": good_init}) as resp:
+                self.assertEqual(resp.status, 200)
+                payload_off = await resp.json()
+            self.assertEqual(payload_off["items"][0]["readerUrl"], "")
+            self.assertEqual(payload_off["readerLinks"], {})
+        finally:
+            self.b.cfg.bridge.links_in_app = True
+
+        html_src = load_text("history.html")
+        self.assertIn("openShareUrl(item.url, item.readerUrl || '')", html_src)
+        self.assertIn("openShareUrl(u, readerLinks[u] || '')", html_src)
+
 
 if __name__ == "__main__":
     unittest.main()

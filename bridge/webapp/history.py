@@ -47,6 +47,7 @@ from .auth import (
     verify_history_sig,
     verify_init_data,
 )
+from .reader import extract_inline_urls
 from .media import _content_disposition_attachment, _parse_single_range, _sniff_web_image_mime
 
 log = logging.getLogger(__name__)
@@ -1007,6 +1008,8 @@ class HistoryWebMixin:
                 return f"{sender_raw} ({rem})"
             return sender_raw
 
+        inline_urls: list[str] = []
+
         async def serialize_items(
             items: list[ChatHistoryItem],
             *,
@@ -1173,6 +1176,10 @@ class HistoryWebMixin:
                     media_label = it.title or "文件"
 
                 display_body = it.display_body()
+                body_text = replace_wx_emojis(display_body) if display_body else ""
+                if body_text:
+                    inline_urls.extend(extract_inline_urls(body_text))
+                item_url = it.url if it.url.startswith(("http://", "https://")) else ""
                 entry: dict = {
                     "id": it.item_id,
                     "kind": it.kind,
@@ -1180,10 +1187,11 @@ class HistoryWebMixin:
                     "senderId": sender_id,
                     "avatarUrl": avatar_url,
                     "timeText": time_text,
-                    "body": replace_wx_emojis(display_body) if display_body else "",
+                    "body": body_text,
                     "title": replace_wx_emojis(it.title) if it.title else "",
                     "text": replace_wx_emojis(it.text) if it.text else "",
-                    "url": it.url if it.url.startswith(("http://", "https://")) else "",
+                    "url": item_url,
+                    "readerUrl": self.reader_page_url(item_url, back=True) if item_url else "",
                     "fileExt": it.file_ext,
                     "fileSize": it.advertised_size,
                     "durationSeconds": eff_duration,
@@ -1239,6 +1247,7 @@ class HistoryWebMixin:
             "unavailable": bool(parsed.unavailable),
             "truncated": bool(parsed.truncated),
             "ticket": ticket,
+            "readerLinks": self.reader_links_for_urls(inline_urls, back=True) if inline_urls else {},
         }
 
     async def _history_data(self, request: web.Request) -> web.Response:

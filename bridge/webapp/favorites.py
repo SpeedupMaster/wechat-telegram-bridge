@@ -31,6 +31,7 @@ from .auth import (
     verify_handoff_ticket,
     verify_init_data,
 )
+from .reader import extract_markdown_urls
 
 log = logging.getLogger(__name__)
 
@@ -206,11 +207,15 @@ class FavoritesWebMixin:
             safe_url = raw_url if raw_url.startswith(("http://", "https://")) else ""
             out["link"] = {
                 "url": safe_url,
+                "readerUrl": self.reader_page_url(safe_url, back=True) if safe_url else "",
                 "title": replace_wx_emojis(str(link.get("title") or "").strip()),
                 "description": replace_wx_emojis(str(link.get("description") or "").strip()),
             }
         else:
             out["link"] = None
+
+        md_urls = [*extract_markdown_urls(title), *extract_markdown_urls(desc)]
+        out["readerLinks"] = self.reader_links_for_urls(md_urls, back=True) if md_urls else {}
 
         loc = item.get("location") if isinstance(item.get("location"), dict) else None
         out["location"] = {

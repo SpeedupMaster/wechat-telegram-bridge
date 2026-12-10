@@ -512,6 +512,8 @@ class MomentsWebMixin:
         if not deleted and isinstance(post.get("share"), dict):
             sh = post["share"]
             s_icon, s_label, safe_url = _moment_share_meta(sh)
+            audio_url = _safe_http_url(sh.get("audioUrl") or sh.get("lowAudioUrl"))
+            open_target = safe_url or audio_url
             share_out = {
                 "kind": str(sh.get("kind") or "link"),
                 "icon": s_icon,
@@ -521,7 +523,8 @@ class MomentsWebMixin:
                 "album": replace_wx_emojis(str(sh.get("album") or "").strip()),
                 "source": str(sh.get("source") or "").strip(),
                 "url": safe_url,
-                "audioUrl": _safe_http_url(sh.get("audioUrl") or sh.get("lowAudioUrl")),
+                "readerUrl": self.reader_page_url(open_target, back=True) if open_target else "",
+                "audioUrl": audio_url,
                 "coverUrl": _safe_http_url(sh.get("coverUrl")),
                 "appId": str(sh.get("appId") or "").strip(),
                 "itemId": str(sh.get("itemId") or "").strip(),
