@@ -14,3 +14,16 @@
 | `hist-photo.png` | Mini App 聊天记录详情页内的分享图片缩略图 | 可替换为任意打码后的 `4:3` 实拍图 |
 | `og-cover.png` | 社交链接分享预览封面（`1200×630`） | 保持 `1200×630` 尺寸 |
 | `favicon.svg` | 浏览器标签页图标 | SVG 矢量图标 |
+
+## Telegram Mini App 真实渲染图（由仓库 `bridge/web/*.html` 直接渲染）
+
+| 文件名 | 用途 |
+| :--- | :--- |
+| `miniapp-showcase.png` | README 顶部 4 机主视觉拼图（朋友圈 · 通讯录 · 合并聊天记录 · 实时音视频通话） |
+| `miniapp-moments.png` | 仿微信朋友圈 Mini App（`bridge/web/moments.html`） |
+| `miniapp-directory.png` | 仿微信通讯录 Mini App（`bridge/web/directory.html`） |
+| `miniapp-contact.png` | 好友资料与权限管理 Mini App（`bridge/web/contact.html`） |
+| `miniapp-group.png` | 微信群聊管理 Mini App（`bridge/web/group.html`） |
+| `miniapp-favorites.png` | 微信收藏夹 Mini App（`bridge/web/favorites.html`） |
+| `miniapp-history.png` | 合并转发聊天记录详情 Mini App（`bridge/web/history.html`） |
+| `miniapp-call.png` | 微信实时音视频通话 Mini App（`bridge/web/call.html`） |
