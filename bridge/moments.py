@@ -38,9 +38,21 @@ MOMENT_ERRORS = {
     "moment_comment_not_own": "只能删除自己发表的评论",
     "moment_reply_not_allowed": "无法回复非好友发表的评论",
     "moments_profile_refused": "本地微信资料库拒绝写入该朋友圈状态，请稍后刷新查看",
-    "needs_review": "评论已提交但结果未知，为避免重复评论不会自动重试，请稍后刷新确认",
+    "needs_review": "操作已提交但结果未知，为避免重复发送不会自动重试，请稍后刷新确认",
     "auth_required": "微信尚未登录，请先完成登录再试",
     "not_found": "找不到该朋友圈记录（或当前 agent-wechat 版本不支持该朋友圈接口）",
+    # agent-wechat v4.3.0: Moments posting, own-post deletion & HTTPS cert verification
+    "invalid_moment_post": "朋友圈内容、媒体或可见范围参数无效",
+    "moment_not_own": "只能删除自己发表的朋友圈动态",
+    "moment_delete_uncertain": "删除请求已发送但未收到微信回执，请刷新朋友圈确认（可重新删除）",
+    "moment_post_media_too_large": "上传的图片或视频超出微信朋友圈大小限制",
+    "moment_post_media_unsupported": "不支持该媒体格式（图片支持 JPG/PNG/BMP，视频支持 MP4/MOV/3GP）",
+    "moment_post_video_duration": "朋友圈视频时长需大于 1 秒且不超过 30 秒",
+    "moment_upload_unsupported": "当前 agent-wechat 运行环境不支持朋友圈媒体上传（需要 TLS 与视频转码支持）",
+    "moments_media_certificate_mismatch": "朋友圈媒体服务器 HTTPS 证书校验失败，已拒绝下载",
+    "upload_in_use": "该上传文件正在被其他发布任务使用，请稍后再试",
+    "idempotency_conflict": "相同的请求键已用于其他内容，请重试",
+    "idempotency_key_conflict": "相同的请求键已用于其他内容，请重试",
 }
 
 

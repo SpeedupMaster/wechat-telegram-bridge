@@ -171,6 +171,7 @@
   .nav-btn:active { background: rgba(128, 128, 128, 0.18); }
   .nav-btn.left { left: 8px; }
   .nav-btn.right { right: 8px; }
+  .nav-btn.right-2 { right: 48px; }
   .nav-btn[hidden] { display: none; }
   .nav-dot {
     position: absolute;
@@ -934,6 +935,32 @@
     font-size: 12px;
     color: var(--time);
   }
+  .meta-left {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+  }
+  .post-del-btn {
+    border: 0;
+    background: transparent;
+    padding: 2px 0;
+    color: var(--wx-blue);
+    font: inherit;
+    font-size: 12px;
+    line-height: 1.2;
+    cursor: pointer;
+  }
+  .post-del-btn:active { opacity: 0.6; }
+  .post-deleted-card {
+    margin-top: 6px;
+    padding: 12px 14px;
+    border-radius: 6px;
+    background: var(--card-bg);
+    color: var(--time);
+    font-size: 14px;
+    line-height: 1.45;
+  }
   .meta-right {
     position: relative;
     display: flex;
@@ -1310,15 +1337,459 @@
     border: 0;
     background: var(--bg);
     color: var(--fg);
-    font-size: 16px;
+    font-size: 16.5px;
+    line-height: 1.35;
     padding: 15px 16px;
     cursor: pointer;
-    display: block;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
     text-align: center;
+  }
+  .sheet-btn + .sheet-btn {
+    border-top: 0.5px solid var(--divider);
+  }
+  .sheet-btn-sub {
+    margin-top: 2px;
+    font-size: 12px;
+    line-height: 1.3;
+    color: var(--time);
+    font-weight: 400;
   }
   .sheet-btn:active { background: var(--card-bg); }
   .sheet-btn.danger { color: var(--err); font-weight: 500; }
   .sheet-gap { height: 8px; background: var(--nav-bg); }
+
+  /* Fullscreen WeChat Moments post composer (official screenshots 3 & 4) */
+  .post-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 65;
+    background: var(--bg);
+    color: var(--fg);
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+  .post-overlay[hidden] { display: none; }
+  .post-shell {
+    width: 100%;
+    max-width: 640px;
+    min-height: 100%;
+    margin: 0 auto;
+    display: flex;
+    flex-direction: column;
+    padding-bottom: calc(32px + var(--safe-bottom));
+  }
+  .post-topbar {
+    position: sticky;
+    top: 0;
+    z-index: 5;
+    height: calc(52px + var(--safe-top));
+    padding: var(--safe-top) 16px 0;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    background: var(--bg);
+  }
+  .post-cancel {
+    border: 0;
+    background: transparent;
+    color: var(--fg);
+    font: inherit;
+    font-size: 16px;
+    padding: 6px 4px;
+    cursor: pointer;
+  }
+  .post-cancel:active { opacity: 0.55; }
+  .post-topbar-title {
+    position: absolute;
+    left: 50%;
+    transform: translateX(-50%);
+    font-size: 17px;
+    font-weight: 600;
+    color: var(--fg);
+    pointer-events: none;
+    white-space: nowrap;
+  }
+  .post-submit {
+    min-width: 58px;
+    height: 32px;
+    padding: 0 14px;
+    border: 0;
+    border-radius: 6px;
+    background: var(--accent);
+    color: #ffffff;
+    font: inherit;
+    font-size: 14.5px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background 0.14s ease, color 0.14s ease;
+  }
+  .post-submit:active:not(:disabled) { opacity: 0.85; }
+  .post-submit:disabled {
+    background: var(--card-bg);
+    color: var(--time);
+    cursor: default;
+  }
+  .post-editor-body {
+    padding: 12px 28px 24px;
+    flex: 1 1 auto;
+  }
+  .post-textarea {
+    width: 100%;
+    min-height: 148px;
+    border: 0;
+    outline: none;
+    background: transparent;
+    color: var(--fg);
+    font: inherit;
+    font-size: 16px;
+    line-height: 1.55;
+    resize: none;
+    padding: 0;
+  }
+  .post-textarea.has-media {
+    min-height: 76px;
+  }
+  .post-textarea::placeholder {
+    color: var(--time);
+  }
+  .post-media-area {
+    margin-top: 8px;
+  }
+  .post-media-area[hidden] { display: none; }
+  .post-photo-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
+    max-width: 318px;
+  }
+  .post-photo-tile,
+  .post-photo-add {
+    position: relative;
+    aspect-ratio: 1 / 1;
+    border-radius: 2px;
+    overflow: hidden;
+    background: var(--card-bg);
+  }
+  .post-photo-tile img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+  }
+  .post-media-del {
+    position: absolute;
+    top: 0;
+    right: 0;
+    width: 24px;
+    height: 24px;
+    border: 0;
+    border-radius: 0 0 0 6px;
+    background: rgba(0, 0, 0, 0.56);
+    color: #ffffff;
+    font-size: 16px;
+    line-height: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    z-index: 3;
+  }
+  .post-media-status {
+    position: absolute;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.48);
+    color: #ffffff;
+    font-size: 12px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    text-align: center;
+    padding: 6px;
+    z-index: 2;
+  }
+  .post-media-status.err {
+    background: rgba(180, 32, 32, 0.72);
+    cursor: pointer;
+  }
+  .post-photo-add {
+    border: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: #9e9e9e;
+    cursor: pointer;
+    padding: 0;
+  }
+  .post-photo-add:active { background: var(--card-active); }
+  .post-video-tile {
+    position: relative;
+    width: 148px;
+    height: 196px;
+    border-radius: 4px;
+    overflow: hidden;
+    background: #141414;
+  }
+  .post-video-tile video {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+  }
+  .post-video-badge {
+    position: absolute;
+    left: 6px;
+    bottom: 6px;
+    padding: 2px 6px;
+    border-radius: 3px;
+    background: rgba(0, 0, 0, 0.62);
+    color: #ffffff;
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+  }
+  .post-video-play {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    transform: translate(-50%, -50%);
+    width: 40px;
+    height: 40px;
+    border-radius: 50%;
+    border: 1.5px solid rgba(255, 255, 255, 0.9);
+    background: rgba(0, 0, 0, 0.32);
+    color: #ffffff;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    pointer-events: none;
+  }
+  .post-options {
+    margin-top: 44px;
+    border-top: 0.5px solid var(--divider);
+    border-bottom: 0.5px solid var(--divider);
+  }
+  .post-opt-row {
+    width: 100%;
+    min-height: 54px;
+    padding: 12px 2px;
+    border: 0;
+    background: transparent;
+    color: var(--fg);
+    font: inherit;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    cursor: pointer;
+    text-align: left;
+  }
+  .post-opt-row + .post-opt-row {
+    border-top: 0.5px solid var(--divider);
+  }
+  .post-opt-row:active { background: var(--card-bg); }
+  .post-opt-row.disabled {
+    opacity: 0.42;
+  }
+  .post-opt-left {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    flex: 0 0 auto;
+  }
+  .post-opt-ico {
+    width: 22px;
+    height: 22px;
+    color: var(--fg);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 auto;
+  }
+  .post-opt-label {
+    font-size: 16px;
+    color: var(--fg);
+  }
+  .post-opt-right {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+    min-width: 0;
+    flex: 1 1 auto;
+  }
+  .post-opt-val {
+    font-size: 15px;
+    color: var(--fg);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .post-opt-val.muted { color: var(--time); font-size: 13.5px; }
+  .post-opt-val.accent { color: var(--accent); }
+  .post-opt-chev {
+    color: var(--time);
+    flex: 0 0 auto;
+    display: flex;
+    align-items: center;
+  }
+
+  /* Audience & Mentions sub-picker overlay */
+  .aud-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 75;
+    background: var(--bg);
+    color: var(--fg);
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+  .aud-overlay[hidden] { display: none; }
+  .aud-body {
+    padding: 6px 16px 28px;
+  }
+  .aud-search {
+    width: 100%;
+    height: 38px;
+    padding: 0 12px;
+    border: 0;
+    border-radius: 8px;
+    background: var(--card-bg);
+    color: var(--fg);
+    font: inherit;
+    font-size: 14.5px;
+    outline: none;
+    margin: 8px 0 10px;
+  }
+  .aud-search::placeholder { color: var(--time); }
+  .aud-sec-hd {
+    padding: 12px 2px 6px;
+    font-size: 12.5px;
+    color: var(--time);
+    font-weight: 500;
+  }
+  .aud-radio-list {
+    border-top: 0.5px solid var(--divider);
+    border-bottom: 0.5px solid var(--divider);
+  }
+  .aud-radio-row {
+    width: 100%;
+    padding: 13px 4px;
+    border: 0;
+    background: transparent;
+    color: var(--fg);
+    font: inherit;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    text-align: left;
+    cursor: pointer;
+  }
+  .aud-radio-row + .aud-radio-row {
+    border-top: 0.5px solid var(--divider);
+  }
+  .aud-radio-row:active { background: var(--card-bg); }
+  .aud-radio-title {
+    font-size: 15.5px;
+    color: var(--fg);
+  }
+  .aud-radio-sub {
+    margin-top: 2px;
+    font-size: 12.5px;
+    color: var(--time);
+  }
+  .aud-check {
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    border: 1.5px solid var(--divider);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 auto;
+    color: transparent;
+  }
+  .aud-check.on {
+    border-color: var(--accent);
+    background: var(--accent);
+    color: #ffffff;
+  }
+  .aud-tick {
+    color: var(--accent);
+    flex: 0 0 auto;
+    display: flex;
+    align-items: center;
+  }
+  .aud-tags {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 4px 0 8px;
+  }
+  .aud-tag {
+    border: 0.5px solid var(--divider);
+    border-radius: 16px;
+    padding: 6px 12px;
+    background: var(--card-bg);
+    color: var(--fg);
+    font: inherit;
+    font-size: 13.5px;
+    cursor: pointer;
+  }
+  .aud-tag.on {
+    border-color: var(--accent);
+    background: rgba(7, 193, 96, 0.12);
+    color: var(--accent);
+    font-weight: 500;
+  }
+  .aud-person-row {
+    width: 100%;
+    padding: 9px 2px;
+    border: 0;
+    border-bottom: 0.5px solid var(--divider);
+    background: transparent;
+    color: var(--fg);
+    font: inherit;
+    display: flex;
+    align-items: center;
+    gap: 11px;
+    text-align: left;
+    cursor: pointer;
+  }
+  .aud-person-row:active { background: var(--card-bg); }
+  .aud-av {
+    width: 38px;
+    height: 38px;
+    border-radius: 5px;
+    overflow: hidden;
+    background: var(--avatar-bg);
+    flex: 0 0 auto;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: #ffffff;
+    font-size: 14px;
+    font-weight: 600;
+  }
+  .aud-av img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .aud-person-name {
+    flex: 1 1 auto;
+    min-width: 0;
+    font-size: 15px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .aud-empty {
+    padding: 28px 12px;
+    text-align: center;
+    font-size: 13.5px;
+    color: var(--time);
+  }
 
   /* Footer / loading / album notice / empty & error states */
   .footer {
@@ -1447,6 +1918,12 @@
       <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M10 4a2 2 0 1 1 3.973.332A6 6 0 0 1 18 10v4q0 2.205 1.62 4.408A1 1 0 0 1 18.812 20H5.187a1 1 0 0 1-.806-1.592Q6 16.203 6 14v-4a6 6 0 0 1 4.027-5.668A2 2 0 0 1 10 4m2 14.8h6.426C17.352 17.236 16.8 15.63 16.8 14v-4c0-2.06-1.309-3.87-3.222-4.535l-.956-.332l.167-.999a.8.8 0 1 0-1.578 0l.167.999l-.956.332A4.8 4.8 0 0 0 7.2 10v4c0 1.63-.552 3.236-1.626 4.8zM11 20h2v.2a1 1 0 1 1-2 0z"/></svg>
       <span class="nav-dot" id="noticesDot" hidden></span>
     </button>
+    <button class="nav-btn right" id="postBtn" type="button" aria-label="发朋友圈（长按发表文字）" hidden>
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M4.2 7.6h2.7l1.35-2.15a1.2 1.2 0 0 1 1.02-.55h5.46a1.2 1.2 0 0 1 1.02.55L17.1 7.6h2.7A2.2 2.2 0 0 1 22 9.8v8.4a2.2 2.2 0 0 1-2.2 2.2H4.2A2.2 2.2 0 0 1 2 18.2V9.8a2.2 2.2 0 0 1 2.2-2.2z"/>
+        <circle cx="12" cy="13.7" r="3.45"/>
+      </svg>
+    </button>
   </header>
 
   <div class="ptr-indicator" id="ptrIndicator" aria-hidden="true">
@@ -1513,6 +1990,82 @@
     <button class="sheet-btn" id="sheetCancel" type="button">取消</button>
   </div>
 </div>
+
+<div class="sheet-mask" id="cameraSheetMask" hidden>
+  <div class="sheet-box">
+    <button class="sheet-btn" id="camSheetCapture" type="button">
+      <span>拍摄</span>
+      <span class="sheet-btn-sub">照片或视频</span>
+    </button>
+    <button class="sheet-btn" id="camSheetAlbum" type="button">
+      <span>从手机相册选择</span>
+    </button>
+    <button class="sheet-btn" id="camSheetText" type="button">
+      <span>发表文字</span>
+    </button>
+    <div class="sheet-gap"></div>
+    <button class="sheet-btn" id="camSheetCancel" type="button">取消</button>
+  </div>
+</div>
+
+<div class="post-overlay" id="postOverlay" hidden>
+  <div class="post-shell">
+    <div class="post-topbar">
+      <button class="post-cancel" id="postCancelBtn" type="button">取消</button>
+      <div class="post-topbar-title" id="postTopTitle">发表文字</div>
+      <button class="post-submit" id="postSubmitBtn" type="button" disabled>发表</button>
+    </div>
+    <div class="post-editor-body">
+      <textarea class="post-textarea" id="postTextarea" placeholder="这一刻的想法..."></textarea>
+      <div class="post-media-area" id="postMediaArea" hidden></div>
+      <div class="post-options">
+        <button class="post-opt-row" id="postMentionRow" type="button">
+          <span class="post-opt-left">
+            <span class="post-opt-ico" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.6"/><path d="M15.6 12v1.2a2.6 2.6 0 0 0 5.2 0V12a8.8 8.8 0 1 0-3.2 6.8"/></svg>
+            </span>
+            <span class="post-opt-label">提醒谁看</span>
+          </span>
+          <span class="post-opt-right">
+            <span class="post-opt-val muted" id="postMentionVal"></span>
+            <span class="post-opt-chev" aria-hidden="true">
+              <svg width="8" height="15" viewBox="0 0 12 24" fill="currentColor"><path fill-rule="evenodd" transform="rotate(180 6 12)" d="M10 19.438L8.955 20.5l-7.666-7.79a1.02 1.02 0 0 1 0-1.42L8.955 3.5L10 4.563L2.682 12z"/></svg>
+            </span>
+          </span>
+        </button>
+        <button class="post-opt-row" id="postVisRow" type="button">
+          <span class="post-opt-left">
+            <span class="post-opt-ico" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="3.6"/><path d="M4.8 19.6c0-3.5 3.2-5.8 7.2-5.8s7.2 2.3 7.2 5.8"/></svg>
+            </span>
+            <span class="post-opt-label">谁可以看</span>
+          </span>
+          <span class="post-opt-right">
+            <span class="post-opt-val" id="postVisVal">公开</span>
+            <span class="post-opt-chev" aria-hidden="true">
+              <svg width="8" height="15" viewBox="0 0 12 24" fill="currentColor"><path fill-rule="evenodd" transform="rotate(180 6 12)" d="M10 19.438L8.955 20.5l-7.666-7.79a1.02 1.02 0 0 1 0-1.42L8.955 3.5L10 4.563L2.682 12z"/></svg>
+            </span>
+          </span>
+        </button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="aud-overlay" id="audOverlay" hidden>
+  <div class="post-shell">
+    <div class="post-topbar">
+      <button class="post-cancel" id="audCancelBtn" type="button">取消</button>
+      <div class="post-topbar-title" id="audTitle">谁可以看</div>
+      <button class="post-submit" id="audDoneBtn" type="button">完成</button>
+    </div>
+    <div class="aud-body" id="audBody"></div>
+  </div>
+</div>
+
+<input id="fileCaptureInput" type="file" accept="image/*,video/*" capture="environment" hidden>
+<input id="fileAlbumInput" type="file" accept="image/*,video/*" multiple hidden>
+<input id="fileAddPhotosInput" type="file" accept="image/*" multiple hidden>
 
 <div class="lightbox" id="lightbox" hidden>
   <div class="lb-bar">
@@ -1604,6 +2157,7 @@
   var backBtn = document.getElementById('backBtn');
   var noticesBtn = document.getElementById('noticesBtn');
   var noticesDot = document.getElementById('noticesDot');
+  var postBtn = document.getElementById('postBtn');
   var noticePillWrap = document.getElementById('noticePillWrap');
   var noticePill = document.getElementById('noticePill');
   var noticePillAv = document.getElementById('noticePillAv');
@@ -1616,6 +2170,29 @@
   var sheetTitle = document.getElementById('sheetTitle');
   var sheetConfirm = document.getElementById('sheetConfirm');
   var sheetCancel = document.getElementById('sheetCancel');
+  var cameraSheetMask = document.getElementById('cameraSheetMask');
+  var camSheetCapture = document.getElementById('camSheetCapture');
+  var camSheetAlbum = document.getElementById('camSheetAlbum');
+  var camSheetText = document.getElementById('camSheetText');
+  var camSheetCancel = document.getElementById('camSheetCancel');
+  var postOverlay = document.getElementById('postOverlay');
+  var postCancelBtn = document.getElementById('postCancelBtn');
+  var postTopTitle = document.getElementById('postTopTitle');
+  var postSubmitBtn = document.getElementById('postSubmitBtn');
+  var postTextarea = document.getElementById('postTextarea');
+  var postMediaArea = document.getElementById('postMediaArea');
+  var postMentionRow = document.getElementById('postMentionRow');
+  var postMentionVal = document.getElementById('postMentionVal');
+  var postVisRow = document.getElementById('postVisRow');
+  var postVisVal = document.getElementById('postVisVal');
+  var audOverlay = document.getElementById('audOverlay');
+  var audCancelBtn = document.getElementById('audCancelBtn');
+  var audTitle = document.getElementById('audTitle');
+  var audDoneBtn = document.getElementById('audDoneBtn');
+  var audBody = document.getElementById('audBody');
+  var fileCaptureInput = document.getElementById('fileCaptureInput');
+  var fileAlbumInput = document.getElementById('fileAlbumInput');
+  var fileAddPhotosInput = document.getElementById('fileAddPhotosInput');
   var ptrIndicator = document.getElementById('ptrIndicator');
   var ptrIcon = document.getElementById('ptrIcon');
   var ptrContent = document.getElementById('ptrContent');
@@ -1672,15 +2249,20 @@
     notice: '',
     hasLoaded: false,
     noticesSupported: false,
+    canPost: false,
     unreadNotices: 0,
     latestNoticeAvatarUrl: '',
     notices: [],
     noticesNext: null,
-    noticesUnreadOnly: false
+    noticesUnreadOnly: false,
+    audienceCache: null
   };
   var busyLikes = {};
   var composerCtx = null; // {post, replyTo, key, sending}
-  var sheetCtx = null; // {post, comment, busy}
+  var sheetCtx = null; // {kind: 'comment'|'post'|'discard', post, comment, busy}
+  var postDraft = null; // {mode: 'text'|'images'|'video', text, media[], visibility, mentions[], key, submitting}
+  var audDraft = null; // {mode: 'mentions'|'visibility', query, kind, users{}, labelIds{}}
+  var mediaSeq = 0;
 
   function closePop() {
     if (openPop) {
@@ -2607,6 +3189,9 @@
 
   function handleMomentsBack() {
     if (!sheetMask.hidden) { closeDeleteSheet(); return; }
+    if (!audOverlay.hidden) { closeAudiencePicker(); return; }
+    if (!postOverlay.hidden) { requestClosePostComposer(); return; }
+    if (!cameraSheetMask.hidden) { closeCameraSheet(); return; }
     if (!composerMask.hidden) { closeComposer(); return; }
     closePop();
     stopActiveVideo();
@@ -2660,7 +3245,7 @@
   backBtn.addEventListener('click', handleMomentsBack);
 
   function canNavigateBack() {
-    return navStack.length > 0 || state.mode !== 'feed' || backToPrev;
+    return !audOverlay.hidden || !postOverlay.hidden || !cameraSheetMask.hidden || navStack.length > 0 || state.mode !== 'feed' || backToPrev;
   }
 
   (function bindTgBackButton(handler) {
@@ -2713,7 +3298,7 @@
       ptrContent.style.transform = '';
     }
     document.addEventListener('touchstart', function (ev) {
-      if (!canNavigateBack() || !lb.hidden || !composerMask.hidden || !sheetMask.hidden || ev.touches.length !== 1) return;
+      if (!canNavigateBack() || !lb.hidden || !composerMask.hidden || !sheetMask.hidden || !postOverlay.hidden || !audOverlay.hidden || !cameraSheetMask.hidden || ev.touches.length !== 1) return;
       var t = ev.touches[0];
       if (t.clientX > EDGE_ZONE) return;
       tracking = true; locked = false; armed = false;
@@ -2828,7 +3413,7 @@
 
   function canStartPull(target, isMouse) {
     if (loading || ptrRefreshing) return false;
-    if (!lb.hidden || !composerMask.hidden || !sheetMask.hidden) return false;
+    if (!lb.hidden || !composerMask.hidden || !sheetMask.hidden || !postOverlay.hidden || !audOverlay.hidden || !cameraSheetMask.hidden) return false;
     if (scrollTopNow() > 0) return false;
     if (target && target.closest && target.closest('button, a, input, textarea, video, .dots-pop, .video-card.playing')) return false;
     if (isMouse && target && target.closest &&
@@ -3069,10 +3654,28 @@
 
   function openDeleteSheet(post, cm) {
     if (!post || !cm || !cm.id) return;
-    sheetCtx = {post: post, comment: cm, busy: false};
+    sheetCtx = {kind: 'comment', post: post, comment: cm, busy: false};
     sheetTitle.textContent = '删除我的评论？';
     sheetConfirm.disabled = false;
     sheetConfirm.textContent = '删除';
+    sheetMask.hidden = false;
+  }
+
+  function openDeletePostSheet(post) {
+    if (!post || !post.id) return;
+    closePop();
+    sheetCtx = {kind: 'post', post: post, busy: false};
+    sheetTitle.textContent = '删除这条朋友圈？';
+    sheetConfirm.disabled = false;
+    sheetConfirm.textContent = '删除';
+    sheetMask.hidden = false;
+  }
+
+  function openDiscardPostSheet() {
+    sheetCtx = {kind: 'discard', busy: false};
+    sheetTitle.textContent = '退出此次编辑？';
+    sheetConfirm.disabled = false;
+    sheetConfirm.textContent = '退出';
     sheetMask.hidden = false;
   }
 
@@ -3081,15 +3684,49 @@
     sheetCtx = null;
   }
 
+  function removePostFromFeed(pid) {
+    state.posts = state.posts.filter(function (p) { return !p || p.id !== pid; });
+    var el = feedEl.querySelector('article[data-post-id="' + pid + '"]');
+    if (el && el.parentNode) el.parentNode.removeChild(el);
+    renderFooter('');
+  }
+
   sheetCancel.addEventListener('click', closeDeleteSheet);
   sheetMask.addEventListener('click', function (e) {
     if (e.target === sheetMask && !(sheetCtx && sheetCtx.busy)) closeDeleteSheet();
   });
   sheetConfirm.addEventListener('click', async function () {
     if (!sheetCtx || sheetCtx.busy) return;
+    if (sheetCtx.kind === 'discard') {
+      closeDeleteSheet();
+      closePostComposer();
+      return;
+    }
     sheetCtx.busy = true;
     sheetConfirm.disabled = true;
     sheetConfirm.textContent = '删除中…';
+    if (sheetCtx.kind === 'post') {
+      var targetPost = sheetCtx.post;
+      try {
+        var res = await apiFetch({action: 'delete_post', momentId: targetPost.id});
+        closeDeleteSheet();
+        if (state.mode === 'single') {
+          var deletedCopy = Object.assign({}, targetPost, {
+            deleted: true, canDelete: false, text: '', media: [], share: null, location: null, likes: [], comments: [], likedByMe: false
+          });
+          replacePostInPlace(deletedCopy);
+        } else {
+          removePostFromFeed(targetPost.id);
+        }
+        showToast(res.profileError ? '已从微信删除（本地缓存稍后同步）' : '已删除');
+      } catch (e) {
+        if (sheetCtx) sheetCtx.busy = false;
+        sheetConfirm.disabled = false;
+        sheetConfirm.textContent = '删除';
+        showToast((e && e.message) || '删除动态失败');
+      }
+      return;
+    }
     try {
       var data = await apiFetch({
         action: 'delete_comment',
@@ -3104,6 +3741,739 @@
       sheetConfirm.disabled = false;
       sheetConfirm.textContent = '删除';
       showToast((e && e.message) || '删除评论失败');
+    }
+  });
+
+  // --- Moments Post Composer (WeChat official style: text, 1-9 photos, 1 video, mentions, visibility) ---
+  function syncOverlayBackButton() {
+    var canPageBack = navStack.length > 0 || state.mode !== 'feed' || backToPrev;
+    backBtn.hidden = inTg || !canPageBack;
+    if (inTg) postTg('web_app_setup_back_button', {is_visible: canNavigateBack()});
+  }
+
+  function openCameraSheet() {
+    closePop();
+    cameraSheetMask.hidden = false;
+    syncOverlayBackButton();
+  }
+
+  function closeCameraSheet() {
+    cameraSheetMask.hidden = true;
+    syncOverlayBackButton();
+  }
+
+  // Camera button: tap -> Action Sheet (Screenshot 2), long-press >= 480ms -> pure text composer (Screenshot 3)
+  (function bindCameraButton() {
+    var lpTimer = null;
+    var lpFired = false;
+    function clearLp() {
+      if (lpTimer) { clearTimeout(lpTimer); lpTimer = null; }
+    }
+    postBtn.addEventListener('pointerdown', function (e) {
+      if (e.button && e.button !== 0) return;
+      lpFired = false;
+      clearLp();
+      lpTimer = setTimeout(function () {
+        lpTimer = null;
+        lpFired = true;
+        if (inTg) postTg('web_app_trigger_haptic_feedback', {type: 'impact', impact_style: 'medium'});
+        openPostComposer('text');
+      }, 480);
+    });
+    postBtn.addEventListener('pointerup', clearLp);
+    postBtn.addEventListener('pointercancel', clearLp);
+    postBtn.addEventListener('pointerleave', clearLp);
+    postBtn.addEventListener('contextmenu', function (e) { e.preventDefault(); });
+    postBtn.addEventListener('click', function (e) {
+      e.stopPropagation();
+      if (lpFired) { lpFired = false; return; }
+      openCameraSheet();
+    });
+  })();
+
+  camSheetCancel.addEventListener('click', closeCameraSheet);
+  cameraSheetMask.addEventListener('click', function (e) {
+    if (e.target === cameraSheetMask) closeCameraSheet();
+  });
+  camSheetText.addEventListener('click', function () {
+    closeCameraSheet();
+    openPostComposer('text');
+  });
+  camSheetCapture.addEventListener('click', function () {
+    closeCameraSheet();
+    fileCaptureInput.value = '';
+    fileCaptureInput.click();
+  });
+  camSheetAlbum.addEventListener('click', function () {
+    closeCameraSheet();
+    fileAlbumInput.value = '';
+    fileAlbumInput.click();
+  });
+
+  function isVideoFile(f) {
+    if (!f) return false;
+    var t = String(f.type || '').toLowerCase();
+    if (t.indexOf('video/') === 0) return true;
+    var n = String(f.name || '').toLowerCase();
+    return /\.(mp4|mov|3gp|m4v)$/.test(n);
+  }
+
+  function isImageFile(f) {
+    if (!f) return false;
+    var t = String(f.type || '').toLowerCase();
+    if (t.indexOf('image/') === 0) return true;
+    var n = String(f.name || '').toLowerCase();
+    return /\.(jpe?g|png|bmp|webp|gif|heic|heif)$/.test(n);
+  }
+
+  function probeVideoDuration(url) {
+    return new Promise(function (resolve) {
+      var v = document.createElement('video');
+      v.preload = 'metadata';
+      var done = false;
+      function fin(d) {
+        if (done) return;
+        done = true;
+        v.removeAttribute('src');
+        try { v.load(); } catch (e) {}
+        resolve(d);
+      }
+      var timer = setTimeout(function () { fin(null); }, 4000);
+      v.onloadedmetadata = function () {
+        clearTimeout(timer);
+        fin(isFinite(v.duration) ? v.duration : null);
+      };
+      v.onerror = function () { clearTimeout(timer); fin(null); };
+      v.src = url;
+    });
+  }
+
+  function resetPostKey() {
+    if (postDraft) postDraft.key = newClientKey('mpost');
+  }
+
+  function openPostComposer(mode, initialFiles) {
+    closePop();
+    stopActiveVideo();
+    postDraft = {
+      mode: mode || 'text',
+      text: '',
+      media: [],
+      visibility: {kind: 'everyone', users: [], labelIds: []},
+      mentions: [],
+      key: newClientKey('mpost'),
+      submitting: false
+    };
+    postTextarea.value = '';
+    postTextarea.style.height = '';
+    postOverlay.hidden = false;
+    postOverlay.scrollTop = 0;
+    if (inTg) postTg('web_app_set_header_color', {color: dark ? '#111111' : '#ffffff'});
+    if (initialFiles && initialFiles.length) {
+      addFilesToPostDraft(initialFiles);
+    }
+    renderPostComposer();
+    syncOverlayBackButton();
+    if (postDraft.mode === 'text') {
+      setTimeout(function () { try { postTextarea.focus(); } catch (e) {} }, 40);
+    }
+  }
+
+  function closePostComposer() {
+    if (postDraft && postDraft.media) {
+      postDraft.media.forEach(function (it) {
+        if (it.url) { try { URL.revokeObjectURL(it.url); } catch (e) {} }
+      });
+    }
+    postDraft = null;
+    postOverlay.hidden = true;
+    audOverlay.hidden = true;
+    audDraft = null;
+    updateNavbar();
+    syncOverlayBackButton();
+  }
+
+  function requestClosePostComposer() {
+    if (!postDraft || postDraft.submitting) return;
+    var hasDirty = !!(postDraft.text.trim() || postDraft.media.length || postDraft.mentions.length || postDraft.visibility.kind !== 'everyone');
+    if (hasDirty) {
+      openDiscardPostSheet();
+    } else {
+      closePostComposer();
+    }
+  }
+
+  async function uploadMediaItem(item) {
+    if (!item || !item.file) return;
+    item.status = 'uploading';
+    item.error = '';
+    renderPostComposer();
+    if (item.kind === 'video') {
+      var dur = await probeVideoDuration(item.url);
+      if (dur !== null) {
+        item.duration = dur;
+        if (dur <= 1.0 || dur > 30.0) {
+          item.status = 'error';
+          item.error = '视频需 1–30 秒';
+          showToast('朋友圈视频时长需大于 1 秒且不超过 30 秒');
+          renderPostComposer();
+          return;
+        }
+      }
+    }
+    try {
+      var q = 'kind=' + encodeURIComponent(item.kind) + '&filename=' + encodeURIComponent(item.file.name || (item.kind === 'video' ? 'video.mp4' : 'photo.jpg'));
+      var hdrs = {'Content-Type': item.file.type || 'application/octet-stream'};
+      if (ticket) hdrs['X-Moments-Ticket'] = ticket;
+      if (initData) hdrs['X-Moments-Init-Data'] = initData;
+      if (sig) hdrs['X-Moments-Sig'] = sig;
+      var res = await fetch(base + '/moments/' + encodeURIComponent(eid) + '/upload?' + q, {
+        method: 'POST',
+        headers: hdrs,
+        body: item.file,
+        cache: 'no-store'
+      });
+      var data = {};
+      try { data = await res.json(); } catch (e) {}
+      if (!res.ok || !data.sourceId) {
+        throw new Error(data.error || ('上传失败（' + res.status + '）'));
+      }
+      if (data.ticket) ticket = data.ticket;
+      if (!postDraft || postDraft.media.indexOf(item) === -1) return;
+      item.sourceId = data.sourceId;
+      item.status = 'done';
+      item.error = '';
+      resetPostKey();
+      renderPostComposer();
+    } catch (e) {
+      if (!postDraft || postDraft.media.indexOf(item) === -1) return;
+      item.status = 'error';
+      item.error = (e && e.message) ? e.message : '上传失败';
+      showToast(item.error);
+      renderPostComposer();
+    }
+  }
+
+  function addFilesToPostDraft(fileList) {
+    if (!postDraft || !fileList || !fileList.length) return;
+    var files = Array.prototype.slice.call(fileList);
+    var vid = files.find(isVideoFile);
+    var imgs = files.filter(isImageFile);
+    if (vid && postDraft.media.length === 0) {
+      if (files.length > 1) showToast('视频与图片不能同时发表，已选择视频');
+      postDraft.mode = 'video';
+      var vItem = {
+        lid: ++mediaSeq, kind: 'video', file: vid, url: URL.createObjectURL(vid),
+        status: 'uploading', sourceId: '', error: '', duration: null
+      };
+      postDraft.media = [vItem];
+      resetPostKey();
+      renderPostComposer();
+      uploadMediaItem(vItem);
+      return;
+    }
+    if (postDraft.mode === 'video' && postDraft.media.length > 0) {
+      showToast('每条动态只能包含 1 个视频');
+      return;
+    }
+    if (!imgs.length) {
+      showToast('请选择图片（JPG/PNG/BMP）或视频（MP4/MOV/3GP）');
+      return;
+    }
+    postDraft.mode = 'images';
+    var remain = 9 - postDraft.media.length;
+    if (remain <= 0) {
+      showToast('最多只能选择 9 张图片');
+      return;
+    }
+    if (imgs.length > remain) {
+      showToast('最多只能选择 9 张图片');
+      imgs = imgs.slice(0, remain);
+    }
+    var added = imgs.map(function (f) {
+      return {
+        lid: ++mediaSeq, kind: 'image', file: f, url: URL.createObjectURL(f),
+        status: 'uploading', sourceId: '', error: '', duration: null
+      };
+    });
+    postDraft.media = postDraft.media.concat(added);
+    resetPostKey();
+    renderPostComposer();
+    added.forEach(function (it) { uploadMediaItem(it); });
+  }
+
+  function handlePickedFiles(fileList) {
+    if (!fileList || !fileList.length) return;
+    closeCameraSheet();
+    var files = Array.prototype.slice.call(fileList);
+    if (!postDraft || postOverlay.hidden) {
+      var hasVid = files.some(isVideoFile);
+      openPostComposer(hasVid ? 'video' : 'images', files);
+    } else {
+      addFilesToPostDraft(files);
+    }
+  }
+
+  fileCaptureInput.addEventListener('change', function () { handlePickedFiles(fileCaptureInput.files); });
+  fileAlbumInput.addEventListener('change', function () { handlePickedFiles(fileAlbumInput.files); });
+  fileAddPhotosInput.addEventListener('change', function () { addFilesToPostDraft(fileAddPhotosInput.files); });
+
+  function visibilitySummaryText() {
+    if (!postDraft) return {text: '公开', cls: ''};
+    var v = postDraft.visibility;
+    if (!v || v.kind === 'everyone') return {text: '公开', cls: ''};
+    if (v.kind === 'only_me') return {text: '私密', cls: 'accent'};
+    var lc = (v.labelIds || []).length;
+    var uc = (v.users || []).length;
+    var parts = [];
+    if (lc) parts.push(lc + '个标签');
+    if (uc) parts.push(uc + '人');
+    var prefix = v.kind === 'visible_to' ? '部分可见' : '不给谁看';
+    return {text: parts.length ? (prefix + '（' + parts.join('·') + '）') : prefix, cls: 'accent'};
+  }
+
+  function mentionsSummaryText() {
+    if (!postDraft) return {text: '', cls: 'muted'};
+    if (postDraft.visibility && postDraft.visibility.kind === 'only_me') {
+      return {text: '私密不可提醒', cls: 'muted'};
+    }
+    var ids = postDraft.mentions || [];
+    if (!ids.length) return {text: '', cls: 'muted'};
+    var byId = (state.audienceCache && state.audienceCache.friendsById) || {};
+    var names = ids.map(function (id) { return (byId[id] && byId[id].nameRendered) || id; });
+    var txt = names.length <= 2 ? names.join('、') : (names.slice(0, 2).join('、') + ' 等' + names.length + '人');
+    return {text: txt, cls: 'accent'};
+  }
+
+  function canSubmitPostDraft() {
+    if (!postDraft || postDraft.submitting) return false;
+    if (postDraft.mode === 'text') {
+      return !!postDraft.text.trim();
+    }
+    if (!postDraft.media.length) return false;
+    return postDraft.media.every(function (it) { return it.status === 'done' && !!it.sourceId; });
+  }
+
+  function renderPostComposer() {
+    if (!postDraft) return;
+    var isTextOnly = postDraft.mode === 'text' && postDraft.media.length === 0;
+    postTopTitle.textContent = isTextOnly ? '发表文字' : '';
+    postTextarea.className = 'post-textarea' + (isTextOnly ? '' : ' has-media');
+    postSubmitBtn.disabled = !canSubmitPostDraft();
+    postSubmitBtn.textContent = postDraft.submitting ? '发表中…' : '发表';
+
+    // Media area
+    postMediaArea.innerHTML = '';
+    if (isTextOnly) {
+      postMediaArea.hidden = true;
+    } else {
+      postMediaArea.hidden = false;
+      if (postDraft.mode === 'video' && postDraft.media.length) {
+        var vm = postDraft.media[0];
+        var vtile = document.createElement('div');
+        vtile.className = 'post-video-tile';
+        var vel = document.createElement('video');
+        vel.src = vm.url;
+        vel.muted = true;
+        vel.playsInline = true;
+        vel.preload = 'metadata';
+        vtile.appendChild(vel);
+        var vplay = document.createElement('div');
+        vplay.className = 'post-video-play';
+        vplay.innerHTML = VP_ICONS.play;
+        vtile.appendChild(vplay);
+        if (vm.duration !== null && isFinite(vm.duration)) {
+          var vb = document.createElement('div');
+          vb.className = 'post-video-badge';
+          vb.textContent = formatVideoTime(vm.duration);
+          vtile.appendChild(vb);
+        }
+        if (vm.status !== 'done') {
+          var vst = document.createElement('div');
+          vst.className = 'post-media-status' + (vm.status === 'error' ? ' err' : '');
+          vst.textContent = vm.status === 'error' ? (vm.error || '上传失败，点此重试') : '上传中…';
+          if (vm.status === 'error') {
+            vst.addEventListener('click', function () { uploadMediaItem(vm); });
+          }
+          vtile.appendChild(vst);
+        }
+        var vdel = document.createElement('button');
+        vdel.type = 'button';
+        vdel.className = 'post-media-del';
+        vdel.setAttribute('aria-label', '移除视频');
+        vdel.textContent = '×';
+        vdel.addEventListener('click', function () {
+          if (postDraft.submitting) return;
+          if (vm.url) { try { URL.revokeObjectURL(vm.url); } catch (e) {} }
+          postDraft.media = [];
+          postDraft.mode = 'text';
+          resetPostKey();
+          renderPostComposer();
+        });
+        vtile.appendChild(vdel);
+        postMediaArea.appendChild(vtile);
+      } else {
+        var grid = document.createElement('div');
+        grid.className = 'post-photo-grid';
+        postDraft.media.forEach(function (it, idx) {
+          var tile = document.createElement('div');
+          tile.className = 'post-photo-tile';
+          var img = document.createElement('img');
+          img.src = it.url;
+          img.alt = '待发表图片 ' + (idx + 1);
+          tile.appendChild(img);
+          if (it.status !== 'done') {
+            var st = document.createElement('div');
+            st.className = 'post-media-status' + (it.status === 'error' ? ' err' : '');
+            st.textContent = it.status === 'error' ? '点此重试' : '上传中…';
+            if (it.status === 'error') {
+              st.addEventListener('click', function () { uploadMediaItem(it); });
+            }
+            tile.appendChild(st);
+          }
+          var del = document.createElement('button');
+          del.type = 'button';
+          del.className = 'post-media-del';
+          del.setAttribute('aria-label', '移除图片');
+          del.textContent = '×';
+          del.addEventListener('click', function () {
+            if (postDraft.submitting) return;
+            if (it.url) { try { URL.revokeObjectURL(it.url); } catch (e) {} }
+            postDraft.media.splice(idx, 1);
+            if (!postDraft.media.length) postDraft.mode = 'text';
+            resetPostKey();
+            renderPostComposer();
+          });
+          tile.appendChild(del);
+          grid.appendChild(tile);
+        });
+        if (postDraft.media.length < 9) {
+          var addBtn = document.createElement('button');
+          addBtn.type = 'button';
+          addBtn.className = 'post-photo-add';
+          addBtn.setAttribute('aria-label', '添加图片');
+          addBtn.innerHTML = '<svg width="38" height="38" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"><line x1="12" y1="4.5" x2="12" y2="19.5"/><line x1="4.5" y1="12" x2="19.5" y2="12"/></svg>';
+          addBtn.addEventListener('click', function () {
+            if (postDraft.submitting) return;
+            fileAddPhotosInput.value = '';
+            fileAddPhotosInput.click();
+          });
+          grid.appendChild(addBtn);
+        }
+        postMediaArea.appendChild(grid);
+      }
+    }
+
+    // Mentions & Visibility rows
+    var onlyMe = !!(postDraft.visibility && postDraft.visibility.kind === 'only_me');
+    postMentionRow.classList.toggle('disabled', onlyMe);
+    var mSum = mentionsSummaryText();
+    postMentionVal.textContent = mSum.text;
+    postMentionVal.className = 'post-opt-val' + (mSum.cls ? (' ' + mSum.cls) : '');
+    var vSum = visibilitySummaryText();
+    postVisVal.textContent = vSum.text;
+    postVisVal.className = 'post-opt-val' + (vSum.cls ? (' ' + vSum.cls) : '');
+  }
+
+  postTextarea.addEventListener('input', function () {
+    if (!postDraft) return;
+    postDraft.text = postTextarea.value;
+    postTextarea.style.height = 'auto';
+    postTextarea.style.height = Math.max(postDraft.mode === 'text' ? 148 : 76, postTextarea.scrollHeight) + 'px';
+    resetPostKey();
+    postSubmitBtn.disabled = !canSubmitPostDraft();
+  });
+  postCancelBtn.addEventListener('click', requestClosePostComposer);
+
+  async function ensureAudienceLoaded() {
+    if (state.audienceCache) return state.audienceCache;
+    var data = await apiFetch({action: 'composer_audience'});
+    var friends = Array.isArray(data.friends) ? data.friends : [];
+    var labels = Array.isArray(data.labels) ? data.labels : [];
+    var friendsById = {};
+    friends.forEach(function (f) { friendsById[f.id] = f; });
+    state.audienceCache = {
+      friends: friends,
+      labels: labels,
+      labelsSupported: !!data.labelsSupported,
+      friendsById: friendsById
+    };
+    return state.audienceCache;
+  }
+
+  function makeTickSvg() {
+    var s = document.createElement('span');
+    s.className = 'aud-tick';
+    s.innerHTML = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>';
+    return s;
+  }
+
+  function makeCircleCheck(on) {
+    var c = document.createElement('span');
+    c.className = 'aud-check' + (on ? ' on' : '');
+    if (on) {
+      c.innerHTML = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>';
+    }
+    return c;
+  }
+
+  function closeAudiencePicker() {
+    audOverlay.hidden = true;
+    audDraft = null;
+    syncOverlayBackButton();
+  }
+
+  function renderAudiencePicker() {
+    if (!audDraft) return;
+    audBody.innerHTML = '';
+    var cache = state.audienceCache;
+    if (!cache) {
+      var ld = document.createElement('div');
+      ld.className = 'aud-empty';
+      ld.textContent = '正在加载好友与标签…';
+      audBody.appendChild(ld);
+      return;
+    }
+
+    if (audDraft.mode === 'mentions') {
+      var selCount = Object.keys(audDraft.users).length;
+      audTitle.textContent = '提醒谁看' + (selCount ? (' (' + selCount + '/10)') : '');
+      audDoneBtn.disabled = false;
+    } else {
+      audTitle.textContent = '谁可以看';
+      var needsPick = audDraft.kind === 'visible_to' || audDraft.kind === 'hidden_from';
+      var pickedAny = Object.keys(audDraft.users).length > 0 || Object.keys(audDraft.labelIds).length > 0;
+      audDoneBtn.disabled = needsPick && !pickedAny;
+
+      var rlist = document.createElement('div');
+      rlist.className = 'aud-radio-list';
+      [
+        {k: 'everyone', t: '公开', s: '所有朋友可见'},
+        {k: 'only_me', t: '私密', s: '仅自己可见'},
+        {k: 'visible_to', t: '部分可见', s: '选中的朋友或标签可见'},
+        {k: 'hidden_from', t: '不给谁看', s: '选中的朋友或标签不可见'}
+      ].forEach(function (opt) {
+        var row = document.createElement('button');
+        row.type = 'button';
+        row.className = 'aud-radio-row';
+        var left = document.createElement('div');
+        var tt = document.createElement('div'); tt.className = 'aud-radio-title'; tt.textContent = opt.t;
+        var sb = document.createElement('div'); sb.className = 'aud-radio-sub'; sb.textContent = opt.s;
+        left.appendChild(tt); left.appendChild(sb);
+        row.appendChild(left);
+        if (audDraft.kind === opt.k) row.appendChild(makeTickSvg());
+        row.addEventListener('click', function () {
+          audDraft.kind = opt.k;
+          renderAudiencePicker();
+        });
+        rlist.appendChild(row);
+      });
+      audBody.appendChild(rlist);
+
+      if (!needsPick) return;
+
+      if (cache.labelsSupported && cache.labels.length) {
+        var lhd = document.createElement('div');
+        lhd.className = 'aud-sec-hd';
+        lhd.textContent = '选择标签';
+        audBody.appendChild(lhd);
+        var tbox = document.createElement('div');
+        tbox.className = 'aud-tags';
+        cache.labels.forEach(function (lb) {
+          var on = !!audDraft.labelIds[lb.id];
+          var tb = document.createElement('button');
+          tb.type = 'button';
+          tb.className = 'aud-tag' + (on ? ' on' : '');
+          tb.textContent = lb.name + (lb.count ? (' (' + lb.count + ')') : '');
+          tb.addEventListener('click', function () {
+            if (audDraft.labelIds[lb.id]) delete audDraft.labelIds[lb.id];
+            else audDraft.labelIds[lb.id] = true;
+            renderAudiencePicker();
+          });
+          tbox.appendChild(tb);
+        });
+        audBody.appendChild(tbox);
+      }
+
+      var fhd = document.createElement('div');
+      fhd.className = 'aud-sec-hd';
+      fhd.textContent = '从通讯录选择好友（已选 ' + Object.keys(audDraft.users).length + ' 人）';
+      audBody.appendChild(fhd);
+    }
+
+    var search = document.createElement('input');
+    search.type = 'search';
+    search.className = 'aud-search';
+    search.placeholder = '搜索好友名称或拼音';
+    search.value = audDraft.query || '';
+    var listHost = document.createElement('div');
+    function fillFriends() {
+      listHost.innerHTML = '';
+      var q = (audDraft.query || '').trim().toLowerCase();
+      var rows = cache.friends.filter(function (f) {
+        if (!q) return true;
+        return String(f.name || '').toLowerCase().indexOf(q) !== -1 ||
+               String(f.py || '').toLowerCase().indexOf(q) !== -1 ||
+               String(f.id || '').toLowerCase().indexOf(q) !== -1;
+      });
+      if (!rows.length) {
+        var em = document.createElement('div');
+        em.className = 'aud-empty';
+        em.textContent = q ? '没有匹配的好友' : '暂无可选择的普通微信好友';
+        listHost.appendChild(em);
+        return;
+      }
+      rows.forEach(function (f) {
+        var on = !!audDraft.users[f.id];
+        var row = document.createElement('button');
+        row.type = 'button';
+        row.className = 'aud-person-row';
+        row.appendChild(makeCircleCheck(on));
+        var av = document.createElement('div');
+        av.className = 'aud-av';
+        fillAvatar(av, f.nameRendered || f.name, f.avatarUrl);
+        row.appendChild(av);
+        var nm = document.createElement('span');
+        nm.className = 'aud-person-name';
+        nm.textContent = f.nameRendered || f.name || f.id;
+        row.appendChild(nm);
+        row.addEventListener('click', function () {
+          if (audDraft.users[f.id]) {
+            delete audDraft.users[f.id];
+          } else {
+            if (audDraft.mode === 'mentions' && Object.keys(audDraft.users).length >= 10) {
+              showToast('最多只能提醒 10 位好友');
+              return;
+            }
+            audDraft.users[f.id] = true;
+          }
+          if (audDraft.mode === 'mentions') {
+            var cnt = Object.keys(audDraft.users).length;
+            audTitle.textContent = '提醒谁看' + (cnt ? (' (' + cnt + '/10)') : '');
+          } else {
+            var np = audDraft.kind === 'visible_to' || audDraft.kind === 'hidden_from';
+            var pa = Object.keys(audDraft.users).length > 0 || Object.keys(audDraft.labelIds).length > 0;
+            audDoneBtn.disabled = np && !pa;
+          }
+          fillFriends();
+        });
+        listHost.appendChild(row);
+      });
+    }
+    search.addEventListener('input', function () {
+      audDraft.query = search.value;
+      fillFriends();
+    });
+    audBody.appendChild(search);
+    fillFriends();
+    audBody.appendChild(listHost);
+  }
+
+  async function openAudiencePicker(mode) {
+    if (!postDraft || postDraft.submitting) return;
+    if (mode === 'mentions' && postDraft.visibility && postDraft.visibility.kind === 'only_me') {
+      showToast('仅自己可见时不能提醒他人');
+      return;
+    }
+    var usersMap = {};
+    var labelsMap = {};
+    if (mode === 'mentions') {
+      (postDraft.mentions || []).forEach(function (u) { usersMap[u] = true; });
+    } else {
+      (postDraft.visibility.users || []).forEach(function (u) { usersMap[u] = true; });
+      (postDraft.visibility.labelIds || []).forEach(function (l) { labelsMap[l] = true; });
+    }
+    audDraft = {
+      mode: mode,
+      query: '',
+      kind: (postDraft.visibility && postDraft.visibility.kind) || 'everyone',
+      users: usersMap,
+      labelIds: labelsMap
+    };
+    audOverlay.hidden = false;
+    audOverlay.scrollTop = 0;
+    renderAudiencePicker();
+    syncOverlayBackButton();
+    if (!state.audienceCache) {
+      try {
+        await ensureAudienceLoaded();
+        if (audDraft) renderAudiencePicker();
+      } catch (e) {
+        showToast((e && e.message) || '加载好友列表失败');
+      }
+    }
+  }
+
+  postMentionRow.addEventListener('click', function () { openAudiencePicker('mentions'); });
+  postVisRow.addEventListener('click', function () { openAudiencePicker('visibility'); });
+  audCancelBtn.addEventListener('click', closeAudiencePicker);
+  audDoneBtn.addEventListener('click', function () {
+    if (!audDraft || !postDraft) return;
+    if (audDraft.mode === 'mentions') {
+      postDraft.mentions = Object.keys(audDraft.users);
+    } else {
+      var k = audDraft.kind || 'everyone';
+      var uList = (k === 'visible_to' || k === 'hidden_from') ? Object.keys(audDraft.users) : [];
+      var lList = (k === 'visible_to' || k === 'hidden_from')
+        ? Object.keys(audDraft.labelIds).map(function (x) { return Number(x); }).filter(function (n) { return n > 0; })
+        : [];
+      if ((k === 'visible_to' || k === 'hidden_from') && !uList.length && !lList.length) {
+        showToast('请至少选择 1 位好友或 1 个标签');
+        return;
+      }
+      postDraft.visibility = {kind: k, users: uList, labelIds: lList};
+      if (k === 'only_me' && postDraft.mentions.length) {
+        postDraft.mentions = [];
+      }
+    }
+    resetPostKey();
+    closeAudiencePicker();
+    renderPostComposer();
+  });
+
+  postSubmitBtn.addEventListener('click', async function () {
+    if (!canSubmitPostDraft()) return;
+    postDraft.submitting = true;
+    renderPostComposer();
+    var content;
+    if (postDraft.mode === 'images') {
+      content = {
+        kind: 'images',
+        text: postDraft.text,
+        sources: postDraft.media.map(function (m) { return m.sourceId; })
+      };
+    } else if (postDraft.mode === 'video') {
+      content = {
+        kind: 'video',
+        text: postDraft.text,
+        source: postDraft.media[0].sourceId
+      };
+    } else {
+      content = {kind: 'text', text: postDraft.text};
+    }
+    try {
+      var data = await apiFetch({
+        action: 'create_post',
+        content: content,
+        visibility: postDraft.visibility,
+        mentions: postDraft.mentions,
+        idempotencyKey: postDraft.key
+      });
+      closePostComposer();
+      if (data.post && (state.mode === 'feed' || (state.mode === 'album' && state.author === state.selfId))) {
+        state.posts = [data.post].concat(state.posts.filter(function (p) { return !p || p.id !== data.post.id; }));
+        renderAll();
+        window.scrollTo(0, 0);
+      } else if (state.mode === 'feed' || (state.mode === 'album' && state.author === state.selfId)) {
+        loadPage({reset: true, refresh: true});
+      }
+      showToast(data.profileError ? '已发表（本地列表稍后同步）' : '已发表');
+    } catch (e) {
+      if (postDraft) {
+        postDraft.submitting = false;
+        renderPostComposer();
+      }
+      showToast((e && e.message) || '发表失败');
     }
   });
 
@@ -3145,6 +4515,24 @@
     authorEl.textContent = post.authorName || post.author || '微信好友';
     authorEl.addEventListener('click', function () { openAuthorAlbum(post.author, post.authorName); });
     body.appendChild(authorEl);
+
+    if (post.deleted) {
+      var delCard = document.createElement('div');
+      delCard.className = 'post-deleted-card';
+      delCard.textContent = '该朋友圈动态已被删除';
+      body.appendChild(delCard);
+      if (post.timeText) {
+        var delMeta = document.createElement('div');
+        delMeta.className = 'post-meta';
+        var delTime = document.createElement('span');
+        delTime.className = 'post-time';
+        delTime.textContent = post.timeText;
+        delMeta.appendChild(delTime);
+        body.appendChild(delMeta);
+      }
+      art.appendChild(body);
+      return art;
+    }
 
     // Text with WeChat-style 5-line fold ("全文" / "收起")
     var txt = (post.text || '').trim();
@@ -3357,13 +4745,27 @@
       body.appendChild(locEl);
     }
 
-    // Meta row: time on left, WeChat "••" action pill on right
+    // Meta row: time (+ own-post Delete link) on left, WeChat "••" action pill on right
     var meta = document.createElement('div');
     meta.className = 'post-meta';
+    var mLeft = document.createElement('div');
+    mLeft.className = 'meta-left';
     var timeEl = document.createElement('span');
     timeEl.className = 'post-time';
     timeEl.textContent = post.timeText || '';
-    meta.appendChild(timeEl);
+    mLeft.appendChild(timeEl);
+    if (post.canDelete) {
+      var delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'post-del-btn';
+      delBtn.textContent = '删除';
+      delBtn.addEventListener('click', function (e) {
+        e.stopPropagation();
+        openDeletePostSheet(post);
+      });
+      mLeft.appendChild(delBtn);
+    }
+    meta.appendChild(mLeft);
 
     var mRight = document.createElement('div');
     mRight.className = 'meta-right';
@@ -3513,7 +4915,10 @@
     var canBack = canNavigateBack();
     backBtn.hidden = inTg || !canBack;
     if (inTg) postTg('web_app_setup_back_button', {is_visible: canBack});
+    var showPostBtn = !!(state.canPost && (state.mode === 'feed' || (state.mode === 'album' && state.selfId && state.author === state.selfId)));
+    postBtn.hidden = !showPostBtn;
     noticesBtn.hidden = !(state.mode === 'feed' && state.noticesSupported);
+    noticesBtn.classList.toggle('right-2', showPostBtn);
     noticesDot.hidden = !(state.unreadNotices > 0);
 
     var showPill = state.mode === 'feed' && state.unreadNotices > 0;
@@ -3781,6 +5186,7 @@
       if (state.mode === 'single' && state.momentId) {
         data = await apiFetch({momentId: state.momentId, refresh: !!opts.refresh});
         if (data.selfId) state.selfId = data.selfId;
+        if (typeof data.canPost === 'boolean') state.canPost = data.canPost;
         if (data.profile) state.profile = data.profile;
         state.posts = data.post ? [data.post] : [];
         state.next = null;
@@ -3795,6 +5201,7 @@
           limit: 12
         });
         if (data.selfId) state.selfId = data.selfId;
+        if (typeof data.canPost === 'boolean') state.canPost = data.canPost;
         if (data.profile) state.profile = data.profile;
         if (state.mode === 'feed' && opts.reset) {
           state.noticesSupported = !!data.noticesSupported;

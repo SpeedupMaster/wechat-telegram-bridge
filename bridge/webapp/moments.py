@@ -1,25 +1,30 @@
-"""WeChat Moments Mini App viewer, feed/album enrichment, and Range media proxy."""
+"""WeChat Moments Mini App viewer, feed/album enrichment, posting, deletion, and Range media proxy."""
 from __future__ import annotations
 
+import io
 import json
 import logging
+import os
 import re
 import secrets
+import tempfile
 import time
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from urllib.parse import quote
 
 from aiohttp import web
 
 from .. import stickers
+from ..contacts import _CARD_SYSTEM_IDS
 from ..emojis import replace_wx_emojis
-from ..formatting import MEDIA_REASONS
+from ..formatting import MEDIA_REASONS, _is_official_account, _is_openim
 from ..moments import MOMENT_ERRORS
 from ..moments import _format_location as _format_moment_location
 from ..moments import _moment_api_error
 from ..moments import _share_meta as _moment_share_meta
 from ..web import load_text
-from ..wechat import OP_OK, WeChatError
+from ..wechat import OP_OK, Media, WeChatError, is_group_id
 from .auth import (
     MOMENTS_PREFIX,
     make_handoff_ticket,
@@ -35,6 +40,14 @@ log = logging.getLogger(__name__)
 _MOMENT_ENTRY_RE = re.compile(r"^[A-Za-z0-9_-]{1,60}$")
 _MOMENT_ID_RE = re.compile(r"^[0-9]{1,32}$")
 _MOMENT_AUTHOR_SAFE_RE = re.compile(r"^[A-Za-z0-9_-]{1,56}$")
+_MOMENT_POST_TEXT_MAX_BYTES = 64 * 1024
+_MOMENT_POST_MAX_PHOTOS = 9
+_MOMENT_POST_MAX_MENTIONS = 10
+_MOMENT_POST_MAX_AUDIENCE = 5000
+_MOMENT_UPLOAD_IMG_MAX = 25 * 1024 * 1024
+_MOMENT_UPLOAD_VID_MAX = 80 * 1024 * 1024
+_MOMENT_UPLOAD_MEM_MAX = 4 * 1024 * 1024
+_MOMENT_POST_CAP_TTL = 60.0
 
 
 def _safe_http_url(raw: object) -> str:
@@ -42,12 +55,63 @@ def _safe_http_url(raw: object) -> str:
     return s if s.startswith(("http://", "https://")) else ""
 
 
-def _moment_op_error(op: dict) -> str:
+def _is_ordinary_wx_user(uid: str) -> bool:
+    if not uid or len(uid) > 128:
+        return False
+    if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in uid):
+        return False
+    if is_group_id(uid) or _is_openim(uid) or _is_official_account(uid) or uid in _CARD_SYSTEM_IDS:
+        return False
+    return True
+
+
+def _has_disallowed_control_chars(text: str) -> bool:
+    return any((ord(c) < 32 or ord(c) == 127) and c not in ("\n", "\t") for c in text)
+
+
+def _prepare_moment_image_upload(raw: bytes, filename: str, mime: str) -> tuple[bytes, str, str] | None:
+    """Pass JPEG/PNG/BMP through unchanged; transcode other image formats (e.g. WebP/GIF) to JPEG."""
+    stem = Path(filename or "photo").stem[:60] or "photo"
+    if raw[:3] == b"\xff\xd8\xff":
+        return raw, f"{stem}.jpg", "image/jpeg"
+    if raw[:8] == b"\x89PNG\r\n\x1a\n":
+        return raw, f"{stem}.png", "image/png"
+    if raw[:2] == b"BM":
+        return raw, f"{stem}.bmp", "image/bmp"
+    try:
+        from PIL import Image, ImageOps
+
+        with Image.open(io.BytesIO(raw)) as im:
+            im = ImageOps.exif_transpose(im)
+            buf = io.BytesIO()
+            stickers.on_white(im).save(buf, "JPEG", quality=92)
+            return buf.getvalue(), f"{stem}.jpg", "image/jpeg"
+    except Exception:
+        return None
+
+
+def _check_moment_video_upload(head: bytes, filename: str, mime: str) -> tuple[str, str] | None:
+    """Validate MP4 / MOV / 3GP container signature (`ftyp` box) and return `(mime, ext)`."""
+    if len(head) < 12 or head[4:8] != b"ftyp":
+        return None
+    brand = head[8:12].lower()
+    ext = Path(filename or "").suffix.lower()
+    m_l = (mime or "").split(";")[0].strip().lower()
+    if brand == b"qt  " or ext == ".mov" or m_l == "video/quicktime":
+        return "video/quicktime", ".mov"
+    if brand.startswith((b"3gp", b"3g2")) or ext == ".3gp" or m_l == "video/3gpp":
+        return "video/3gpp", ".3gp"
+    return "video/mp4", ".mp4"
+
+
+def _moment_op_error(op: dict, *, kind: str = "comment") -> str:
     state = str(op.get("state") or "unknown")
     if state == "needs_review":
+        if kind == "post":
+            return "动态已提交但结果未知，为避免重复发送不会自动重试，请刷新朋友圈确认"
         return MOMENT_ERRORS["needs_review"]
     if state == "expired":
-        return "评论操作已过期，请刷新朋友圈确认后再试"
+        return "操作已过期，请刷新朋友圈确认后再试"
     result = op.get("result") if isinstance(op.get("result"), dict) else {}
     err = op.get("error") if isinstance(op.get("error"), dict) else {}
     code = str(result.get("code") or op.get("reason") or err.get("code") or state)
@@ -202,11 +266,40 @@ class MomentsWebMixin:
         if len(ps) > 2000:
             self._moments_allowed_posts[eid] = set(list(ps)[-1000:])
 
+    def _note_moments_upload(self, eid: str, source_id: str) -> None:
+        ups = self._moments_allowed_uploads.get(eid)
+        if ups is None:
+            while len(self._moments_allowed_uploads) >= 80:
+                self._moments_allowed_uploads.popitem(last=False)
+            ups = set()
+            self._moments_allowed_uploads[eid] = ups
+        else:
+            self._moments_allowed_uploads.move_to_end(eid)
+        ups.add(source_id)
+        if len(ups) > 200:
+            self._moments_allowed_uploads[eid] = set(list(ups)[-100:])
+
+    async def _moments_post_supported(self, posts: list[dict]) -> bool:
+        """Detect whether the daemon supports v4.3.0 Moments posting & own-post deletion."""
+        if any(isinstance(p, dict) and "deleted" in p for p in posts):
+            self._moments_post_supported_cache = (True, time.monotonic())
+            return True
+        now = time.monotonic()
+        cached = self._moments_post_supported_cache
+        if cached is not None and now - cached[1] < _MOMENT_POST_CAP_TTL:
+            return cached[0]
+        ver = await self.bridge.wx.daemon_version()
+        supported = bool(ver is not None and ver >= (4, 3, 0))
+        self._moments_post_supported_cache = (supported, now)
+        return supported
+
     async def _enrich_moment_for_web(
         self, post: dict, eid: str, ticket: str, seen_uids: set[str], seen_pids: set[str],
+        *, post_supported: bool = False,
     ) -> dict:
         pid = str(post.get("id") or "")
-        if pid:
+        deleted = bool(post.get("deleted"))
+        if pid and not deleted:
             seen_pids.add(pid)
         author_id = str(post.get("author") or "").strip()
         if author_id:
@@ -222,25 +315,26 @@ class MomentsWebMixin:
         )
 
         media_out: list[dict] = []
-        for pos, item in enumerate(post.get("media") or []):
-            if not isinstance(item, dict):
-                continue
-            idx = int(item.get("index", pos))
-            mkind = str(item.get("kind") or "image")
-            base_m = f"{self.prefix}/moments/{quote(eid)}/media/{quote(pid, safe='')}/{idx}"
-            t_q = quote(ticket, safe="")
-            media_out.append({
-                "index": idx,
-                "kind": mkind,
-                "width": item.get("width"),
-                "height": item.get("height"),
-                "durationSeconds": item.get("durationSeconds"),
-                "thumbUrl": f"{base_m}?variant=thumb&ticket={t_q}",
-                "fullUrl": f"{base_m}?variant=full&ticket={t_q}",
-            })
+        if not deleted:
+            for pos, item in enumerate(post.get("media") or []):
+                if not isinstance(item, dict):
+                    continue
+                idx = int(item.get("index", pos))
+                mkind = str(item.get("kind") or "image")
+                base_m = f"{self.prefix}/moments/{quote(eid)}/media/{quote(pid, safe='')}/{idx}"
+                t_q = quote(ticket, safe="")
+                media_out.append({
+                    "index": idx,
+                    "kind": mkind,
+                    "width": item.get("width"),
+                    "height": item.get("height"),
+                    "durationSeconds": item.get("durationSeconds"),
+                    "thumbUrl": f"{base_m}?variant=thumb&ticket={t_q}",
+                    "fullUrl": f"{base_m}?variant=full&ticket={t_q}",
+                })
 
         share_out = None
-        if isinstance(post.get("share"), dict):
+        if not deleted and isinstance(post.get("share"), dict):
             sh = post["share"]
             s_icon, s_label, safe_url = _moment_share_meta(sh)
             share_out = {
@@ -306,6 +400,8 @@ class MomentsWebMixin:
         liked_by_me = bool(post.get("likedByMe")) or (
             bool(self_id) and any(lk["user"] == self_id for lk in likes_out)
         )
+        is_own_post = bool(self_id and author_id == self_id)
+        can_delete_post = bool(is_own_post and not deleted and (post_supported or "deleted" in post))
 
         return {
             "id": pid,
@@ -314,14 +410,17 @@ class MomentsWebMixin:
             "authorAvatarUrl": avatar_url,
             "createdAt": post.get("createdAt"),
             "timeText": _format_wx_moment_rel_time(post.get("createdAt")),
-            "text": replace_wx_emojis(str(post.get("text") or "")),
+            "text": "" if deleted else replace_wx_emojis(str(post.get("text") or "")),
             "kind": str(post.get("kind") or "text"),
             "media": media_out,
             "share": share_out,
-            "location": loc_out,
-            "likes": likes_out,
-            "comments": comments_out,
-            "likedByMe": liked_by_me,
+            "location": None if deleted else loc_out,
+            "likes": [] if deleted else likes_out,
+            "comments": [] if deleted else comments_out,
+            "likedByMe": False if deleted else liked_by_me,
+            "deleted": deleted,
+            "isOwn": is_own_post,
+            "canDelete": can_delete_post,
         }
 
     async def _enrich_notice_for_web(
@@ -497,6 +596,236 @@ class MomentsWebMixin:
                     headers={"Cache-Control": "no-store"},
                 )
 
+            if action == "composer_audience":
+                snap = await self._fetch_directory_raw(force=False)
+                t_q = quote(ticket, safe="")
+                friends_out: list[dict] = []
+                for f in snap.get("friends") or []:
+                    cid = str(f.get("id") or "").strip()
+                    if not cid or cid == self_id or not _is_ordinary_wx_user(cid):
+                        continue
+                    seen_uids.add(cid)
+                    friends_out.append({
+                        "id": cid,
+                        "name": f.get("name") or cid,
+                        "nameRendered": f.get("nameRendered") or f.get("name") or cid,
+                        "letter": f.get("letter") or "#",
+                        "py": f.get("py") or "",
+                        "labelIds": list(f.get("labelIds") or []),
+                        "avatarUrl": f"{self.prefix}/moments/{quote(eid)}/avatar/{quote(cid, safe='')}?ticket={t_q}",
+                    })
+                labels_out = [
+                    {"id": lb["id"], "name": lb["name"], "count": lb.get("count", 0)}
+                    for lb in (snap.get("labels") or [])
+                ]
+                self._note_moments_allowed(eid, seen_uids, seen_pids)
+                return web.json_response(
+                    {
+                        "ticket": ticket,
+                        "friends": friends_out,
+                        "labels": labels_out,
+                        "labelsSupported": bool(snap.get("labelsSupported")),
+                    },
+                    headers={"Cache-Control": "no-store"},
+                )
+
+            if action == "create_post":
+                raw_content = payload.get("content")
+                if not isinstance(raw_content, dict):
+                    return web.json_response(
+                        {"error": MOMENT_ERRORS["invalid_moment_post"]},
+                        status=400, headers={"Cache-Control": "no-store"},
+                    )
+                ckind = str(raw_content.get("kind") or "").strip()
+                raw_text = str(raw_content.get("text") or "").replace("\r\n", "\n").replace("\r", "\n")
+                if len(raw_text.encode("utf-8")) > _MOMENT_POST_TEXT_MAX_BYTES:
+                    return web.json_response(
+                        {"error": "正文内容过长（最多 64 KB）"},
+                        status=400, headers={"Cache-Control": "no-store"},
+                    )
+                if _has_disallowed_control_chars(raw_text):
+                    return web.json_response(
+                        {"error": "正文包含不支持的控制字符"},
+                        status=400, headers={"Cache-Control": "no-store"},
+                    )
+
+                allowed_ups = self._moments_allowed_uploads.get(eid) or set()
+                used_sources: list[str] = []
+                if ckind == "text":
+                    if not raw_text.strip():
+                        return web.json_response(
+                            {"error": "发表文字内容不能为空"},
+                            status=400, headers={"Cache-Control": "no-store"},
+                        )
+                    content_out: dict = {"kind": "text", "text": raw_text}
+                elif ckind == "images":
+                    raw_srcs = raw_content.get("sources")
+                    if not isinstance(raw_srcs, list) or not (1 <= len(raw_srcs) <= _MOMENT_POST_MAX_PHOTOS):
+                        return web.json_response(
+                            {"error": f"请选择 1 至 {_MOMENT_POST_MAX_PHOTOS} 张图片"},
+                            status=400, headers={"Cache-Control": "no-store"},
+                        )
+                    clean_srcs: list[str] = []
+                    for s in raw_srcs:
+                        sid = str(s or "").strip()
+                        if not sid or sid not in allowed_ups or sid in clean_srcs:
+                            return web.json_response(
+                                {"error": "图片上传已失效或重复，请重新选择图片"},
+                                status=400, headers={"Cache-Control": "no-store"},
+                            )
+                        clean_srcs.append(sid)
+                    used_sources = clean_srcs
+                    content_out = {"kind": "images", "text": raw_text, "sources": clean_srcs}
+                elif ckind == "video":
+                    sid = str(raw_content.get("source") or "").strip()
+                    if not sid or sid not in allowed_ups:
+                        return web.json_response(
+                            {"error": "视频上传已失效，请重新选择视频"},
+                            status=400, headers={"Cache-Control": "no-store"},
+                        )
+                    used_sources = [sid]
+                    content_out = {"kind": "video", "text": raw_text, "source": sid}
+                else:
+                    return web.json_response(
+                        {"error": MOMENT_ERRORS["invalid_moment_post"]},
+                        status=400, headers={"Cache-Control": "no-store"},
+                    )
+
+                raw_vis = payload.get("visibility")
+                vis_kind = "everyone"
+                vis_out: dict | None = None
+                if isinstance(raw_vis, dict):
+                    vis_kind = str(raw_vis.get("kind") or "everyone").strip()
+                    if vis_kind == "everyone":
+                        vis_out = {"kind": "everyone"}
+                    elif vis_kind == "only_me":
+                        vis_out = {"kind": "only_me"}
+                    elif vis_kind in ("visible_to", "hidden_from"):
+                        v_users: list[str] = []
+                        for u in (raw_vis.get("users") or []):
+                            us = str(u or "").strip()
+                            if not _is_ordinary_wx_user(us):
+                                return web.json_response(
+                                    {"error": "可见范围仅支持普通微信好友"},
+                                    status=400, headers={"Cache-Control": "no-store"},
+                                )
+                            if us not in v_users:
+                                v_users.append(us)
+                        v_labels: list[int] = []
+                        for lid in (raw_vis.get("labelIds") or []):
+                            try:
+                                iv = int(lid)
+                            except (TypeError, ValueError):
+                                return web.json_response(
+                                    {"error": "可见范围标签 ID 无效"},
+                                    status=400, headers={"Cache-Control": "no-store"},
+                                )
+                            if iv <= 0:
+                                return web.json_response(
+                                    {"error": "可见范围标签 ID 无效"},
+                                    status=400, headers={"Cache-Control": "no-store"},
+                                )
+                            if iv not in v_labels:
+                                v_labels.append(iv)
+                        if (
+                            len(v_users) > _MOMENT_POST_MAX_AUDIENCE
+                            or len(v_labels) > _MOMENT_POST_MAX_AUDIENCE
+                            or (not v_users and not v_labels)
+                        ):
+                            return web.json_response(
+                                {"error": "请至少选择 1 位好友或 1 个标签"},
+                                status=400, headers={"Cache-Control": "no-store"},
+                            )
+                        vis_out = {"kind": vis_kind, "users": v_users, "labelIds": v_labels}
+                    else:
+                        return web.json_response(
+                            {"error": MOMENT_ERRORS["invalid_moment_post"]},
+                            status=400, headers={"Cache-Control": "no-store"},
+                        )
+
+                raw_mentions = payload.get("mentions")
+                mentions_out: list[str] = []
+                if isinstance(raw_mentions, list):
+                    for u in raw_mentions:
+                        us = str(u or "").strip()
+                        if not _is_ordinary_wx_user(us):
+                            return web.json_response(
+                                {"error": "提醒谁看仅支持普通微信好友"},
+                                status=400, headers={"Cache-Control": "no-store"},
+                            )
+                        if us not in mentions_out:
+                            mentions_out.append(us)
+                if len(mentions_out) > _MOMENT_POST_MAX_MENTIONS:
+                    return web.json_response(
+                        {"error": f"最多只能提醒 {_MOMENT_POST_MAX_MENTIONS} 位好友"},
+                        status=400, headers={"Cache-Control": "no-store"},
+                    )
+                if vis_kind == "only_me" and mentions_out:
+                    return web.json_response(
+                        {"error": "设为「私密（仅自己可见）」时不能提醒他人"},
+                        status=400, headers={"Cache-Control": "no-store"},
+                    )
+
+                idem_key = str(payload.get("idempotencyKey") or "").strip()[:200] or f"m-post-{secrets.token_hex(8)}"
+                op = await self.bridge.wx.post_moment(
+                    content_out,
+                    visibility=vis_out,
+                    mentions=mentions_out or None,
+                    key=idem_key,
+                )
+                if op.get("state") not in OP_OK:
+                    status_code = 409 if op.get("state") == "needs_review" else 502
+                    return web.json_response(
+                        {"error": _moment_op_error(op, kind="post"), "state": op.get("state")},
+                        status=status_code,
+                        headers={"Cache-Control": "no-store"},
+                    )
+                if used_sources and eid in self._moments_allowed_uploads:
+                    for sid in used_sources:
+                        self._moments_allowed_uploads[eid].discard(sid)
+                res_obj = op.get("result") if isinstance(op.get("result"), dict) else {}
+                new_mid = str(res_obj.get("momentId") or "").strip()
+                prof_err = str(res_obj.get("profileError") or "").strip()
+                new_post_out = None
+                if new_mid and _MOMENT_ID_RE.fullmatch(new_mid):
+                    try:
+                        raw_new = await self.bridge.wx.moment(new_mid)
+                        if raw_new.get("id"):
+                            new_post_out = await self._enrich_moment_for_web(
+                                raw_new, eid, ticket, seen_uids, seen_pids, post_supported=True,
+                            )
+                    except WeChatError:
+                        new_post_out = None
+                self._note_moments_allowed(eid, seen_uids, seen_pids)
+                return web.json_response(
+                    {
+                        "ticket": ticket,
+                        "ok": True,
+                        "momentId": new_mid,
+                        "post": new_post_out,
+                        "profileError": prof_err,
+                    },
+                    headers={"Cache-Control": "no-store"},
+                )
+
+            if action == "delete_post":
+                if not _MOMENT_ID_RE.fullmatch(moment_id):
+                    return web.json_response(
+                        {"error": "朋友圈动态 ID 无效"}, status=400, headers={"Cache-Control": "no-store"},
+                    )
+                res = await self.bridge.wx.delete_moment(moment_id)
+                if eid in self._moments_allowed_posts:
+                    self._moments_allowed_posts[eid].discard(moment_id)
+                return web.json_response(
+                    {
+                        "ticket": ticket,
+                        "ok": True,
+                        "id": str(res.get("id") or moment_id),
+                        "profileError": str(res.get("profileError") or ""),
+                    },
+                    headers={"Cache-Control": "no-store"},
+                )
+
             if action == "notices":
                 unread_only = bool(payload.get("unread"))
                 try:
@@ -520,20 +849,34 @@ class MomentsWebMixin:
                 if not _MOMENT_ID_RE.fullmatch(moment_id):
                     return web.json_response({"error": "朋友圈动态 ID 无效"}, status=400, headers={"Cache-Control": "no-store"})
                 raw_post = await self.bridge.wx.moment(moment_id, refresh=refresh)
-                enriched = await self._enrich_moment_for_web(raw_post, eid, ticket, seen_uids, seen_pids)
+                post_sup = await self._moments_post_supported([raw_post])
+                enriched = await self._enrich_moment_for_web(
+                    raw_post, eid, ticket, seen_uids, seen_pids, post_supported=post_sup,
+                )
                 profile = await _build_profile(str(raw_post.get("author") or self_id), "动态详情")
                 self._note_moments_allowed(eid, seen_uids, seen_pids)
                 return web.json_response(
-                    {"ticket": ticket, "mode": "single", "selfId": self_id, "profile": profile, "post": enriched},
+                    {
+                        "ticket": ticket,
+                        "mode": "single",
+                        "selfId": self_id,
+                        "profile": profile,
+                        "post": enriched,
+                        "canPost": post_sup,
+                    },
                     headers={"Cache-Control": "no-store"},
                 )
 
             page = await self.bridge.wx.moments(
                 author=author or None, before=before, limit=limit, refresh=refresh,
             )
+            raw_items = page.get("items") or []
+            post_sup = await self._moments_post_supported(raw_items)
             items = [
-                await self._enrich_moment_for_web(p, eid, ticket, seen_uids, seen_pids)
-                for p in (page.get("items") or [])
+                await self._enrich_moment_for_web(
+                    p, eid, ticket, seen_uids, seen_pids, post_supported=post_sup,
+                )
+                for p in raw_items
             ]
             profile = await _build_profile(author or self_id, "朋友圈")
 
@@ -570,6 +913,7 @@ class MomentsWebMixin:
                     "noticesSupported": notices_supported,
                     "unreadNotices": unread_notices,
                     "latestNoticeAvatarUrl": latest_notice_avatar,
+                    "canPost": post_sup,
                 },
                 headers={"Cache-Control": "no-store"},
             )
@@ -579,6 +923,146 @@ class MomentsWebMixin:
                 status=e.status if 400 <= e.status < 600 else 502,
                 headers={"Cache-Control": "no-store"},
             )
+
+    async def _moments_upload(self, request: web.Request) -> web.Response:
+        """Stream an image or video from the Moments Mini App composer into daemon `POST /uploads`."""
+        eid = request.match_info["eid"]
+        err = self._authorize_moments(
+            eid,
+            init_data=str(request.headers.get("X-Moments-Init-Data") or ""),
+            ticket=str(request.headers.get("X-Moments-Ticket") or request.query.get("ticket") or ""),
+            sig=str(request.headers.get("X-Moments-Sig") or request.query.get("sig") or ""),
+        )
+        if err:
+            return web.json_response(
+                {"error": err},
+                status=404 if "无效" in err or "过期" in err else 403,
+                headers={"Cache-Control": "no-store"},
+            )
+        if not self.bridge.wx_ready:
+            return web.json_response(
+                {"error": "微信尚未登录，请先在 Telegram 发送 /wxlogin 登录后重试"},
+                status=503,
+                headers={"Cache-Control": "no-store"},
+            )
+
+        kind = str(request.query.get("kind") or "image").strip().lower()
+        if kind not in ("image", "video"):
+            return web.json_response(
+                {"error": MOMENT_ERRORS["moment_post_media_unsupported"]},
+                status=400, headers={"Cache-Control": "no-store"},
+            )
+        max_bytes = _MOMENT_UPLOAD_VID_MAX if kind == "video" else _MOMENT_UPLOAD_IMG_MAX
+        cl_hdr = request.headers.get("Content-Length")
+        if cl_hdr and cl_hdr.isdigit() and int(cl_hdr) > max_bytes:
+            return web.json_response(
+                {"error": MOMENT_ERRORS["moment_post_media_too_large"]},
+                status=413, headers={"Cache-Control": "no-store"},
+            )
+
+        filename = str(request.query.get("filename") or ("video.mp4" if kind == "video" else "photo.jpg")).strip()
+        filename = Path(filename).name[:120] or ("video.mp4" if kind == "video" else "photo.jpg")
+        req_mime = str(request.headers.get("Content-Type") or "application/octet-stream").split(";")[0].strip().lower()
+
+        buf = bytearray()
+        tmp_path: Path | None = None
+        tmp_fp = None
+        total = 0
+        head = bytearray()
+        try:
+            async for chunk in request.content.iter_chunked(256 * 1024):
+                if not chunk:
+                    continue
+                total += len(chunk)
+                if total > max_bytes:
+                    return web.json_response(
+                        {"error": MOMENT_ERRORS["moment_post_media_too_large"]},
+                        status=413, headers={"Cache-Control": "no-store"},
+                    )
+                if len(head) < 32:
+                    head.extend(chunk[: 32 - len(head)])
+                if tmp_fp is None and total > _MOMENT_UPLOAD_MEM_MAX:
+                    fd, path_s = tempfile.mkstemp(prefix="wx_moment_up_")
+                    tmp_path = Path(path_s)
+                    tmp_fp = os.fdopen(fd, "wb")
+                    tmp_fp.write(buf)
+                    buf.clear()
+                if tmp_fp is not None:
+                    tmp_fp.write(chunk)
+                else:
+                    buf.extend(chunk)
+            if tmp_fp is not None:
+                tmp_fp.close()
+                tmp_fp = None
+
+            if total == 0:
+                return web.json_response(
+                    {"error": "上传的文件为空"},
+                    status=400, headers={"Cache-Control": "no-store"},
+                )
+
+            if kind == "image":
+                raw_bytes = tmp_path.read_bytes() if tmp_path is not None else bytes(buf)
+                prep = await stickers.run_in_media_executor(
+                    _prepare_moment_image_upload, raw_bytes, filename, req_mime,
+                )
+                if prep is None:
+                    return web.json_response(
+                        {"error": MOMENT_ERRORS["moment_post_media_unsupported"]},
+                        status=400, headers={"Cache-Control": "no-store"},
+                    )
+                img_bytes, out_name, out_mime = prep
+                if tmp_path is not None:
+                    tmp_path.unlink(missing_ok=True)
+                    tmp_path = None
+                media = Media(data=img_bytes, filename=out_name, mime=out_mime)
+                out_size = len(img_bytes)
+            else:
+                vcheck = _check_moment_video_upload(bytes(head), filename, req_mime)
+                if vcheck is None:
+                    return web.json_response(
+                        {"error": MOMENT_ERRORS["moment_post_media_unsupported"]},
+                        status=400, headers={"Cache-Control": "no-store"},
+                    )
+                out_mime, out_ext = vcheck
+                stem = Path(filename).stem[:60] or "video"
+                out_name = f"{stem}{out_ext}"
+                if tmp_path is not None:
+                    media = Media(path=tmp_path, filename=out_name, mime=out_mime, byte_size=total)
+                else:
+                    media = Media(data=bytes(buf), filename=out_name, mime=out_mime)
+                out_size = total
+
+            up = await self.bridge.wx.upload_media(media)
+            src_id = str(up.get("id") or "").strip()
+            if not src_id:
+                return web.json_response(
+                    {"error": "上传媒体失败，未返回文件 ID"},
+                    status=502, headers={"Cache-Control": "no-store"},
+                )
+            self._note_moments_upload(eid, src_id)
+            ticket = make_handoff_ticket(f"m:{eid}", self.bridge.cfg.telegram.bot_token)
+            return web.json_response(
+                {"ticket": ticket, "ok": True, "sourceId": src_id, "kind": kind, "size": out_size},
+                headers={"Cache-Control": "no-store"},
+            )
+        except WeChatError as e:
+            return web.json_response(
+                {"error": _moment_api_error(e)},
+                status=e.status if 400 <= e.status < 600 else 502,
+                headers={"Cache-Control": "no-store"},
+            )
+        finally:
+            if tmp_fp is not None:
+                try:
+                    tmp_fp.close()
+                except Exception:
+                    pass
+            if tmp_path is not None:
+                try:
+                    tmp_path.unlink(missing_ok=True)
+                except Exception:
+                    pass
 
     async def _moments_avatar(self, request: web.Request) -> web.Response:
         eid = request.match_info["eid"]

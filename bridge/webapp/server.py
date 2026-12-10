@@ -94,6 +94,8 @@ class WebApp(
         self._moments_entries: OrderedDict[str, tuple[str, str]] = OrderedDict()
         self._moments_allowed_avatars: OrderedDict[str, set[str]] = OrderedDict()
         self._moments_allowed_posts: OrderedDict[str, set[str]] = OrderedDict()
+        self._moments_allowed_uploads: OrderedDict[str, set[str]] = OrderedDict()
+        self._moments_post_supported_cache: tuple[bool, float] | None = None
         self._contact_entries: OrderedDict[str, tuple[str, str]] = OrderedDict()
         self._group_entries: OrderedDict[str, tuple[str, str]] = OrderedDict()
         self._group_allowed_avatars: OrderedDict[str, set[str]] = OrderedDict()
@@ -126,6 +128,7 @@ class WebApp(
         app.router.add_get(p + "/history/{hid}/item/{item_id}/media", self._history_item_media)
         app.router.add_get(p + "/moments/{eid}", self._moments_page)
         app.router.add_post(p + "/moments/{eid}/data", self._moments_data)
+        app.router.add_post(p + "/moments/{eid}/upload", self._moments_upload)
         app.router.add_get(p + "/moments/{eid}/avatar/{uid}", self._moments_avatar)
         app.router.add_get(p + "/moments/{eid}/media/{pid}/{index}", self._moments_media)
         app.router.add_get(p + "/favorites/{eid}", self._favorites_page)
@@ -238,6 +241,7 @@ class WebApp(
         self._labels_cache = None
         self._directory_cache = None
         self._group_cache.clear()
+        self._moments_post_supported_cache = None
 
     async def _health(self, request: web.Request) -> web.Response:
         return web.Response(text="ok")

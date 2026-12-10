@@ -1234,6 +1234,35 @@ class WeChatClient:
         )
         return data if isinstance(data, dict) else {}
 
+    async def post_moment(
+        self,
+        content: dict[str, Any],
+        *,
+        visibility: dict[str, Any] | None = None,
+        mentions: list[str] | None = None,
+        key: str | None = None,
+        timeout: float = 360.0,
+    ) -> dict:
+        """Publish a Moments post (`text` / `images` / `video`) and poll its `moment_post` operation (`send` scope, >= 4.3.0).
+        Never retries automatically on `needs_review`."""
+        body: dict[str, Any] = {"content": content}
+        if visibility is not None:
+            body["visibility"] = visibility
+        if mentions:
+            body["mentions"] = list(mentions)
+        headers = {"Idempotency-Key": key} if key else None
+        op = await self._req(
+            "POST", self._a("moments"), json=body, headers=headers, timeout=_SEND_TIMEOUT,
+        )
+        return await self._wait_operation(op, timeout)
+
+    async def delete_moment(self, moment_id: str) -> dict:
+        """Delete one of this account's own Moments posts (`send` scope, >= 4.3.0, takes no Idempotency-Key)."""
+        data = await self._req(
+            "DELETE", self._a(f"moments/{_id(str(moment_id))}"), timeout=_SEND_TIMEOUT,
+        )
+        return data if isinstance(data, dict) else {}
+
     async def moment_notices(
         self,
         *,
@@ -1461,6 +1490,10 @@ class WeChatClient:
         res = await self._wait_operation(op, timeout)
         _log_send_failure(f"forward-{mode}", destination, key, res)
         return res
+
+    async def upload_media(self, media: Media) -> dict:
+        """Upload a local media file or byte buffer to the daemon (`POST /uploads`, `send` scope)."""
+        return await self._upload_media(media)
 
     async def _upload_media(self, media: Media) -> dict:
         if media.path is not None:

@@ -47,7 +47,11 @@ class MomentsDaemon(FakeDaemon):
         self.notices: list[dict] = []
         self.moment_ops: dict[str, dict] = {}
         self.comment_op_override: dict | None = None
+        self.post_op_override: dict | None = None
+        self.labels: list[dict] = []
         self._next_cid = 100
+        self._next_pid = 20000000000000
+        self._next_up = 0
 
     def add_post(
         self,
@@ -109,6 +113,73 @@ class MomentsDaemon(FakeDaemon):
             nxt = page[-1]["id"] if len(items) > limit and page else None
             notice = self.album_notices.get(author) if (author and nxt is None) else None
             return httpx.Response(200, json={"items": page, "next": nxt, "notice": notice})
+
+        if rest == ["moments"] and m == "POST":
+            body = json.loads(request.content) if request.content else {}
+            self.calls.append((m, "moments", {**body, "_key": request.headers.get("idempotency-key")}))
+            if self.http_error:
+                st, code = self.http_error
+                return httpx.Response(st, json={"error": {"code": code}})
+            if self.post_op_override is not None:
+                op = dict(self.post_op_override)
+                self.moment_ops[op["id"]] = op
+                return httpx.Response(202, json={"id": op["id"], "kind": "moment_post", "state": "queued"})
+            self._next_pid += 1
+            new_pid = str(self._next_pid)
+            content = body.get("content") or {}
+            ckind = content.get("kind") or "text"
+            media_items = []
+            if ckind == "images":
+                for i, _ in enumerate(content.get("sources") or []):
+                    media_items.append({"index": i, "kind": "image", "width": 800, "height": 600, "durationSeconds": None})
+            elif ckind == "video":
+                media_items.append({"index": 0, "kind": "video", "width": 720, "height": 1280, "durationSeconds": 8.0})
+            post = {
+                "id": new_pid,
+                "author": "wxid_me",
+                "authorName": "我",
+                "createdAt": int(time.time()),
+                "text": content.get("text") or "",
+                "kind": ckind,
+                "media": media_items,
+                "share": None,
+                "location": None,
+                "likes": [],
+                "comments": [],
+                "likedByMe": False,
+                "deleted": False,
+            }
+            self.posts.insert(0, post)
+            self.posts_by_id[new_pid] = post
+            op_id = f"mpost_{new_pid}"
+            self.moment_ops[op_id] = {
+                "id": op_id, "kind": "moment_post", "state": "succeeded",
+                "result": {"phase": "done", "momentId": new_pid, "uploaded": len(media_items),
+                           "media": len(media_items), "remoteOutcome": "accepted", "code": None},
+            }
+            return httpx.Response(202, json={"id": op_id, "kind": "moment_post", "state": "queued"})
+
+        if len(rest) == 2 and rest[0] == "moments" and m == "DELETE":
+            pid = rest[1]
+            assert request.headers.get("idempotency-key") is None, "DELETE moment must not send Idempotency-Key"
+            self.calls.append((m, f"moments/{pid}", {}))
+            post = self.posts_by_id.get(pid)
+            if post is None:
+                return httpx.Response(404, json={"error": {"code": "moment_not_found"}})
+            if post.get("author") != "wxid_me":
+                return httpx.Response(403, json={"error": {"code": "moment_not_own"}})
+            post["deleted"] = True
+            self.posts = [p for p in self.posts if p["id"] != pid]
+            return httpx.Response(200, json={"id": pid, "profileError": None})
+
+        if rest == ["contact-labels"] and m == "GET":
+            return httpx.Response(200, json={"items": list(self.labels)})
+
+        if rest == ["uploads"] and m == "POST":
+            self._next_up += 1
+            uid = f"up_{self._next_up}"
+            self.uploads.append((request.headers.get("content-type", ""), request.content))
+            return httpx.Response(200, json={"id": uid})
 
         if len(rest) == 2 and rest[0] == "moments" and m == "GET":
             pid = rest[1]
@@ -205,6 +276,9 @@ class MomentsDaemon(FakeDaemon):
             if self.media_error:
                 st, code = self.media_error
                 return httpx.Response(st, json={"error": {"code": code}})
+            post = self.posts_by_id.get(pid)
+            if post is not None and post.get("deleted"):
+                return httpx.Response(404, json={"error": {"code": "moment_media_unavailable"}})
             blob = self.media_blobs.get((pid, idx))
             if blob is None:
                 return httpx.Response(404, json={"error": {"code": "moment_media_unavailable"}})
@@ -789,6 +863,224 @@ class MomentsMiniAppTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("收起视频", html_src)
         self.assertIn("vp-progress-wrap", html_src)
         self.assertIn("audio-only", html_src)
+
+    async def test_v43_moments_post_upload_audience_delete_deleted_flag_and_cert_error(self):
+        import io as _io
+        from PIL import Image
+        from bridge.web import load_text
+
+        owner_init = _make_init_data(self.bot_token, 999)
+
+        # 1) Legacy daemon (3.6.0, no `deleted` key): canPost=False, own post canDelete=False
+        self.daemon.add_post("10000000000050", "wxid_me", text="旧版动态", kind="text")
+        async with self.http.post(f"{self.base}/moments/feed/data", json={"initData": owner_init}) as r:
+            self.assertEqual(r.status, 200)
+            legacy = await r.json()
+        self.assertFalse(legacy["canPost"])
+        own_legacy = next(p for p in legacy["items"] if p["id"] == "10000000000050")
+        self.assertTrue(own_legacy["isOwn"])
+        self.assertFalse(own_legacy["canDelete"])
+
+        # 2) v4.3.0 daemon enables canPost=True & canDelete=True on own posts only
+        self.daemon.daemon_version = "4.3.0"
+        self.b.web_app.invalidate_all_caches()
+        async with self.http.post(f"{self.base}/moments/feed/data", json={"initData": owner_init}) as r:
+            self.assertEqual(r.status, 200)
+            v43 = await r.json()
+        ticket = v43["ticket"]
+        self.assertTrue(v43["canPost"])
+        own_v43 = next(p for p in v43["items"] if p["id"] == "10000000000050")
+        bob_v43 = next(p for p in v43["items"] if p["id"] == "10000000000001")
+        self.assertTrue(own_v43["canDelete"])
+        self.assertFalse(bob_v43["canDelete"])
+
+        # 3) composer_audience returns ordinary non-blocked friends + labels (excludes @openim & blocked)
+        self.daemon.labels = [{"id": 1, "name": "同事", "sortOrder": 0}, {"id": 2, "name": "家人", "sortOrder": 1}]
+        self.daemon.contacts[BOB]["relation"] = "friend"
+        self.daemon.contacts[BOB]["labels"] = [{"id": 1, "name": "同事"}]
+        self.daemon.add_contact("wxid_blocked_m", "拉黑人", relation="friend", blocked=True)
+        self.daemon.add_contact("25984000011@openim", "企微同事", relation="friend")
+        self.b.web_app.invalidate_directory()
+        async with self.http.post(
+            f"{self.base}/moments/feed/data",
+            json={"ticket": ticket, "action": "composer_audience"},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            aud = await r.json()
+        aud_ids = {f["id"] for f in aud["friends"]}
+        self.assertIn(BOB, aud_ids)
+        self.assertNotIn("wxid_blocked_m", aud_ids)
+        self.assertNotIn("25984000011@openim", aud_ids)
+        self.assertNotIn("wxid_me", aud_ids)
+        self.assertEqual([lb["id"] for lb in aud["labels"]], [1, 2])
+
+        # 4) Upload endpoint: auth check, PNG pass-through, WebP->JPEG conversion, MP4 pass-through, invalid rejected
+        async with self.http.post(f"{self.base}/moments/feed/upload?kind=image", data=AVATAR) as r:
+            self.assertEqual(r.status, 403)
+
+        hdrs = {"X-Moments-Ticket": ticket, "Content-Type": "image/png"}
+        async with self.http.post(f"{self.base}/moments/feed/upload?kind=image&filename=a.png", data=AVATAR, headers=hdrs) as r:
+            self.assertEqual(r.status, 200)
+            up_png = await r.json()
+        self.assertTrue(up_png["ok"])
+        src_png = up_png["sourceId"]
+
+        # WebP image converted to JPEG automatically
+        webp_buf = _io.BytesIO()
+        Image.new("RGBA", (16, 16), (10, 180, 90, 255)).save(webp_buf, "WEBP")
+        async with self.http.post(
+            f"{self.base}/moments/feed/upload?kind=image&filename=pic.webp",
+            data=webp_buf.getvalue(),
+            headers={"X-Moments-Ticket": ticket, "Content-Type": "image/webp"},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            up_webp = await r.json()
+        src_webp = up_webp["sourceId"]
+        self.assertIn(b"\xff\xd8\xff", self.daemon.uploads[-1][1])  # transcoded to JPEG
+
+        # Valid MP4 signature (`ftyp`) accepted; garbage rejected
+        fake_mp4 = b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00isommp41" + b"\x00" * 64
+        async with self.http.post(
+            f"{self.base}/moments/feed/upload?kind=video&filename=clip.mp4",
+            data=fake_mp4,
+            headers={"X-Moments-Ticket": ticket, "Content-Type": "video/mp4"},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            up_vid = await r.json()
+        src_vid = up_vid["sourceId"]
+
+        async with self.http.post(
+            f"{self.base}/moments/feed/upload?kind=video&filename=bad.txt",
+            data=b"not a video",
+            headers={"X-Moments-Ticket": ticket, "Content-Type": "text/plain"},
+        ) as r:
+            self.assertEqual(r.status, 400)
+            self.assertIn("不支持该媒体格式", (await r.json())["error"])
+
+        # 5) create_post validation guards
+        for bad_payload, expected_sub in (
+            ({"content": {"kind": "text", "text": "   "}}, "不能为空"),
+            ({"content": {"kind": "text", "text": "私密"}, "visibility": {"kind": "only_me"}, "mentions": [BOB]}, "不能提醒他人"),
+            ({"content": {"kind": "text", "text": "范围"}, "visibility": {"kind": "visible_to", "users": [], "labelIds": []}}, "至少选择"),
+            ({"content": {"kind": "images", "text": "", "sources": ["unowned_up"]}}, "上传已失效"),
+        ):
+            async with self.http.post(
+                f"{self.base}/moments/feed/data",
+                json={"ticket": ticket, "action": "create_post", **bad_payload},
+            ) as r:
+                self.assertEqual(r.status, 400)
+                self.assertIn(expected_sub, (await r.json())["error"])
+
+        # 6) Publish text post with mentions + visible_to (users + labelIds)
+        async with self.http.post(
+            f"{self.base}/moments/feed/data",
+            json={
+                "ticket": ticket,
+                "action": "create_post",
+                "content": {"kind": "text", "text": "周末快乐[微笑]"},
+                "visibility": {"kind": "visible_to", "users": [BOB], "labelIds": [1]},
+                "mentions": [BOB],
+                "idempotencyKey": "k-post-1",
+            },
+        ) as r:
+            self.assertEqual(r.status, 200)
+            p_txt = await r.json()
+        self.assertTrue(p_txt["ok"])
+        new_txt_id = p_txt["momentId"]
+        self.assertTrue(p_txt["post"]["canDelete"])
+        self.assertEqual(p_txt["post"]["id"], new_txt_id)
+        last_post_call = next(c for c in reversed(self.daemon.calls) if c[0] == "POST" and c[1] == "moments")
+        self.assertEqual(last_post_call[2]["visibility"], {"kind": "visible_to", "users": [BOB], "labelIds": [1]})
+        self.assertEqual(last_post_call[2]["mentions"], [BOB])
+        self.assertEqual(last_post_call[2]["_key"], "k-post-1")
+
+        # 7) Publish images post & video post using uploaded sourceIds
+        async with self.http.post(
+            f"{self.base}/moments/feed/data",
+            json={
+                "ticket": ticket,
+                "action": "create_post",
+                "content": {"kind": "images", "text": "两张图", "sources": [src_png, src_webp]},
+            },
+        ) as r:
+            self.assertEqual(r.status, 200)
+            p_img = await r.json()
+        self.assertEqual(len(p_img["post"]["media"]), 2)
+
+        async with self.http.post(
+            f"{self.base}/moments/feed/data",
+            json={
+                "ticket": ticket,
+                "action": "create_post",
+                "content": {"kind": "video", "text": "小视频", "source": src_vid},
+            },
+        ) as r:
+            self.assertEqual(r.status, 200)
+            p_vid = await r.json()
+        self.assertEqual(p_vid["post"]["kind"], "video")
+
+        # 8) Post returning needs_review returns 409 without retrying
+        self.daemon.post_op_override = {
+            "id": "mpost_nr", "kind": "moment_post", "state": "needs_review",
+            "result": {"phase": "needs_review", "uploaded": 0, "media": 0, "remoteOutcome": "unknown", "code": None},
+        }
+        try:
+            async with self.http.post(
+                f"{self.base}/moments/feed/data",
+                json={"ticket": ticket, "action": "create_post", "content": {"kind": "text", "text": "测试"}},
+            ) as r:
+                self.assertEqual(r.status, 409)
+                self.assertIn("不会自动重试", (await r.json())["error"])
+        finally:
+            self.daemon.post_op_override = None
+
+        # 9) Delete own post succeeds (no Idempotency-Key); single read returns deleted=True & empty media
+        async with self.http.post(
+            f"{self.base}/moments/feed/data",
+            json={"ticket": ticket, "action": "delete_post", "momentId": p_img["momentId"]},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            d_res = await r.json()
+        self.assertTrue(d_res["ok"])
+        self.assertEqual(d_res["id"], p_img["momentId"])
+
+        async with self.http.post(
+            f"{self.base}/moments/feed/data",
+            json={"ticket": ticket, "momentId": p_img["momentId"]},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            s_del = await r.json()
+        self.assertTrue(s_del["post"]["deleted"])
+        self.assertFalse(s_del["post"]["canDelete"])
+        self.assertEqual(s_del["post"]["media"], [])
+
+        # Deleting friend's post returns 403 with Chinese error
+        async with self.http.post(
+            f"{self.base}/moments/feed/data",
+            json={"ticket": ticket, "action": "delete_post", "momentId": "10000000000001"},
+        ) as r:
+            self.assertEqual(r.status, 403)
+            self.assertIn("只能删除自己发表的朋友圈动态", (await r.json())["error"])
+
+        # 10) HTTPS certificate mismatch error on media download surfaces friendly Chinese message
+        self.daemon.media_error = (502, "moments_media_certificate_mismatch")
+        try:
+            async with self.http.get(
+                f"{self.base}/moments/feed/media/10000000000001/0?variant=full&ticket={ticket}"
+            ) as r:
+                self.assertEqual(r.status, 502)
+                self.assertIn("HTTPS 证书校验失败", (await r.json())["error"])
+        finally:
+            self.daemon.media_error = None
+
+        # 11) moments.html exposes official composer & delete UI hooks without backdrop-filter
+        html_src = load_text("moments.html")
+        for needle in (
+            "postBtn", "cameraSheetMask", "postOverlay", "audOverlay",
+            "发表文字", "提醒谁看", "谁可以看", "create_post", "delete_post", "该朋友圈动态已被删除",
+        ):
+            self.assertIn(needle, html_src)
+        self.assertNotIn("backdrop-filter", html_src)
 
 
 if __name__ == "__main__":
