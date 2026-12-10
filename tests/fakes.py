@@ -118,6 +118,7 @@ class FakeDaemon:
         self.requests: dict[str, dict] = {}
         self.request_calls: list[tuple[str, str, dict, str | None]] = []  # (method, path, body, idempotency key)
         self.contact_op = {"id": "ctop", "state": "succeeded"}
+        self.wecom_marks_async = False  # when True, PATCH starred/blocked on @openim waits for sync
         self.discovery: dict = {}
         self.sync_rounds: list[dict] = []  # result of each POST contact-sync; [] = one complete round
         self.sync_remarks: dict[str, str] = {}  # remarks a full contact sync brings in
@@ -381,6 +382,14 @@ class FakeDaemon:
                     del self.requests[rest[1]]
                 elif rest[0] == "contacts" and m == "PATCH" and "remark" in body:
                     cur.update(remark=body["remark"], displayName=body["remark"] or cur.get("nickname"))
+                elif rest[0] == "contacts" and m == "PATCH" and "starred" in body:
+                    if not (self.wecom_marks_async and rest[1].endswith("@openim")):
+                        cur["starred"] = bool(body["starred"])
+                        cur["privacyVersion"] = str(cur.get("privacyVersion") or "") + "x"
+                elif rest[0] == "contacts" and m == "PATCH" and "blocked" in body:
+                    if not (self.wecom_marks_async and rest[1].endswith("@openim")):
+                        cur["blocked"] = bool(body["blocked"])
+                        cur["privacyVersion"] = str(cur.get("privacyVersion") or "") + "x"
                 elif rest[0] == "contacts" and m == "PATCH":
                     cur["privacy"] = body["privacy"]
                     cur["privacyVersion"] = str(cur.get("privacyVersion") or "") + "x"
@@ -416,6 +425,9 @@ class FakeDaemon:
             ]
             if params.get("relation", "friend") != "all":
                 items = [c for c in items if c.get("relation", "friend") == params.get("relation", "friend")]
+            if params.get("blocked") in ("true", "false"):
+                want_blocked = params["blocked"] == "true"
+                items = [c for c in items if bool(c.get("blocked")) is want_blocked]
             return httpx.Response(200, json={"items": items})
         if rest[0] == "contacts":
             if rest[1] in self.missing_contacts:

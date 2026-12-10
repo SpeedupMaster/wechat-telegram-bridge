@@ -720,6 +720,7 @@ class ContactsMixin:
             "labels": "labels", "label": "labels", "标签": "labels",
             "oa": "oa", "公众号": "oa", "服务号": "oa",
             "wecom": "wecom", "openim": "wecom", "企业微信": "wecom",
+            "blocked": "blocked", "blacklist": "blocked", "黑名单": "blocked", "已拉黑": "blocked",
             "add": "add", "添加": "add", "加好友": "add",
         }
         tab = tab_aliases.get(raw, "main")
@@ -763,7 +764,17 @@ class ContactsMixin:
         contact = await self.wx.contact(wx_id)
         name = contact.get("displayName") or contact.get("remark") or contact.get("nickname") or wx_id
         relation = contact.get("relation")
-        lines = [f"👤 <b>{_esc(name)}</b>"]
+        raw_starred = contact.get("starred")
+        raw_blocked = contact.get("blocked")
+        marks_supported = isinstance(raw_starred, bool) or isinstance(raw_blocked, bool)
+        starred = bool(raw_starred) if isinstance(raw_starred, bool) else False
+        blocked = bool(raw_blocked) if isinstance(raw_blocked, bool) else False
+        header_tags: list[str] = []
+        if starred:
+            header_tags.append("⭐ 星标朋友")
+        if blocked:
+            header_tags.append("🚫 已加入黑名单")
+        lines = [f"👤 <b>{_esc(name)}</b>" + (f"  {' · '.join(header_tags)}" if header_tags else "")]
         if relation:
             lines.append(RELATIONS.get(relation, _esc(relation)))
         lines.append("")
@@ -856,6 +867,24 @@ class ContactsMixin:
             extra_row.append(Button.url("📸 朋友圈", wa.moments_link(author=wx_id)))
         if extra_row:
             buttons.append(extra_row)
+        self_id = str(getattr(self, "_self_wxid", "") or "").strip()
+        if relation == "friend" and version and marks_supported and (not self_id or wx_id != self_id):
+            star_btn = Button.inline(
+                "☆ 取消星标" if starred else "⭐ 设为星标",
+                self._make_ui_token({"action": "ct_star", "wx_id": wx_id, "starred": not starred}),
+            )
+            block_btn = (
+                Button.inline(
+                    "🔓 移出黑名单",
+                    self._make_ui_token({"action": "ct_block", "wx_id": wx_id, "blocked": False, "name": name}),
+                )
+                if blocked
+                else Button.inline(
+                    "🚫 加入黑名单",
+                    self._make_ui_token({"action": "ct_block_ask", "wx_id": wx_id, "name": name}),
+                )
+            )
+            buttons.append([star_btn, block_btn])
         last = [Button.inline("🔄 刷新", self._make_ui_token({"action": "ct_refresh", "wx_id": wx_id, "live": True}))]
         if relation == "friend":
             last.append(Button.inline("🗑 删除好友", self._make_ui_token(
@@ -876,6 +905,9 @@ class ContactsMixin:
             "add_send": self._ui_add_send,
             "ct_refresh": self._ui_contact_refresh,
             "ct_privacy": self._ui_contact_privacy,
+            "ct_star": self._ui_contact_star,
+            "ct_block_ask": self._ui_contact_block_ask,
+            "ct_block": self._ui_contact_block,
             "ct_noop": self._ui_noop,
             "ct_remove_ask": self._ui_contact_remove_ask,
             "ct_remove": self._ui_contact_remove,
@@ -1060,6 +1092,95 @@ class ContactsMixin:
             note = "✅ 已更新" if op.get("state") in OP_OK else f"⚠️ 修改失败：{_esc(op_error(op))}"
         except WeChatError as e:
             note = f"⚠️ 修改失败：{_esc(friendly(e.code))}"
+        text, buttons = await self.contact_card(wx_id, note=note)
+        await self._edit_ui_msg(event, text, buttons)
+
+    async def _apply_contact_mark(self, wx_id: str, field: str, value: bool) -> tuple[bool, str, bool]:
+        """Set `starred` or `blocked` on a friend, retrying once on `stale_contact_privacy`.
+
+        Returns `(ok, note_or_error, syncing)`.
+        """
+        contact = await self.wx.contact(wx_id)
+        if contact.get("relation") != "friend":
+            return False, friendly("ordinary_contact_required"), False
+        if isinstance(contact.get(field), bool) and contact.get(field) is value:
+            return True, "", False
+        setter = self.wx.set_contact_starred if field == "starred" else self.wx.set_contact_blocked
+        op: dict = {}
+        for attempt in range(2):
+            version = str(contact.get("privacyVersion") or "")
+            if not version:
+                why = contact.get("privacyUnavailable")
+                return False, friendly(why) if why else "暂时读不到资料版本，无法修改", False
+            try:
+                op = await setter(wx_id, value, version)
+            except WeChatError as e:
+                if e.code != "stale_contact_privacy" or attempt:
+                    return False, friendly(e.code), False
+                contact = await self.wx.contact(wx_id)
+                continue
+            if op.get("state") in OP_OK:
+                break
+            res_op = op.get("result") if isinstance(op.get("result"), dict) else {}
+            err_op = op.get("error") if isinstance(op.get("error"), dict) else {}
+            code = str(res_op.get("code") or op.get("reason") or err_op.get("code") or "")
+            if code == "stale_contact_privacy" and not attempt:
+                contact = await self.wx.contact(wx_id)
+                continue
+            if res_op.get("remoteOutcome") == "unknown" and res_op.get("retryable") is True:
+                return False, "没有收到微信回执，结果不确定，请稍后重试", False
+            return False, op_error(op), False
+        if (wa := getattr(self, "web_app", None)) is not None:
+            wa.invalidate_contact(wx_id)
+        syncing = False
+        if _is_openim(wx_id):
+            try:
+                fresh = await self.wx.contact(wx_id)
+                syncing = fresh.get(field) is not value
+            except WeChatError:
+                syncing = True
+        return True, "", syncing
+
+    async def _ui_contact_star(self, event, p: dict) -> None:
+        wx_id = p["wx_id"]
+        starred = bool(p.get("starred"))
+        await event.answer("正在设置…")
+        ok, err, syncing = await self._apply_contact_mark(wx_id, "starred", starred)
+        if not ok:
+            note = f"⚠️ 设置星标失败：{_esc(err)}"
+        elif syncing:
+            note = "✅ 已提交，等待企业微信同步…"
+        else:
+            note = "⭐ 已设为星标朋友" if starred else "☆ 已取消星标朋友"
+        text, buttons = await self.contact_card(wx_id, note=note)
+        await self._edit_ui_msg(event, text, buttons)
+
+    async def _ui_contact_block_ask(self, event, p: dict) -> None:
+        await event.answer()
+        name = p.get("name") or p["wx_id"]
+        buttons = [[
+            Button.inline("🚫 确认加入黑名单", self._make_ui_token(
+                {"action": "ct_block", "wx_id": p["wx_id"], "blocked": True, "name": name})),
+            Button.inline("↩️ 返回", self._make_ui_token({"action": "ct_refresh", "wx_id": p["wx_id"]})),
+        ]]
+        await self._edit_ui_msg(
+            event,
+            f"确定要将 <b>{_esc(name)}</b> 加入黑名单吗？\n\n"
+            "加入黑名单后，你将不再收到对方的消息和通话，聊天记录仍会保留，随时可以移出黑名单。",
+            buttons,
+        )
+
+    async def _ui_contact_block(self, event, p: dict) -> None:
+        wx_id = p["wx_id"]
+        blocked = bool(p.get("blocked"))
+        await event.answer("正在设置…")
+        ok, err, syncing = await self._apply_contact_mark(wx_id, "blocked", blocked)
+        if not ok:
+            note = f"⚠️ 操作失败：{_esc(err)}"
+        elif syncing:
+            note = "✅ 已提交，等待企业微信同步…"
+        else:
+            note = "🚫 已加入黑名单" if blocked else "🔓 已移出黑名单"
         text, buttons = await self.contact_card(wx_id, note=note)
         await self._edit_ui_msg(event, text, buttons)
 

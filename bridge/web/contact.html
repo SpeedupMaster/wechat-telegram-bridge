@@ -268,7 +268,7 @@
   }
   .hero-refresh {
     position: absolute;
-    top: 10px;
+    bottom: 10px;
     right: 10px;
     width: 34px;
     height: 34px;
@@ -281,6 +281,18 @@
     align-items: center;
     justify-content: center;
     transition: background 0.14s ease, color 0.14s ease;
+  }
+  .hero-star {
+    position: absolute;
+    top: 15px;
+    right: 16px;
+    width: 24px;
+    height: 24px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: #f6c026;
+    pointer-events: none;
   }
   .hero-refresh:active {
     background: var(--chip-bg);
@@ -330,7 +342,7 @@
   .hero-body {
     flex: 1 1 auto;
     min-width: 0;
-    padding-right: 30px;
+    padding-right: 34px;
   }
   .hero-name-row {
     display: flex;
@@ -352,8 +364,8 @@
     align-items: center;
     flex: 0 0 auto;
   }
-  .gender-ico.male { color: #3b82f6; }
-  .gender-ico.female { color: #f472b6; }
+  .gender-ico.male { color: #10aeff; }
+  .gender-ico.female { color: #f27474; }
   .rel-badge {
     display: inline-flex;
     align-items: center;
@@ -375,6 +387,10 @@
   .rel-badge.unknown {
     background: var(--chip-bg);
     color: var(--sub);
+  }
+  .rel-badge.blocked {
+    background: var(--danger-soft);
+    color: var(--danger);
   }
   .wecom-corp {
     display: inline-block;
@@ -1312,6 +1328,15 @@
     } catch (e) {}
   }
 
+  function clearDirCaches() {
+    try {
+      for (var i = sessionStorage.length - 1; i >= 0; i--) {
+        var k = sessionStorage.key(i);
+        if (k && k.indexOf('wxDirCache:') === 0) sessionStorage.removeItem(k);
+      }
+    } catch (e) {}
+  }
+
   var viewStage = document.getElementById('viewStage');
   var edgeBackPill = document.getElementById('edgeBackPill');
   var mainEl = document.getElementById('main');
@@ -1339,6 +1364,7 @@
     error: '',
     busyPrivacy: false,
     busyChatSettings: false,
+    busyMarks: false,
     busyAction: false,
     busyAddDiscover: false,
     friendRequestSent: false,
@@ -1489,7 +1515,7 @@
 
   function scheduleSyncPoll(resetStep) {
     if (resetStep) clearSyncPoll();
-    if (!state.contact || (!state.contact.remarkPending && !state.contact.labelsSyncing)) {
+    if (!state.contact || (!state.contact.remarkPending && !state.contact.labelsSyncing && !state.contact.marksSyncing)) {
       clearSyncPoll();
       return;
     }
@@ -1513,7 +1539,7 @@
         applyServerState(res, {pruneDraft: state.view === 'labels'});
         if (state.contact && !state.contact.remarkPending) state.savedRemarkTarget = null;
         if (state.view === 'profile' && modalMask.hidden && lightbox.hidden) render();
-        if (state.contact && (state.contact.remarkPending || state.contact.labelsSyncing)) {
+        if (state.contact && (state.contact.remarkPending || state.contact.labelsSyncing || state.contact.marksSyncing)) {
           scheduleSyncPoll(false);
         } else {
           clearSyncPoll();
@@ -2251,6 +2277,61 @@
     }
   }
 
+  async function toggleContactStar(nextVal) {
+    if (state.busyMarks || !state.contact || !state.contact.canStar) return;
+    haptic('light');
+    state.busyMarks = true;
+    render();
+    try {
+      var res = await apiCall({action: 'set_starred', starred: !!nextVal});
+      applyServerState(res);
+      clearDirCaches();
+      showToast(res.message || (nextVal ? '已设为星标朋友' : '已取消星标朋友'));
+      if (state.contact && state.contact.marksSyncing) scheduleSyncPoll(true);
+    } catch (e) {
+      showToast(e.message || '设置星标失败');
+    } finally {
+      state.busyMarks = false;
+      render();
+    }
+  }
+
+  async function doSetContactBlocked(nextVal) {
+    if (state.busyMarks || !state.contact || !state.contact.canBlock) return;
+    state.busyMarks = true;
+    render();
+    try {
+      var res = await apiCall({action: 'set_blocked', blocked: !!nextVal});
+      applyServerState(res);
+      clearDirCaches();
+      showToast(res.message || (nextVal ? '已加入黑名单' : '已移出黑名单'));
+      if (state.contact && state.contact.marksSyncing) scheduleSyncPoll(true);
+    } finally {
+      state.busyMarks = false;
+      render();
+    }
+  }
+
+  function toggleContactBlock(nextVal) {
+    var c = state.contact;
+    if (state.busyMarks || !c || !c.canBlock) return;
+    haptic('light');
+    if (nextVal) {
+      openConfirmModal(
+        '加入黑名单',
+        '加入黑名单后，你将不再收到「' + (c.displayNameRendered || c.displayName || c.id) + '」的消息和通话，聊天记录仍会保留，随时可以移出。',
+        '确认加入',
+        async function () {
+          await doSetContactBlocked(true);
+        }
+      );
+      return;
+    }
+    doSetContactBlocked(false).catch(function (e) {
+      showToast(e.message || '移出黑名单失败');
+    });
+  }
+
   function openExternalTgLink(url) {
     if (!url) return;
     if (inTg && url.indexOf('https://t.me/') === 0) {
@@ -2777,6 +2858,15 @@
     refBtn.addEventListener('click', refreshCurrentView);
     hero.appendChild(refBtn);
 
+    if (c.starred) {
+      var stBadge = document.createElement('span');
+      stBadge.className = 'hero-star';
+      stBadge.setAttribute('aria-label', '星标朋友');
+      stBadge.title = '星标朋友';
+      stBadge.innerHTML = '<svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M10.788 3.21c.448-1.077 1.976-1.077 2.424 0l2.082 5.006 5.404.434c1.164.093 1.636 1.545.749 2.305l-4.117 3.527 1.257 5.273c.271 1.136-.964 2.033-1.96 1.425L12 18.354 7.373 21.18c-.996.608-2.231-.29-1.96-1.425l1.257-5.273-4.117-3.527c-.887-.76-.415-2.212.749-2.305l5.404-.434 2.082-5.005Z"/></svg>';
+      hero.appendChild(stBadge);
+    }
+
     var avWrap = document.createElement('div');
     avWrap.className = 'avatar-wrap';
     avWrap.style.background = colorForId(c.id);
@@ -2814,8 +2904,8 @@
       gSpan.className = 'gender-ico ' + c.gender;
       gSpan.setAttribute('aria-label', c.gender === 'male' ? '男' : '女');
       gSpan.innerHTML = c.gender === 'male'
-        ? '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="14" r="6"/><line x1="20" y1="4" x2="14.2" y2="9.8"/><polyline points="15 4 20 4 20 9"/></svg>'
-        : '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="9" r="6"/><line x1="12" y1="15" x2="12" y2="22"/><line x1="9" y1="19" x2="15" y2="19"/></svg>';
+        ? '<svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M12 2.2C14.5 2.2 16 4.2 16 7.2C16 9.8 14.9 12 13.7 13L13.7 14.2L19.6 16.6C20.9 17.1 21.7 18.2 21.7 19.6L21.7 20.6C21.7 21.3 21.2 21.8 20.5 21.8L3.5 21.8C2.8 21.8 2.3 21.3 2.3 20.6L2.3 19.6C2.3 18.2 3.1 17.1 4.4 16.6L10.3 14.2L10.3 13C9.1 12 8 9.8 8 7.2C8 4.2 9.5 2.2 12 2.2ZM9.9 15.1C10.7 15.8 11.4 16.1 12 16.1C12.6 16.1 13.3 15.8 14.1 15.1L13.2 19.2L12 20.6L10.8 19.2Z"/></svg>'
+        : '<svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M12 2.5C15.2 2.5 16.8 5.2 17.3 9.2C17.5 11.2 17.7 12.6 17.5 13.5C17.3 14.2 16.5 14.5 15.5 14.4L13.8 14.2L13.8 15L18.9 17C20.1 17.5 20.9 18.5 20.9 19.8L20.9 20.6C20.9 21.3 20.4 21.8 19.7 21.8L4.3 21.8C3.6 21.8 3.1 21.3 3.1 20.6L3.1 19.8C3.1 18.5 3.9 17.5 5.1 17L10.2 15L10.2 14.2L8.5 14.4C7.5 14.5 6.7 14.2 6.5 13.5C6.3 12.6 6.5 11.2 6.7 9.2C7.2 5.2 8.8 2.5 12 2.5ZM9.6 15.7L12 17.4L14.4 15.7L14.8 19.6L12 18.1L9.2 19.6Z"/></svg>';
       nameRow.appendChild(gSpan);
     }
     if (c.wecomInfo && c.wecomInfo.company) {
@@ -2824,7 +2914,12 @@
       corp.textContent = '@' + c.wecomInfo.company;
       nameRow.appendChild(corp);
     }
-    if (c.relationLabel) {
+    if (c.blocked) {
+      var blkBadge = document.createElement('span');
+      blkBadge.className = 'rel-badge blocked';
+      blkBadge.textContent = '黑名单';
+      nameRow.appendChild(blkBadge);
+    } else if (c.relationLabel) {
       var badge = document.createElement('span');
       badge.className = 'rel-badge ' + (c.relation || 'unknown');
       badge.textContent = c.relationLabel;
@@ -2881,13 +2976,13 @@
       sigEl.textContent = c.signature;
       body.appendChild(sigEl);
     }
-    if (c.remarkPending) {
+    if (c.remarkPending || c.marksSyncing) {
       var syncEl = document.createElement('div');
       syncEl.className = 'sync-pill';
       var dot = document.createElement('span');
       dot.className = 'sync-dot';
       syncEl.appendChild(dot);
-      syncEl.appendChild(document.createTextNode('备注同步中'));
+      syncEl.appendChild(document.createTextNode(c.remarkPending ? '备注同步中' : '状态同步中'));
       body.appendChild(syncEl);
     }
 
@@ -2959,6 +3054,29 @@
       lblCell.appendChild(lLeft);
       lblCell.appendChild(lRight);
       grpBasic.appendChild(lblCell);
+    }
+    if (c.canStar) {
+      var starRow = document.createElement('div');
+      starRow.className = 'cell';
+      var starLeft = document.createElement('div');
+      starLeft.className = 'cell-left';
+      var starTitle = document.createElement('span');
+      starTitle.className = 'cell-title';
+      starTitle.textContent = '设为星标朋友';
+      starLeft.appendChild(starTitle);
+      starRow.appendChild(starLeft);
+      var starSw = document.createElement('button');
+      starSw.className = 'wx-switch';
+      starSw.type = 'button';
+      starSw.setAttribute('role', 'switch');
+      starSw.setAttribute('aria-label', '设为星标朋友');
+      starSw.setAttribute('aria-checked', c.starred ? 'true' : 'false');
+      starSw.disabled = state.busyMarks;
+      starSw.addEventListener('click', function () {
+        toggleContactStar(!c.starred);
+      });
+      starRow.appendChild(starSw);
+      grpBasic.appendChild(starRow);
     }
     secBasic.appendChild(grpBasic);
     if (c.labelsSyncing) {
@@ -3294,7 +3412,43 @@
       wrap.appendChild(secAdd);
     }
 
-    // 5. Remove contact card
+    // 5. Block & Remove contact cards
+    if (c.canBlock) {
+      var secBlk = document.createElement('section');
+      secBlk.className = 'section';
+      var grpBlk = document.createElement('div');
+      grpBlk.className = 'card-group';
+      var blkRow = document.createElement('div');
+      blkRow.className = 'cell';
+      var blkLeft = document.createElement('div');
+      blkLeft.className = 'cell-left';
+      var blkTitle = document.createElement('span');
+      blkTitle.className = 'cell-title';
+      blkTitle.textContent = '加入黑名单';
+      blkLeft.appendChild(blkTitle);
+      blkRow.appendChild(blkLeft);
+      var blkSw = document.createElement('button');
+      blkSw.className = 'wx-switch';
+      blkSw.type = 'button';
+      blkSw.setAttribute('role', 'switch');
+      blkSw.setAttribute('aria-label', '加入黑名单');
+      blkSw.setAttribute('aria-checked', c.blocked ? 'true' : 'false');
+      blkSw.disabled = state.busyMarks;
+      blkSw.addEventListener('click', function () {
+        toggleContactBlock(!c.blocked);
+      });
+      blkRow.appendChild(blkSw);
+      grpBlk.appendChild(blkRow);
+      secBlk.appendChild(grpBlk);
+      if (c.blocked) {
+        var blkFt = document.createElement('div');
+        blkFt.className = 'section-ft';
+        blkFt.textContent = '已加入黑名单，不再接收对方消息和通话，聊天记录仍会保留。';
+        secBlk.appendChild(blkFt);
+      }
+      wrap.appendChild(secBlk);
+    }
+
     if (c.canRemove) {
       var secDel = document.createElement('section');
       secDel.className = 'section';

@@ -637,6 +637,7 @@ class GroupsWebMixin:
                         and cid not in _SYSTEM_IDS
                         and cid != self_id
                         and cat not in ("business", "system")
+                        and c.get("blocked") is not True
                     )
 
                 def _add(c: dict) -> None:

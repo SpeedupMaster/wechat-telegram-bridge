@@ -639,11 +639,21 @@ class WeChatClient:
     async def contact(self, username: str) -> dict:
         return await self._req("GET", self._a(f"contacts/{_id(username)}"))
 
-    async def search_contacts(self, text: str, limit: int = 20, *, relation: str | None = None) -> list[dict]:
-        """Search cached contacts (`relation`: `all`, `friend`, `non_contact`, `unknown`)."""
+    async def search_contacts(
+        self,
+        text: str,
+        limit: int = 20,
+        *,
+        relation: str | None = None,
+        blocked: bool | None = None,
+    ) -> list[dict]:
+        """Search cached contacts (`relation`: `all`, `friend`, `non_contact`, `unknown`;
+        `blocked`: filter by blacklist flag on agent-wechat >= 4.3.0)."""
         params: dict[str, Any] = {"search": text, "limit": limit}
         if relation:
             params["relation"] = relation
+        if blocked is not None:
+            params["blocked"] = "true" if blocked else "false"
         data = await self._req("GET", self._a("contacts"), params=params)
         return data.get("items", [])
 
@@ -652,6 +662,7 @@ class WeChatClient:
         *,
         search: str = "",
         relation: str | None = "friend",
+        blocked: bool | None = None,
         limit: int = 200,
         max_pages: int = 25,
     ) -> list[dict]:
@@ -668,6 +679,8 @@ class WeChatClient:
                 params["search"] = q
             if relation:
                 params["relation"] = relation
+            if blocked is not None:
+                params["blocked"] = "true" if blocked else "false"
             if cursor:
                 params["cursor"] = cursor
             data = await self._req("GET", self._a("contacts"), params=params)
@@ -779,6 +792,26 @@ class WeChatClient:
         headers = {"Idempotency-Key": key} if key else None
         op = await self._req("PATCH", self._a(f"contacts/{_id(username)}"),
                              json={"expectedVersion": version, "labelIds": [int(i) for i in label_ids]},
+                             headers=headers, timeout=_SEND_TIMEOUT)
+        return await self._wait_operation(op)
+
+    async def set_contact_starred(
+        self, username: str, starred: bool, version: str, key: str | None = None,
+    ) -> dict:
+        """Star or unstar a friend (ordinary or WeCom; agent-wechat >= 4.3.0). Takes no Idempotency-Key."""
+        headers = {"Idempotency-Key": key} if key else None
+        op = await self._req("PATCH", self._a(f"contacts/{_id(username)}"),
+                             json={"expectedVersion": version, "starred": bool(starred)},
+                             headers=headers, timeout=_SEND_TIMEOUT)
+        return await self._wait_operation(op)
+
+    async def set_contact_blocked(
+        self, username: str, blocked: bool, version: str, key: str | None = None,
+    ) -> dict:
+        """Block or unblock a friend (ordinary or WeCom; agent-wechat >= 4.3.0). Takes no Idempotency-Key."""
+        headers = {"Idempotency-Key": key} if key else None
+        op = await self._req("PATCH", self._a(f"contacts/{_id(username)}"),
+                             json={"expectedVersion": version, "blocked": bool(blocked)},
                              headers=headers, timeout=_SEND_TIMEOUT)
         return await self._wait_operation(op)
 

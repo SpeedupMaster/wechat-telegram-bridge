@@ -792,6 +792,78 @@ class DirectoryMiniAppTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("if (!r.isWecom) acts.appendChild(bCo);", dir_html)
         self.assertIn("data.wecomOutcome === 'added' ? 'wecom' : 'requests'", dir_html)
 
+    async def test_v43_directory_starred_and_blocked_sections_and_tab_aliases(self):
+        from bridge.web import load_text
+
+        # 1) /contacts blocked & /contacts 黑名单 route to d_blocked
+        for cmd in ("/contacts blocked", "/contacts 黑名单"):
+            text, kw = await self._run_private_cmd(cmd)
+            self.assertEqual(text, _MOMENTS_OPEN_PROMPT)
+            self.assertEqual(_btn_url(kw["buttons"][0][0]), "https://t.me/mybot/app?startapp=d_blocked")
+
+        owner_init = _make_init_data(self.bot_token, 999)
+
+        # 2) Legacy daemon without starred/blocked fields reports marksSupported=False and empty blocked
+        async with self.http.post(f"{self.base}/directory/main/data", json={"initData": owner_init}) as r:
+            self.assertEqual(r.status, 200)
+            legacy = await r.json()
+        self.assertFalse(legacy["marksSupported"])
+        self.assertEqual(legacy["blocked"], [])
+        self.assertEqual(legacy["counts"]["starred"], 0)
+        self.assertEqual(legacy["counts"]["blocked"], 0)
+
+        # 3) v4.3.0: starred friends & starred WeCom are flagged; blocked ordinary & WeCom move to blocked[]
+        blocked_wx = "wxid_blocked_friend"
+        blocked_wc = "25984000099@openim"
+        self.daemon.contacts[FRIEND_L]["starred"] = True
+        self.daemon.contacts[FRIEND_L]["blocked"] = False
+        self.daemon.contacts[WECOM_USER]["starred"] = True
+        self.daemon.contacts[WECOM_USER]["blocked"] = False
+        self.daemon.add_contact(
+            blocked_wx, "拉黑甲", alias="blk_a", relation="friend",
+            privacyVersion="v1", labels=[{"id": 1, "name": "同事"}], starred=False, blocked=True,
+        )
+        self.daemon.add_contact(
+            blocked_wc, "拉黑企微", relation="friend",
+            classification={"category": "openim", "openIm": {"wordings": [{"languageId": 1, "text": "某公司"}]}},
+            privacyVersion="v1", starred=False, blocked=True,
+        )
+        # Also include blocked_wc in threads so _record_wecom must ignore already-blocked entries
+        self.daemon.add_thread(blocked_wc, "拉黑企微", kind="direct")
+        self.b.web_app.invalidate_directory()
+
+        async with self.http.post(f"{self.base}/directory/blocked/data", json={"initData": owner_init}) as r:
+            self.assertEqual(r.status, 200)
+            data = await r.json()
+
+        self.assertTrue(data["marksSupported"])
+        friend_ids = {f["id"] for f in data["friends"]}
+        wecom_ids = {w["id"] for w in data["wecom"]}
+        blocked_ids = {b["id"] for b in data["blocked"]}
+        self.assertNotIn(blocked_wx, friend_ids)
+        self.assertNotIn(blocked_wc, wecom_ids)
+        self.assertEqual(blocked_ids, {blocked_wx, blocked_wc})
+        self.assertEqual(data["counts"]["starred"], 2)  # FRIEND_L + WECOM_USER
+        self.assertEqual(data["counts"]["blocked"], 2)
+        # Label count for "同事" (id=1) counts only non-blocked FRIEND_L (not blocked_wx)
+        lb1 = next(lb for lb in data["labels"] if lb["id"] == 1)
+        self.assertEqual(lb1["count"], 1)
+
+        # Can open a blocked contact's profile directly from directory to unblock them
+        async with self.http.post(
+            f"{self.base}/directory/blocked/data",
+            json={"ticket": data["ticket"], "action": "open_contact", "uid": blocked_wx},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            opened = await r.json()
+        self.assertIn(f"c_u_{blocked_wx}", opened["pageUrl"])
+
+        # 4) directory.html includes starred top section, ☆ rail anchor, and blocked sub-view
+        dir_html = load_text("directory.html")
+        for needle in ("星标朋友", "az-sec-star", "renderBlockedView", "fn-icon blocked", "marksSupported"):
+            self.assertIn(needle, dir_html)
+        self.assertNotIn("backdrop-filter", dir_html)
+
 
 if __name__ == "__main__":
     unittest.main()

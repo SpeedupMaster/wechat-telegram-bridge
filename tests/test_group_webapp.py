@@ -524,3 +524,14 @@ class GroupMiniAppTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("&back=1", oc_wc["pageUrl"])
         self.assertEqual(self.b.web_app._member_rooms[wecom_member][0], ROOM)
         self.assertEqual(self.b.web_app._openim_rooms[wecom_member][0], ROOM)
+
+        # Blocked friends are excluded from invite_candidates
+        blocked_cand = "wxid_blocked_cand"
+        self.daemon.add_contact(blocked_cand, "黑名单候选", relation="friend", blocked=True)
+        async with self.http.post(
+            f"{self.base}/group/r_42/data",
+            json={"ticket": ticket, "action": "invite_candidates", "query": "黑名单"},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            ic_blk = await r.json()
+        self.assertEqual(ic_blk["candidates"], [])

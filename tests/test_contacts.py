@@ -1380,6 +1380,73 @@ class ContactsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(r_mock.call_args.kwargs["source_name"], "QQ音乐")
         self.assertEqual(self.b.bot.sent[-1].kwargs["buttons"][0][0].text, "🎵 打开音乐视频")
 
+    async def test_v43_contact_star_block_client_card_and_filters(self):
+        # 1) Client methods: set_contact_starred, set_contact_blocked (no Idempotency-Key), and ?blocked= filter
+        self.daemon.add_contact(
+            "wxid_star", "星标同学", nickname="Star", relation="friend",
+            privacyVersion="v1", starred=False, blocked=False,
+        )
+        self.daemon.add_contact(
+            "wxid_blk", "拉黑同学", nickname="Blocked", relation="friend",
+            privacyVersion="v1", starred=False, blocked=True,
+        )
+        self.daemon.request_calls.clear()
+        op_s = await self.b.wx.set_contact_starred("wxid_star", True, "v1")
+        self.assertEqual(op_s["state"], "succeeded")
+        self.assertEqual(self.daemon.request_calls[-1][:3], ("PATCH", "contacts/wxid_star", {"expectedVersion": "v1", "starred": True}))
+        self.assertIsNone(self.daemon.request_calls[-1][3])
+        self.assertTrue(self.daemon.contacts["wxid_star"]["starred"])
+
+        op_b = await self.b.wx.set_contact_blocked("wxid_star", True, "v1x")
+        self.assertEqual(op_b["state"], "succeeded")
+        self.assertEqual(self.daemon.request_calls[-1][:3], ("PATCH", "contacts/wxid_star", {"expectedVersion": "v1x", "blocked": True}))
+        self.assertIsNone(self.daemon.request_calls[-1][3])
+        self.assertTrue(self.daemon.contacts["wxid_star"]["blocked"])
+
+        only_blocked = await self.b.wx.list_contacts(relation="friend", blocked=True)
+        self.assertEqual({c["id"] for c in only_blocked}, {"wxid_star", "wxid_blk"})
+        not_blocked = await self.b.wx.search_contacts("同学", relation="friend", blocked=False)
+        self.assertEqual(not_blocked, [])
+
+        # Unblock wxid_star for card UI tests
+        await self.b.wx.set_contact_blocked("wxid_star", False, self.daemon.contacts["wxid_star"]["privacyVersion"])
+
+        # 2) Plain /contact card shows star/block badges and inline actions; older daemon hides them
+        self.b.store.link("wxid_star", -730, "星标同学")
+        card_text, card_btns = await self.b.contact_card("wxid_star")
+        self.assertIn("⭐ 星标朋友", card_text)
+        flat = [lbl for row in self.labels(card_btns) for lbl in row]
+        self.assertIn("☆ 取消星标", flat)
+        self.assertIn("🚫 加入黑名单", flat)
+
+        # Unstar via inline button
+        cb1 = await self.click(card_btns, "取消星标", chat_id=-730)
+        self.assertFalse(self.daemon.contacts["wxid_star"]["starred"])
+        self.assertIn("已取消星标朋友", cb1.edits[-1][0])
+
+        # Block asks for confirmation first, then blocks on confirm, then unblocks directly
+        cb2 = await self.click(cb1.edits[-1][1]["buttons"], "加入黑名单", chat_id=-730)
+        self.assertIn("确定要将", cb2.edits[-1][0])
+        self.assertFalse(self.daemon.contacts["wxid_star"]["blocked"])
+        cb3 = await self.click(cb2.edits[-1][1]["buttons"], "确认加入黑名单", chat_id=-730)
+        self.assertTrue(self.daemon.contacts["wxid_star"]["blocked"])
+        self.assertIn("🚫 已加入黑名单", cb3.edits[-1][0])
+        cb4 = await self.click(cb3.edits[-1][1]["buttons"], "移出黑名单", chat_id=-730)
+        self.assertFalse(self.daemon.contacts["wxid_star"]["blocked"])
+        self.assertIn("🔓 已移出黑名单", cb4.edits[-1][0])
+
+        # Legacy daemon contact without starred/blocked fields omits star/block buttons
+        self.daemon.add_contact("wxid_old", "旧版好友", relation="friend", privacyVersion="v1")
+        _, old_btns = await self.b.contact_card("wxid_old")
+        old_flat = [lbl for row in self.labels(old_btns) for lbl in row]
+        self.assertFalse(any("星标" in lbl or "黑名单" in lbl for lbl in old_flat))
+
+        # 3) Group invite/newgroup friend candidates exclude blocked friends
+        items, _ = await self.b._friend_candidates("同学", set())
+        ids = {i["id"] for i in items}
+        self.assertIn("wxid_star", ids)
+        self.assertNotIn("wxid_blk", ids)
+
 
 if __name__ == "__main__":
     unittest.main()

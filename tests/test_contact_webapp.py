@@ -1049,3 +1049,114 @@ class ContactMiniAppTests(unittest.IsolatedAsyncioTestCase):
         for needle in ("添加到通讯录", "discover_add", "send_friend_request", "accept_friend_request"):
             self.assertIn(needle, html_src)
         self.assertNotIn("backdrop-filter", html_src)
+
+    async def test_v43_contact_star_and_block_rpc_retry_wecom_and_fallback(self):
+        from bridge.web import load_text
+
+        owner_init = _make_init_data(self.bot_token, 999)
+
+        # 1) Legacy daemon contact (no starred/blocked keys) hides star/block controls cleanly
+        async with self.http.post(f"{self.base}/contact/u_{BOB}/data", json={"initData": owner_init}) as r:
+            self.assertEqual(r.status, 200)
+            legacy = await r.json()
+        self.assertIsNone(legacy["contact"]["starred"])
+        self.assertIsNone(legacy["contact"]["blocked"])
+        self.assertFalse(legacy["contact"]["canStar"])
+        self.assertFalse(legacy["contact"]["canBlock"])
+
+        # 2) v4.3.0 ordinary friend exposes starred/blocked and supports set_starred / set_blocked + stale retry
+        self.daemon.contacts[BOB]["starred"] = False
+        self.daemon.contacts[BOB]["blocked"] = False
+        self.b.web_app.invalidate_contact(BOB)
+        async with self.http.post(f"{self.base}/contact/u_{BOB}/data", json={"initData": owner_init}) as r:
+            self.assertEqual(r.status, 200)
+            data = await r.json()
+        ticket = data["ticket"]
+        self.assertFalse(data["contact"]["starred"])
+        self.assertFalse(data["contact"]["blocked"])
+        self.assertTrue(data["contact"]["canStar"])
+        self.assertTrue(data["contact"]["canBlock"])
+
+        # Stale version triggers automatic re-read and retry once
+        self.daemon.stale_once = True
+        self.b.web_app._directory_cache = ({"dummy": True}, time.monotonic())
+        async with self.http.post(
+            f"{self.base}/contact/u_{BOB}/data",
+            json={"ticket": ticket, "action": "set_starred", "starred": True},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            st_res = await r.json()
+        self.assertTrue(st_res["ok"])
+        self.assertTrue(st_res["contact"]["starred"])
+        self.assertFalse(st_res["contact"]["marksSyncing"])
+        self.assertIsNone(self.b.web_app._directory_cache)  # invalidated directory cache
+
+        # Idempotent call when already starred succeeds without PATCH
+        calls_before = len(self.daemon.request_calls)
+        async with self.http.post(
+            f"{self.base}/contact/u_{BOB}/data",
+            json={"ticket": st_res["ticket"], "action": "set_starred", "starred": True},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            noop_res = await r.json()
+        self.assertTrue(noop_res["ok"])
+        self.assertEqual(len(self.daemon.request_calls), calls_before)
+
+        # Block and unblock ordinary friend
+        async with self.http.post(
+            f"{self.base}/contact/u_{BOB}/data",
+            json={"ticket": noop_res["ticket"], "action": "set_blocked", "blocked": True},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            blk_res = await r.json()
+        self.assertTrue(blk_res["contact"]["blocked"])
+        self.assertIn("已加入黑名单", blk_res["message"])
+
+        async with self.http.post(
+            f"{self.base}/contact/u_{BOB}/data",
+            json={"ticket": blk_res["ticket"], "action": "set_blocked", "blocked": False},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            unblk_res = await r.json()
+        self.assertFalse(unblk_res["contact"]["blocked"])
+        self.assertIn("已移出黑名单", unblk_res["message"])
+
+        # 3) WeCom friend supports star/block and shows marksSyncing while CGI 806 awaits sync
+        self.daemon.contacts[OPENIM]["privacyVersion"] = "wc_v1"
+        self.daemon.contacts[OPENIM]["starred"] = False
+        self.daemon.contacts[OPENIM]["blocked"] = False
+        self.daemon.wecom_marks_async = True
+        self.b.web_app.invalidate_contact(OPENIM)
+        wc_url = self.b.web_app.contact_link(OPENIM)
+        wc_eid = wc_url.split("?startapp=c_", 1)[1]
+        async with self.http.post(f"{self.base}/contact/{wc_eid}/data", json={"initData": owner_init}) as r:
+            self.assertEqual(r.status, 200)
+            wc_get = await r.json()
+        self.assertTrue(wc_get["contact"]["canStar"])
+        self.assertTrue(wc_get["contact"]["canBlock"])
+
+        async with self.http.post(
+            f"{self.base}/contact/{wc_eid}/data",
+            json={"ticket": wc_get["ticket"], "action": "set_starred", "starred": True},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            wc_star = await r.json()
+        self.assertTrue(wc_star["contact"]["starred"])
+        self.assertTrue(wc_star["contact"]["marksSyncing"])
+        self.assertIn("等待企业微信同步", wc_star["message"])
+
+        # 4) Non-contact refuses set_starred / set_blocked cleanly with 400
+        stranger = "wxid_stranger_mark"
+        self.daemon.add_contact(stranger, "陌生人", relation="non_contact", privacyVersion="v1")
+        async with self.http.post(
+            f"{self.base}/contact/u_{stranger}/data",
+            json={"initData": owner_init, "action": "set_blocked", "blocked": True},
+        ) as r:
+            self.assertEqual(r.status, 400)
+            self.assertIn("只有微信好友", (await r.json())["error"])
+
+        # 5) contact.html contains star/block UI hooks and keeps CSP/performance invariants
+        html_src = load_text("contact.html")
+        for needle in ("设为星标朋友", "加入黑名单", "set_starred", "set_blocked", "marksSyncing", "clearDirCaches"):
+            self.assertIn(needle, html_src)
+        self.assertNotIn("backdrop-filter", html_src)

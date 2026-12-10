@@ -344,6 +344,8 @@ class ContactsWebMixin:
         contact: dict | None = None,
         labels_override: list[dict] | None = None,
         remark_override: tuple[bool, str | None] = (False, None),
+        starred_override: tuple[bool, bool] = (False, False),
+        blocked_override: tuple[bool, bool] = (False, False),
         force_contact: bool = False,
         force_labels: bool = False,
     ) -> dict:
@@ -446,6 +448,24 @@ class ContactsWebMixin:
         raw_pinned = contact.get("_threadPinned")
         if not isinstance(raw_pinned, bool):
             raw_pinned = contact.get("pinned")
+        raw_starred = contact.get("starred")
+        raw_blocked = contact.get("blocked")
+        marks_supported = (
+            isinstance(raw_starred, bool)
+            or isinstance(raw_blocked, bool)
+            or starred_override[0]
+            or blocked_override[0]
+        )
+        starred = bool(raw_starred) if isinstance(raw_starred, bool) else False
+        blocked = bool(raw_blocked) if isinstance(raw_blocked, bool) else False
+        marks_syncing = False
+        if starred_override[0] and starred != starred_override[1]:
+            starred = starred_override[1]
+            marks_syncing = True
+        if blocked_override[0] and blocked != blocked_override[1]:
+            blocked = blocked_override[1]
+            marks_syncing = True
+        can_mark = bool(relation == "friend" and version and not is_self and marks_supported)
         avatar_url = (
             f"{self.prefix}/contact/{quote(eid)}/avatar/{quote(wx_id, safe='')}?ticket={quote(ticket, safe='')}"
         )
@@ -472,6 +492,11 @@ class ContactsWebMixin:
                 "avatarUrl": avatar_url,
                 "muted": bool(raw_muted) if can_chat_settings else None,
                 "pinned": bool(raw_pinned) if can_chat_settings else None,
+                "starred": starred if marks_supported else None,
+                "blocked": blocked if marks_supported else None,
+                "marksSyncing": marks_syncing,
+                "canStar": can_mark,
+                "canBlock": can_mark,
                 "canEditChatSettings": can_chat_settings,
                 "canMessage": can_message,
                 "canCall": can_call,
@@ -662,6 +687,84 @@ class ContactsWebMixin:
                 self.invalidate_contact(wx_id)
                 state = await self._build_contact_state(wx_id, eid, ticket, force_contact=True)
                 msg = "已置顶该聊天" if pinned else "已取消置顶"
+                return web.json_response(
+                    {"ticket": ticket, "ok": True, "message": msg, **state},
+                    headers={"Cache-Control": "no-store"},
+                )
+
+            if action in ("set_starred", "set_blocked"):
+                is_star = action == "set_starred"
+                field = "starred" if is_star else "blocked"
+                wanted = bool(payload.get(field))
+                contact = await self.bridge.wx.contact(wx_id)
+                if contact.get("relation") != "friend":
+                    return web.json_response(
+                        {"error": "只有微信好友支持此项设置"},
+                        status=400,
+                        headers={"Cache-Control": "no-store"},
+                    )
+                if isinstance(contact.get(field), bool) and contact.get(field) is wanted:
+                    self._seed_contact_cache(wx_id, contact)
+                    state = await self._build_contact_state(wx_id, eid, ticket)
+                    if is_star:
+                        msg = "已是星标朋友" if wanted else "未设为星标朋友"
+                    else:
+                        msg = "已在黑名单中" if wanted else "不在黑名单中"
+                    return web.json_response(
+                        {"ticket": ticket, "ok": True, "message": msg, **state},
+                        headers={"Cache-Control": "no-store"},
+                    )
+                setter = (
+                    self.bridge.wx.set_contact_starred if is_star else self.bridge.wx.set_contact_blocked
+                )
+                op = {}
+                for attempt in range(2):
+                    version = str(contact.get("privacyVersion") or "")
+                    if not version:
+                        why = contact.get("privacyUnavailable")
+                        msg = friendly(why) if why else "暂时读不到资料版本，无法修改"
+                        return web.json_response({"error": msg}, status=400, headers={"Cache-Control": "no-store"})
+                    try:
+                        op = await setter(wx_id, wanted, version)
+                    except WeChatError as e:
+                        if e.code != "stale_contact_privacy" or attempt:
+                            return web.json_response(
+                                {"error": friendly(e.code)},
+                                status=e.status if 400 <= e.status < 600 else 502,
+                                headers={"Cache-Control": "no-store"},
+                            )
+                        contact = await self.bridge.wx.contact(wx_id)
+                        continue
+                    if op.get("state") in OP_OK:
+                        break
+                    if _op_code(op) == "stale_contact_privacy" and not attempt:
+                        contact = await self.bridge.wx.contact(wx_id)
+                        continue
+                    res_op = op.get("result") if isinstance(op.get("result"), dict) else {}
+                    err_msg = (
+                        "没有收到微信回执，结果不确定，请稍后重试"
+                        if res_op.get("remoteOutcome") == "unknown" and res_op.get("retryable") is True
+                        else op_error(op)
+                    )
+                    return web.json_response(
+                        {"error": err_msg},
+                        status=400,
+                        headers={"Cache-Control": "no-store"},
+                    )
+                self.invalidate_contact(wx_id)
+                ov_kw = (
+                    {"starred_override": (True, wanted)} if is_star else {"blocked_override": (True, wanted)}
+                ) if _is_openim(wx_id) else {}
+                state = await self._build_contact_state(wx_id, eid, ticket, force_contact=True, **ov_kw)
+                if state["contact"].get("marksSyncing"):
+                    if is_star:
+                        msg = "已提交星标设置，等待企业微信同步" if wanted else "已提交取消星标，等待企业微信同步"
+                    else:
+                        msg = "已提交加入黑名单，等待企业微信同步" if wanted else "已提交移出黑名单，等待企业微信同步"
+                elif is_star:
+                    msg = "已设为星标朋友" if wanted else "已取消星标朋友"
+                else:
+                    msg = "已加入黑名单" if wanted else "已移出黑名单"
                 return web.json_response(
                     {"ticket": ticket, "ok": True, "message": msg, **state},
                     headers={"Cache-Control": "no-store"},

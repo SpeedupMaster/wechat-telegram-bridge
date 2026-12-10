@@ -352,6 +352,7 @@
   .fn-icon.green { background: #07c160; }
   .fn-icon.blue { background: #1485ee; }
   .fn-icon.wecom { background: #2681d3; }
+  .fn-icon.blocked { background: #fa5151; }
 
   .av-box {
     width: 40px;
@@ -428,6 +429,18 @@
   .mini-pill.muted { background: var(--chip-bg); color: var(--sub); }
   .mini-pill.wecom { background: rgba(43, 124, 211, 0.14); color: #3b82f6; }
   .mini-pill.green { background: var(--accent-soft); color: var(--accent); }
+  .mini-pill.danger { background: var(--danger-soft); color: var(--danger); }
+  .star-mark {
+    display: inline-flex;
+    align-items: center;
+    color: var(--sub);
+    flex: 0 0 auto;
+  }
+  .sec-hd-star {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
   .chev { color: var(--muted); }
   .chev-slot { width: 16px; height: 16px; flex: 0 0 16px; }
 
@@ -1101,8 +1114,10 @@
           labels: data.labels || [],
           labelsSupported: !!data.labelsSupported,
           labelsRefreshPending: !!data.labelsRefreshPending,
+          marksSupported: !!data.marksSupported,
           officialAccounts: data.officialAccounts || [],
           wecom: data.wecom || [],
+          blocked: data.blocked || [],
           counts: data.counts || {}
         }
       }));
@@ -1129,7 +1144,7 @@
   var pendingScrollY = null;
 
   var state = {
-    view: 'main', // main | requests | add | chats_only | groups | new_group | labels | label_detail | label_members | oa | wecom
+    view: 'main', // main | requests | add | chats_only | groups | new_group | labels | label_detail | label_members | oa | wecom | blocked
     prevView: 'main',
     loading: true,
     error: '',
@@ -1140,9 +1155,11 @@
     labels: [],
     labelsSupported: true,
     labelsRefreshPending: false,
+    marksSupported: false,
     officialAccounts: [],
     wecom: [],
-    counts: {friends: 0, pendingRequests: 0, chatsOnly: 0, groups: 0, savedGroups: 0, labels: 0, oa: 0, wecom: 0},
+    blocked: [],
+    counts: {friends: 0, starred: 0, blocked: 0, pendingRequests: 0, chatsOnly: 0, groups: 0, savedGroups: 0, labels: 0, oa: 0, wecom: 0},
     mainQuery: '',
     // Requests
     requestsLoaded: false,
@@ -1158,6 +1175,8 @@
     addSending: false,
     // Chats only
     chatsOnlyQuery: '',
+    // Blocked
+    blockedQuery: '',
     // Groups
     groupTab: 'saved', // 'saved' | 'all'
     groupQuery: '',
@@ -1228,6 +1247,15 @@
   function makeSearchSvg() {
     return makeFillSvg(17, 17, '<path fill-rule="evenodd" d="m16.31 15.561l4.114 4.115l-.848.848l-4.123-4.123a7 7 0 1 1 .857-.84M16.8 11a5.8 5.8 0 1 0-11.6 0a5.8 5.8 0 0 0 11.6 0"/>', 'search-ico');
   }
+  function makeStarSvg(size, sw) {
+    return makeSvg(
+      size || 16,
+      size || 16,
+      '<polygon points="12 2.4 14.92 8.32 21.45 9.27 16.72 13.88 17.84 20.39 12 17.32 6.16 20.39 7.28 13.88 2.55 9.27 9.08 8.32 12 2.4"/>',
+      'star-mark',
+      sw || 1.65
+    );
+  }
 
   function makeFnIcon(kind) {
     var box = document.createElement('div');
@@ -1259,6 +1287,13 @@
       box.appendChild(makeFillSvg(23, 23,
         '<path d="M3.4 5.6C3.4 4.9 4.1 4.5 4.8 4.9C7.8 6.5 10.3 8.4 11.5 10.7V19.6C7.1 19.0 3.4 15.8 3.4 11.7Z"/>' +
         '<path d="M20.6 5.6C20.6 4.9 19.9 4.5 19.2 4.9C16.2 6.5 13.7 8.4 12.5 10.7V19.6C16.9 19.0 20.6 15.8 20.6 11.7Z"/>'
+      ));
+    } else if (kind === 'blocked') {
+      box.className = 'fn-icon blocked';
+      box.appendChild(makeFillSvg(24, 24,
+        '<path fill-rule="evenodd" d="M7.832 12.35C7.096 11.478 6.5 9.85 6.5 8.71V7a4 4 0 0 1 8 0v1.71c0 1.14-.6 2.773-1.332 3.642l-.361.428c-.59.699-.406 1.588.419 1.99l5.66 2.762c.615.3 1.114 1.093 1.114 1.783v.687a1 1 0 0 1-1.001.998H2a1 1 0 0 1-1-.998v-.687c0-.685.498-1.483 1.114-1.784l5.66-2.762c.821-.4 1.012-1.288.42-1.99z"/>' +
+        '<circle cx="18.4" cy="17.2" r="5.3" fill="#fa5151"/>' +
+        '<path fill-rule="evenodd" d="M18.4 13.0a4.2 4.2 0 1 0 0 8.4a4.2 4.2 0 0 0 0-8.4m-2.3 3.5h4.6v1.4h-4.6z"/>'
       ));
     } else {
       box.className = 'fn-icon wecom';
@@ -1312,8 +1347,10 @@
     if (Array.isArray(data.labels)) state.labels = data.labels;
     if (typeof data.labelsSupported === 'boolean') state.labelsSupported = data.labelsSupported;
     if (typeof data.labelsRefreshPending === 'boolean') state.labelsRefreshPending = data.labelsRefreshPending;
+    if (typeof data.marksSupported === 'boolean') state.marksSupported = data.marksSupported;
     if (Array.isArray(data.officialAccounts)) state.officialAccounts = data.officialAccounts;
     if (Array.isArray(data.wecom)) state.wecom = data.wecom;
+    if (Array.isArray(data.blocked)) state.blocked = data.blocked;
     if (data.counts && typeof data.counts === 'object') state.counts = data.counts;
     if (Array.isArray(data.requests)) {
       state.requests = data.requests;
@@ -2089,7 +2126,8 @@
       if (withHud) azHud.hidden = true;
       return;
     }
-    var sec = document.getElementById('az-sec-' + (letter === '#' ? 'hash' : letter));
+    var secId = letter === '#' ? 'hash' : (letter === '☆' ? 'star' : letter);
+    var sec = document.getElementById('az-sec-' + secId);
     if (!sec) return;
     var top = sec.getBoundingClientRect().top + window.scrollY - 48;
     window.scrollTo({top: Math.max(0, top), behavior: 'auto'});
@@ -2114,7 +2152,15 @@
       var el = document.createElement('div');
       el.className = 'az-item' + (activeAzLetter === lt ? ' active' : '');
       el.setAttribute('data-letter', lt);
-      el.textContent = lt;
+      if (lt === '☆') {
+        el.appendChild(makeSvg(
+          11, 11,
+          '<polygon points="12 2.4 14.92 8.32 21.45 9.27 16.72 13.88 17.84 20.39 12 17.32 6.16 20.39 7.28 13.88 2.55 9.27 9.08 8.32 12 2.4"/>',
+          '', 2.1
+        ));
+      } else {
+        el.textContent = lt;
+      }
       azRail.appendChild(el);
     });
     azRail.hidden = false;
@@ -2172,10 +2218,11 @@
       var fHits = state.friends.filter(function (f) { return matchesItem(f, q); });
       var gHits = state.groups.filter(function (g) { return matchesItem(g, q); });
       var wHits = state.wecom.filter(function (w) { return matchesItem(w, q); });
+      var bHits = state.blocked.filter(function (b) { return matchesItem(b, q); });
       var oHits = state.officialAccounts.filter(function (o) { return matchesItem(o, q); });
       var lHits = state.labels.filter(function (lb) { return (lb.name || '').toLowerCase().indexOf(q) !== -1; });
 
-      var total = fHits.length + gHits.length + wHits.length + oHits.length + lHits.length;
+      var total = fHits.length + gHits.length + wHits.length + bHits.length + oHits.length + lHits.length;
       if (!total) {
         var em = document.createElement('div');
         em.className = 'empty-hint';
@@ -2274,6 +2321,31 @@
         frag.appendChild(wl);
       }
 
+      if (bHits.length) {
+        var bh = document.createElement('div'); bh.className = 'search-group-hd'; bh.textContent = '黑名单 (' + bHits.length + ')';
+        frag.appendChild(bh);
+        var bl = document.createElement('div'); bl.className = 'wx-list';
+        bHits.slice(0, 30).forEach(function (b) {
+          var row = document.createElement('button'); row.className = 'wx-row no-index'; row.type = 'button';
+          row.appendChild(makeAvatar(b.avatarUrl, b.nameRendered || b.name, b.id));
+          var bd = document.createElement('div'); bd.className = 'row-body';
+          var tl = document.createElement('div'); tl.className = 'row-title-line';
+          var tt = document.createElement('span'); tt.className = 'row-title'; tt.textContent = b.nameRendered || b.name;
+          tl.appendChild(tt);
+          if (b.company) { var cp = document.createElement('span'); cp.className = 'wecom-corp'; cp.textContent = '@' + b.company; tl.appendChild(cp); }
+          var bp = document.createElement('span'); bp.className = 'mini-pill danger'; bp.textContent = '黑名单'; tl.appendChild(bp);
+          bd.appendChild(tl);
+          if (b.alias) {
+            var bsub = document.createElement('div'); bsub.className = 'row-sub'; bsub.textContent = '微信号：' + b.alias; bd.appendChild(bsub);
+          }
+          row.appendChild(bd);
+          row.appendChild(makeChevron());
+          row.addEventListener('click', function () { openContactProfile(b.id); });
+          bl.appendChild(row);
+        });
+        frag.appendChild(bl);
+      }
+
       if (oHits.length) {
         var oh = document.createElement('div'); oh.className = 'search-group-hd'; oh.textContent = '公众号 (' + oHits.length + ')';
         frag.appendChild(oh);
@@ -2310,7 +2382,8 @@
       }},
       {kind: 'labels', title: '标签', badge: 0, count: state.counts.labels || 0, show: state.labelsSupported, onClick: function () { state.labelQuery = ''; navigateTo('labels'); }},
       {kind: 'oa', title: '公众号', badge: 0, count: state.counts.oa || 0, onClick: function () { state.oaQuery = ''; navigateTo('oa'); }},
-      {kind: 'wecom', title: '企业微信联系人', badge: 0, count: state.counts.wecom || 0, onClick: function () { state.wecomQuery = ''; navigateTo('wecom'); }}
+      {kind: 'wecom', title: '企业微信联系人', badge: 0, count: state.counts.wecom || 0, onClick: function () { state.wecomQuery = ''; navigateTo('wecom'); }},
+      {kind: 'blocked', title: '黑名单', badge: 0, count: state.counts.blocked || 0, show: state.marksSupported, onClick: function () { state.blockedQuery = ''; navigateTo('blocked'); }}
     ];
 
     entries.forEach(function (ent) {
@@ -2337,6 +2410,49 @@
       menu.appendChild(row);
     });
     frag.appendChild(menu);
+
+    // 1b. Starred Friends section (pinned at top, matching official WeChat)
+    var starredList = [];
+    state.friends.forEach(function (f) { if (f.starred) starredList.push(f); });
+    state.wecom.forEach(function (w) { if (w.starred) starredList.push(w); });
+    if (starredList.length) {
+      var starHd = document.createElement('div');
+      starHd.className = 'sec-hd';
+      starHd.id = 'az-sec-star';
+      starHd.setAttribute('data-az-sec', '☆');
+      var starLabel = document.createElement('span');
+      starLabel.className = 'sec-hd-star';
+      starLabel.appendChild(makeStarSvg(17, 1.45));
+      starLabel.appendChild(document.createTextNode('星标朋友'));
+      starHd.appendChild(starLabel);
+      frag.appendChild(starHd);
+
+      var starSec = document.createElement('div');
+      starSec.className = 'wx-list';
+      starredList.forEach(function (f) {
+        var row = document.createElement('button');
+        row.className = 'wx-row';
+        row.type = 'button';
+        row.appendChild(makeAvatar(f.avatarUrl, f.nameRendered || f.name, f.id));
+        var bd = document.createElement('div'); bd.className = 'row-body';
+        var tl = document.createElement('div'); tl.className = 'row-title-line';
+        var tt = document.createElement('span'); tt.className = 'row-title'; tt.textContent = f.nameRendered || f.name;
+        tl.appendChild(tt);
+        if (f.company) {
+          var cp = document.createElement('span'); cp.className = 'wecom-corp'; cp.textContent = '@' + f.company;
+          tl.appendChild(cp);
+        }
+        if (f.chatsOnly) {
+          var p = document.createElement('span'); p.className = 'mini-pill muted'; p.textContent = '仅聊天';
+          tl.appendChild(p);
+        }
+        bd.appendChild(tl);
+        row.appendChild(bd);
+        row.addEventListener('click', function () { openContactProfile(f.id); });
+        starSec.appendChild(row);
+      });
+      frag.appendChild(starSec);
+    }
 
     // 2. A-Z Grouped Friend List
     var groupsByLetter = {};
@@ -2403,7 +2519,7 @@
     foot.appendChild(syncBtn);
     frag.appendChild(foot);
 
-    buildAzRail(letters);
+    buildAzRail(starredList.length ? ['☆'].concat(letters) : letters);
     return frag;
   }
 
@@ -3255,9 +3371,66 @@
     return frag;
   }
 
+  // Sub-view: 黑名单
+  function buildBlockedHost() {
+    var frag = document.createDocumentFragment();
+    var q = state.blockedQuery.trim().toLowerCase();
+    var list = state.blocked.filter(function (b) { return matchesItem(b, q); });
+    if (!list.length) {
+      var em = document.createElement('div'); em.className = 'empty-hint';
+      em.textContent = q
+        ? '没有匹配的黑名单联系人'
+        : '黑名单为空。进入好友资料页开启「加入黑名单」即可移入，移入后不再接收对方消息和通话。';
+      frag.appendChild(em);
+      return frag;
+    }
+    var box = document.createElement('div'); box.className = 'person-list';
+    list.forEach(function (b) {
+      var row = document.createElement('button'); row.className = 'person-row'; row.type = 'button';
+      row.appendChild(makeAvatar(b.avatarUrl, b.nameRendered || b.name, b.id));
+      var bd = document.createElement('div'); bd.className = 'row-body';
+      var tl = document.createElement('div'); tl.className = 'row-title-line';
+      var tt = document.createElement('span'); tt.className = 'row-title'; tt.textContent = b.nameRendered || b.name;
+      tl.appendChild(tt);
+      if (b.company) {
+        var cp = document.createElement('span'); cp.className = 'wecom-corp'; cp.textContent = '@' + b.company;
+        tl.appendChild(cp);
+      }
+      bd.appendChild(tl);
+      if (b.nickname && b.nickname !== (b.nameRendered || b.name)) {
+        var sb = document.createElement('div'); sb.className = 'row-sub'; sb.textContent = '昵称：' + b.nickname; bd.appendChild(sb);
+      } else if (b.alias) {
+        var sb2 = document.createElement('div'); sb2.className = 'row-sub'; sb2.textContent = '微信号：' + b.alias; bd.appendChild(sb2);
+      }
+      row.appendChild(bd);
+      row.appendChild(makeChevron());
+      row.addEventListener('click', function () { openContactProfile(b.id); });
+      box.appendChild(row);
+    });
+    frag.appendChild(box);
+    return frag;
+  }
+
+  function renderBlockedView() {
+    var frag = document.createDocumentFragment();
+    frag.appendChild(makeSubbar('黑名单 (' + state.blocked.length + ')', null, false));
+    var body = document.createElement('div'); body.className = 'sub-body';
+    var sb = makeSearchBox(state.blockedQuery, '搜索黑名单联系人', true, function (v) {
+      state.blockedQuery = v;
+      var h = document.getElementById('blockedHost');
+      if (h) { h.textContent = ''; h.appendChild(buildBlockedHost()); }
+    });
+    body.appendChild(sb.box);
+    var host = document.createElement('div'); host.id = 'blockedHost';
+    host.appendChild(buildBlockedHost());
+    body.appendChild(host);
+    frag.appendChild(body);
+    return frag;
+  }
+
   // Root render
   function render() {
-    var sheetViews = {chats_only: 1, groups: 1, new_group: 1, labels: 1, label_detail: 1, label_members: 1, oa: 1, wecom: 1};
+    var sheetViews = {chats_only: 1, groups: 1, new_group: 1, labels: 1, label_detail: 1, label_members: 1, oa: 1, wecom: 1, blocked: 1};
     var isSheet = !state.loading && !state.error && !!sheetViews[state.view];
     var showNativeBack = !state.loading && !state.error && state.view !== 'main';
     document.body.classList.toggle('view-sheet', isSheet);
@@ -3296,6 +3469,7 @@
     else if (state.view === 'label_members') mainEl.appendChild(renderLabelMembersView());
     else if (state.view === 'oa') mainEl.appendChild(renderOaView());
     else if (state.view === 'wecom') mainEl.appendChild(renderWecomView());
+    else if (state.view === 'blocked') mainEl.appendChild(renderBlockedView());
     else mainEl.appendChild(renderMainView());
   }
 
@@ -3312,7 +3486,7 @@
 
   window.addEventListener('pageshow', function (ev) {
     if (ev.persisted) {
-      var sheetViews = {chats_only: 1, groups: 1, new_group: 1, labels: 1, label_detail: 1, label_members: 1, oa: 1, wecom: 1};
+      var sheetViews = {chats_only: 1, groups: 1, new_group: 1, labels: 1, label_detail: 1, label_members: 1, oa: 1, wecom: 1, blocked: 1};
       var isSheet = !state.loading && !state.error && !!sheetViews[state.view];
       var showBack = !state.loading && !state.error && state.view !== 'main';
       syncTgChrome(isSheet, showBack, true);

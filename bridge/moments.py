@@ -180,6 +180,7 @@ class MomentsMixin:
 
             cands = await self.wx.search_contacts(raw, limit=8, relation="friend")
             cands = [c for c in cands if isinstance(c, dict) and c.get("id") and not is_group_id(str(c["id"]))]
+            cands.sort(key=lambda c: bool(c.get("blocked")))
             if not cands:
                 await event.reply(
                     f"没有找到匹配「<b>{_esc(raw)}</b>」的微信好友。\n\n"
@@ -190,10 +191,11 @@ class MomentsMixin:
             if len(cands) == 1:
                 cid = str(cands[0]["id"])
                 cname = cands[0].get("displayName") or cands[0].get("remark") or cands[0].get("nickname") or cid
+                suffix = "（黑名单）" if cands[0].get("blocked") else ""
                 await event.reply(
                     _MOMENTS_OPEN_PROMPT,
                     parse_mode="html",
-                    buttons=[[Button.url(f"{_short(cname, 26)}的朋友圈", wa.moments_link(author=cid))]],
+                    buttons=[[Button.url(f"{_short(cname, 22)}{suffix}的朋友圈", wa.moments_link(author=cid))]],
                     link_preview=False,
                 )
                 return
@@ -206,8 +208,9 @@ class MomentsMixin:
             buttons = []
             for c, cname in zip(cands, names, strict=True):
                 cid = str(c["id"])
-                label = f"{_short(cname, 18)} ({_short(cid, 12)})" if cname in dup_names else _short(cname, 26)
-                buttons.append([Button.url(f"{label}的朋友圈", wa.moments_link(author=cid))])
+                blocked_tag = "🚫 " if c.get("blocked") else ""
+                label = f"{_short(cname, 18)} ({_short(cid, 12)})" if cname in dup_names else _short(cname, 24)
+                buttons.append([Button.url(f"{blocked_tag}{label}的朋友圈", wa.moments_link(author=cid))])
             await event.reply(
                 f"找到 {len(cands)} 位匹配「<b>{_esc(raw)}</b>」的好友：",
                 parse_mode="html",

@@ -29,7 +29,7 @@ from .auth import (
 
 log = logging.getLogger(__name__)
 
-_DIR_TABS = frozenset({"main", "requests", "chats_only", "groups", "new_group", "labels", "oa", "wecom", "add"})
+_DIR_TABS = frozenset({"main", "requests", "chats_only", "groups", "new_group", "labels", "oa", "wecom", "blocked", "add"})
 _DIR_SYSTEM_IDS = frozenset(_CARD_SYSTEM_IDS | _SYSTEM_IDS | {"weixin", "qmessage", "tmessage"})
 _ALPHA_RE = re.compile(r"[A-Za-z]")
 _LABEL_BATCH_MAX = 50
@@ -545,8 +545,42 @@ class DirectoryWebMixin:
                 friends_out: list[dict] = []
                 wecom_map: dict[str, dict] = {}
                 oa_map: dict[str, dict] = {}
+                blocked_map: dict[str, dict] = {}
                 seen_friends: set[str] = set()
                 label_counts: dict[int, int] = {}
+                marks_supported = False
+
+                def _note_marks(raw: dict) -> tuple[bool, bool]:
+                    nonlocal marks_supported
+                    st = raw.get("starred")
+                    bl = raw.get("blocked")
+                    if isinstance(st, bool) or isinstance(bl, bool):
+                        marks_supported = True
+                    return st is True, bl is True
+
+                def _record_blocked(raw: dict, cid: str, *, is_wecom: bool, is_starred: bool) -> None:
+                    if cid in blocked_map:
+                        return
+                    name = _contact_display_name(raw, cid)
+                    py_hint = _extract_py_hint(raw)
+                    company = _extract_openim_company(raw) if is_wecom else ""
+                    allowed_uids.add(cid)
+                    self._seed_contact_cache(cid, _with_thread_prefs(cid, raw), only_complete=True)
+                    blocked_map[cid] = {
+                        "id": cid,
+                        "name": name,
+                        "nameRendered": replace_wx_emojis(name),
+                        "nickname": str(raw.get("nickname") or "").strip(),
+                        "remark": str(raw.get("remark") or "").strip(),
+                        "alias": str(raw.get("alias") or "").strip(),
+                        "company": company,
+                        "isWecom": is_wecom,
+                        "starred": is_starred,
+                        "blocked": True,
+                        "letter": pinyin_initial(name, py_hint=py_hint),
+                        "py": pinyin_initials(name, py_hint=py_hint),
+                        "_sort": pinyin_sort_key(name, py_hint=py_hint),
+                    }
 
                 def _is_system(cid: str, raw: dict) -> bool:
                     cls = raw.get("classification") or {}
@@ -579,9 +613,13 @@ class DirectoryWebMixin:
 
                 def _record_wecom(raw: dict) -> None:
                     cid = str(raw.get("id") or raw.get("username") or "").strip()
-                    if not cid or cid in wecom_map or is_group_id(cid) or not _is_openim(cid):
+                    if not cid or cid in wecom_map or cid in blocked_map or is_group_id(cid) or not _is_openim(cid):
                         return
                     if cid == self_id or cid.endswith("@stranger"):
+                        return
+                    is_starred, is_blocked = _note_marks(raw)
+                    if is_blocked:
+                        _record_blocked(raw, cid, is_wecom=True, is_starred=is_starred)
                         return
                     name = _contact_display_name(raw, cid)
                     py_hint = _extract_py_hint(raw)
@@ -595,6 +633,8 @@ class DirectoryWebMixin:
                         "nickname": str(raw.get("nickname") or "").strip(),
                         "remark": str(raw.get("remark") or "").strip(),
                         "company": company,
+                        "starred": is_starred,
+                        "blocked": False,
                         "letter": pinyin_initial(name, py_hint=py_hint),
                         "py": pinyin_initials(name, py_hint=py_hint),
                         "_sort": pinyin_sort_key(name, py_hint=py_hint),
@@ -612,7 +652,11 @@ class DirectoryWebMixin:
                     if _is_openim(cid):
                         _record_wecom(raw)
                         continue
-                    if cid in seen_friends:
+                    if cid in seen_friends or cid in blocked_map:
+                        continue
+                    is_starred, is_blocked = _note_marks(raw)
+                    if is_blocked:
+                        _record_blocked(raw, cid, is_wecom=False, is_starred=is_starred)
                         continue
                     seen_friends.add(cid)
                     allowed_uids.add(cid)
@@ -634,6 +678,8 @@ class DirectoryWebMixin:
                         "letter": pinyin_initial(name, py_hint=py_hint),
                         "py": pinyin_initials(name, py_hint=py_hint),
                         "chatsOnly": chats_only,
+                        "starred": is_starred,
+                        "blocked": False,
                         "labelIds": lids,
                         "_sort": pinyin_sort_key(name, py_hint=py_hint),
                     })
@@ -655,6 +701,10 @@ class DirectoryWebMixin:
 
                 wecom_out = sorted(wecom_map.values(), key=lambda item: item["_sort"])
                 for item in wecom_out:
+                    item.pop("_sort", None)
+
+                blocked_out = sorted(blocked_map.values(), key=lambda item: item["_sort"])
+                for item in blocked_out:
                     item.pop("_sort", None)
 
                 groups_out: list[dict] = []
@@ -706,6 +756,9 @@ class DirectoryWebMixin:
 
                 chats_only_count = sum(1 for f in friends_out if f["chatsOnly"])
                 saved_groups_count = sum(1 for g in groups_out if g["savedToContacts"])
+                starred_count = sum(1 for f in friends_out if f.get("starred")) + sum(
+                    1 for w in wecom_out if w.get("starred")
+                )
 
                 snap_out = {
                     "friends": friends_out,
@@ -713,10 +766,14 @@ class DirectoryWebMixin:
                     "labels": labels_out,
                     "labelsSupported": labels_supported,
                     "labelsRefreshPending": labels_refresh_pending,
+                    "marksSupported": marks_supported,
                     "officialAccounts": oa_out,
                     "wecom": wecom_out,
+                    "blocked": blocked_out,
                     "counts": {
                         "friends": len(friends_out),
+                        "starred": starred_count,
+                        "blocked": len(blocked_out),
                         "pendingRequests": pending_reqs,
                         "chatsOnly": chats_only_count,
                         "groups": len(groups_out),
@@ -767,8 +824,10 @@ class DirectoryWebMixin:
             "labels": [dict(lb) for lb in snap["labels"]],
             "labelsSupported": snap["labelsSupported"],
             "labelsRefreshPending": snap["labelsRefreshPending"],
+            "marksSupported": bool(snap.get("marksSupported")),
             "officialAccounts": _stamp(snap["officialAccounts"]),
             "wecom": _stamp(snap["wecom"]),
+            "blocked": _stamp(snap.get("blocked") or []),
             "counts": dict(snap["counts"]),
         }
 

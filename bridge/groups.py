@@ -589,7 +589,8 @@ class GroupsMixin:
             cid = str(c.get("id") or "")
             category = (c.get("classification") or {}).get("category")
             return bool(cid) and cid not in seen and not is_group_id(cid) and not cid.startswith("gh_") \
-                and cid not in _SYSTEM_IDS and cid != self._self_wxid and category not in ("business", "system")
+                and cid not in _SYSTEM_IDS and cid != self._self_wxid and category not in ("business", "system") \
+                and c.get("blocked") is not True
 
         def add(c: dict) -> None:
             cid = str(c["id"])
