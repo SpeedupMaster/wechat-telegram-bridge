@@ -3,9 +3,10 @@ from __future__ import annotations
 
 import logging
 
-from telethon import Button
+import httpx
+from telethon import Button, errors
 
-from .formatting import MEDIA_REASONS, _esc, _short
+from .formatting import MEDIA_REASONS, _esc, _fmt_wx_text, _short
 from .wechat import WeChatError, is_group_id
 
 log = logging.getLogger("moments")
@@ -103,8 +104,81 @@ def _share_meta(share: dict | None) -> tuple[str, str, str]:
     return icon, label, url
 
 
+def _moment_post_snippet(post: dict | None) -> str:
+    """Short HTML preview of the referenced Moments post for real-time interaction notifications."""
+    if not isinstance(post, dict) or post.get("deleted"):
+        return ""
+    if raw_text := " ".join(str(post.get("text") or "").split()):
+        return _fmt_wx_text(_short(raw_text, 60))
+    if isinstance(post.get("share"), dict):
+        sh = post["share"]
+        icon, label, _ = _share_meta(sh)
+        stitle = " ".join(str(sh.get("title") or sh.get("subtitle") or "").split())
+        return f"{icon} {_fmt_wx_text(_short(stitle, 50))}" if stitle else f"{icon} {label}"
+    media = [m for m in (post.get("media") or []) if isinstance(m, dict)]
+    if media:
+        if any(m.get("kind") == "video" for m in media):
+            return "🎬 视频动态"
+        return f"📷 {len(media)} 张图片" if len(media) > 1 else "📷 图片动态"
+    return ""
+
+
+def _format_moment_notice(
+    kind: str,
+    from_name: str,
+    comment_text: str,
+    reply_target: str,
+    post_snippet: str,
+) -> str:
+    """Render a `moment_notice.committed` payload into concise Telegram HTML."""
+    who = f"<b>{_esc(from_name)}</b>"
+    body_text = _fmt_wx_text(_short(comment_text, 400)) if comment_text else ""
+
+    if kind == "like":
+        lines = ["❤️ <b>朋友圈点赞</b>", f"{who} 赞了你的朋友圈"]
+        if post_snippet:
+            lines.append(f"<blockquote>{post_snippet}</blockquote>")
+        return "\n".join(lines)
+
+    if kind == "reply":
+        target = "你" if not reply_target or reply_target == "你" else f"<b>{_esc(reply_target)}</b>"
+        lines = ["💬 <b>朋友圈回复</b>", f"{who} 回复了{target}" + ("：" if body_text else "")]
+        if body_text:
+            lines.append(f"<blockquote>{body_text}</blockquote>")
+        if post_snippet:
+            lines.append(f"<i>动态：{post_snippet}</i>")
+        return "\n".join(lines)
+
+    if kind == "comment":
+        lines = ["💬 <b>朋友圈评论</b>", f"{who} 评论了你的朋友圈" + ("：" if body_text else "")]
+        if body_text:
+            lines.append(f"<blockquote>{body_text}</blockquote>")
+        if post_snippet:
+            lines.append(f"<i>动态：{post_snippet}</i>")
+        return "\n".join(lines)
+
+    if kind == "mention":
+        lines = ["🔔 <b>朋友圈提醒</b>", f"{who} 在朋友圈提到了你" + ("：" if body_text else "")]
+        if body_text:
+            lines.append(f"<blockquote>{body_text}</blockquote>")
+            if post_snippet:
+                lines.append(f"<i>动态：{post_snippet}</i>")
+        elif post_snippet:
+            lines.append(f"<blockquote>{post_snippet}</blockquote>")
+        return "\n".join(lines)
+
+    lines = ["🔔 <b>朋友圈互动</b>", f"{who} 与你的朋友圈有新互动" + ("：" if body_text else "")]
+    if body_text:
+        lines.append(f"<blockquote>{body_text}</blockquote>")
+        if post_snippet:
+            lines.append(f"<i>动态：{post_snippet}</i>")
+    elif post_snippet:
+        lines.append(f"<blockquote>{post_snippet}</blockquote>")
+    return "\n".join(lines)
+
+
 class MomentsMixin:
-    """WeChat Moments Mini App entry commands. Mixed into Bridge."""
+    """WeChat Moments Mini App entry commands and real-time notice pushes. Mixed into Bridge."""
 
     def _moments_web_url(self, *, author: str = "", moment_id: str = "") -> str | None:
         wa = getattr(self, "web_app", None)
@@ -122,6 +196,86 @@ class MomentsMixin:
             if remark or nick:
                 return remark or nick
         return fb or uid_s or "未知用户"
+
+    # --- real-time interaction notifications (agent-wechat >= 4.4.0 #1156) --------
+    async def on_moment_notice_committed(self, data: dict) -> None:
+        """Push a real-time Moments like/comment/reply/mention notice to the owner's bot chat."""
+        if not self.cfg.bridge.moment_notifications:
+            return
+        nid = str(data.get("id") or "").strip()
+        mid = str(data.get("momentId") or "").strip()
+        if not nid or not mid:
+            return
+        if self.store.get_moment_notice(nid) is not None:
+            return
+        # Muted posts arrive read (`unread: False`); skip muted or already-read notices.
+        if data.get("unread") is False:
+            return
+        frm = str(data.get("from") or "").strip()
+        if frm and self._self_wxid and frm == self._self_wxid:
+            return
+        try:
+            at_ts = int(data["at"]) if data.get("at") is not None else 0
+        except (TypeError, ValueError):
+            at_ts = 0
+        since = float(getattr(self, "since", 0) or 0)
+        if at_ts > 0 and since > 0 and at_ts < since - 60:
+            return
+
+        kind = str(data.get("kind") or "other").strip().lower()
+        from_name = await self._moment_person_name(frm, data.get("fromName"))
+        comment_text = str(data.get("text") or "").strip()
+        reply_target = ""
+        if kind == "reply" and isinstance(data.get("replyTo"), dict):
+            rt_user = str(data["replyTo"].get("user") or "").strip()
+            if rt_user:
+                reply_target = (
+                    "你" if (self._self_wxid and rt_user == self._self_wxid)
+                    else await self._moment_person_name(rt_user)
+                )
+
+        post_snippet = ""
+        try:
+            post = await self.wx.moment(mid, refresh=False)
+            post_snippet = _moment_post_snippet(post)
+        except (WeChatError, httpx.HTTPError, OSError):
+            post_snippet = ""
+
+        msg_html = _format_moment_notice(kind, from_name, comment_text, reply_target, post_snippet)
+        buttons = None
+        if url := self._moments_web_url(moment_id=mid):
+            buttons = [[Button.url("📸 查看动态", url)]]
+
+        sent = await self.notify(msg_html, parse_mode="html", buttons=buttons, link_preview=False)
+        if sent is not None and getattr(sent, "id", None) is not None and self.owner_id:
+            self.store.save_moment_notice(
+                nid, mid, str(data.get("commentId") or "").strip(), self.owner_id, int(sent.id), msg_html,
+            )
+
+    async def on_moment_notice_removed(self, data: dict) -> None:
+        """Mark a previously pushed Moments notification when its comment is deleted."""
+        nid = str(data.get("id") or "").strip()
+        mid = str(data.get("momentId") or "").strip()
+        cid = str(data.get("commentId") or "").strip()
+        rec = self.store.find_moment_notice(notice_id=nid, moment_id=mid, comment_id=cid)
+        if rec is None or rec["removed"]:
+            return
+        base_html = rec["tg_text"] or "💬 <b>朋友圈互动</b>"
+        marker = "<i>↩️ 该评论已被删除</i>"
+        updated_html = base_html if marker in base_html else f"{base_html}\n\n{marker}"
+        buttons = None
+        if url := self._moments_web_url(moment_id=rec["moment_id"]):
+            buttons = [[Button.url("📸 查看动态", url)]]
+        try:
+            await self.bot.edit_message(
+                rec["tg_chat"], rec["tg_msg"], updated_html,
+                parse_mode="html", buttons=buttons, link_preview=False,
+            )
+        except errors.MessageNotModifiedError:
+            pass
+        except Exception as e:
+            log.info("Could not mark removed moment notice %s: %s", rec["notice_id"], e)
+        self.store.mark_moment_notice_removed(rec["notice_id"], updated_html)
 
     # --- commands -----------------------------------------------------------------
     async def cmd_moments(self, event, arg: str = "") -> None:

@@ -12,6 +12,7 @@ SENT_MAX_ROWS = 5_000
 MSGMAP_MAX_ROWS = 100_000
 ARTICLES_MAX_ROWS = 20_000
 HISTORIES_MAX_ROWS = 20_000
+MOMENT_NOTICES_MAX_ROWS = 2_000
 PRUNE_EVERY_WRITES = 200
 
 SCHEMA = """
@@ -101,6 +102,18 @@ CREATE TABLE IF NOT EXISTS tg_fwd_index (
 );
 CREATE INDEX IF NOT EXISTS tg_fwd_index_date ON tg_fwd_index (tg_date, sender_kind);
 CREATE INDEX IF NOT EXISTS tg_fwd_index_media ON tg_fwd_index (media_uid, tg_date);
+-- Delivered Moments interaction notifications (agent-wechat >= 4.4.0 `moment_notice.committed` / `.removed`).
+CREATE TABLE IF NOT EXISTS moment_notices (
+    notice_id  TEXT PRIMARY KEY,
+    moment_id  TEXT NOT NULL,
+    comment_id TEXT NOT NULL DEFAULT '',
+    tg_chat    INTEGER NOT NULL,
+    tg_msg     INTEGER NOT NULL,
+    tg_text    TEXT NOT NULL DEFAULT '',
+    removed    INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS moment_notices_comment ON moment_notices (moment_id, comment_id);
 """
 
 
@@ -108,6 +121,7 @@ class Store:
     def __init__(self, path: Path, *, max_sent: int = SENT_MAX_ROWS,
                  max_msgmap: int = MSGMAP_MAX_ROWS, max_articles: int = ARTICLES_MAX_ROWS,
                  max_histories: int = HISTORIES_MAX_ROWS,
+                 max_moment_notices: int = MOMENT_NOTICES_MAX_ROWS,
                  prune_interval: int = PRUNE_EVERY_WRITES):
         self.db = sqlite3.connect(path, isolation_level=None)
         self.db.execute("PRAGMA journal_mode=WAL")
@@ -121,6 +135,7 @@ class Store:
         self._max_msgmap = max(0, int(max_msgmap))
         self._max_articles = max(0, int(max_articles))
         self._max_histories = max(0, int(max_histories))
+        self._max_moment_notices = max(0, int(max_moment_notices))
         self._prune_interval = max(0, int(prune_interval))
         self._write_count = 0
 
@@ -168,7 +183,8 @@ class Store:
         return max(0, cur.rowcount)
 
     def prune(self, *, max_sent: int | None = None, max_msgmap: int | None = None,
-              max_articles: int | None = None, max_histories: int | None = None) -> dict[str, int]:
+              max_articles: int | None = None, max_histories: int | None = None,
+              max_moment_notices: int | None = None) -> dict[str, int]:
         """Trim unbounded history tables down to their latest `rowid` high-water marks."""
         limits = (
             ("sent", self._max_sent if max_sent is None else max(0, int(max_sent))),
@@ -176,6 +192,10 @@ class Store:
             ("tg_fwd_index", self._max_msgmap if max_msgmap is None else max(0, int(max_msgmap))),
             ("articles", self._max_articles if max_articles is None else max(0, int(max_articles))),
             ("chat_histories", self._max_histories if max_histories is None else max(0, int(max_histories))),
+            (
+                "moment_notices",
+                self._max_moment_notices if max_moment_notices is None else max(0, int(max_moment_notices)),
+            ),
         )
         candidates = [(t, k) for t, k in limits if self._table_may_exceed(t, k)]
         removed = {t: 0 for t, _ in limits}
@@ -745,3 +765,84 @@ class Store:
             "sources": sources,
             "created_at": row[5],
         }
+
+    # --- Moments real-time interaction notifications (agent-wechat >= 4.4.0) ---
+    @staticmethod
+    def _moment_notice_row(row) -> dict | None:
+        if not row:
+            return None
+        return {
+            "notice_id": row[0],
+            "moment_id": row[1],
+            "comment_id": row[2],
+            "tg_chat": row[3],
+            "tg_msg": row[4],
+            "tg_text": row[5],
+            "removed": bool(row[6]),
+            "created_at": row[7],
+        }
+
+    def get_moment_notice(self, notice_id: str) -> dict | None:
+        nid = str(notice_id or "").strip()
+        if not nid:
+            return None
+        row = self.db.execute(
+            "SELECT notice_id, moment_id, comment_id, tg_chat, tg_msg, tg_text, removed, created_at "
+            "FROM moment_notices WHERE notice_id=?",
+            (nid,),
+        ).fetchone()
+        return self._moment_notice_row(row)
+
+    def find_moment_notice(
+        self, *, notice_id: str = "", moment_id: str = "", comment_id: str = "",
+    ) -> dict | None:
+        if notice_id and (hit := self.get_moment_notice(notice_id)):
+            return hit
+        mid = str(moment_id or "").strip()
+        cid = str(comment_id or "").strip()
+        if mid and cid:
+            row = self.db.execute(
+                "SELECT notice_id, moment_id, comment_id, tg_chat, tg_msg, tg_text, removed, created_at "
+                "FROM moment_notices WHERE moment_id=? AND comment_id=? ORDER BY rowid DESC LIMIT 1",
+                (mid, cid),
+            ).fetchone()
+            return self._moment_notice_row(row)
+        return None
+
+    def save_moment_notice(
+        self,
+        notice_id: str,
+        moment_id: str,
+        comment_id: str,
+        tg_chat: int,
+        tg_msg: int,
+        tg_text: str,
+    ) -> None:
+        self.db.execute(
+            "INSERT INTO moment_notices(notice_id, moment_id, comment_id, tg_chat, tg_msg, tg_text, removed, created_at) "
+            "VALUES(?, ?, ?, ?, ?, ?, 0, ?) "
+            "ON CONFLICT(notice_id) DO UPDATE SET tg_chat=excluded.tg_chat, tg_msg=excluded.tg_msg, "
+            "tg_text=excluded.tg_text",
+            (
+                str(notice_id).strip(),
+                str(moment_id).strip(),
+                str(comment_id or "").strip(),
+                int(tg_chat),
+                int(tg_msg),
+                str(tg_text or ""),
+                int(time.time()),
+            ),
+        )
+        self._maybe_prune()
+
+    def mark_moment_notice_removed(self, notice_id: str, tg_text: str | None = None) -> None:
+        nid = str(notice_id or "").strip()
+        if not nid:
+            return
+        if tg_text is not None:
+            self.db.execute(
+                "UPDATE moment_notices SET removed=1, tg_text=? WHERE notice_id=?",
+                (str(tg_text), nid),
+            )
+        else:
+            self.db.execute("UPDATE moment_notices SET removed=1 WHERE notice_id=?", (nid,))

@@ -417,6 +417,28 @@ class MomentsHiddenWithoutWebAppTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(_format_location({"city": "上海", "name": "上海外滩", "address": "上海"}), "上海 · 上海外滩")
         self.assertEqual(_format_location(None), "")
 
+    async def test_v44_moment_notice_pushed_without_web_app_no_button(self):
+        self.daemon.add_post(
+            "10000000000099", "wxid_me", text="今天天气真好", kind="text",
+        )
+        sent_before = len(self.b.bot.sent)
+        await self.b.handle_event({
+            "cursor": "501", "kind": "moment_notice.committed",
+            "data": {
+                "id": "8101", "momentId": "10000000000099", "kind": "like",
+                "from": BOB, "fromName": "Wang", "text": "",
+                "commentId": None, "replyTo": None,
+                "at": int(time.time()), "unread": True, "relatedToMe": True,
+            },
+        })
+        self.assertEqual(len(self.b.bot.sent), sent_before + 1)
+        m = self.b.bot.sent[-1]
+        self.assertEqual(m.chat, 999)
+        self.assertIn("朋友圈点赞", m.text)
+        self.assertIn("<b>小王</b> 赞了你的朋友圈", m.text)
+        self.assertIn("今天天气真好", m.text)
+        self.assertIsNone(m.kwargs.get("buttons"))
+
 
 def _make_init_data(bot_token: str, user_id: int) -> str:
     pairs = {
@@ -1366,6 +1388,170 @@ class MomentsMiniAppTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("vm.full === false", html_src)
         self.assertNotIn("backdrop-filter", html_src)
         self.assertNotIn(".src !== ", html_src)
+
+    async def test_v44_realtime_moment_notice_committed_removed_dedup_and_filters(self):
+        from bridge.config import load_config
+        from bridge.core import _event_session_key
+
+        now_ts = int(time.time())
+        self.b.since = float(now_ts - 120)
+
+        # 1) Event session key serializes committed & removed for the same momentId
+        self.assertEqual(
+            _event_session_key({"kind": "moment_notice.committed", "data": {"momentId": "10000000000001"}}),
+            "moment:10000000000001",
+        )
+        self.assertEqual(
+            _event_session_key({"kind": "moment_notice.removed", "data": {"momentId": "10000000000001"}}),
+            "moment:10000000000001",
+        )
+
+        # 2) Like notice -> owner bot chat message with post snippet + Mini App single-post button
+        sent_before = len(self.b.bot.sent)
+        await self.b.handle_event({
+            "cursor": "601", "kind": "moment_notice.committed",
+            "data": {
+                "id": "9501", "momentId": "10000000000001", "kind": "like",
+                "from": BOB, "fromName": "Wang", "text": "",
+                "commentId": None, "replyTo": None,
+                "at": now_ts, "unread": True, "relatedToMe": True,
+            },
+        })
+        self.assertEqual(len(self.b.bot.sent), sent_before + 1)
+        m_like = self.b.bot.sent[-1]
+        self.assertEqual(m_like.chat, 999)
+        self.assertIn("朋友圈点赞", m_like.text)
+        self.assertIn("<b>小王</b> 赞了你的朋友圈", m_like.text)
+        self.assertIn("九宫格测试😁", m_like.text)
+        self.assertEqual(_btn_url(m_like.kwargs["buttons"][0][0]), "https://t.me/mybot/app?startapp=m_p_10000000000001")
+
+        # 3) Comment notice -> emoji converted + comment blockquote + post snippet, then removed edits in place
+        await self.b.handle_event({
+            "cursor": "602", "kind": "moment_notice.committed",
+            "data": {
+                "id": "9502", "momentId": "10000000000001", "kind": "comment",
+                "from": ALICE, "fromName": "Alice", "text": "拍得真好看[玫瑰]",
+                "commentId": "301", "replyTo": None,
+                "at": now_ts, "unread": True, "relatedToMe": True,
+            },
+        })
+        m_cm = self.b.bot.sent[-1]
+        self.assertIn("朋友圈评论", m_cm.text)
+        self.assertIn("<b>陈明</b> 评论了你的朋友圈", m_cm.text)
+        self.assertIn("拍得真好看🌹", m_cm.text)
+        self.assertIn("动态：九宫格测试😁", m_cm.text)
+
+        # Replay of same notice id is deduplicated
+        count_after_cm = len(self.b.bot.sent)
+        await self.b.handle_event({
+            "cursor": "602", "kind": "moment_notice.committed",
+            "data": {
+                "id": "9502", "momentId": "10000000000001", "kind": "comment",
+                "from": ALICE, "fromName": "Alice", "text": "拍得真好看[玫瑰]",
+                "commentId": "301", "replyTo": None,
+                "at": now_ts, "unread": True, "relatedToMe": True,
+            },
+        })
+        self.assertEqual(len(self.b.bot.sent), count_after_cm)
+
+        # moment_notice.removed edits the pushed notification in place and stays idempotent
+        await self.b.handle_event({
+            "cursor": "603", "kind": "moment_notice.removed",
+            "data": {"id": "9502", "momentId": "10000000000001", "commentId": "301"},
+        })
+        self.assertIn("该评论已被删除", m_cm.text)
+        self.assertEqual(_btn_url(m_cm.kwargs["buttons"][0][0]), "https://t.me/mybot/app?startapp=m_p_10000000000001")
+        edits_after = len(self.b.bot.edited)
+        await self.b.handle_event({
+            "cursor": "603", "kind": "moment_notice.removed",
+            "data": {"id": "9502", "momentId": "10000000000001", "commentId": "301"},
+        })
+        self.assertEqual(len(self.b.bot.edited), edits_after)
+
+        # 4) Reply to self vs reply to friend + mention on share-card post
+        await self.b.handle_event({
+            "cursor": "604", "kind": "moment_notice.committed",
+            "data": {
+                "id": "9503", "momentId": "10000000000001", "kind": "reply",
+                "from": BOB, "fromName": "Wang", "text": "周末一起去",
+                "commentId": "302", "replyTo": {"id": "1", "user": "wxid_me"},
+                "at": now_ts, "unread": True, "relatedToMe": True,
+            },
+        })
+        self.assertIn("<b>小王</b> 回复了你", self.b.bot.sent[-1].text)
+        self.assertIn("周末一起去", self.b.bot.sent[-1].text)
+
+        await self.b.handle_event({
+            "cursor": "605", "kind": "moment_notice.committed",
+            "data": {
+                "id": "9504", "momentId": "10000000000001", "kind": "reply",
+                "from": BOB, "fromName": "Wang", "text": "同意",
+                "commentId": "303", "replyTo": {"id": "301", "user": ALICE},
+                "at": now_ts, "unread": True, "relatedToMe": False,
+            },
+        })
+        self.assertIn("<b>小王</b> 回复了<b>陈明</b>", self.b.bot.sent[-1].text)
+
+        self.daemon.add_post(
+            "10000000000095", ALICE, text="", kind="share",
+            share={"kind": "article", "title": "实用指南", "url": "https://example.com/guide"},
+        )
+        await self.b.handle_event({
+            "cursor": "606", "kind": "moment_notice.committed",
+            "data": {
+                "id": "9505", "momentId": "10000000000095", "kind": "mention",
+                "from": ALICE, "fromName": "Alice", "text": "",
+                "commentId": None, "replyTo": None,
+                "at": now_ts, "unread": True, "relatedToMe": True,
+            },
+        })
+        self.assertIn("朋友圈提醒", self.b.bot.sent[-1].text)
+        self.assertIn("📄 实用指南", self.b.bot.sent[-1].text)
+
+        # 5) Filters: muted (unread=False), self-action, stale pre-since notice, and config toggle off
+        before_filters = len(self.b.bot.sent)
+        for ev_data in (
+            {"id": "9601", "momentId": "10000000000001", "kind": "like", "from": BOB, "text": "",
+             "commentId": None, "replyTo": None, "at": now_ts, "unread": False, "relatedToMe": True},
+            {"id": "9602", "momentId": "10000000000001", "kind": "like", "from": "wxid_me", "text": "",
+             "commentId": None, "replyTo": None, "at": now_ts, "unread": True, "relatedToMe": True},
+            {"id": "9603", "momentId": "10000000000001", "kind": "like", "from": BOB, "text": "",
+             "commentId": None, "replyTo": None, "at": now_ts - 600, "unread": True, "relatedToMe": True},
+        ):
+            await self.b.handle_event({"cursor": "610", "kind": "moment_notice.committed", "data": ev_data})
+        self.assertEqual(len(self.b.bot.sent), before_filters)
+
+        self.b.cfg.bridge.moment_notifications = False
+        try:
+            await self.b.handle_event({
+                "cursor": "611", "kind": "moment_notice.committed",
+                "data": {
+                    "id": "9604", "momentId": "10000000000001", "kind": "like",
+                    "from": BOB, "text": "", "commentId": None, "replyTo": None,
+                    "at": now_ts, "unread": True, "relatedToMe": True,
+                },
+            })
+            self.assertEqual(len(self.b.bot.sent), before_filters)
+        finally:
+            self.b.cfg.bridge.moment_notifications = True
+
+        # 6) Store pruning trims moment_notices down to configured limit
+        pruned = self.b.store.prune(max_moment_notices=2)
+        self.assertGreaterEqual(pruned["moment_notices"], 3)
+        self.assertIsNone(self.b.store.get_moment_notice("9501"))
+        self.assertIsNotNone(self.b.store.get_moment_notice("9505"))
+
+        # 7) Config env var MOMENT_NOTIFICATIONS parses boolean cleanly
+        cfg_off = load_config(
+            Path(self.tmp.name) / "missing.toml",
+            {"TG_BOT_TOKEN": "1:tok", "WECHAT_TOKEN": "wx", "MOMENT_NOTIFICATIONS": "false"},
+        )
+        self.assertFalse(cfg_off.bridge.moment_notifications)
+        cfg_def = load_config(
+            Path(self.tmp.name) / "missing.toml",
+            {"TG_BOT_TOKEN": "1:tok", "WECHAT_TOKEN": "wx"},
+        )
+        self.assertTrue(cfg_def.bridge.moment_notifications)
 
 
 if __name__ == "__main__":

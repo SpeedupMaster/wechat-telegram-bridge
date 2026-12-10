@@ -189,6 +189,8 @@ def _proxy(url: str):
 def _event_session_key(event: dict) -> str:
     data = event.get("data") or {}
     kind = str(event.get("kind") or "")
+    if mid := data.get("momentId"):
+        return f"moment:{mid}"
     key = data.get("threadId") or data.get("groupId") or data.get("contactId") or kind
     return str(key)
 
@@ -810,6 +812,10 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
                 if self.web_app is not None:
                     self.web_app.invalidate_directory()
                 await self.on_friend_request_event(data)
+            elif kind == "moment_notice.committed":
+                await self.on_moment_notice_committed(data)
+            elif kind == "moment_notice.removed":
+                await self.on_moment_notice_removed(data)
             elif kind in ("contact.updated", "contacts.updated"):
                 # agent-wechat v4.4.0 (#1164) replaced `contacts.updated` with `contact.updated`;
                 # keep the old kind for replaying pre-upgrade event logs and older daemons.
