@@ -202,7 +202,7 @@ class ContactsWebMixin:
         prev_entry = self._contact_cache.get(uid)
         if prev_entry is not None:
             prev_data = prev_entry[0]
-            for k in ("_threadMuted", "_threadPinned"):
+            for k in ("_threadMuted", "_threadPinned", "_threadFolded", "_threadFoldSupported"):
                 if k not in rec and k in prev_data:
                     rec[k] = prev_data[k]
         self._contact_cache[uid] = (rec, time.monotonic())
@@ -249,6 +249,9 @@ class ContactsWebMixin:
                         rec["_threadMuted"] = th["muted"]
                     if isinstance(th.get("pinned"), bool):
                         rec["_threadPinned"] = th["pinned"]
+                    if "folded" in th:
+                        rec["_threadFolded"] = bool(th.get("folded"))
+                        rec["_threadFoldSupported"] = True
                 self._seed_contact_cache(wx_id, rec)
                 return rec
 
@@ -346,6 +349,8 @@ class ContactsWebMixin:
         remark_override: tuple[bool, str | None] = (False, None),
         starred_override: tuple[bool, bool] = (False, False),
         blocked_override: tuple[bool, bool] = (False, False),
+        folded_override: tuple[bool, bool] = (False, False),
+        pinned_override: tuple[bool, bool] = (False, False),
         force_contact: bool = False,
         force_labels: bool = False,
     ) -> dict:
@@ -448,6 +453,21 @@ class ContactsWebMixin:
         raw_pinned = contact.get("_threadPinned")
         if not isinstance(raw_pinned, bool):
             raw_pinned = contact.get("pinned")
+        pinned_val = bool(raw_pinned)
+        if pinned_override[0] and pinned_val != pinned_override[1]:
+            pinned_val = pinned_override[1]
+        fold_supported = bool(
+            contact.get("_threadFoldSupported")
+            or isinstance(contact.get("_threadFolded"), bool)
+            or folded_override[0]
+        )
+        raw_folded = contact.get("_threadFolded")
+        folded_val = bool(raw_folded) if isinstance(raw_folded, bool) else False
+        fold_syncing = False
+        if folded_override[0] and folded_val != folded_override[1]:
+            folded_val = folded_override[1]
+            fold_syncing = True
+        can_fold = bool(can_chat_settings and fold_supported)
         raw_starred = contact.get("starred")
         raw_blocked = contact.get("blocked")
         marks_supported = (
@@ -491,7 +511,10 @@ class ContactsWebMixin:
                 "relationLabel": _RELATION_LABELS.get(relation, relation),
                 "avatarUrl": avatar_url,
                 "muted": bool(raw_muted) if can_chat_settings else None,
-                "pinned": bool(raw_pinned) if can_chat_settings else None,
+                "pinned": pinned_val if can_chat_settings else None,
+                "folded": folded_val if can_fold else None,
+                "foldSyncing": fold_syncing,
+                "canFold": can_fold,
                 "starred": starred if marks_supported else None,
                 "blocked": blocked if marks_supported else None,
                 "marksSyncing": marks_syncing,
@@ -648,6 +671,8 @@ class ContactsWebMixin:
 
             if action == "set_mute":
                 muted = bool(payload.get("muted"))
+                prev_entry = self._contact_cache.get(wx_id)
+                was_folded = bool(prev_entry[0].get("_threadFolded")) if prev_entry is not None else False
                 op = await self.bridge.wx.set_thread_muted(wx_id, muted, f"ct-mute-{secrets.token_hex(8)}")
                 if op.get("state") not in OP_OK:
                     res_op = op.get("result") if isinstance(op.get("result"), dict) else {}
@@ -663,7 +688,12 @@ class ContactsWebMixin:
                     )
                 self.invalidate_contact(wx_id)
                 state = await self._build_contact_state(wx_id, eid, ticket, force_contact=True)
-                msg = "已开启消息免打扰" if muted else "已关闭消息免打扰"
+                if muted:
+                    msg = "已开启消息免打扰"
+                elif was_folded and state["contact"].get("folded") is False:
+                    msg = "已关闭消息免打扰，已自动取消折叠"
+                else:
+                    msg = "已关闭消息免打扰"
                 return web.json_response(
                     {"ticket": ticket, "ok": True, "message": msg, **state},
                     headers={"Cache-Control": "no-store"},
@@ -687,6 +717,46 @@ class ContactsWebMixin:
                 self.invalidate_contact(wx_id)
                 state = await self._build_contact_state(wx_id, eid, ticket, force_contact=True)
                 msg = "已置顶该聊天" if pinned else "已取消置顶"
+                return web.json_response(
+                    {"ticket": ticket, "ok": True, "message": msg, **state},
+                    headers={"Cache-Control": "no-store"},
+                )
+
+            if action == "set_fold":
+                folded = bool(payload.get("folded"))
+                prev_entry = self._contact_cache.get(wx_id)
+                was_pinned = bool(prev_entry[0].get("_threadPinned")) if prev_entry is not None else False
+                op = await self.bridge.wx.set_thread_folded(wx_id, folded)
+                if op.get("state") not in OP_OK:
+                    res_op = op.get("result") if isinstance(op.get("result"), dict) else {}
+                    if res_op.get("partial"):
+                        self.invalidate_contact(wx_id)
+                    err_msg = (
+                        "没有收到微信回执，结果不确定，请稍后重试"
+                        if res_op.get("remoteOutcome") == "unknown" and res_op.get("retryable") is True
+                        else op_error(op)
+                    )
+                    return web.json_response(
+                        {"error": err_msg},
+                        status=400,
+                        headers={"Cache-Control": "no-store"},
+                    )
+                self.invalidate_contact(wx_id)
+                ov_kw: dict[str, tuple[bool, bool]] = {}
+                if _is_openim(wx_id):
+                    ov_kw["folded_override"] = (True, folded)
+                    if folded and was_pinned:
+                        ov_kw["pinned_override"] = (True, False)
+                state = await self._build_contact_state(wx_id, eid, ticket, force_contact=True, **ov_kw)
+                if state["contact"].get("foldSyncing"):
+                    msg = "已提交折叠设置，等待企业微信同步" if folded else "已提交取消折叠，等待企业微信同步"
+                elif folded:
+                    if was_pinned and state["contact"].get("pinned") is False:
+                        msg = "已折叠到「折叠的群聊」，已自动取消置顶"
+                    else:
+                        msg = "已折叠到「折叠的群聊」"
+                else:
+                    msg = "已取消折叠"
                 return web.json_response(
                     {"ticket": ticket, "ok": True, "message": msg, **state},
                     headers={"Cache-Control": "no-store"},

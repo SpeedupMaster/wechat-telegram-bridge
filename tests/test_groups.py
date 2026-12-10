@@ -49,15 +49,27 @@ class GroupDaemon(FakeDaemon):
         key = request.headers.get("idempotency-key")
         mutation = (
             (rest[0] == "groups" and m in ("POST", "PATCH", "PUT", "DELETE") and not rest[-1] == "refresh")
-            or (rest[0] == "threads" and len(rest) == 3 and rest[2] in ("notifications", "pin"))
+            or (rest[0] == "threads" and len(rest) == 3 and rest[2] in ("notifications", "pin", "fold"))
         )
         if mutation:
             if self.mutation_error:
                 st, code = self.mutation_error
                 return httpx.Response(st, json={"error": {"code": code}})
             body = json.loads(request.content) if request.content else None
+            if rest[0] == "threads" and len(rest) == 3 and rest[2] == "fold":
+                assert key is None, "thread fold must not send Idempotency-Key"
+                tid = rest[1]
+                if tid.endswith("@im.chatroom"):
+                    return httpx.Response(409, json={"error": {"code": "ordinary_group_required"}})
+                want_fold = bool((body or {}).get("folded"))
+                cur_muted = bool(
+                    self.threads.get(tid, {}).get("muted")
+                    or self.groups.get(tid, {}).get("muted")
+                )
+                if want_fold and not cur_muted:
+                    return httpx.Response(409, json={"error": {"code": "fold_requires_mute"}})
             repeatable = (
-                (rest[0] == "threads" and len(rest) == 3 and rest[2] in ("notifications", "pin"))
+                (rest[0] == "threads" and len(rest) == 3 and rest[2] in ("notifications", "pin", "fold"))
                 or (rest[0] == "groups" and len(rest) == 3 and rest[2] == "my-name" and m == "PUT")
                 or (rest[0] == "groups" and len(rest) == 3 and rest[2] == "announcement" and m == "DELETE")
                 or (rest[0] == "groups" and len(rest) == 2 and m == "PATCH"
@@ -74,9 +86,16 @@ class GroupDaemon(FakeDaemon):
                         self.groups[rest[1]]["muted"] = body["muted"]
                     if rest[1] in self.threads:
                         self.threads[rest[1]]["muted"] = body["muted"]
+                        if not body["muted"] and not rest[1].endswith("@openim") and "folded" in self.threads[rest[1]]:
+                            self.threads[rest[1]]["folded"] = False
                 elif rest[2] == "pin":
                     if rest[1] in self.threads:
                         self.threads[rest[1]]["pinned"] = body["pinned"]
+                elif rest[2] == "fold":
+                    if rest[1] in self.threads:
+                        self.threads[rest[1]]["folded"] = bool(body["folded"])
+                        if body["folded"]:
+                            self.threads[rest[1]]["pinned"] = False
             if op["state"] == "succeeded" and rest[:3:2] == ["groups", "my-name"] and rest[1] in self.groups:
                 self.groups[rest[1]]["myDisplayName"] = body["displayName"] or None
             if op["state"] == "succeeded" and rest[0] == "groups" and len(rest) == 2 and m == "PATCH" and rest[1] in self.groups:
@@ -625,6 +644,82 @@ class GroupTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.daemon.mutations[-1][:3], ("PUT", f"threads/{wecom_id}/pin", {"pinned": True}))
         self.assertTrue(self.daemon.threads[wecom_id]["pinned"])
         self.assertIn("已置顶该微信会话", self.b.bot.sent[-1].text)
+
+    async def test_v43_fold_unfold_commands_card_and_thread_list_filter(self):
+        # 1) Legacy list_threads() without folded arg omits ?folded= (safe on <= 4.2.0)
+        self.daemon.reject_folded_query = True
+        all_rows = await self.b.wx.list_threads(limit=20)
+        self.assertTrue(any(r["id"] == ROOM for r in all_rows))
+        self.assertNotIn("folded", self.daemon.thread_list_queries[-1])
+        self.daemon.reject_folded_query = False
+
+        # 2) Folding unmuted group returns friendly fold_requires_mute error
+        self.daemon.threads[ROOM]["folded"] = False
+        err = await self.send("/fold")
+        self.assertIn("消息免打扰", err.text)
+
+        # 3) Mute + pin, then /fold succeeds with no Idempotency-Key and auto-unpins
+        await self.send("/mute")
+        await self.send("/pin")
+        self.assertTrue(self.daemon.threads[ROOM]["pinned"])
+
+        folded_msg = await self.send("/fold")
+        self.assertIn("已折叠该微信会话到「折叠的群聊」", folded_msg.text)
+        self.assertEqual(self.daemon.mutations[-1], ("PUT", f"threads/{ROOM}/fold", {"folded": True}, None))
+        self.assertTrue(self.daemon.threads[ROOM]["folded"])
+        self.assertFalse(self.daemon.threads[ROOM]["pinned"])
+
+        # 4) list_threads(folded=True|False) filters accurately (None counts as unfolded)
+        self.daemon.add_thread("wxid_bob", "Bob")
+        self.daemon.threads["wxid_bob"]["folded"] = None
+        folded_only = await self.b.wx.list_threads(limit=20, folded=True)
+        unfolded_only = await self.b.wx.list_threads(limit=20, folded=False)
+        self.assertEqual([t["id"] for t in folded_only], [ROOM])
+        self.assertEqual([t["id"] for t in unfolded_only], ["wxid_bob"])
+
+        # 5) Group card displays fold state and inline unfold/fold button when muted or folded
+        card = await self.send("/group")
+        self.assertIn("折叠群聊：📂 已折叠到「折叠的群聊」", card.text)
+        self.assertIn("📂 取消折叠", self.labels(card.kwargs["buttons"]))
+        cb = await self.click(card.kwargs["buttons"], "取消折叠")
+        self.assertIn("已取消折叠", cb.edits[-1][0])
+        self.assertFalse(self.daemon.threads[ROOM]["folded"])
+        self.assertIn("📂 折叠该群聊", self.labels(cb.edits[-1][1]["buttons"]))
+
+        # Re-fold then /unmute auto-unfolds ordinary group
+        await self.send("/fold")
+        self.assertTrue(self.daemon.threads[ROOM]["folded"])
+        await self.send("/unmute")
+        self.assertFalse(self.daemon.threads[ROOM]["folded"])
+
+        # 6) WeCom (@openim) direct chat supports /fold & reports partial wecom_unpin_rejected clearly
+        wecom_id = "25984000012@openim"
+        self.daemon.add_thread(wecom_id, "企微联系人")
+        self.daemon.threads[wecom_id].update({"muted": True, "pinned": True, "folded": False})
+        self.b.store.link(wecom_id, -606, "企微联系人")
+        self.daemon.op = {
+            "state": "failed",
+            "result": {"partial": True, "remoteOutcome": "partial", "code": "wecom_unpin_rejected"},
+        }
+        await self.b.on_tg_message(tg_event(-606, 992, "/fold"))
+        self.assertIn("取消置顶被拒绝", self.b.bot.sent[-1].text)
+        self.daemon.op = {"state": "succeeded", "result": {"remoteOutcome": "accepted"}}
+        await self.b.on_tg_message(tg_event(-606, 993, "/fold"))
+        self.assertIn("已折叠该微信会话到「折叠的群聊」", self.b.bot.sent[-1].text)
+        # WeCom direct chat stays folded when unmuted
+        await self.b.on_tg_message(tg_event(-606, 994, "/unmute"))
+        self.assertTrue(self.daemon.threads[wecom_id]["folded"])
+        await self.b.on_tg_message(tg_event(-606, 995, "/unfold"))
+        self.assertFalse(self.daemon.threads[wecom_id]["folded"])
+
+        # 7) WeCom group (@im.chatroom) is refused before calling daemon
+        wecom_room = "99@im.chatroom"
+        self.daemon.add_group(wecom_room, "外部群")
+        self.b.store.link(wecom_room, -607, "外部群")
+        mut_before = len(self.daemon.mutations)
+        await self.b.on_tg_message(tg_event(-607, 996, "/fold"))
+        self.assertIn("只支持普通微信群", self.b.bot.sent[-1].text)
+        self.assertEqual(len(self.daemon.mutations), mut_before)
 
 
 if __name__ == "__main__":

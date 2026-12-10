@@ -1515,7 +1515,7 @@
 
   function scheduleSyncPoll(resetStep) {
     if (resetStep) clearSyncPoll();
-    if (!state.contact || (!state.contact.remarkPending && !state.contact.labelsSyncing && !state.contact.marksSyncing)) {
+    if (!state.contact || (!state.contact.remarkPending && !state.contact.labelsSyncing && !state.contact.marksSyncing && !state.contact.foldSyncing)) {
       clearSyncPoll();
       return;
     }
@@ -1539,7 +1539,7 @@
         applyServerState(res, {pruneDraft: state.view === 'labels'});
         if (state.contact && !state.contact.remarkPending) state.savedRemarkTarget = null;
         if (state.view === 'profile' && modalMask.hidden && lightbox.hidden) render();
-        if (state.contact && (state.contact.remarkPending || state.contact.labelsSyncing || state.contact.marksSyncing)) {
+        if (state.contact && (state.contact.remarkPending || state.contact.labelsSyncing || state.contact.marksSyncing || state.contact.foldSyncing)) {
           scheduleSyncPoll(false);
         } else {
           clearSyncPoll();
@@ -2251,9 +2251,29 @@
     try {
       var res = await apiCall({action: 'set_mute', muted: !!nextVal});
       applyServerState(res);
+      clearDirCaches();
       showToast(res.message || '已更新免打扰设置');
     } catch (e) {
       showToast(e.message || '设置免打扰失败');
+    } finally {
+      state.busyChatSettings = false;
+      render();
+    }
+  }
+
+  async function toggleChatFold(nextVal) {
+    if (state.busyChatSettings || !state.contact || !state.contact.canFold) return;
+    haptic('light');
+    state.busyChatSettings = true;
+    render();
+    try {
+      var res = await apiCall({action: 'set_fold', folded: !!nextVal});
+      applyServerState(res);
+      clearDirCaches();
+      showToast(res.message || (nextVal ? '已折叠到「折叠的群聊」' : '已取消折叠'));
+      if (state.contact && state.contact.foldSyncing) scheduleSyncPoll(true);
+    } catch (e) {
+      showToast(e.message || (nextVal ? '折叠聊天失败' : '取消折叠失败'));
     } finally {
       state.busyChatSettings = false;
       render();
@@ -2976,7 +2996,7 @@
       sigEl.textContent = c.signature;
       body.appendChild(sigEl);
     }
-    if (c.remarkPending || c.marksSyncing) {
+    if (c.remarkPending || c.marksSyncing || c.foldSyncing) {
       var syncEl = document.createElement('div');
       syncEl.className = 'sync-pill';
       var dot = document.createElement('span');
@@ -3125,8 +3145,19 @@
       }
 
       grpChat.appendChild(makeChatSwitchRow('消息免打扰', !!c.muted, toggleChatMute));
+      if (c.canFold && (c.muted || c.folded)) {
+        grpChat.appendChild(makeChatSwitchRow('折叠该聊天', !!c.folded, toggleChatFold));
+      }
       grpChat.appendChild(makeChatSwitchRow('置顶聊天', !!c.pinned, toggleChatPin));
       secChat.appendChild(grpChat);
+      if (c.canFold && c.folded) {
+        var foldFt = document.createElement('div');
+        foldFt.className = 'section-ft';
+        foldFt.textContent = c.isWecom
+          ? '已收纳至「折叠的群聊」；企业微信单聊关闭免打扰后仍会保持折叠。'
+          : '已收纳至「折叠的群聊」；关闭免打扰时会自动取消折叠。';
+        secChat.appendChild(foldFt);
+      }
       wrap.appendChild(secChat);
     }
 

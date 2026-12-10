@@ -554,20 +554,28 @@
     border-radius: 9px;
     background: var(--seg-bg);
     display: grid;
-    grid-template-columns: 1fr 1fr;
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
     gap: 3px;
   }
   .seg-btn {
     border: 0;
     border-radius: 7px;
     height: 32px;
+    padding: 0 6px;
     background: transparent;
     color: var(--sub);
     font: inherit;
     font-size: 13.5px;
     font-weight: 500;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
     cursor: pointer;
     transition: background 0.14s ease, color 0.14s ease;
+  }
+  .seg-bar.cols-3 .seg-btn {
+    font-size: 12.5px;
   }
   .seg-btn.active {
     background: var(--seg-active);
@@ -1115,6 +1123,7 @@
           labelsSupported: !!data.labelsSupported,
           labelsRefreshPending: !!data.labelsRefreshPending,
           marksSupported: !!data.marksSupported,
+          foldSupported: !!data.foldSupported,
           officialAccounts: data.officialAccounts || [],
           wecom: data.wecom || [],
           blocked: data.blocked || [],
@@ -1156,10 +1165,11 @@
     labelsSupported: true,
     labelsRefreshPending: false,
     marksSupported: false,
+    foldSupported: false,
     officialAccounts: [],
     wecom: [],
     blocked: [],
-    counts: {friends: 0, starred: 0, blocked: 0, pendingRequests: 0, chatsOnly: 0, groups: 0, savedGroups: 0, labels: 0, oa: 0, wecom: 0},
+    counts: {friends: 0, starred: 0, blocked: 0, pendingRequests: 0, chatsOnly: 0, groups: 0, savedGroups: 0, foldedGroups: 0, labels: 0, oa: 0, wecom: 0},
     mainQuery: '',
     // Requests
     requestsLoaded: false,
@@ -1178,7 +1188,7 @@
     // Blocked
     blockedQuery: '',
     // Groups
-    groupTab: 'saved', // 'saved' | 'all'
+    groupTab: 'saved', // 'saved' | 'all' | 'folded'
     groupQuery: '',
     // New group
     newGroupName: '',
@@ -1348,6 +1358,7 @@
     if (typeof data.labelsSupported === 'boolean') state.labelsSupported = data.labelsSupported;
     if (typeof data.labelsRefreshPending === 'boolean') state.labelsRefreshPending = data.labelsRefreshPending;
     if (typeof data.marksSupported === 'boolean') state.marksSupported = data.marksSupported;
+    if (typeof data.foldSupported === 'boolean') state.foldSupported = data.foldSupported;
     if (Array.isArray(data.officialAccounts)) state.officialAccounts = data.officialAccounts;
     if (Array.isArray(data.wecom)) state.wecom = data.wecom;
     if (Array.isArray(data.blocked)) state.blocked = data.blocked;
@@ -2870,7 +2881,9 @@
     var q = state.groupQuery.trim().toLowerCase();
     var pool = state.groupTab === 'saved'
       ? state.groups.filter(function (g) { return g.savedToContacts; })
-      : state.groups;
+      : (state.groupTab === 'folded'
+        ? state.groups.filter(function (g) { return g.folded; })
+        : state.groups);
     var list = pool.filter(function (g) { return matchesItem(g, q); });
     if (!list.length) {
       var em = document.createElement('div'); em.className = 'empty-hint';
@@ -2878,6 +2891,8 @@
         em.textContent = '没有匹配的群聊';
       } else if (state.groupTab === 'saved') {
         em.textContent = '还没有保存到通讯录的群聊。可切换到「全部群聊」，或在群聊管理页开启「保存到通讯录」。';
+      } else if (state.groupTab === 'folded') {
+        em.textContent = '当前没有已折叠的群聊。在群聊管理页开启「消息免打扰」后，可开启「折叠该群聊」。';
       } else {
         em.textContent = '暂未缓存任何群聊，可点右上角「+」发起新群聊。';
       }
@@ -2896,7 +2911,8 @@
       bd.appendChild(tl);
       var parts = [];
       if (g.memberCount) parts.push(g.memberCount + ' 人');
-      if (g.savedToContacts && state.groupTab === 'all') parts.push('已存通讯录');
+      if (g.savedToContacts && state.groupTab !== 'saved') parts.push('已存通讯录');
+      if (g.folded && state.groupTab !== 'folded') parts.push('已折叠');
       if (parts.length) {
         var sub = document.createElement('div'); sub.className = 'row-sub'; sub.textContent = parts.join(' · ');
         bd.appendChild(sub);
@@ -2942,11 +2958,13 @@
     });
     body.appendChild(sb.box);
 
-    var seg = document.createElement('div'); seg.className = 'seg-bar';
+    var showFoldedTab = (state.counts.foldedGroups || 0) > 0 || state.groupTab === 'folded';
+    var seg = document.createElement('div');
+    seg.className = 'seg-bar' + (showFoldedTab ? ' cols-3' : '');
     var bSaved = document.createElement('button');
     bSaved.className = 'seg-btn' + (state.groupTab === 'saved' ? ' active' : '');
     bSaved.type = 'button';
-    bSaved.textContent = '保存到通讯录 (' + (state.counts.savedGroups || 0) + ')';
+    bSaved.textContent = (showFoldedTab ? '已存通讯录 (' : '保存到通讯录 (') + (state.counts.savedGroups || 0) + ')';
     bSaved.addEventListener('click', function () { state.groupTab = 'saved'; render(); });
     var bAll = document.createElement('button');
     bAll.className = 'seg-btn' + (state.groupTab === 'all' ? ' active' : '');
@@ -2954,6 +2972,14 @@
     bAll.textContent = '全部群聊 (' + state.groups.length + ')';
     bAll.addEventListener('click', function () { state.groupTab = 'all'; render(); });
     seg.appendChild(bSaved); seg.appendChild(bAll);
+    if (showFoldedTab) {
+      var bFolded = document.createElement('button');
+      bFolded.className = 'seg-btn' + (state.groupTab === 'folded' ? ' active' : '');
+      bFolded.type = 'button';
+      bFolded.textContent = '已折叠 (' + (state.counts.foldedGroups || 0) + ')';
+      bFolded.addEventListener('click', function () { state.groupTab = 'folded'; render(); });
+      seg.appendChild(bFolded);
+    }
     body.appendChild(seg);
 
     var host = document.createElement('div'); host.id = 'groupsHost';

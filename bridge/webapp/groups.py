@@ -23,6 +23,7 @@ from ..groups import (
     _label,
     _member_id,
     _member_label,
+    group_error,
     op_outcome,
 )
 from ..web import load_text
@@ -238,6 +239,9 @@ class GroupsWebMixin:
                         g_copy["pinned"] = th["pinned"]
                     if not isinstance(g_copy.get("muted"), bool) and isinstance(th.get("muted"), bool):
                         g_copy["muted"] = th["muted"]
+                    if "folded" in th:
+                        g_copy["folded"] = bool(th.get("folded"))
+                        g_copy["_foldSupported"] = True
                 entry = (g_copy, list(m_raw), unavail)
                 self._group_cache[room] = (entry, time.monotonic())
                 self._group_cache.move_to_end(room)
@@ -346,6 +350,8 @@ class GroupsWebMixin:
         muted = g.get("muted")
         pinned = g.get("pinned")
         saved = g.get("savedToContacts")
+        fold_supported = bool(g.get("_foldSupported")) or isinstance(g.get("folded"), bool)
+        can_fold = bool(is_in_group and not is_wecom and fold_supported)
 
         return {
             "group": {
@@ -360,6 +366,7 @@ class GroupsWebMixin:
                 "announcementRendered": replace_wx_emojis(raw_ann),
                 "muted": muted if isinstance(muted, bool) else None,
                 "pinned": (pinned if isinstance(pinned, bool) else False) if is_in_group else None,
+                "folded": bool(g.get("folded")) if can_fold else None,
                 "savedToContacts": saved if isinstance(saved, bool) else None,
                 "isInGroup": is_in_group,
                 "isWecom": is_wecom,
@@ -375,6 +382,7 @@ class GroupsWebMixin:
                 "canEditMyName": bool(is_in_group),
                 "canEditAnnouncement": bool(is_in_group and is_manager),
                 "canShowQr": bool(is_in_group),
+                "canFold": can_fold,
                 "canInvite": bool(is_in_group),
                 "canKick": bool(is_in_group and is_manager and any(not m["isSelf"] for m in members_out)),
                 "canLeave": bool(is_in_group),
@@ -510,6 +518,8 @@ class GroupsWebMixin:
 
             if action == "set_mute":
                 muted = bool(payload.get("muted"))
+                prev_entry = self._group_cache.get(room)
+                was_folded = bool(prev_entry[0][0].get("folded")) if prev_entry is not None else False
                 op = await self.bridge.wx.set_thread_muted(room, muted, f"grp-mute-{secrets.token_hex(8)}")
                 status, detail = _plain_outcome_notes(op)
                 if status != "ok":
@@ -520,7 +530,12 @@ class GroupsWebMixin:
                     )
                 self.invalidate_group(room)
                 state = await self._build_group_state(room, eid, ticket, force=True)
-                msg = "已开启消息免打扰" if muted else "已关闭消息免打扰"
+                if muted:
+                    msg = "已开启消息免打扰"
+                elif was_folded and state["group"].get("folded") is False:
+                    msg = "已关闭消息免打扰，已自动取消折叠"
+                else:
+                    msg = "已关闭消息免打扰"
                 return web.json_response(
                     {"ticket": ticket, "ok": True, "message": msg, **state},
                     headers={"Cache-Control": "no-store"},
@@ -539,6 +554,38 @@ class GroupsWebMixin:
                 self.invalidate_group(room)
                 state = await self._build_group_state(room, eid, ticket, force=True)
                 msg = "已置顶该群聊" if pinned else "已取消置顶"
+                return web.json_response(
+                    {"ticket": ticket, "ok": True, "message": msg, **state},
+                    headers={"Cache-Control": "no-store"},
+                )
+
+            if action == "set_fold":
+                if is_wecom_group_id(room):
+                    return web.json_response(
+                        {"error": group_error("ordinary_group_required")},
+                        status=400,
+                        headers={"Cache-Control": "no-store"},
+                    )
+                folded = bool(payload.get("folded"))
+                prev_entry = self._group_cache.get(room)
+                was_pinned = bool(prev_entry[0][0].get("pinned")) if prev_entry is not None else False
+                op = await self.bridge.wx.set_thread_folded(room, folded)
+                status, detail = _plain_outcome_notes(op)
+                if status != "ok":
+                    return web.json_response(
+                        {"error": detail or ("折叠群聊失败" if folded else "取消折叠失败")},
+                        status=400,
+                        headers={"Cache-Control": "no-store"},
+                    )
+                self.invalidate_group(room)
+                state = await self._build_group_state(room, eid, ticket, force=True)
+                if folded:
+                    if was_pinned and state["group"].get("pinned") is False:
+                        msg = "已折叠到「折叠的群聊」，已自动取消置顶"
+                    else:
+                        msg = "已折叠到「折叠的群聊」"
+                else:
+                    msg = "已取消折叠"
                 return web.json_response(
                     {"ticket": ticket, "ok": True, "message": msg, **state},
                     headers={"Cache-Control": "no-store"},

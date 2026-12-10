@@ -324,7 +324,7 @@ class CommandsMixin:
 
         def add(raw: dict, default_kind: str | None = None) -> None:
             tid = str(raw.get("id") or "").strip()
-            if not tid or tid in seen:
+            if not tid or tid in seen or tid == "@placeholder_foldgroup":
                 return
             seen.add(tid)
             kind = raw.get("kind") or default_kind or ("group" if is_group_id(tid) else "direct")

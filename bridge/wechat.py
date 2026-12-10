@@ -577,8 +577,11 @@ class WeChatClient:
     async def thread(self, thread_id: str) -> dict:
         return await self._req("GET", self._a(f"threads/{_id(thread_id)}"))
 
-    async def list_threads(self, limit: int = 20) -> list[dict]:
-        data = await self._req("GET", self._a("threads"), params={"limit": limit})
+    async def list_threads(self, limit: int = 20, *, folded: bool | None = None) -> list[dict]:
+        params: dict[str, Any] = {"limit": limit}
+        if folded is not None:
+            params["folded"] = "true" if folded else "false"
+        data = await self._req("GET", self._a("threads"), params=params)
         return data.get("items", [])
 
     async def message(self, message_id: str) -> dict:
@@ -1018,6 +1021,11 @@ class WeChatClient:
         """Pin or unpin a chat (ordinary direct, group, or WeCom chat; `admin` scope)."""
         return await self._group_mutation("PUT", f"threads/{_id(thread_id)}/pin", key,
                                           {"pinned": bool(pinned)})
+
+    async def set_thread_folded(self, thread_id: str, folded: bool) -> dict:
+        """Fold a muted chat into 'Minimized Groups' (折叠的群聊) or unfold it (agent-wechat >= 4.3.0, `admin` scope)."""
+        return await self._group_mutation("PUT", f"threads/{_id(thread_id)}/fold", None,
+                                          {"folded": bool(folded)})
 
     async def refresh_group(self, room: str, *, members: bool = False, timeout: float = 45) -> dict:
         """Ask WeChat for the latest group details (or member list) and wait for the operation."""

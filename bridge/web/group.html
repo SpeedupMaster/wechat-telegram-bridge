@@ -425,6 +425,12 @@
 
   /* Inset grouped cells */
   .section { margin-top: 10px; }
+  .section-ft {
+    padding: 6px 12px 2px;
+    font-size: 12px;
+    line-height: 1.45;
+    color: var(--sub);
+  }
   .card-group {
     background: var(--card);
     border: 0.5px solid var(--card-border);
@@ -1647,6 +1653,15 @@
     }
   }
 
+  function clearDirCaches() {
+    try {
+      for (var i = sessionStorage.length - 1; i >= 0; i--) {
+        var k = sessionStorage.key(i);
+        if (k && k.indexOf('wxDirCache:') === 0) sessionStorage.removeItem(k);
+      }
+    } catch (e) {}
+  }
+
   async function toggleMute(nextVal) {
     if (state.busyToggle) return;
     haptic('light');
@@ -1655,9 +1670,28 @@
     try {
       var res = await apiCall({action: 'set_mute', muted: !!nextVal});
       applyServerState(res);
+      clearDirCaches();
       showToast(res.message || '已更新免打扰设置');
     } catch (e) {
       showToast(e.message || '设置免打扰失败');
+    } finally {
+      state.busyToggle = false;
+      render();
+    }
+  }
+
+  async function toggleFold(nextVal) {
+    if (state.busyToggle || !state.group || !state.group.canFold) return;
+    haptic('light');
+    state.busyToggle = true;
+    render();
+    try {
+      var res = await apiCall({action: 'set_fold', folded: !!nextVal});
+      applyServerState(res);
+      clearDirCaches();
+      showToast(res.message || (nextVal ? '已折叠到「折叠的群聊」' : '已取消折叠'));
+    } catch (e) {
+      showToast(e.message || (nextVal ? '折叠群聊失败' : '取消折叠失败'));
     } finally {
       state.busyToggle = false;
       render();
@@ -1689,6 +1723,7 @@
     try {
       var res = await apiCall({action: 'set_saved', saved: !!nextVal});
       applyServerState(res);
+      clearDirCaches();
       showToast(res.message || '已更新通讯录设置');
     } catch (e) {
       showToast(e.message || '设置保存到通讯录失败');
@@ -2004,8 +2039,8 @@
     secInfo.appendChild(grpInfo);
     wrap.appendChild(secInfo);
 
-    // 3. Switches Card (消息免打扰 / 置顶聊天 / 保存到通讯录)
-    if (g.muted !== null || (g.isInGroup && g.pinned !== null) || (g.isInGroup && g.savedToContacts !== null)) {
+    // 3. Switches Card (消息免打扰 / 折叠该群聊 / 置顶聊天 / 保存到通讯录)
+    if (g.muted !== null || (g.canFold && (g.muted || g.folded)) || (g.isInGroup && g.pinned !== null) || (g.isInGroup && g.savedToContacts !== null)) {
       var secSw = document.createElement('section');
       secSw.className = 'section';
       var grpSw = document.createElement('div');
@@ -2036,6 +2071,9 @@
       if (g.muted !== null) {
         grpSw.appendChild(makeSwitchCell('消息免打扰', !!g.muted, toggleMute));
       }
+      if (g.canFold && (g.muted || g.folded)) {
+        grpSw.appendChild(makeSwitchCell('折叠该群聊', !!g.folded, toggleFold));
+      }
       if (g.isInGroup && g.pinned !== null) {
         grpSw.appendChild(makeSwitchCell('置顶聊天', !!g.pinned, togglePin));
       }
@@ -2043,6 +2081,12 @@
         grpSw.appendChild(makeSwitchCell('保存到通讯录', !!g.savedToContacts, toggleSaved));
       }
       secSw.appendChild(grpSw);
+      if (g.canFold && g.folded) {
+        var foldFt = document.createElement('div');
+        foldFt.className = 'section-ft';
+        foldFt.textContent = '已收纳至「折叠的群聊」；关闭免打扰时会自动取消折叠。';
+        secSw.appendChild(foldFt);
+      }
       wrap.appendChild(secSw);
     }
 

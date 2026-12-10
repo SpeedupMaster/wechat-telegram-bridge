@@ -82,11 +82,18 @@ CONTACT_ERRORS = {
     "wecom_privacy_unsupported": "企业微信联系人不支持该朋友权限设置",
     "wecom_context_required": "查找该企业微信联系人需要所在群上下文",
     "wecom_contact_required": "指定群聊上下文时仅支持查找企业微信联系人",
+    # agent-wechat v4.3.0: thread folding codes
+    "ordinary_thread_required": "只支持普通微信联系人或群",
+    "thread_session_unavailable": "这个会话暂时不可用，请稍后再试",
+    "fold_requires_mute": "需要先开启「消息免打扰」，才能折叠该聊天",
+    "thread_folding_unavailable": "当前会话或当前 agent-wechat 版本不支持折叠聊天",
+    "wecom_unpin_rejected": "微信已接受折叠，但取消置顶被拒绝；同步完成后聊天仍会处于折叠状态，请稍后刷新确认",
 }
 
 _CARD_SYSTEM_IDS = {
     "filehelper", "fmessage", "medianote", "floatbottle",
     "qmessage", "tmessage", "newsapp", "weibo", "qqmail", "weixin",
+    "@placeholder_foldgroup",
 }
 
 RELATIONS = {"friend": "✅ 微信好友", "non_contact": "⚠️ 不是微信好友", "unknown": "❔ 好友关系未知"}

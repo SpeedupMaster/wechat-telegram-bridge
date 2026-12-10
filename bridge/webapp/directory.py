@@ -520,15 +520,43 @@ class DirectoryWebMixin:
                 )
                 all_labels, labels_refresh_pending, labels_supported, _ = labels_tuple
 
-                thread_prefs: dict[str, tuple[bool | None, bool | None]] = {}
-                for t in raw_threads:
-                    if isinstance(t, dict) and t.get("kind") != "group":
+                thread_prefs: dict[str, tuple[bool | None, bool | None, bool | None, bool]] = {}
+                group_folded: dict[str, bool] = {}
+                fold_supported = False
+
+                def _ingest_threads(rows: list[dict]) -> None:
+                    nonlocal fold_supported
+                    for t in rows:
+                        if not isinstance(t, dict):
+                            continue
                         tid = str(t.get("id") or t.get("peerId") or "").strip()
-                        if tid:
-                            t_muted = t.get("muted") if isinstance(t.get("muted"), bool) else None
-                            t_pinned = t.get("pinned") if isinstance(t.get("pinned"), bool) else None
-                            if t_muted is not None or t_pinned is not None:
-                                thread_prefs[tid] = (t_muted, t_pinned)
+                        if not tid or tid in _DIR_SYSTEM_IDS:
+                            continue
+                        has_fold = "folded" in t
+                        if has_fold:
+                            fold_supported = True
+                        if t.get("kind") == "group" or is_group_id(tid):
+                            if has_fold:
+                                group_folded[tid] = bool(t.get("folded"))
+                            continue
+                        t_muted = t.get("muted") if isinstance(t.get("muted"), bool) else None
+                        t_pinned = t.get("pinned") if isinstance(t.get("pinned"), bool) else None
+                        t_folded = bool(t.get("folded")) if has_fold else None
+                        if t_muted is not None or t_pinned is not None or has_fold:
+                            prev = thread_prefs.get(tid)
+                            thread_prefs[tid] = (
+                                t_muted if t_muted is not None else (prev[0] if prev else None),
+                                t_pinned if t_pinned is not None else (prev[1] if prev else None),
+                                t_folded if has_fold else (prev[2] if prev else None),
+                                has_fold or (prev[3] if prev else False),
+                            )
+
+                _ingest_threads(raw_threads)
+                if fold_supported and len(raw_threads) >= 200:
+                    try:
+                        _ingest_threads(await wx.list_threads(limit=200, folded=True))
+                    except WeChatError:
+                        pass
 
                 def _with_thread_prefs(cid: str, raw: dict) -> dict:
                     prefs = thread_prefs.get(cid)
@@ -539,6 +567,9 @@ class DirectoryWebMixin:
                         enriched["_threadMuted"] = prefs[0]
                     if prefs[1] is not None:
                         enriched["_threadPinned"] = prefs[1]
+                    if prefs[3]:
+                        enriched["_threadFolded"] = bool(prefs[2])
+                        enriched["_threadFoldSupported"] = True
                     return enriched
 
                 allowed_uids: set[str] = set()
@@ -735,6 +766,7 @@ class DirectoryWebMixin:
                         "savedToContacts": bool(raw.get("savedToContacts")),
                         "isWecom": is_wecom_group_id(gid),
                         "muted": bool(raw.get("muted")) if raw.get("muted") is not None else False,
+                        "folded": bool(group_folded.get(gid, False)),
                         "letter": pinyin_initial(name, py_hint=py_hint),
                         "py": pinyin_initials(name, py_hint=py_hint),
                         "_sort": (0 if raw.get("savedToContacts") else 1, pinyin_sort_key(name, py_hint=py_hint)),
@@ -756,6 +788,7 @@ class DirectoryWebMixin:
 
                 chats_only_count = sum(1 for f in friends_out if f["chatsOnly"])
                 saved_groups_count = sum(1 for g in groups_out if g["savedToContacts"])
+                folded_groups_count = sum(1 for g in groups_out if g.get("folded"))
                 starred_count = sum(1 for f in friends_out if f.get("starred")) + sum(
                     1 for w in wecom_out if w.get("starred")
                 )
@@ -767,6 +800,7 @@ class DirectoryWebMixin:
                     "labelsSupported": labels_supported,
                     "labelsRefreshPending": labels_refresh_pending,
                     "marksSupported": marks_supported,
+                    "foldSupported": fold_supported,
                     "officialAccounts": oa_out,
                     "wecom": wecom_out,
                     "blocked": blocked_out,
@@ -778,6 +812,7 @@ class DirectoryWebMixin:
                         "chatsOnly": chats_only_count,
                         "groups": len(groups_out),
                         "savedGroups": saved_groups_count,
+                        "foldedGroups": folded_groups_count,
                         "labels": len(labels_out),
                         "oa": len(oa_out),
                         "wecom": len(wecom_out),
@@ -825,6 +860,7 @@ class DirectoryWebMixin:
             "labelsSupported": snap["labelsSupported"],
             "labelsRefreshPending": snap["labelsRefreshPending"],
             "marksSupported": bool(snap.get("marksSupported")),
+            "foldSupported": bool(snap.get("foldSupported")),
             "officialAccounts": _stamp(snap["officialAccounts"]),
             "wecom": _stamp(snap["wecom"]),
             "blocked": _stamp(snap.get("blocked") or []),

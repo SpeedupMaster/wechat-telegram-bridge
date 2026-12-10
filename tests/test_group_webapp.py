@@ -535,3 +535,94 @@ class GroupMiniAppTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(r.status, 200)
             ic_blk = await r.json()
         self.assertEqual(ic_blk["candidates"], [])
+
+    async def test_v43_group_mini_app_fold_and_legacy_fallback(self):
+        from bridge.web import load_text
+
+        owner_init = _make_init_data(self.bot_token, 999)
+
+        # 1) Legacy daemon without `folded` field on thread: canFold=False, folded=None
+        async with self.http.post(f"{self.base}/group/r_42/data", json={"initData": owner_init}) as r:
+            self.assertEqual(r.status, 200)
+            legacy = await r.json()
+        self.assertFalse(legacy["group"]["canFold"])
+        self.assertIsNone(legacy["group"]["folded"])
+
+        # 2) v4.3.0 daemon exposes `folded` on ordinary groups; WeCom groups still cannot fold
+        self.daemon.threads[ROOM]["folded"] = False
+        self.daemon.threads[WECOM_ROOM]["folded"] = False
+        self.b.web_app.invalidate_group(ROOM)
+        self.b.web_app.invalidate_group(WECOM_ROOM)
+
+        async with self.http.post(f"{self.base}/group/r_42/data", json={"initData": owner_init}) as r:
+            self.assertEqual(r.status, 200)
+            v43 = await r.json()
+        ticket = v43["ticket"]
+        self.assertTrue(v43["group"]["canFold"])
+        self.assertFalse(v43["group"]["folded"])
+
+        async with self.http.post(f"{self.base}/group/i_88/data", json={"initData": owner_init}) as r:
+            self.assertEqual(r.status, 200)
+            wc = await r.json()
+        self.assertFalse(wc["group"]["canFold"])
+        self.assertIsNone(wc["group"]["folded"])
+
+        async with self.http.post(
+            f"{self.base}/group/i_88/data",
+            json={"ticket": wc["ticket"], "action": "set_fold", "folded": True},
+        ) as r:
+            self.assertEqual(r.status, 400)
+            self.assertIn("只支持普通微信群", (await r.json())["error"])
+
+        # 3) Folding unmuted group returns 409/400 friendly fold_requires_mute message
+        async with self.http.post(
+            f"{self.base}/group/r_42/data",
+            json={"ticket": ticket, "action": "set_fold", "folded": True},
+        ) as r:
+            self.assertEqual(r.status, 409)
+            self.assertIn("消息免打扰", (await r.json())["error"])
+
+        # 4) Mute + pin, then fold -> auto-unpins & invalidates directory cache
+        async with self.http.post(
+            f"{self.base}/group/r_42/data",
+            json={"ticket": ticket, "action": "set_mute", "muted": True},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            m_res = await r.json()
+        async with self.http.post(
+            f"{self.base}/group/r_42/data",
+            json={"ticket": m_res["ticket"], "action": "set_pin", "pinned": True},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            p_res = await r.json()
+        self.assertTrue(p_res["group"]["pinned"])
+        self.b.web_app._directory_cache = ({"dummy": True}, time.monotonic())
+
+        async with self.http.post(
+            f"{self.base}/group/r_42/data",
+            json={"ticket": p_res["ticket"], "action": "set_fold", "folded": True},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            f_res = await r.json()
+        self.assertTrue(f_res["ok"])
+        self.assertTrue(f_res["group"]["folded"])
+        self.assertFalse(f_res["group"]["pinned"])
+        self.assertIn("已自动取消置顶", f_res["message"])
+        self.assertIsNone(self.b.web_app._directory_cache)
+
+        # 5) Turning off mute on folded ordinary group auto-unfolds it
+        async with self.http.post(
+            f"{self.base}/group/r_42/data",
+            json={"ticket": f_res["ticket"], "action": "set_mute", "muted": False},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            um_res = await r.json()
+        self.assertFalse(um_res["group"]["muted"])
+        self.assertFalse(um_res["group"]["folded"])
+        self.assertIn("已自动取消折叠", um_res["message"])
+
+        # 6) group.html includes fold UI & keeps CSP/performance invariants
+        html_src = load_text("group.html")
+        for needle in ("折叠该群聊", "set_fold", "canFold", "clearDirCaches", "section-ft"):
+            self.assertIn(needle, html_src)
+        self.assertNotIn("backdrop-filter", html_src)

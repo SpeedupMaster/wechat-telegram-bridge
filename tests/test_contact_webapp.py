@@ -49,6 +49,8 @@ class ContactMiniAppDaemon(LabelDaemon):
         self.keep_remark_pending_until_refresh: bool = False
         self.refresh_calls: list[str] = []
         self.discovery_fn = None
+        self.wecom_fold_async: bool = False
+        self.fold_op_override: dict | None = None
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         path = request.url.path.removeprefix("/v1/")
@@ -56,16 +58,33 @@ class ContactMiniAppDaemon(LabelDaemon):
         m = request.method
         if self.labels_404 and rest == ["contact-labels"] and m == "GET":
             return httpx.Response(404, json={"error": {"code": "not_found"}})
-        if len(rest) == 3 and rest[0] == "threads" and rest[2] in ("notifications", "pin") and m == "PUT":
+        if len(rest) == 3 and rest[0] == "threads" and rest[2] in ("notifications", "pin", "fold") and m == "PUT":
             tid = rest[1]
             body = json.loads(request.content) if request.content else {}
-            self.calls.append((m, "/".join(rest), body, request.headers.get("idempotency-key")))
+            key = request.headers.get("idempotency-key")
+            if rest[2] == "fold":
+                assert key is None, "thread fold must not send Idempotency-Key"
+            self.calls.append((m, "/".join(rest), body, key))
             if tid not in self.threads:
                 self.add_thread(tid, tid, kind="direct")
             if rest[2] == "notifications":
-                self.threads[tid]["muted"] = bool(body.get("muted"))
-            else:
+                muted = bool(body.get("muted"))
+                self.threads[tid]["muted"] = muted
+                if not muted and not tid.endswith("@openim") and "folded" in self.threads[tid]:
+                    self.threads[tid]["folded"] = False
+            elif rest[2] == "pin":
                 self.threads[tid]["pinned"] = bool(body.get("pinned"))
+            else:
+                want_fold = bool(body.get("folded"))
+                if want_fold and not self.threads[tid].get("muted"):
+                    return httpx.Response(409, json={"error": {"code": "fold_requires_mute"}})
+                if self.fold_op_override is not None:
+                    self.contact_op = {"id": "ctop", **self.fold_op_override}
+                    return httpx.Response(202, json={"id": "ctop", "state": "queued"})
+                if not (self.wecom_fold_async and tid.endswith("@openim")):
+                    self.threads[tid]["folded"] = want_fold
+                    if want_fold:
+                        self.threads[tid]["pinned"] = False
             return httpx.Response(202, json={"id": "ctop", "state": "queued"})
         if len(rest) == 3 and rest[0] == "contacts" and rest[2] == "refresh" and m == "POST":
             cid = rest[1]
@@ -1158,5 +1177,123 @@ class ContactMiniAppTests(unittest.IsolatedAsyncioTestCase):
         # 5) contact.html contains star/block UI hooks and keeps CSP/performance invariants
         html_src = load_text("contact.html")
         for needle in ("设为星标朋友", "加入黑名单", "set_starred", "set_blocked", "marksSyncing", "clearDirCaches"):
+            self.assertIn(needle, html_src)
+        self.assertNotIn("backdrop-filter", html_src)
+
+    async def test_v43_contact_mini_app_fold_ordinary_and_wecom(self):
+        from bridge.web import load_text
+
+        owner_init = _make_init_data(self.bot_token, 999)
+
+        # 1) Legacy daemon without `folded` key on thread -> canFold=False, folded=None
+        async with self.http.post(f"{self.base}/contact/u_{BOB}/data", json={"initData": owner_init}) as r:
+            self.assertEqual(r.status, 200)
+            legacy = await r.json()
+        self.assertFalse(legacy["contact"]["canFold"])
+        self.assertIsNone(legacy["contact"]["folded"])
+
+        # 2) v4.3.0 ordinary friend: fold requires mute, auto-unpins on fold, auto-unfolds on unmute
+        self.daemon.threads[BOB]["folded"] = False
+        self.b.web_app.invalidate_contact(BOB)
+        async with self.http.post(f"{self.base}/contact/u_{BOB}/data", json={"initData": owner_init}) as r:
+            self.assertEqual(r.status, 200)
+            cur = await r.json()
+        ticket = cur["ticket"]
+        self.assertTrue(cur["contact"]["canFold"])
+        self.assertFalse(cur["contact"]["folded"])
+
+        async with self.http.post(
+            f"{self.base}/contact/u_{BOB}/data",
+            json={"ticket": ticket, "action": "set_fold", "folded": True},
+        ) as r:
+            self.assertEqual(r.status, 409)
+            self.assertIn("消息免打扰", (await r.json())["error"])
+
+        async with self.http.post(
+            f"{self.base}/contact/u_{BOB}/data",
+            json={"ticket": ticket, "action": "set_mute", "muted": True},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            m_res = await r.json()
+        async with self.http.post(
+            f"{self.base}/contact/u_{BOB}/data",
+            json={"ticket": m_res["ticket"], "action": "set_pin", "pinned": True},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            p_res = await r.json()
+        self.assertTrue(p_res["contact"]["pinned"])
+
+        async with self.http.post(
+            f"{self.base}/contact/u_{BOB}/data",
+            json={"ticket": p_res["ticket"], "action": "set_fold", "folded": True},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            f_res = await r.json()
+        self.assertTrue(f_res["ok"])
+        self.assertTrue(f_res["contact"]["folded"])
+        self.assertFalse(f_res["contact"]["pinned"])
+        self.assertFalse(f_res["contact"]["foldSyncing"])
+        self.assertIn("已自动取消置顶", f_res["message"])
+
+        async with self.http.post(
+            f"{self.base}/contact/u_{BOB}/data",
+            json={"ticket": f_res["ticket"], "action": "set_mute", "muted": False},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            um_res = await r.json()
+        self.assertFalse(um_res["contact"]["muted"])
+        self.assertFalse(um_res["contact"]["folded"])
+        self.assertIn("已自动取消折叠", um_res["message"])
+
+        # 3) WeCom (@openim): async fold shows foldSyncing; partial wecom_unpin_rejected returns friendly error
+        self.daemon.threads[OPENIM].update({"muted": True, "pinned": True, "folded": False})
+        self.daemon.wecom_fold_async = True
+        self.b.web_app.invalidate_contact(OPENIM)
+        wc_eid = self.b.web_app.contact_link(OPENIM).split("?startapp=c_", 1)[1]
+        async with self.http.post(f"{self.base}/contact/{wc_eid}/data", json={"initData": owner_init}) as r:
+            self.assertEqual(r.status, 200)
+            wc_get = await r.json()
+        self.assertTrue(wc_get["contact"]["canFold"])
+
+        async with self.http.post(
+            f"{self.base}/contact/{wc_eid}/data",
+            json={"ticket": wc_get["ticket"], "action": "set_fold", "folded": True},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            wc_fold = await r.json()
+        self.assertTrue(wc_fold["contact"]["folded"])
+        self.assertFalse(wc_fold["contact"]["pinned"])
+        self.assertTrue(wc_fold["contact"]["foldSyncing"])
+        self.assertIn("等待企业微信同步", wc_fold["message"])
+
+        self.daemon.fold_op_override = {
+            "state": "failed",
+            "result": {"partial": True, "remoteOutcome": "partial", "code": "wecom_unpin_rejected"},
+        }
+        async with self.http.post(
+            f"{self.base}/contact/{wc_eid}/data",
+            json={"ticket": wc_fold["ticket"], "action": "set_fold", "folded": True},
+        ) as r:
+            self.assertEqual(r.status, 400)
+            self.assertIn("取消置顶被拒绝", (await r.json())["error"])
+        self.daemon.fold_op_override = None
+        self.daemon.contact_op = {"id": "ctop", "state": "succeeded"}
+
+        # WeCom stays folded when unmuted
+        self.daemon.wecom_fold_async = False
+        self.daemon.threads[OPENIM]["folded"] = True
+        self.b.web_app.invalidate_contact(OPENIM)
+        async with self.http.post(
+            f"{self.base}/contact/{wc_eid}/data",
+            json={"ticket": wc_fold["ticket"], "action": "set_mute", "muted": False},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            wc_um = await r.json()
+        self.assertFalse(wc_um["contact"]["muted"])
+        self.assertTrue(wc_um["contact"]["folded"])
+
+        # 4) contact.html contains fold UI hooks and sync polling
+        html_src = load_text("contact.html")
+        for needle in ("折叠该聊天", "set_fold", "foldSyncing", "canFold"):
             self.assertIn(needle, html_src)
         self.assertNotIn("backdrop-filter", html_src)

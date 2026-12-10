@@ -24,7 +24,7 @@ log = logging.getLogger("groups")
 # Commands handled here inside a bridged chat (group or topic).
 GROUP_COMMANDS = (
     "/group", "/groupinfo", "/groupname", "/myname", "/announce", "/groupqr",
-    "/invite", "/kick", "/mute", "/unmute", "/pin", "/unpin", "/leave",
+    "/invite", "/kick", "/mute", "/unmute", "/pin", "/unpin", "/fold", "/unfold", "/leave",
 )
 
 GROUP_ERRORS = {
@@ -54,6 +54,10 @@ GROUP_ERRORS = {
     "authorization_generation_changed": "微信登录状态已变更，请重试",
     # agent-wechat v4.1.0
     "group_qr_code_unavailable": "暂时无法获取该群二维码，请稍后再试",
+    # agent-wechat v4.3.0: thread folding
+    "fold_requires_mute": "需要先开启「消息免打扰」，才能折叠该聊天",
+    "thread_folding_unavailable": "当前会话或当前 agent-wechat 版本不支持折叠聊天",
+    "wecom_unpin_rejected": "微信已接受折叠，但取消置顶被拒绝；同步完成后聊天仍会处于折叠状态，请稍后刷新确认",
 }
 
 PICK_PAGE = 10            # members shown per picker page (two per row)
@@ -61,7 +65,10 @@ PICK_MAX = 40             # WeChat takes at most 40 members per change
 NAME_MAX_BYTES = 512      # group name / my display name limit
 GROUP_REMARK_MAX_BYTES = 256   # private group remark limit (agent-wechat v4.1.0)
 ANNOUNCEMENT_MAX_CHARS = 2000  # text-only group announcement limit (agent-wechat v4.1.0)
-_SYSTEM_IDS = {"filehelper", "weixin", "fmessage", "medianote", "floatbottle", "newsapp", "qqmail", "qmessage"}
+_SYSTEM_IDS = {
+    "filehelper", "weixin", "fmessage", "medianote", "floatbottle",
+    "newsapp", "qqmail", "qmessage", "@placeholder_foldgroup",
+}
 _GROUP_OPEN_PROMPT = "点击下方按钮在 Mini App 中打开"
 
 
@@ -156,11 +163,15 @@ class GroupsMixin:
             if cmd in ("/pin", "/unpin"):
                 await self._cmd_pin(say, thread_id, cmd == "/pin")
                 return
+            if cmd in ("/fold", "/unfold"):
+                await self._cmd_fold(say, thread_id, cmd == "/fold")
+                return
             if not is_group:
                 if self.web_app is not None:
-                    await say("这是单聊，不是微信群。可以在 <code>/info</code> 里设置消息免打扰或置顶聊天。")
+                    await say("这是单聊，不是微信群。可以在 <code>/info</code> 里设置消息免打扰、置顶或折叠聊天。")
                 else:
-                    await say("这是单聊，不是微信群。单聊里可以用 <code>/mute</code> / <code>/unmute</code> 设置免打扰，或 <code>/pin</code> / <code>/unpin</code> 置顶会话。")
+                    await say("这是单聊，不是微信群。单聊里可以用 <code>/mute</code> / <code>/unmute</code> 设置免打扰，"
+                              "<code>/pin</code> / <code>/unpin</code> 置顶会话，或 <code>/fold</code> / <code>/unfold</code> 折叠会话。")
                 return
             wa = getattr(self, "web_app", None)
             if cmd in ("/group", "/groupinfo"):
@@ -265,6 +276,13 @@ class GroupsMixin:
             members = await self.wx.group_members(room)
         except WeChatError as e:
             log.info("Could not list members of %s: %s", room, e.code)
+        th: dict = {}
+        try:
+            th = await self.wx.thread(room)
+        except WeChatError:
+            th = {}
+        fold_supported = isinstance(th, dict) and "folded" in th and not is_wecom_group_id(room)
+        folded = bool(th.get("folded")) if fold_supported else False
         members_by_id = {
             str(uid): m for m in members if (uid := m.get("id") or m.get("username"))
         }
@@ -292,7 +310,11 @@ class GroupsMixin:
             lines.append(f"管理员：{shown}")
         lines.append(f"我的群昵称：{_esc(g.get('myDisplayName')) or '（未设置）'}")
         muted = g.get("muted")
+        if muted is None and isinstance(th, dict) and isinstance(th.get("muted"), bool):
+            muted = th["muted"]
         lines.append("消息免打扰：" + ("🔕 已开启" if muted else "🔔 未开启" if muted is False else "❔ 未知"))
+        if fold_supported and (muted or folded):
+            lines.append("折叠群聊：" + ("📂 已折叠到「折叠的群聊」" if folded else "未折叠"))
         saved = g.get("savedToContacts")
         if saved is not None:
             lines.append("通讯录：" + ("⭐ 已保存到通讯录" if saved else "未保存"))
@@ -315,6 +337,10 @@ class GroupsMixin:
             Button.inline("🔔 关闭免打扰" if muted else "🔕 开启免打扰", tok("gp_mute", muted=not muted)),
             Button.inline("🔄 从微信刷新", tok("gp_refresh")),
         ]]
+        if in_group is not False and fold_supported and (muted or folded):
+            buttons.append([
+                Button.inline("📂 取消折叠" if folded else "📂 折叠该群聊", tok("gp_fold", folded=not folded)),
+            ])
         if in_group is not False:
             buttons.append([
                 Button.inline("✖️ 移出通讯录" if saved else "⭐ 保存到通讯录", tok("gp_save", saved=not saved)),
@@ -357,6 +383,29 @@ class GroupsMixin:
             await say("📌 已置顶该微信会话" if pinned else "📌 已取消置顶该微信会话")
         else:
             await self._say_outcome(say, status, detail, str(op.get("id") or ""), "置顶会话")
+
+    async def _cmd_fold(self, say, thread_id: str, folded: bool) -> None:
+        what = "折叠会话" if folded else "取消折叠"
+        if is_wecom_group_id(thread_id):
+            await say(f"⚠️ {what}失败：{_esc(group_error('ordinary_group_required'))}")
+            return
+        op = await self.wx.set_thread_folded(thread_id, folded)
+        status, detail = op_outcome(op)
+        if status == "ok":
+            if self.web_app is not None:
+                if is_group_id(thread_id):
+                    self.web_app.invalidate_group(thread_id)
+                else:
+                    self.web_app.invalidate_contact(thread_id)
+            await say("📂 已折叠该微信会话到「折叠的群聊」" if folded else "📂 已取消折叠该微信会话")
+        else:
+            res = op.get("result") if isinstance(op.get("result"), dict) else {}
+            if res.get("partial") and self.web_app is not None:
+                if is_group_id(thread_id):
+                    self.web_app.invalidate_group(thread_id)
+                else:
+                    self.web_app.invalidate_contact(thread_id)
+            await self._say_outcome(say, status, detail, str(op.get("id") or ""), what)
 
     async def _cmd_rename(self, say, room: str, arg: str) -> None:
         name = " ".join(arg.split())
@@ -673,6 +722,7 @@ class GroupsMixin:
         action = payload.get("action")
         handler = {
             "gp_mute": self._ui_mute,
+            "gp_fold": self._ui_fold,
             "gp_save": self._ui_save,
             "gp_qr": self._ui_qr,
             "gp_refresh": self._ui_refresh,
@@ -714,7 +764,20 @@ class GroupsMixin:
         key = f"grp-mute-{secrets.token_hex(8)}"
         op = await self.wx.set_thread_muted(p["room"], muted, key)
         status, detail = op_outcome(op)
+        if status == "ok" and self.web_app is not None:
+            self.web_app.invalidate_group(p["room"])
         note = ("🔕 已开启消息免打扰" if muted else "🔔 已关闭消息免打扰") if status == "ok" else f"⚠️ {_esc(detail)}"
+        text, buttons = await self.group_card(p["room"], note=note)
+        await self._edit_ui_msg(event, text, buttons)
+
+    async def _ui_fold(self, event, p: dict) -> None:
+        folded = bool(p.get("folded"))
+        await event.answer("正在设置…")
+        op = await self.wx.set_thread_folded(p["room"], folded)
+        status, detail = op_outcome(op)
+        if status == "ok" and self.web_app is not None:
+            self.web_app.invalidate_group(p["room"])
+        note = ("📂 已折叠到「折叠的群聊」" if folded else "📂 已取消折叠") if status == "ok" else f"⚠️ {_esc(detail)}"
         text, buttons = await self.group_card(p["room"], note=note)
         await self._edit_ui_msg(event, text, buttons)
 

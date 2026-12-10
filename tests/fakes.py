@@ -137,6 +137,8 @@ class FakeDaemon:
         self.forward_error: tuple[int, str] | list[tuple[int, str] | None] | None = None
         self.forward_op_override: dict | list[dict | None] | None = None
         self.daemon_version: str = "3.6.0"
+        self.thread_list_queries: list[dict[str, str]] = []
+        self.reject_folded_query: bool = False
 
     def add_thread(self, tid, name, kind="direct"):
         self.threads[tid] = {"id": tid, "accountId": ACC, "peerId": tid, "kind": kind, "displayName": name,
@@ -269,8 +271,15 @@ class FakeDaemon:
                 return httpx.Response(200, content=raw, headers={"content-type": ctype})
             return httpx.Response(200, content=b"\x89PNG", headers={"content-type": "image/png"})
         if rest[0] == "threads" and len(rest) == 1:
+            self.thread_list_queries.append(dict(request.url.params))
             limit = int(request.url.params.get("limit", "20"))
-            return httpx.Response(200, json={"items": list(self.threads.values())[:limit]})
+            items = list(self.threads.values())
+            if "folded" in request.url.params:
+                if self.reject_folded_query:
+                    return httpx.Response(400, json={"error": {"code": "invalid_query"}})
+                want = request.url.params["folded"].lower() == "true"
+                items = [t for t in items if bool(t.get("folded")) is want]
+            return httpx.Response(200, json={"items": items[:limit]})
         if rest[0] == "threads" and len(rest) == 2:
             t = self.threads.get(rest[1])
             return httpx.Response(200, json=t) if t else httpx.Response(404, json={"error": {"code": "not_found"}})

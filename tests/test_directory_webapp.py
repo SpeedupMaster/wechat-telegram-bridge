@@ -864,6 +864,58 @@ class DirectoryMiniAppTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn(needle, dir_html)
         self.assertNotIn("backdrop-filter", dir_html)
 
+    async def test_v43_directory_folded_groups_placeholder_guard_and_thread_seeding(self):
+        from bridge.web import load_text
+
+        owner_init = _make_init_data(self.bot_token, 999)
+
+        # 1) Legacy daemon without `folded` field on threads: foldSupported=False, foldedGroups=0
+        async with self.http.post(f"{self.base}/directory/main/data", json={"initData": owner_init}) as r:
+            self.assertEqual(r.status, 200)
+            legacy = await r.json()
+        self.assertFalse(legacy["foldSupported"])
+        self.assertEqual(legacy["counts"]["foldedGroups"], 0)
+
+        # 2) v4.3.0: folded group, folded direct thread, and @placeholder_foldgroup holder row
+        self.daemon.add_thread(ROOM_SAVED, "读书会", kind="group")
+        self.daemon.threads[ROOM_SAVED].update({"muted": True, "folded": True})
+        self.daemon.add_thread(FRIEND_L, "林梅", kind="direct")
+        self.daemon.threads[FRIEND_L].update({"muted": True, "pinned": False, "folded": True})
+        self.daemon.add_thread("@placeholder_foldgroup", "折叠的群聊", kind="direct")
+        self.b.web_app.invalidate_directory()
+        self.b.web_app.invalidate_contact(FRIEND_L)
+
+        async with self.http.post(f"{self.base}/directory/groups/data", json={"initData": owner_init}) as r:
+            self.assertEqual(r.status, 200)
+            data = await r.json()
+
+        self.assertTrue(data["foldSupported"])
+        self.assertEqual(data["counts"]["foldedGroups"], 1)
+        by_gid = {g["id"]: g for g in data["groups"]}
+        self.assertTrue(by_gid[ROOM_SAVED]["folded"])
+        # @placeholder_foldgroup must never appear in any bucket
+        all_ids = {
+            item["id"]
+            for bucket in ("friends", "groups", "officialAccounts", "wecom", "blocked")
+            for item in data[bucket]
+        }
+        self.assertNotIn("@placeholder_foldgroup", all_ids)
+
+        # 3) Contact cache was pre-seeded with folded=True so opening profile needs zero daemon calls
+        self.daemon.http_calls.clear()
+        async with self.http.post(f"{self.base}/contact/u_{FRIEND_L}/data", json={"initData": owner_init}) as r:
+            self.assertEqual(r.status, 200)
+            c_data = await r.json()
+        self.assertTrue(c_data["contact"]["canFold"])
+        self.assertTrue(c_data["contact"]["folded"])
+        self.assertEqual(self.daemon.http_calls, [])
+
+        # 4) directory.html includes folded groups tab & badge
+        dir_html = load_text("directory.html")
+        for needle in ("foldedGroups", "foldSupported", "已折叠", "当前没有已折叠的群聊"):
+            self.assertIn(needle, dir_html)
+        self.assertNotIn("backdrop-filter", dir_html)
+
 
 if __name__ == "__main__":
     unittest.main()
