@@ -14,6 +14,7 @@ from .formatting import (
     CALL_INVITEES_SHOWN,
     DIAL_PICK_PAGE,
     DIAL_PICK_SHOWN,
+    _call_summary_detail,
     _call_time_line,
     _card,
     _esc,
@@ -32,6 +33,26 @@ _PEER_UNANSWERED_TEXT = {
     "no_response": "⚪ 呼叫未接通（对方无应答）",
     "left": "⚪ 呼叫未接通（对方已挂断）",
 }
+
+# agent-wechat v4.4.0 (#1160): merge a live type-50 call record arriving shortly after a live
+# direct call card ended, upgrading vague card statuses and avoiding duplicate messages.
+_CALL_RECORD_MERGE_WINDOW_SECONDS = 90.0
+_OUTGOING_ONLY_CALL_OUTCOMES = frozenset({
+    "canceled",
+    "declined_by_peer",
+    "busy_peer",
+    "not_answered_by_peer",
+    "unsupported_by_peer",
+})
+_INCOMING_ONLY_CALL_OUTCOMES = frozenset({
+    "canceled_by_peer",
+    "declined",
+    "busy",
+    "not_answered",
+    "answered_elsewhere",
+    "declined_elsewhere",
+})
+_UNCONNECTED_CALL_OUTCOMES = _OUTGOING_ONLY_CALL_OUTCOMES | _INCOMING_ONLY_CALL_OUTCOMES | {"not_connected"}
 
 
 def _webapp():
@@ -475,6 +496,8 @@ class CallsMixin:
                 log.exception("Could not update the call page for %s", entry.get("call_id"))
         if entry["terminal"] and entry.get("direction") == "outgoing" and entry["kind"] == "conference":
             await self._close_call_invites(entry)
+        if entry["terminal"] and not entry.get("terminal_at"):
+            entry["terminal_at"] = time.monotonic()
         if entry["terminal"] and entry.get("connected_at") and not entry.get("ended_at"):
             entry["ended_at"] = time.time()
         lock = entry.setdefault("_msg_lock", asyncio.Lock())
@@ -525,6 +548,71 @@ class CallsMixin:
                 self._call_tokens.pop(entry["token"], None)
             if len(self._active_calls) <= 150:
                 break
+
+    async def _try_merge_call_record(self, msg: dict) -> bool:
+        """Absorb a live type-50 call record into a recently ended direct call card for the same chat.
+
+        Returns True when the record was merged into an existing card (preventing a duplicate message).
+        Calls answered on another device that later report a connected duration are NOT absorbed by an
+        unconnected Telegram card, so the final duration record is still delivered to Telegram.
+        """
+        thread_id = str(msg.get("threadId") or "")
+        if not thread_id or is_group_id(thread_id):
+            return False
+        summary = msg.get("summary") if isinstance(msg.get("summary"), dict) else {}
+        outcome = str(summary.get("outcome") or "").strip()
+        is_outgoing = msg.get("direction") == "outgoing"
+        now = time.monotonic()
+
+        match: dict | None = None
+        for entry in reversed(list(self._active_calls.values())):
+            if (
+                entry.get("kind") != "direct"
+                or entry.get("thread_id") != thread_id
+                or not entry.get("terminal")
+                or entry.get("_record_merged")
+                or not entry.get("chat_id")
+                or not entry.get("msg_id")
+            ):
+                continue
+            terminal_at = entry.get("terminal_at")
+            if terminal_at is None or (now - terminal_at) > _CALL_RECORD_MERGE_WINDOW_SECONDS:
+                continue
+            entry_outgoing = entry.get("direction") == "outgoing"
+            if outcome in _OUTGOING_ONLY_CALL_OUTCOMES:
+                if not entry_outgoing:
+                    continue
+            elif outcome in _INCOMING_ONLY_CALL_OUTCOMES:
+                if entry_outgoing:
+                    continue
+            elif entry_outgoing != is_outgoing:
+                continue
+            if entry.get("was_connected"):
+                if outcome not in ("connected", "ended"):
+                    continue
+            elif outcome not in _UNCONNECTED_CALL_OUTCOMES:
+                continue
+            match = entry
+            break
+
+        if match is None:
+            return False
+
+        match["_record_merged"] = True
+        if not self._call_status_final(match) and not match.get("was_connected"):
+            if detail := _call_summary_detail(summary):
+                match["status_text"] = f"⚪ {detail}"
+                await self._sync_call_msg(match)
+        if msg.get("id"):
+            self.store.map_message(
+                match["chat_id"],
+                match.get("msg_owner") or "bot",
+                match["msg_id"],
+                thread_id,
+                msg["id"],
+                msg.get("serverId"),
+            )
+        return True
 
     def _new_call_entry(self, call_id: str, *, kind: str, call_type: str, caller_id: str, caller_name: str,
                         thread_id: str, stage: str, revision: int, phase: str | None = None) -> dict:

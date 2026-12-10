@@ -324,13 +324,40 @@ class TransferTests(unittest.IsolatedAsyncioTestCase):
         m = self.b.bot.sent[-1]
         self.assertEqual(self.labels(m.kwargs["buttons"]), ["💰 收款", "↩️ 退还"])
 
-        # User accepts on phone -> daemon updates message summary & emits `message.updated`
+        # User accepts on phone -> daemon updates message summary & emits `message.updated` (v4.4.0 change hint)
         self.daemon.messages["tx_phone"]["summary"]["status"] = "accepted"
-        await self.b.handle_event({"cursor": "41", "kind": "message.updated",
-                                   "data": {"messageId": "tx_phone", "threadId": BOB, "origin": "transfer_action"}})
+        await self.b.handle_event({
+            "cursor": "41", "kind": "message.updated",
+            "data": {
+                "messageId": "tx_phone", "threadId": BOB,
+                "origin": "transfer_action", "change": "payment_status_changed",
+            },
+        })
         self.assertIn("已收款", m.text)
         self.assertNotIn("待收款", m.text)
         self.assertIsNone(m.kwargs["buttons"])
+
+        # Red packet (49/2001) also updates status in place on `payment_status_changed`
+        self.daemon.add_message(
+            "rp_phone", BOB, "[Red Packet]", type_=49, appMessageType=2001, server="6100",
+            summary={"kind": "red_packet", "greeting": "恭喜发财", "status": "unopened"},
+        )
+        await self.b.handle_event({
+            "cursor": "42", "kind": "message.committed",
+            "data": {"messageId": "rp_phone", "threadId": BOB, "origin": "live"},
+        })
+        rp_msg = self.b.bot.sent[-1]
+        self.assertIn("待领取", rp_msg.text)
+        self.daemon.messages["rp_phone"]["summary"]["status"] = "opened"
+        await self.b.handle_event({
+            "cursor": "43", "kind": "message.updated",
+            "data": {
+                "messageId": "rp_phone", "threadId": BOB,
+                "origin": "live", "change": "payment_status_changed",
+            },
+        })
+        self.assertIn("已领取", rp_msg.text)
+        self.assertNotIn("待领取", rp_msg.text)
 
     async def test_private_transfers_list_detail_accept_syncs_bridged_chat_and_status(self):
         # Empty state

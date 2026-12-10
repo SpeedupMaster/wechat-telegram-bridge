@@ -53,8 +53,12 @@ MOMENT_ERRORS = {
     "upload_in_use": "该上传文件正在被其他发布任务使用，请稍后再试",
     "idempotency_conflict": "相同的请求键已用于其他内容，请重试",
     "idempotency_key_conflict": "相同的请求键已用于其他内容，请重试",
-    # agent-wechat v4.4.0: Moments share-card thumbnail-only media
+    # agent-wechat v4.4.0: Moments share-card thumbnail-only media, rich post covers & profile busy
     "moment_media_full_not_offered": "该分享卡片仅提供缩略图，不提供原图",
+    "moment_cover_unavailable": "无法下载该分享卡片封面图片，请更换封面后重试",
+    "invalid_moment_cover_url": "分享卡片封面图片地址无效（仅支持公网 HTTPS 图片地址）",
+    "profile_busy": "微信资料正在同步写入，请稍后重试",
+    "profile_unavailable": "微信资料暂时不可读，请稍后再试",
 }
 
 

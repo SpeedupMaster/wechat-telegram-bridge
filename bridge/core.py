@@ -140,6 +140,7 @@ from .wechat import (
     Media,
     WeChatClient,
     WeChatError,
+    is_call_record_message,
     is_group_id,
     is_group_note_message,
     is_pat_message,
@@ -161,6 +162,15 @@ EVENT_CONCURRENCY = 8
 WX_MEDIA_DOWNLOAD_CONCURRENCY = 3
 CONTACT_NAME_TTL = 600.0  # seconds a contact's remark/nickname is reused before reading it again
 _UNSET = object()
+
+# agent-wechat v4.4.0 (#1160): only missed incoming calls count as unread in WeChat;
+# already-handled call records (answered/declined elsewhere, ended with duration, etc.) stay silent.
+_MISSED_CALL_OUTCOMES = frozenset({
+    "canceled_by_peer",
+    "not_answered",
+    "busy",
+    "not_connected",
+})
 
 # Telegram only accepts these topic icon colours; one for contacts, one for WeChat groups, one for official accounts.
 TOPIC_COLOR_DIRECT = 0x6FB9F0
@@ -900,6 +910,14 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
             self._delivering_wx_msgs.add(mid)
         try:
             thread_id = msg["threadId"]
+            if (
+                origin == "live"
+                and not msg.get("recall")
+                and is_call_record_message(msg)
+                and await self._try_merge_call_record(msg)
+            ):
+                log.info("Merged WeChat call record %s in %s into recent call card", msg["id"], thread_id)
+                return True
             skip = None
             if self._is_user_outgoing(msg) and not self.cfg.bridge.forward_outgoing:
                 skip = "outgoing (forward_outgoing = false)"
@@ -2121,6 +2139,13 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
         if is_pat_message(msg):
             # Pats never count as unread in WeChat; stay silent unless another user explicitly patted us.
             silent = outgoing or summary.get("targetsSelf") is not True
+        elif is_call_record_message(msg):
+            # agent-wechat v4.4.0 (#1160): only missed incoming calls count as unread.
+            if outgoing:
+                silent = self.cfg.bridge.outgoing_silent
+            else:
+                outcome = str(summary.get("outcome") or "").strip() if isinstance(summary, dict) else ""
+                silent = bool(outcome) and outcome not in _MISSED_CALL_OUTCOMES
         else:
             silent = outgoing and self.cfg.bridge.outgoing_silent
         media_size = media.size if isinstance(media, Media) else 0
@@ -2724,7 +2749,9 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
         - v4.0.0 `file_upload_completed`: an upload notice (49/74 or 49/131) became its real file (49/6 or 49/130)
           under the same messageId; deliver it as a newly arrived file.
         - v4.0.0 `file_upload_removed`: an upload notice was deleted because its file was already saved or recalled.
-        - Big XML expansion (49/40 -> 49/19) and streaming voice finalization.
+        - v4.4.0 (#1164) explicit `change` hints (all handled in place alongside unspecified updates):
+          `payment_status_changed` (transfers & red packets), `voice_note_finished` (streaming voice finalization),
+          and `chat_history_expanded` (49/40 -> 49/19 big XML expansion).
         """
         message_id = data.get("messageId")
         if not message_id:

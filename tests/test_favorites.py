@@ -867,6 +867,39 @@ class FavoritesMiniAppTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("openShareUrl(fav.link.url, fav.link.readerUrl || '')", html_src)
         self.assertIn("openShareUrl(href, readerLinks && readerLinks[href])", html_src)
 
+    async def test_v44_favorites_profile_busy_auto_retry_and_friendly_errors(self):
+        from bridge.favorites import _fav_api_error
+        from bridge.wechat import WeChatError
+
+        # 1) Transient 503 profile_busy on GET /favorites is retried automatically by WeChatClient._req
+        self.b.wx._read_retry_delays = (0.0,)
+        orig_handler = self.daemon.handler
+        busy_left = 1
+
+        def flaky_handler(request: httpx.Request) -> httpx.Response:
+            nonlocal busy_left
+            if request.method == "GET" and request.url.path.endswith("/favorites") and busy_left > 0:
+                busy_left -= 1
+                return httpx.Response(503, json={"error": {"code": "profile_busy", "retryable": True}})
+            return orig_handler(request)
+
+        await self.b.wx.http.aclose()
+        self.b.wx.http = httpx.AsyncClient(
+            transport=httpx.MockTransport(flaky_handler),
+            base_url="http://mock/v1/",
+            headers={"Authorization": "Bearer secret-token"},
+        )
+        page = await self.b.wx.favorites(limit=10)
+        self.assertEqual(busy_left, 0)
+        self.assertIsInstance(page["items"], list)
+
+        # 2) Friendly Chinese mappings for v4.4.0 profile_busy and favorite note codes
+        self.assertIn("正在同步写入", _fav_api_error(WeChatError(503, "profile_busy", True)))
+        self.assertIn("暂时不可读", _fav_api_error(WeChatError(409, "profile_unavailable", False)))
+        self.assertIn("尚未同步完整", _fav_api_error(WeChatError(409, "favorite_details_incomplete", False)))
+        self.assertIn("纯文本收藏笔记", _fav_api_error(WeChatError(400, "unsupported_favorite_note", False)))
+        self.assertIn("不是微信笔记", _fav_api_error(WeChatError(400, "favorite_not_a_note", False)))
+
 
 if __name__ == "__main__":
     unittest.main()

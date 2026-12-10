@@ -138,7 +138,7 @@ def decode_wxcm_frame(data: bytes) -> dict | None:
     }
 
 # WeChat numeric message types (NativeMessage.type)
-TEXT, IMAGE, VOICE, VIDEO, STICKER, LOCATION, APP, SYSTEM = 1, 3, 34, 43, 47, 48, 49, 10000
+TEXT, IMAGE, VOICE, VIDEO, STICKER, LOCATION, APP, CALL_RECORD, SYSTEM = 1, 3, 34, 43, 47, 48, 49, 50, 10000
 CONTACT_CARD, WECOM_CARD, KEFU_CARD = 42, 66, 67
 CONTACT_CARD_TYPES = (CONTACT_CARD, WECOM_CARD, KEFU_CARD)
 APP_FILE, APP_SHARED_STICKER, APP_FORWARDED, APP_BIG_XML = 6, 8, 19, 40
@@ -188,6 +188,16 @@ def is_transfer_message(msg: dict | None) -> bool:
     return isinstance(summary, dict) and summary.get("kind") == "transfer"
 
 
+def is_call_record_message(msg: dict | None) -> bool:
+    """True for WeChat 1-on-1 voice/video call records (type 50 or summary.kind == 'call', v4.4.0 #1160)."""
+    if not isinstance(msg, dict):
+        return False
+    if msg.get("type") == CALL_RECORD:
+        return True
+    summary = msg.get("summary")
+    return isinstance(summary, dict) and summary.get("kind") == "call"
+
+
 def can_forward_message(msg: dict | None) -> bool:
     """True when `agent-wechat >= 3.9.0` supports forwarding a stored message (`POST /forwards`)."""
     if not isinstance(msg, dict) or msg.get("recall"):
@@ -195,7 +205,7 @@ def can_forward_message(msg: dict | None) -> bool:
     t = msg.get("type")
     if not isinstance(t, int) or t >= SYSTEM:
         return False
-    if t in (VOICE, 35, 50, WECOM_CARD):
+    if t in (VOICE, 35, CALL_RECORD, WECOM_CARD):
         return False
     if t in (CONTACT_CARD, KEFU_CARD):
         summary = msg.get("summary")

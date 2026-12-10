@@ -88,6 +88,10 @@ CONTACT_ERRORS = {
     "fold_requires_mute": "需要先开启「消息免打扰」，才能折叠该聊天",
     "thread_folding_unavailable": "当前会话或当前 agent-wechat 版本不支持折叠聊天",
     "wecom_unpin_rejected": "微信已接受折叠，但取消置顶被拒绝；同步完成后聊天仍会处于折叠状态，请稍后刷新确认",
+    # agent-wechat v4.4.0: profile busy & unreadable contact records
+    "profile_busy": "微信资料正在同步写入，请稍后重试",
+    "unreadable_contact_records": "部分联系人记录暂时无法解析，可稍后再试",
+    "contact_record_unreadable": "部分联系人记录当前版本无法解析",
 }
 
 _CARD_SYSTEM_IDS = {
@@ -464,8 +468,19 @@ class ContactsMixin:
                      else "⚠️ 同步了一部分，还没完成，稍后再发一次 <code>/syncnames</code> 会接着同步。"]
             failed = result.get("failedItems")
             failed = len(failed) if isinstance(failed, (list, dict)) else failed if isinstance(failed, int) else 0
+            unreadable = result.get("unreadableCount")
+            unreadable = (
+                unreadable
+                if isinstance(unreadable, int) and not isinstance(unreadable, bool) and unreadable > 0
+                else 0
+            )
             if failed:
-                lines.append(f"有 {failed} 个联系人这次没拉到，可以稍后再试。")
+                if unreadable and unreadable >= failed:
+                    lines.append(f"有 {unreadable} 个联系人记录当前版本暂时无法解析，可以稍后再试。")
+                elif unreadable:
+                    lines.append(f"有 {failed} 个联系人这次没拉到（其中 {unreadable} 个记录暂时无法解析），可以稍后再试。")
+                else:
+                    lines.append(f"有 {failed} 个联系人这次没拉到，可以稍后再试。")
             if not outdated:
                 lines.append(f"{noun}标题都已是最新。")
             else:

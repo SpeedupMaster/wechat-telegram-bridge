@@ -770,7 +770,10 @@ class BigXmlAndMessageUpdatedTests(unittest.IsolatedAsyncioTestCase):
         )
         await self.b.handle_event({
             "cursor": "2", "kind": "message.updated",
-            "data": {"messageId": "big1", "threadId": room, "origin": "live", "direction": "incoming"},
+            "data": {
+                "messageId": "big1", "threadId": room,
+                "origin": "live", "direction": "incoming", "change": "chat_history_expanded",
+            },
         })
         # Edited in place; no duplicate message sent
         self.assertEqual(len(self.b.bot.sent), sent_before)
@@ -1037,7 +1040,10 @@ class VoiceAndMediaV31Tests(unittest.IsolatedAsyncioTestCase):
         with mock.patch("bridge.core.wav_to_ogg", new=mock.AsyncMock(return_value=b"OggS-fake")):
             await self.b.handle_event({
                 "cursor": "2", "kind": "message.updated",
-                "data": {"messageId": "v_stream", "threadId": "wxid_bob", "origin": "live", "direction": "incoming"},
+                "data": {
+                    "messageId": "v_stream", "threadId": "wxid_bob",
+                    "origin": "live", "direction": "incoming", "change": "voice_note_finished",
+                },
             })
 
         # Real voice message was sent, stale placeholder was deleted and unmapped, msgmap points to new voice msg

@@ -72,6 +72,12 @@ FAV_ERRORS = {
     "unsupported_favorite_message_type": "暂不支持收藏该类型的消息（仅支持文本、链接、位置、图片和视频）",
     "auth_required": "微信尚未登录，请先完成登录再试",
     "not_found": "找不到该收藏记录（或当前 agent-wechat 版本不支持收藏夹接口）",
+    # agent-wechat v4.4.0: profile snapshot busy & favorite note edit codes
+    "profile_busy": "微信资料正在同步写入，请稍后重试",
+    "profile_unavailable": "微信资料暂时不可读，请稍后再试",
+    "favorite_details_incomplete": "该收藏笔记详情尚未同步完整，请稍后再试",
+    "unsupported_favorite_note": "仅支持编辑纯文本收藏笔记（包含图片、视频或文件的笔记暂不支持编辑）",
+    "favorite_not_a_note": "该收藏条目不是微信笔记，无法按笔记编辑",
 }
 
 

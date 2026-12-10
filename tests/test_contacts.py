@@ -398,6 +398,25 @@ class ContactsTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("已从微信重新同步", text)
         self.assertIn("群标题都已是最新", text)
 
+        # v4.4.0 (#1179): unreadableCount is surfaced distinctly in /syncnames summary
+        self.daemon.sync_rounds = [
+            {"complete": False, "resumeAvailable": False, "failedItems": 3, "unreadableCount": 2,
+             "reason": "unreadable_contact_records"},
+        ]
+        text_mixed, _ = await self.cmd("/syncnames")
+        self.assertIn("有 3 个联系人这次没拉到（其中 2 个记录暂时无法解析）", text_mixed)
+
+        self.daemon.sync_rounds = [
+            {"complete": False, "resumeAvailable": False, "failedItems": 2, "unreadableCount": 2,
+             "reason": "contact_record_unreadable"},
+        ]
+        text_all, _ = await self.cmd("/syncnames")
+        self.assertIn("有 2 个联系人记录当前版本暂时无法解析", text_all)
+
+        from bridge.contacts import friendly
+        self.assertIn("正在同步写入", friendly("profile_busy"))
+        self.assertIn("暂时无法解析", friendly("unreadable_contact_records"))
+
     async def test_search_includes_non_friends(self):
         self.daemon.add_contact("wxid_f", "Zed Friend")
         self.daemon.add_contact("wxid_n", "Zed Stranger", relation="non_contact")

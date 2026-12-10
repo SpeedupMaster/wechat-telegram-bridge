@@ -1132,6 +1132,9 @@ MEDIA_REASONS = {
     "profile_invalid_metadata": "本地数据元信息无效",
     "profile_io_failed": "读取本地微信数据文件失败",
     "profile_database_failed": "查询本地微信数据库失败",
+    # agent-wechat v4.4.0 (#1148): retryable profile write-contention code
+    "profile_busy": "微信资料正在同步写入，请稍后重试",
+    "profile_unavailable": "微信资料暂时不可读，请稍后再试",
     # agent-wechat v3.8.0: other media codes
     "file_reservation_needs_review": "文件预留状态不明确，请稍后确认",
     "media_authorization_changed": "媒体访问权限已变更，请重试",
