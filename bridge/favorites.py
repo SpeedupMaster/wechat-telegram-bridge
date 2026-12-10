@@ -16,6 +16,9 @@ FAV_PAGE_SIZE = 8
 FAV_TAG_PAGE_SIZE = 10
 FAV_TAG_NAME_MAX_CHARS = 28
 FAV_TEXT_MAX_BYTES = 512 * 1024
+FAV_NOTE_MAX_CHARS = 100_000
+FAV_NOTE_MAX_LINE_CHARS = 10_000
+FAV_NOTE_ABSTRACT_LIMIT = 800
 _FAV_OPEN_PROMPT = "点击下方按钮在 Mini App 中打开"
 
 FAV_TYPES: dict[str, tuple[str, str]] = {
@@ -66,7 +69,7 @@ FAV_ERRORS = {
     "favorite_change_rejected": "微信拒绝了此次收藏修改",
     "favorite_change_uncertain": "收藏修改未收到微信确认，已停止重试，下次同步将显示最新结果",
     # agent-wechat v4.2.0: Favorites add codes
-    "invalid_favorite_text": "收藏文本不能为空或超过大小限制（最大 512 KiB）",
+    "invalid_favorite_text": "收藏文本或笔记内容无效（不能为空或含空字符；纯文本最大 512 KiB，笔记最多 100,000 字且单行不超过 10,000 字）",
     "favorite_media_upload_failed": "上传媒体到微信收藏失败，请稍后重试",
     "favorite_media_unavailable": "该消息的媒体附件不可用或尚未下载，无法收藏",
     "unsupported_favorite_message_type": "暂不支持收藏该类型的消息（仅支持文本、链接、位置、图片和视频）",
@@ -75,9 +78,12 @@ FAV_ERRORS = {
     # agent-wechat v4.4.0: profile snapshot busy & favorite note edit codes
     "profile_busy": "微信资料正在同步写入，请稍后重试",
     "profile_unavailable": "微信资料暂时不可读，请稍后再试",
+    "favorite_details_failed": "从微信刷新收藏详情失败，请稍后重试",
     "favorite_details_incomplete": "该收藏笔记详情尚未同步完整，请稍后再试",
-    "unsupported_favorite_note": "仅支持编辑纯文本收藏笔记（包含图片、视频或文件的笔记暂不支持编辑）",
+    "unsupported_favorite_note": "仅支持编辑无标题的纯文本收藏笔记（包含图片、视频、文件或自定义标题/冲突副本的笔记暂不支持编辑）",
     "favorite_not_a_note": "该收藏条目不是微信笔记，无法按笔记编辑",
+    "favorite_note_conflict_unsaved": "该笔记已在其他设备上修改，且冲突副本未能保存，请刷新查看最新内容后再试",
+    "favorites_security_check_required": "微信要求在手机端完成安全验证后才能读取收藏详情",
 }
 
 
@@ -96,6 +102,118 @@ def validate_fav_tag_name(raw: str) -> tuple[str, str | None]:
     if len(name) > FAV_TAG_NAME_MAX_CHARS:
         return "", f"收藏标签名称太长了（最多 {FAV_TAG_NAME_MAX_CHARS} 个字符）。"
     return name, None
+
+
+def validate_fav_note_text(raw: str) -> tuple[str, str | None]:
+    """Validate plain-text WeChat Favorites note text against agent-wechat v4.4.0 limits."""
+    text = str(raw or "").replace("\r\n", "\n").replace("\r", "\n")
+    if "\x00" in text:
+        return "", "笔记内容不能包含空字符（NUL）。"
+    lines = text.split("\n")
+    if not any(line.strip() for line in lines):
+        return "", "笔记内容不能为空。"
+    if len(text) > FAV_NOTE_MAX_CHARS:
+        return "", f"笔记内容过长（最多 {FAV_NOTE_MAX_CHARS:,} 个字符）。"
+    if any(len(line) > FAV_NOTE_MAX_LINE_CHARS for line in lines):
+        return "", f"笔记单行过长（每行最多 {FAV_NOTE_MAX_LINE_CHARS:,} 个字符）。"
+    return text, None
+
+
+def fav_note_html_byte_len(text: str) -> int:
+    """Compute exact UTF-8 byte length of the HTML body file WeChat generates for plain-text notes."""
+    parts: list[str] = []
+    for line in str(text or "").replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        if not line:
+            parts.append("<br/>")
+        else:
+            esc = (
+                line.replace("&", "&amp;")
+                .replace("'", "&apos;")
+                .replace("<", "&lt;")
+                .replace(">", "&gt;")
+                .replace('"', "&quot;")
+            )
+            parts.append(f"<p>{esc}</p>")
+    return len("".join(parts).encode("utf-8"))
+
+
+def fav_note_abstract(text: str) -> str:
+    """Reproduce WeChat's `favorite_note_abstract` text summary (non-empty lines, max 800 chars)."""
+    lines = [ln for ln in str(text or "").replace("\r\n", "\n").replace("\r", "\n").split("\n") if ln]
+    summary = "".join(f"{ln}\n" for ln in lines).replace("\ufffc", " ")
+    return summary[:FAV_NOTE_ABSTRACT_LIMIT].strip()
+
+
+def _is_fav_note_body_item(d: dict) -> bool:
+    """True when a `<dataitem>` represents a WeChat note's internal `.htm` body file."""
+    if str(d.get("type") or "") != "file":
+        return False
+    fmt = str(d.get("format") or "").strip().lower()
+    if fmt == ".htm":
+        return True
+    title = str(d.get("title") or "").strip().lower()
+    return fmt == "htm" and title.endswith(".htm")
+
+
+def extract_fav_note_info(item: dict) -> dict:
+    """Inspect a `type == 'note'` favorite's `dataItems` to extract text, real attachments, and editability."""
+    ftype = str(item.get("type") or "")
+    raw_title = str(item.get("title") or "").strip()
+    raw_desc = str(item.get("description") or "").strip()
+    status = str(item.get("status") or "complete")
+    raw_items = [d for d in (item.get("dataItems") or []) if isinstance(d, dict)]
+
+    body_items: list[dict] = []
+    text_items: list[dict] = []
+    other_items: list[dict] = []
+    if ftype == "note":
+        for d in raw_items:
+            if _is_fav_note_body_item(d):
+                body_items.append(d)
+            elif str(d.get("type") or "") == "text":
+                text_items.append(d)
+            else:
+                other_items.append(d)
+    else:
+        other_items = raw_items
+
+    text_parts = [str(d.get("description") or "") for d in text_items if str(d.get("description") or "").strip()]
+    note_text = "\n".join(text_parts).strip()
+    body_size_raw = body_items[0].get("size") if len(body_items) == 1 else None
+    body_size = int(body_size_raw) if isinstance(body_size_raw, int) and not isinstance(body_size_raw, bool) else None
+
+    is_plain_editable = bool(
+        ftype == "note"
+        and status != "pending"
+        and not raw_title
+        and not raw_desc
+        and len(body_items) == 1
+        and len(text_items) <= 1
+        and len(other_items) == 0
+    )
+    abstract_truncated = False
+    if ftype == "note" and len(body_items) == 1:
+        if len(note_text) >= FAV_NOTE_ABSTRACT_LIMIT - 5:
+            abstract_truncated = True
+        elif not note_text and body_size is not None and body_size > 0:
+            abstract_truncated = True
+        elif (
+            note_text
+            and len(note_text) >= FAV_NOTE_ABSTRACT_LIMIT - 50
+            and body_size is not None
+            and body_size > fav_note_html_byte_len(note_text) + 128
+        ):
+            abstract_truncated = True
+
+    visible_data_items = other_items if (ftype == "note" and body_items) else raw_items
+    return {
+        "note_text": note_text,
+        "body_size": body_size,
+        "has_body_file": bool(body_items),
+        "is_plain_editable": is_plain_editable,
+        "abstract_truncated": abstract_truncated,
+        "visible_data_items": visible_data_items,
+    }
 
 
 def _fmt_bytes(n: int | None) -> str:
@@ -133,6 +251,12 @@ def _fav_preview_title(item: dict) -> str:
         return title
     if desc:
         return desc
+    if item.get("type") == "note":
+        note_txt = extract_fav_note_info(item)["note_text"]
+        if note_txt:
+            first_line = next((ln.strip() for ln in note_txt.splitlines() if ln.strip()), "")
+            if first_line:
+                return first_line
     if item.get("status") == "pending":
         return f"{tlabel}（同步中…）"
     return tlabel
@@ -164,6 +288,41 @@ def _describe_fav_add(res: dict, what: str) -> tuple[bool, str]:
     code = res.get("serviceCode")
     suffix = f"（错误码 {code}）" if code is not None else ""
     return False, f"⚠️ 微信拒绝了{what}{suffix}。"
+
+
+def _describe_fav_note_edit(res: dict, fid: int | str) -> tuple[bool, str]:
+    """Turn a v4.4.0 `FavoriteNoteChange` response into `(ok_or_conflict_or_unconfirmed, html_message)`."""
+    outcome = str(res.get("outcome") or "").strip()
+    if outcome == "applied":
+        extra = "（本地档案将在下次同步更新）" if res.get("profileError") else ""
+        return True, f"✅ 已更新收藏笔记 <code>{fid}</code>{extra}。"
+    if outcome == "conflict_copy":
+        copy_id = res.get("conflictCopyId")
+        copy_suffix = f"（收藏 ID：<code>{copy_id}</code>）" if copy_id is not None else ""
+        return (
+            True,
+            f"⚠️ 笔记 <code>{fid}</code> 已在其他设备上修改。为避免覆盖，原笔记保持不变，"
+            f"你的修改已另存为冲突副本{copy_suffix}。",
+        )
+    if outcome == "unconfirmed":
+        return True, f"⏳ 收藏笔记 <code>{fid}</code> 的修改已提交给微信，但未收到明确回执，下次同步后会显示最新结果。"
+    code = res.get("serviceCode")
+    suffix = f"（错误码 {code}）" if code is not None else ""
+    return False, f"⚠️ 微信拒绝了修改收藏笔记 <code>{fid}</code>{suffix}。"
+
+
+def _split_first_token(raw: str) -> tuple[str, str]:
+    """Split off the first whitespace-delimited token while preserving multiline remainder."""
+    s = (raw or "").strip()
+    for i, ch in enumerate(s):
+        if ch.isspace():
+            rest = s[i + 1:]
+            if ch == "\r" and rest.startswith("\n"):
+                rest = rest[1:]
+            elif ch not in ("\n", "\r"):
+                rest = rest.lstrip(" \t")
+            return s[:i], rest
+    return s, ""
 
 
 def _match_fav_tag(tags: list[dict], target: str) -> dict | None:
@@ -319,7 +478,20 @@ class FavoritesMixin:
             for idx, it in enumerate(items, 1):
                 fid = int(it.get("id") or 0)
                 icon, _ = _fav_type_meta(it.get("type"))
-                preview = _short(_fav_preview_title(it), 36)
+                preview_item = it
+                if (
+                    it.get("type") == "note"
+                    and not str(it.get("title") or "").strip()
+                    and not str(it.get("description") or "").strip()
+                    and it.get("status") != "pending"
+                    and "dataItems" not in it
+                    and fid > 0
+                ):
+                    try:
+                        preview_item = await self.wx.favorite(fid)
+                    except WeChatError:
+                        preview_item = it
+                preview = _short(_fav_preview_title(preview_item), 36)
                 when = _fmt_fav_time(it.get("updatedAt") or it.get("createdAt"))
                 tag_list = [str(t.get("name")) for t in (it.get("tags") or []) if isinstance(t, dict) and t.get("name")]
                 tag_str = f" [{'、'.join(_esc(n) for n in tag_list[:3])}]" if tag_list else ""
@@ -361,13 +533,19 @@ class FavoritesMixin:
         link = fav.get("link") if isinstance(fav.get("link"), dict) else None
         loc = fav.get("location") if isinstance(fav.get("location"), dict) else None
         chat_hist = fav.get("chatHistory") if isinstance(fav.get("chatHistory"), list) else None
-        data_items = [d for d in (fav.get("dataItems") or []) if isinstance(d, dict)]
+        note_info = extract_fav_note_info(fav) if fav.get("type") == "note" else None
+        data_items = note_info["visible_data_items"] if note_info is not None else [
+            d for d in (fav.get("dataItems") or []) if isinstance(d, dict)
+        ]
 
         if title:
             lines += ["", f"<b>{_fmt_wx_text(_short(title, 200))}</b>"]
-        if desc and desc != title:
-            clipped = desc if len(desc) <= 1200 else desc[:1200] + "…"
+        body_text = desc if (desc and desc != title) else (note_info["note_text"] if note_info else "")
+        if body_text and body_text != title:
+            clipped = body_text if len(body_text) <= 1200 else body_text[:1200] + "…"
             lines += ["", _fmt_wx_text(clipped)]
+            if note_info and note_info["abstract_truncated"]:
+                lines.append("<i>注：微信接口仅返回前 800 字摘要，完整内容请在微信客户端查看。</i>")
 
         meta: list[str] = []
         if src := await self._resolve_fav_source(fav.get("source")):
@@ -671,14 +849,15 @@ class FavoritesMixin:
                 await event.reply(text, parse_mode="html", buttons=buttons, link_preview=False)
                 return
 
-            sub, _, rest = raw.partition(" ")
+            sub, rest = _split_first_token(raw)
             sub_l = sub.lower()
-            rest = rest.strip()
 
             if sub_l in ("help", "?", "帮助"):
                 await event.reply(
                     "⭐ <b>微信收藏夹使用说明</b>\n\n"
                     "• <code>/fav</code> — 分页浏览最近收藏，支持按标签/类型筛选\n"
+                    "• <code>/fav note 笔记内容</code> — 新建一条微信原生笔记（支持多行，最多 10 万字）\n"
+                    "• <code>/fav edit 收藏ID 新的笔记正文</code> — 替换一条无标题纯文本微信笔记的正文\n"
                     "• <code>/fav add 文字内容</code> — 新建一条纯文本收藏（最大 512 KiB）\n"
                     "• 在桥接聊天中回复消息并发送 <code>/fav</code> — 收藏该条消息（文本/链接/位置/图片/视频）\n"
                     "• <code>/fav 关键词</code> — 在最近 200 条收藏中按标题/正文/标签搜索\n"
@@ -694,14 +873,70 @@ class FavoritesMixin:
                 )
                 return
 
+            if sub_l in ("note", "笔记") and rest:
+                note_text, v_err = validate_fav_note_text(rest)
+                if v_err:
+                    await event.reply(f"⚠️ {v_err}", parse_mode="html")
+                    return
+                res = await self.wx.add_favorite(note_text=note_text)
+                ok, msg_txt = _describe_fav_add(res, "新建收藏笔记")
+                btns = None
+                fid = res.get("id")
+                if ok and fid is not None:
+                    if url := self._favorites_web_url(fav_id=int(fid)):
+                        btns = [[Button.url("⭐ 在收藏夹中查看", url)]]
+                    else:
+                        btns = [[Button.inline("📄 查看详情", self._make_ui_token({"action": "fv_view", "fid": int(fid), "sid": ""}))]]
+                await event.reply(msg_txt, parse_mode="html", buttons=btns, link_preview=False)
+                return
+
+            if sub_l in ("edit", "修改", "编辑"):
+                fid_s, new_raw = _split_first_token(rest)
+                if not fid_s.isdigit() or not new_raw:
+                    await event.reply(
+                        "用法：<code>/fav edit 收藏ID 新的笔记正文</code>（支持多行；仅支持编辑无标题的纯文本微信笔记）",
+                        parse_mode="html",
+                    )
+                    return
+                note_text, v_err = validate_fav_note_text(new_raw)
+                if v_err:
+                    await event.reply(f"⚠️ {v_err}", parse_mode="html")
+                    return
+                fid = int(fid_s)
+                res = await self.wx.edit_favorite_note(fid, note_text)
+                ok, msg_txt = _describe_fav_note_edit(res, fid)
+                btns = None
+                outcome = str(res.get("outcome") or "").strip()
+                copy_id = res.get("conflictCopyId")
+                if outcome == "conflict_copy" and copy_id is not None:
+                    cid = int(copy_id)
+                    if url_copy := self._favorites_web_url(fav_id=cid):
+                        row = [Button.url("📄 查看冲突副本", url_copy)]
+                        if url_orig := self._favorites_web_url(fav_id=fid):
+                            row.append(Button.url("📝 查看原笔记", url_orig))
+                        btns = [row]
+                    else:
+                        btns = [[
+                            Button.inline("📄 查看冲突副本", self._make_ui_token({"action": "fv_view", "fid": cid, "sid": ""})),
+                            Button.inline("📝 查看原笔记", self._make_ui_token({"action": "fv_view", "fid": fid, "sid": ""})),
+                        ]]
+                elif ok:
+                    if url := self._favorites_web_url(fav_id=fid):
+                        btns = [[Button.url("⭐ 在收藏夹中查看", url)]]
+                    else:
+                        btns = [[Button.inline("📄 查看详情", self._make_ui_token({"action": "fv_view", "fid": fid, "sid": ""}))]]
+                await event.reply(msg_txt, parse_mode="html", buttons=btns, link_preview=False)
+                return
+
             if sub_l in ("add", "new", "新建", "添加"):
-                if not rest:
+                add_text = rest.strip()
+                if not add_text:
                     await event.reply("用法：<code>/fav add 文字内容</code>", parse_mode="html")
                     return
-                if len(rest.encode("utf-8")) > FAV_TEXT_MAX_BYTES:
+                if len(add_text.encode("utf-8")) > FAV_TEXT_MAX_BYTES:
                     await event.reply("⚠️ 收藏文本超过大小限制（最大 512 KiB）。", parse_mode="html")
                     return
-                res = await self.wx.add_favorite(text=rest)
+                res = await self.wx.add_favorite(text=add_text)
                 ok, msg_txt = _describe_fav_add(res, "新建文字收藏")
                 btns = None
                 fid = res.get("id")
@@ -719,14 +954,15 @@ class FavoritesMixin:
                 return
 
             if sub_l in ("tag", "tags", "标签"):
-                await self._cmd_fav_tag(event, rest)
+                await self._cmd_fav_tag(event, rest.strip())
                 return
 
             if sub_l in ("del", "delete", "rm", "删除"):
-                if not rest.isdigit():
+                del_id = rest.strip()
+                if not del_id.isdigit():
                     await event.reply("用法：<code>/fav del 收藏ID</code>", parse_mode="html")
                     return
-                fid = int(rest)
+                fid = int(del_id)
                 fav = await self.wx.favorite(fid)
                 preview = _short(_fav_preview_title(fav), 40)
                 buttons = [[
@@ -769,8 +1005,25 @@ class FavoritesMixin:
         reply_id = _reply_target(msg)
         try:
             if raw:
-                sub, _, rest = raw.partition(" ")
-                if sub.lower() in ("add", "new", "新建", "添加"):
+                sub, rest = _split_first_token(raw)
+                sub_l = sub.lower()
+                if sub_l in ("note", "笔记"):
+                    if not rest:
+                        await say("用法：<code>/fav note 笔记内容</code>")
+                        return
+                    note_text, v_err = validate_fav_note_text(rest)
+                    if v_err:
+                        await say(f"⚠️ {v_err}")
+                        return
+                    res = await self.wx.add_favorite(note_text=note_text)
+                    ok, msg_txt = _describe_fav_add(res, "新建收藏笔记")
+                    fid = res.get("id")
+                    btns = None
+                    if ok and fid is not None and (url := self._favorites_web_url(fav_id=int(fid))):
+                        btns = [[Button.url("⭐ 在收藏夹中查看", url)]]
+                    await say(msg_txt, btns)
+                    return
+                if sub_l in ("add", "new", "新建", "添加"):
                     text_to_save = rest.strip()
                     if not text_to_save:
                         await say("用法：<code>/fav add 文字内容</code>")
@@ -790,7 +1043,7 @@ class FavoritesMixin:
             if not reply_id:
                 await say(
                     "请回复一条消息（文本、链接、位置、图片或视频）并发送 <code>/fav</code> 将其加入微信收藏，"
-                    "或发送 <code>/fav add 文字内容</code> 新建文字收藏。",
+                    "或发送 <code>/fav note 笔记内容</code> / <code>/fav add 文字内容</code> 新建收藏。",
                 )
                 return
 

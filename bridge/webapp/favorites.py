@@ -1,10 +1,12 @@
 """WeChat Favorites Mini App viewer, search, detail enrichment, and tag/deletion RPC."""
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
 import secrets
+import time
 from datetime import datetime, timedelta, timezone
 from urllib.parse import quote
 
@@ -18,6 +20,10 @@ from ..favorites import (
     _fav_api_error,
     _fav_preview_title,
     _fav_type_meta,
+    extract_fav_note_info,
+    fav_note_abstract,
+    fav_note_html_byte_len,
+    validate_fav_note_text,
     validate_fav_tag_name,
 )
 from ..favorites import _fmt_bytes as _fmt_fav_bytes
@@ -50,6 +56,11 @@ _FAV_CAT_ORDER = (
     "channels",
 )
 _FAV_CAT_SET = frozenset(_FAV_CAT_ORDER)
+_FAV_NOTE_CAP_TTL = 60.0
+_FAV_JSON_MAX_BYTES = 768 * 1024
+_FAV_NOTE_SUMMARY_CACHE_MAX = 256
+_FAV_NOTE_FULL_TEXT_CACHE_MAX = 64
+_FAV_NOTE_HYDRATE_MAX = 20
 
 
 def _fav_cat_id(ftype: str | None) -> str:
@@ -164,15 +175,141 @@ class FavoritesWebMixin:
             return ""
         return "请从 Telegram 机器人消息中的按钮打开收藏夹"
 
-    async def _enrich_fav_item(self, item: dict, *, detail: bool = False) -> dict:
+    async def _favorites_note_supported(self) -> bool:
+        """Detect whether the daemon supports v4.4.0 native Favorites note creation & editing."""
+        now = time.monotonic()
+        cached = self._favorites_note_supported_cache
+        if cached is not None and now - cached[1] < _FAV_NOTE_CAP_TTL:
+            return cached[0]
+        ver = await self.bridge.wx.daemon_version()
+        supported = bool(ver is not None and ver >= (4, 4, 0))
+        self._favorites_note_supported_cache = (supported, now)
+        return supported
+
+    def _cache_fav_note_summary(self, fid: int, updated_at: int, text: str) -> None:
+        if fid <= 0 or not text:
+            return
+        key = (int(fid), int(updated_at))
+        self._fav_note_summary_cache[key] = text
+        self._fav_note_summary_cache.move_to_end(key)
+        while len(self._fav_note_summary_cache) > _FAV_NOTE_SUMMARY_CACHE_MAX:
+            self._fav_note_summary_cache.popitem(last=False)
+
+    def _cache_fav_note_full_text(self, fid: int, text: str) -> None:
+        if fid <= 0 or not text:
+            return
+        key = int(fid)
+        self._fav_note_full_text[key] = (fav_note_html_byte_len(text), text)
+        self._fav_note_full_text.move_to_end(key)
+        while len(self._fav_note_full_text) > _FAV_NOTE_FULL_TEXT_CACHE_MAX:
+            self._fav_note_full_text.popitem(last=False)
+
+    def _lookup_fav_note_full_text(
+        self, fid: int, *, body_size: int | None, abstract_text: str,
+    ) -> str | None:
+        entry = self._fav_note_full_text.get(int(fid))
+        if entry is None:
+            return None
+        expected_size, full_text = entry
+        if body_size is not None and expected_size != body_size:
+            return None
+        if abstract_text and fav_note_abstract(full_text) != abstract_text.strip():
+            return None
+        self._fav_note_full_text.move_to_end(int(fid))
+        return full_text
+
+    async def _hydrate_fav_note_summaries(self, raw_items: list[dict]) -> dict[int, str]:
+        """Populate preview text for untitled v4.4.0 native notes whose summary omits `dataItems`."""
+        summaries: dict[int, str] = {}
+        to_fetch: list[tuple[int, int]] = []
+        for it in raw_items:
+            if not isinstance(it, dict) or it.get("type") != "note":
+                continue
+            if str(it.get("title") or "").strip() or str(it.get("description") or "").strip():
+                continue
+            if str(it.get("status") or "complete") == "pending":
+                continue
+            try:
+                fid = int(it.get("id") or 0)
+            except (TypeError, ValueError):
+                continue
+            if fid <= 0:
+                continue
+            if "dataItems" in it:
+                txt = extract_fav_note_info(it)["note_text"]
+                if txt:
+                    summaries[fid] = txt
+                continue
+            try:
+                upd = int(it.get("updatedAt") or it.get("createdAt") or 0)
+            except (TypeError, ValueError):
+                upd = 0
+            cached = self._fav_note_summary_cache.get((fid, upd))
+            if cached is not None:
+                self._fav_note_summary_cache.move_to_end((fid, upd))
+                summaries[fid] = cached
+            elif len(to_fetch) < _FAV_NOTE_HYDRATE_MAX:
+                to_fetch.append((fid, upd))
+
+        if not to_fetch:
+            return summaries
+
+        sem = asyncio.Semaphore(6)
+
+        async def _fetch_one(fid: int, upd: int) -> None:
+            async with sem:
+                try:
+                    detail = await self.bridge.wx.favorite(fid)
+                except WeChatError:
+                    return
+                txt = extract_fav_note_info(detail)["note_text"]
+                if txt:
+                    summaries[fid] = txt
+                    self._cache_fav_note_summary(fid, upd, txt)
+
+        await asyncio.gather(*(_fetch_one(fid, upd) for fid, upd in to_fetch))
+        return summaries
+
+    async def _enrich_fav_item(
+        self,
+        item: dict,
+        *,
+        detail: bool = False,
+        note_summary: str = "",
+        note_supported: bool = False,
+    ) -> dict:
         ftype = str(item.get("type") or "other")
         _, type_label = _fav_type_meta(ftype)
+        fid = int(item.get("id") or 0)
         raw_title = str(item.get("title") or "").strip()
         raw_desc = str(item.get("description") or "").strip()
         title = replace_wx_emojis(raw_title)
         desc = replace_wx_emojis(raw_desc)
+        note_info = extract_fav_note_info(item) if ftype == "note" else None
+        raw_note_text = ""
+        abstract_truncated = False
+        if note_info is not None:
+            raw_note_text = note_info["note_text"] or (note_summary.strip() if note_summary else "")
+            abstract_truncated = bool(note_info["abstract_truncated"])
+            if detail and note_info["has_body_file"]:
+                full_cached = self._lookup_fav_note_full_text(
+                    fid, body_size=note_info["body_size"], abstract_text=note_info["note_text"],
+                )
+                if full_cached is not None:
+                    raw_note_text = full_cached
+                    abstract_truncated = False
+        note_text_display = replace_wx_emojis(raw_note_text) if raw_note_text else ""
+
         preview_title = replace_wx_emojis(_fav_preview_title(item))
         preview_sub = desc if (title and desc and desc != title) else ""
+        if ftype == "note" and not raw_title and not raw_desc and raw_note_text:
+            note_lines = [ln.strip() for ln in raw_note_text.splitlines() if ln.strip()]
+            if note_lines:
+                preview_title = replace_wx_emojis(note_lines[0])
+                preview_sub = replace_wx_emojis("  ".join(note_lines[1:])) if len(note_lines) > 1 else ""
+        elif ftype == "note" and raw_title and not raw_desc and raw_note_text:
+            preview_sub = note_text_display
+
         src_name = await self.bridge._resolve_fav_source(item.get("source"))
         ts = item.get("updatedAt") or item.get("createdAt")
         tags = [
@@ -184,11 +321,12 @@ class FavoritesWebMixin:
         if ftype == "file" and "." in raw_title:
             file_ext = raw_title.rsplit(".", 1)[-1].strip()[:6]
         out: dict = {
-            "id": int(item.get("id") or 0),
+            "id": fid,
             "type": ftype,
             "typeLabel": type_label,
             "title": title,
             "description": desc,
+            "noteText": note_text_display,
             "previewTitle": preview_title,
             "previewSub": preview_sub,
             "sourceName": src_name,
@@ -215,6 +353,8 @@ class FavoritesWebMixin:
             out["link"] = None
 
         md_urls = [*extract_markdown_urls(title), *extract_markdown_urls(desc)]
+        if note_text_display:
+            md_urls.extend(extract_markdown_urls(note_text_display))
         out["readerLinks"] = self.reader_links_for_urls(md_urls, back=True) if md_urls else {}
 
         loc = item.get("location") if isinstance(item.get("location"), dict) else None
@@ -225,8 +365,9 @@ class FavoritesWebMixin:
             "longitude": loc.get("longitude"),
         } if loc else None
 
+        data_items_src = note_info["visible_data_items"] if note_info is not None else (item.get("dataItems") or [])
         data_items_out: list[dict] = []
-        for d in item.get("dataItems") or []:
+        for d in data_items_src:
             if not isinstance(d, dict):
                 continue
             dt = str(d.get("type") or "other")
@@ -255,12 +396,26 @@ class FavoritesWebMixin:
                 "description": replace_wx_emojis(str(m.get("description") or "").strip()),
             })
         out["chatHistory"] = ch_out
+
+        can_edit_note = bool(note_supported and note_info is not None and note_info["is_plain_editable"])
+        out["canEditNote"] = can_edit_note
+        out["noteAbstractTruncated"] = bool(abstract_truncated)
+        out["editableNoteText"] = raw_note_text if can_edit_note else ""
         return out
 
     async def _favorites_data(self, request: web.Request) -> web.Response:
         eid = request.match_info["eid"]
+        buf = bytearray()
+        async for chunk in request.content.iter_chunked(64 * 1024):
+            if not chunk:
+                continue
+            if len(buf) + len(chunk) > _FAV_JSON_MAX_BYTES:
+                return web.json_response(
+                    {"error": "请求内容过大"}, status=413, headers={"Cache-Control": "no-store"},
+                )
+            buf.extend(chunk)
         try:
-            payload = await request.json()
+            payload = json.loads(buf.decode("utf-8")) if buf else {}
         except Exception:
             payload = {}
         if not isinstance(payload, dict):
@@ -305,13 +460,14 @@ class FavoritesWebMixin:
                     return web.json_response({"error": "收藏 ID 无效"}, status=400, headers={"Cache-Control": "no-store"})
                 fav = await self.bridge.wx.favorite(fid)
                 tags = await _safe_tags()
-                enriched = await self._enrich_fav_item(fav, detail=True)
+                note_supported = await self._favorites_note_supported()
+                enriched = await self._enrich_fav_item(fav, detail=True, note_supported=note_supported)
                 if enriched.get("link") and enriched["link"].get("url"):
                     enriched["canShareToMoments"] = await self._moments_share_post_supported([])
                 else:
                     enriched["canShareToMoments"] = False
                 return web.json_response(
-                    {"ticket": ticket, "item": enriched, "tags": tags},
+                    {"ticket": ticket, "item": enriched, "tags": tags, "noteSupported": note_supported},
                     headers={"Cache-Control": "no-store"},
                 )
 
@@ -348,13 +504,21 @@ class FavoritesWebMixin:
             if action == "search":
                 kw = str(payload.get("query") or "").strip().lower()
                 page = await self.bridge.wx.favorites(limit=200)
-                enriched_all = [await self._enrich_fav_item(it, detail=False) for it in (page.get("items") or [])]
+                raw_items = page.get("items") or []
+                note_summaries = await self._hydrate_fav_note_summaries(raw_items)
+                enriched_all = [
+                    await self._enrich_fav_item(
+                        it, detail=False, note_summary=note_summaries.get(int(it.get("id") or 0), ""),
+                    )
+                    for it in raw_items
+                ]
                 if kw:
                     hits = []
                     for it in enriched_all:
                         t_txt = " ".join(t["name"] for t in it.get("tags") or [])
                         hay = " ".join((
-                            it["title"], it["description"], it["sourceName"], it["typeLabel"], t_txt, str(it["id"]),
+                            it["title"], it["description"], it.get("noteText", ""),
+                            it["sourceName"], it["typeLabel"], t_txt, str(it["id"]),
                         )).lower()
                         if kw in hay:
                             hits.append(it)
@@ -362,6 +526,132 @@ class FavoritesWebMixin:
                     hits = enriched_all
                 return web.json_response(
                     {"ticket": ticket, "items": hits[:80]},
+                    headers={"Cache-Control": "no-store"},
+                )
+
+            if action == "add_note":
+                note_text, v_err = validate_fav_note_text(str(payload.get("text") or ""))
+                if v_err:
+                    return web.json_response({"error": v_err}, status=400, headers={"Cache-Control": "no-store"})
+                res = await self.bridge.wx.add_favorite(note_text=note_text)
+                ok, desc_msg = _describe_fav_add(res, "新建收藏笔记")
+                if not ok:
+                    plain_err = re.sub(r"<[^>]+>", "", desc_msg)
+                    return web.json_response({"error": plain_err}, status=400, headers={"Cache-Control": "no-store"})
+                fav_raw = res.get("favorite") if isinstance(res.get("favorite"), dict) else None
+                fid_val = res.get("id")
+                outcome = str(res.get("outcome") or "applied")
+                if outcome == "applied" and fid_val is not None:
+                    new_fid = int(fid_val)
+                    self._cache_fav_note_full_text(new_fid, note_text)
+                    if fav_raw is not None:
+                        try:
+                            upd = int(fav_raw.get("updatedAt") or fav_raw.get("createdAt") or 0)
+                        except (TypeError, ValueError):
+                            upd = 0
+                        self._cache_fav_note_summary(new_fid, upd, note_text)
+                enriched = (
+                    await self._enrich_fav_item(fav_raw, detail=False, note_summary=note_text)
+                    if fav_raw else None
+                )
+                plain = "已保存微信笔记" if outcome == "applied" else "笔记已提交，下次同步后显示"
+                return web.json_response(
+                    {
+                        "ticket": ticket,
+                        "ok": True,
+                        "outcome": outcome,
+                        "id": fid_val,
+                        "item": enriched,
+                        "message": plain,
+                    },
+                    headers={"Cache-Control": "no-store"},
+                )
+
+            if action == "edit_note":
+                try:
+                    fid = int(payload.get("favId"))
+                except (TypeError, ValueError):
+                    return web.json_response({"error": "收藏 ID 无效"}, status=400, headers={"Cache-Control": "no-store"})
+                if fid <= 0:
+                    return web.json_response({"error": "收藏 ID 无效"}, status=400, headers={"Cache-Control": "no-store"})
+                note_text, v_err = validate_fav_note_text(str(payload.get("text") or ""))
+                if v_err:
+                    return web.json_response({"error": v_err}, status=400, headers={"Cache-Control": "no-store"})
+                res = await self.bridge.wx.edit_favorite_note(fid, note_text)
+                outcome = str(res.get("outcome") or "").strip()
+                if outcome == "applied":
+                    self._cache_fav_note_full_text(fid, note_text)
+                    enriched = None
+                    try:
+                        fav = await self.bridge.wx.favorite(fid)
+                    except WeChatError:
+                        fav = None
+                    if isinstance(fav, dict) and fav:
+                        try:
+                            upd = int(fav.get("updatedAt") or fav.get("createdAt") or 0)
+                        except (TypeError, ValueError):
+                            upd = 0
+                        self._cache_fav_note_summary(fid, upd, note_text)
+                        enriched = await self._enrich_fav_item(fav, detail=True, note_supported=True)
+                    return web.json_response(
+                        {
+                            "ticket": ticket,
+                            "ok": True,
+                            "outcome": "applied",
+                            "id": fid,
+                            "item": enriched,
+                            "message": "已保存笔记修改",
+                        },
+                        headers={"Cache-Control": "no-store"},
+                    )
+                if outcome == "conflict_copy":
+                    copy_id = res.get("conflictCopyId")
+                    if copy_id is not None:
+                        try:
+                            self._cache_fav_note_full_text(int(copy_id), note_text)
+                        except (TypeError, ValueError):
+                            pass
+                    enriched = None
+                    try:
+                        fav = await self.bridge.wx.favorite(fid)
+                    except WeChatError:
+                        fav = None
+                    if isinstance(fav, dict) and fav:
+                        enriched = await self._enrich_fav_item(fav, detail=True, note_supported=True)
+                    msg = (
+                        f"原笔记已在其他设备修改，你的修改已另存为冲突副本（#{copy_id}）"
+                        if copy_id is not None
+                        else "原笔记已在其他设备修改，你的修改已另存为冲突副本"
+                    )
+                    return web.json_response(
+                        {
+                            "ticket": ticket,
+                            "ok": True,
+                            "outcome": "conflict_copy",
+                            "id": fid,
+                            "conflictCopyId": copy_id,
+                            "item": enriched,
+                            "message": msg,
+                        },
+                        headers={"Cache-Control": "no-store"},
+                    )
+                if outcome == "unconfirmed":
+                    return web.json_response(
+                        {
+                            "ticket": ticket,
+                            "ok": True,
+                            "outcome": "unconfirmed",
+                            "id": fid,
+                            "item": None,
+                            "message": "笔记修改已提交给微信，下次同步后显示最新内容",
+                        },
+                        headers={"Cache-Control": "no-store"},
+                    )
+                code = res.get("serviceCode")
+                suffix = f"（错误码 {code}）" if code is not None else ""
+                return web.json_response(
+                    {"error": f"微信拒绝了修改收藏笔记{suffix}"},
+                    status=400,
                     headers={"Cache-Control": "no-store"},
                 )
 
@@ -423,7 +713,12 @@ class FavoritesWebMixin:
                 msg = "标签修改已提交，下次同步后更新" if unconfirmed else "已保存收藏标签"
                 fav = await self.bridge.wx.favorite(fid)
                 tags = await _safe_tags()
-                enriched = await self._enrich_fav_item(fav, detail=True)
+                note_supported = await self._favorites_note_supported()
+                enriched = await self._enrich_fav_item(fav, detail=True, note_supported=note_supported)
+                if enriched.get("link") and enriched["link"].get("url"):
+                    enriched["canShareToMoments"] = await self._moments_share_post_supported([])
+                else:
+                    enriched["canShareToMoments"] = False
                 return web.json_response(
                     {"ticket": ticket, "ok": True, "item": enriched, "tags": tags, "message": msg},
                     headers={"Cache-Control": "no-store"},
@@ -624,7 +919,13 @@ class FavoritesWebMixin:
                 )
                 raw_items = page.get("items") or []
 
-            items = [await self._enrich_fav_item(it, detail=False) for it in raw_items]
+            note_summaries = await self._hydrate_fav_note_summaries(raw_items)
+            items = [
+                await self._enrich_fav_item(
+                    it, detail=False, note_summary=note_summaries.get(int(it.get("id") or 0), ""),
+                )
+                for it in raw_items
+            ]
             usage_raw = page.get("usage")
             usage = None
             if isinstance(usage_raw, dict) and usage_raw.get("totalBytes"):
@@ -643,11 +944,13 @@ class FavoritesWebMixin:
                         scan_items = raw_items
                 avail_set = {cid for it in scan_items if (cid := _fav_cat_id(it.get("type")))}
                 avail_types = [c for c in _FAV_CAT_ORDER if c in avail_set]
+            note_supported = await self._favorites_note_supported()
             resp_body: dict = {
                 "ticket": ticket,
                 "items": items,
                 "nextCursor": page.get("nextCursor"),
                 "usage": usage,
+                "noteSupported": note_supported,
             }
             if tags is not None:
                 resp_body["tags"] = tags

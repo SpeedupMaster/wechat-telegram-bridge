@@ -102,6 +102,9 @@ class WebApp(
         self._moments_post_supported_cache: tuple[bool, float] | None = None
         self._moments_share_post_supported_cache: tuple[bool, float] | None = None
         self._moments_share_drafts: OrderedDict[str, dict] = OrderedDict()
+        self._favorites_note_supported_cache: tuple[bool, float] | None = None
+        self._fav_note_summary_cache: OrderedDict[tuple[int, int], str] = OrderedDict()
+        self._fav_note_full_text: OrderedDict[int, tuple[int, str]] = OrderedDict()
         self._contact_entries: OrderedDict[str, tuple[str, str]] = OrderedDict()
         self._group_entries: OrderedDict[str, tuple[str, str]] = OrderedDict()
         self._group_allowed_avatars: OrderedDict[str, set[str]] = OrderedDict()
@@ -254,6 +257,9 @@ class WebApp(
         self._moments_media_cache_bytes = 0
         self._moments_post_supported_cache = None
         self._moments_share_post_supported_cache = None
+        self._favorites_note_supported_cache = None
+        self._fav_note_summary_cache.clear()
+        self._fav_note_full_text.clear()
 
     async def _health(self, request: web.Request) -> web.Response:
         return web.Response(text="ok")

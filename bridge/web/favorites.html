@@ -626,6 +626,12 @@
     border-color: var(--wx-blue);
     background: var(--chip-bg);
   }
+  .detail-tool-btn.primary {
+    color: var(--accent);
+    border-color: rgba(7, 193, 96, 0.42);
+    background: rgba(7, 193, 96, 0.08);
+    font-weight: 500;
+  }
   .detail-title {
     margin-top: 13px;
     font-size: 17.5px;
@@ -879,6 +885,28 @@
     font-size: 11.5px;
     color: var(--muted);
     font-variant-numeric: tabular-nums;
+  }
+  .note-count-over {
+    color: var(--danger);
+    font-weight: 500;
+  }
+  .note-warn-banner {
+    margin: 0 0 10px;
+    padding: 9px 11px;
+    border-radius: 8px;
+    font-size: 12.5px;
+    line-height: 1.5;
+    background: rgba(245, 158, 11, 0.12);
+    border: 0.5px solid rgba(245, 158, 11, 0.35);
+    color: #9a5b00;
+  }
+  :root[data-theme="dark"] .note-warn-banner {
+    background: rgba(245, 158, 11, 0.15);
+    border-color: rgba(245, 158, 11, 0.38);
+    color: #fbbf24;
+  }
+  .detail-card .note-warn-banner {
+    margin: 10px 0 0;
   }
   .note-preview-empty {
     padding: 36px 8px;
@@ -1782,6 +1810,11 @@
     selectMode: false,
     selectedFavIds: {},
     tagEd: null,
+    noteSupported: false,
+    noteEditId: null,
+    noteEditInitial: '',
+    noteEditTruncated: false,
+    noteReturnView: 'list',
     noteDraft: '',
     notePreview: false,
     noteUndo: [],
@@ -2084,6 +2117,7 @@
     }
     if (data.ticket) ticket = data.ticket;
     if (Array.isArray(data.tags)) state.tags = data.tags;
+    if (typeof data.noteSupported === 'boolean') state.noteSupported = data.noteSupported;
     return data;
   }
 
@@ -2256,9 +2290,16 @@
       mpMain.appendChild(mpThumb);
       card.appendChild(mpMain);
     } else if (ftype === 'text' || ftype === 'note') {
-      var fullText = (item.title && item.description && item.description !== item.title)
-        ? (item.title + '\n' + item.description)
-        : (item.title || item.description || item.previewTitle || '');
+      var fullText = '';
+      if (ftype === 'note' && item.noteText) {
+        fullText = (item.title && item.title !== item.noteText)
+          ? (item.title + '\n' + item.noteText)
+          : item.noteText;
+      } else {
+        fullText = (item.title && item.description && item.description !== item.title)
+          ? (item.title + '\n' + item.description)
+          : (item.title || item.description || item.previewTitle || '');
+      }
       isNoteLike = ftype === 'note' || hasMarkdownSyntax(fullText);
       var parsed = isNoteLike ? stripMarkdownPreview(fullText) : {title: item.previewTitle || fullText || '文字', sub: item.previewSub || ''};
       var tTitle = document.createElement('div');
@@ -2408,7 +2449,9 @@
     if (!item || !cardEl) return;
     favPopover.innerHTML = '';
     var copyable = '';
-    if (item.type === 'text' || item.type === 'note') {
+    if (item.type === 'note' && item.noteText) {
+      copyable = item.noteText;
+    } else if (item.type === 'text' || item.type === 'note') {
       copyable = (item.title && item.description && item.description !== item.title)
         ? (item.title + '\n' + item.description)
         : (item.description || item.title || item.previewTitle || '');
@@ -2527,7 +2570,7 @@
     } else if (state.view === 'tag_mgr') {
       topTitle.textContent = '管理标签';
     } else if (isNote) {
-      topTitle.textContent = '笔记';
+      topTitle.textContent = state.noteEditId != null ? '编辑笔记' : '笔记';
       updateNoteHeaderState();
     } else {
       topTitle.textContent = '收藏';
@@ -2672,16 +2715,29 @@
 
     var isTextLike = fav.type === 'text' || fav.type === 'note';
     var combinedText = '';
-    if (fav.title && fav.description && fav.description !== fav.title) {
+    var separateNoteTitle = '';
+    if (fav.type === 'note' && fav.noteText) {
+      if (fav.title && fav.title !== fav.noteText) separateNoteTitle = fav.title;
+      combinedText = fav.noteText;
+    } else if (fav.title && fav.description && fav.description !== fav.title) {
       combinedText = fav.title + '\n\n' + fav.description;
     } else {
       combinedText = fav.description || fav.title || '';
     }
     var isMd = isTextLike && hasMarkdownSyntax(combinedText);
 
-    if (isTextLike && combinedText) {
+    if (isTextLike && (combinedText || fav.canEditNote)) {
       var tools = document.createElement('div');
       tools.className = 'detail-tools';
+      if (fav.canEditNote) {
+        var editNoteBtn = document.createElement('button');
+        editNoteBtn.type = 'button';
+        editNoteBtn.className = 'detail-tool-btn primary';
+        editNoteBtn.appendChild(makeIconSpan('pencil', 13));
+        editNoteBtn.appendChild(document.createTextNode('编辑'));
+        editNoteBtn.addEventListener('click', function () { openNoteEditor(fav); });
+        tools.appendChild(editNoteBtn);
+      }
       if (isMd) {
         var modeBtn = document.createElement('button');
         modeBtn.type = 'button';
@@ -2693,25 +2749,41 @@
         });
         tools.appendChild(modeBtn);
       }
-      var cpBtn = document.createElement('button');
-      cpBtn.type = 'button';
-      cpBtn.className = 'detail-tool-btn';
-      cpBtn.appendChild(makeIconSpan('copy', 13));
-      cpBtn.appendChild(document.createTextNode('复制'));
-      cpBtn.addEventListener('click', function () { copyTextToClipboard(combinedText); });
-      tools.appendChild(cpBtn);
+      if (combinedText) {
+        var cpBtn = document.createElement('button');
+        cpBtn.type = 'button';
+        cpBtn.className = 'detail-tool-btn';
+        cpBtn.appendChild(makeIconSpan('copy', 13));
+        cpBtn.appendChild(document.createTextNode('复制'));
+        cpBtn.addEventListener('click', function () { copyTextToClipboard(combinedText); });
+        tools.appendChild(cpBtn);
+      }
       card.appendChild(tools);
 
-      if (isMd && !state.detailRawMode) {
-        var mdWrap = document.createElement('div');
-        mdWrap.className = 'md-body';
-        mdWrap.appendChild(renderMarkdownToFragment(combinedText, fav.readerLinks || null));
-        card.appendChild(mdWrap);
-      } else {
-        var dbPlain = document.createElement('div');
-        dbPlain.className = 'detail-body';
-        dbPlain.textContent = combinedText;
-        card.appendChild(dbPlain);
+      if (separateNoteTitle) {
+        var nTitle = document.createElement('div');
+        nTitle.className = 'detail-title';
+        nTitle.textContent = separateNoteTitle;
+        card.appendChild(nTitle);
+      }
+      if (combinedText) {
+        if (isMd && !state.detailRawMode) {
+          var mdWrap = document.createElement('div');
+          mdWrap.className = 'md-body';
+          mdWrap.appendChild(renderMarkdownToFragment(combinedText, fav.readerLinks || null));
+          card.appendChild(mdWrap);
+        } else {
+          var dbPlain = document.createElement('div');
+          dbPlain.className = 'detail-body';
+          dbPlain.textContent = combinedText;
+          card.appendChild(dbPlain);
+        }
+      }
+      if (fav.noteAbstractTruncated) {
+        var truncBanner = document.createElement('div');
+        truncBanner.className = 'note-warn-banner';
+        truncBanner.textContent = '注：微信接口仅返回前 800 字摘要，完整正文请在微信客户端查看。';
+        card.appendChild(truncBanner);
       }
     } else {
       if (fav.title) {
@@ -2976,16 +3048,53 @@
   }
 
   // --- Full-screen WeChat Markdown Note Editor ---
+  var NOTE_MAX_CHARS = 100000;
+  var NOTE_MAX_LINE_CHARS = 10000;
+
+  function validateNoteDraft(raw, isNativeNote) {
+    var norm = String(raw || '').replace(/\r\n?/g, '\n');
+    if (norm.indexOf('\0') >= 0) return '不能包含空字符';
+    if (!norm.trim()) return 'empty';
+    if (isNativeNote) {
+      if (norm.length > NOTE_MAX_CHARS) return '超出 ' + NOTE_MAX_CHARS.toLocaleString() + ' 字上限';
+      var lines = norm.split('\n');
+      for (var i = 0; i < lines.length; i++) {
+        if (lines[i].length > NOTE_MAX_LINE_CHARS) {
+          return '单行超出 ' + NOTE_MAX_LINE_CHARS.toLocaleString() + ' 字';
+        }
+      }
+    }
+    return '';
+  }
+
+  function updateNoteCountDisplay() {
+    var cnt = document.getElementById('noteCharCount');
+    if (!cnt) return;
+    var isNative = state.noteEditId != null || state.noteSupported;
+    var err = validateNoteDraft(state.noteDraft, isNative);
+    var n = state.noteDraft.length;
+    if (err && err !== 'empty') {
+      cnt.className = 'note-count-over';
+      cnt.textContent = err + '（' + n + ' 字）';
+    } else {
+      cnt.className = '';
+      cnt.textContent = n ? (n + ' 字') : '';
+    }
+  }
+
   function updateNoteHeaderState() {
+    var isNative = state.noteEditId != null || state.noteSupported;
+    var vErr = validateNoteDraft(state.noteDraft, isNative);
     noteUndoBtn.disabled = state.noteUndo.length === 0;
     noteRedoBtn.disabled = state.noteRedo.length === 0;
-    noteSaveBtn.disabled = state.noteSaving || !state.noteDraft.trim();
+    noteSaveBtn.disabled = state.noteSaving || !!vErr;
     noteSaveBtn.textContent = state.noteSaving ? '保存中…' : '完成';
     notePreviewBtn.classList.toggle('active', state.notePreview);
     notePreviewBtn.setAttribute('aria-label', state.notePreview ? '返回编辑' : '预览 Markdown');
     notePreviewBtn.innerHTML = '<svg width="19" height="19" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">' +
       (state.notePreview ? SVG_PATHS.pencil : SVG_PATHS.eyes) + '</svg>';
     noteToolbar.hidden = state.view !== 'note_editor' || state.notePreview;
+    updateNoteCountDisplay();
   }
 
   function pushNoteUndo(val) {
@@ -2996,16 +3105,49 @@
     updateNoteHeaderState();
   }
 
-  function openNoteEditor() {
-    state.savedScroll = window.scrollY;
+  function openNoteEditor(editFav) {
+    var isEdit = !!(editFav && typeof editFav === 'object' && editFav.id != null);
+    if (!isEdit) state.savedScroll = window.scrollY;
     state.view = 'note_editor';
-    state.noteDraft = '';
+    state.noteEditId = isEdit ? editFav.id : null;
+    state.noteReturnView = isEdit ? 'detail' : 'list';
+    var initialText = isEdit
+      ? (editFav.editableNoteText || editFav.noteText || editFav.description || editFav.title || '')
+      : '';
+    state.noteDraft = initialText;
+    state.noteEditInitial = initialText;
+    state.noteEditTruncated = isEdit && !!editFav.noteAbstractTruncated;
     state.notePreview = false;
     state.noteUndo = [];
     state.noteRedo = [];
     state.noteSaving = false;
     window.scrollTo(0, 0);
     renderNoteEditorView(true);
+  }
+
+  function exitNoteEditor() {
+    var ret = state.noteReturnView;
+    state.noteEditId = null;
+    state.noteEditInitial = '';
+    state.noteEditTruncated = false;
+    state.noteReturnView = 'list';
+    state.noteDraft = '';
+    state.notePreview = false;
+    state.noteUndo = [];
+    state.noteRedo = [];
+    state.noteSaving = false;
+    if (ret === 'detail' && state.detail) {
+      state.view = 'detail';
+      renderDetailView();
+    } else {
+      state.view = 'list';
+      if (!state.hasLoaded) {
+        loadList({reset: true});
+      } else {
+        renderListView();
+        window.scrollTo(0, state.savedScroll || 0);
+      }
+    }
   }
 
   function renderNoteEditorView(autoFocus) {
@@ -3017,6 +3159,13 @@
     view.className = 'note-view';
     var wrap = document.createElement('div');
     wrap.className = 'note-body-wrap';
+
+    if (state.noteEditId != null && state.noteEditTruncated) {
+      var warn = document.createElement('div');
+      warn.className = 'note-warn-banner';
+      warn.textContent = '当前仅获取到前 800 字摘要，保存将覆盖整篇笔记正文；如原笔记超过 800 字请谨慎保存。';
+      wrap.appendChild(warn);
+    }
 
     if (state.notePreview) {
       if (state.noteDraft.trim()) {
@@ -3034,23 +3183,27 @@
       var ta = document.createElement('textarea');
       ta.id = 'noteTextarea';
       ta.className = 'note-textarea';
-      ta.placeholder = '记录文字或 Markdown 笔记…';
+      ta.placeholder = state.noteEditId != null ? '编辑微信笔记正文…' : '记录文字或 Markdown 笔记…';
       ta.value = state.noteDraft;
 
       var metaBar = document.createElement('div');
       metaBar.className = 'note-meta-bar';
       var hint = document.createElement('span');
-      hint.textContent = '支持 Markdown 语法 · 保存至微信收藏';
+      if (state.noteEditId != null) {
+        hint.textContent = '编辑微信原生笔记 · 保存将替换正文';
+      } else if (state.noteSupported) {
+        hint.textContent = '支持 Markdown 语法 · 保存为微信原生笔记';
+      } else {
+        hint.textContent = '支持 Markdown 语法 · 保存至微信收藏';
+      }
       var cnt = document.createElement('span');
       cnt.id = 'noteCharCount';
-      cnt.textContent = state.noteDraft.length ? (state.noteDraft.length + ' 字') : '';
       metaBar.appendChild(hint);
       metaBar.appendChild(cnt);
 
       ta.addEventListener('input', function () {
         var prev = state.noteDraft;
         state.noteDraft = ta.value;
-        cnt.textContent = state.noteDraft.length ? (state.noteDraft.length + ' 字') : '';
         if (noteUndoTimer) clearTimeout(noteUndoTimer);
         noteUndoTimer = setTimeout(function () { pushNoteUndo(prev); }, 450);
         updateNoteHeaderState();
@@ -3104,6 +3257,7 @@
 
     view.appendChild(wrap);
     mainEl.appendChild(view);
+    updateNoteCountDisplay();
   }
 
   function applyMarkdownAction(kind) {
@@ -3231,18 +3385,133 @@
     renderNoteEditorView(!state.notePreview);
   });
 
-  noteSaveBtn.addEventListener('click', async function () {
-    var val = state.noteDraft.trim();
-    if (!val || state.noteSaving) return;
+  function openConflictCopyModal(res) {
+    modalSheet.innerHTML = '';
+    var mt = document.createElement('div');
+    mt.className = 'modal-title';
+    mt.textContent = '检测到笔记已在其他设备修改';
+    var mm = document.createElement('div');
+    mm.className = 'modal-msg';
+    var copyId = res && res.conflictCopyId != null ? res.conflictCopyId : null;
+    mm.textContent = copyId != null
+      ? ('为避免覆盖，原笔记已保持不变，你的修改已另存为冲突副本（收藏 #' + copyId + '）。')
+      : '为避免覆盖，原笔记已保持不变，你的修改已另存为新的冲突副本。';
+    var foot = document.createElement('div');
+    foot.className = 'modal-foot';
+    var stay = document.createElement('button');
+    stay.type = 'button';
+    stay.className = 'modal-btn cancel';
+    stay.textContent = '留在原笔记';
+    stay.addEventListener('click', closeModal);
+    foot.appendChild(stay);
+    if (copyId != null) {
+      var openCopy = document.createElement('button');
+      openCopy.type = 'button';
+      openCopy.className = 'modal-btn primary';
+      openCopy.textContent = '查看冲突副本';
+      openCopy.addEventListener('click', function () {
+        closeModal();
+        openDetail(copyId);
+      });
+      foot.appendChild(openCopy);
+    }
+    modalSheet.appendChild(mt);
+    modalSheet.appendChild(mm);
+    modalSheet.appendChild(foot);
+    modalMask.hidden = false;
+  }
+
+  function openOverwriteTruncatedNoteModal() {
+    modalSheet.innerHTML = '';
+    var mt = document.createElement('div');
+    mt.className = 'modal-title';
+    mt.textContent = '确认覆盖整篇笔记？';
+    var mm = document.createElement('div');
+    mm.className = 'modal-msg';
+    mm.textContent = '当前仅获取到该笔记的前 800 字摘要，继续保存将用当前编辑框内容完整替换原笔记，超出摘要的部分不会保留。';
+    var foot = document.createElement('div');
+    foot.className = 'modal-foot';
+    var cancel = document.createElement('button');
+    cancel.type = 'button';
+    cancel.className = 'modal-btn cancel';
+    cancel.textContent = '取消';
+    cancel.addEventListener('click', closeModal);
+    var confirm = document.createElement('button');
+    confirm.type = 'button';
+    confirm.className = 'modal-btn danger';
+    confirm.textContent = '确认覆盖保存';
+    confirm.addEventListener('click', function () {
+      closeModal();
+      submitNoteSave(true);
+    });
+    foot.appendChild(cancel);
+    foot.appendChild(confirm);
+    modalSheet.appendChild(mt);
+    modalSheet.appendChild(mm);
+    modalSheet.appendChild(foot);
+    modalMask.hidden = false;
+  }
+
+  async function submitNoteSave(confirmedTruncated) {
+    var rawVal = String(state.noteDraft || '').replace(/\r\n?/g, '\n');
+    var isEdit = state.noteEditId != null;
+    var isNative = isEdit || state.noteSupported;
+    var vErr = validateNoteDraft(rawVal, isNative);
+    if (vErr || state.noteSaving) {
+      if (vErr && vErr !== 'empty') showToast(vErr);
+      return;
+    }
+    if (isEdit && state.noteEditTruncated && !confirmedTruncated) {
+      openOverwriteTruncatedNoteModal();
+      return;
+    }
     state.noteSaving = true;
     updateNoteHeaderState();
     try {
-      var res = await apiCall({action: 'add_text', text: val});
+      if (isEdit) {
+        var editId = state.noteEditId;
+        var eres = await apiCall({action: 'edit_note', favId: editId, text: rawVal});
+        if (eres.item) {
+          state.detail = eres.item;
+          if (eres.outcome === 'applied') {
+            var existed = state.items.some(function (x) { return x.id === editId; });
+            if (existed) {
+              var restItems = state.items.filter(function (x) { return x.id !== editId; });
+              state.items = (!state.search && state.tagId == null && (!state.cat || state.cat === 'note'))
+                ? [eres.item].concat(restItems)
+                : state.items.map(function (x) { return x.id === editId ? eres.item : x; });
+            }
+          }
+        }
+        if (eres.outcome === 'conflict_copy') {
+          state.hasLoaded = false;
+          exitNoteEditor();
+          openConflictCopyModal(eres);
+          return;
+        }
+        exitNoteEditor();
+        showToast(eres.message || '已保存笔记修改');
+        return;
+      }
+
+      var act = state.noteSupported ? 'add_note' : 'add_text';
+      var sendText = act === 'add_note' ? rawVal : rawVal.trim();
+      var res = await apiCall({action: act, text: sendText});
       state.noteSaving = false;
       state.noteDraft = '';
+      state.noteEditId = null;
+      state.noteEditInitial = '';
+      state.noteEditTruncated = false;
+      state.noteReturnView = 'list';
       state.view = 'list';
       showToast(res.message || '已保存到微信收藏');
-      if (res.item && !state.search && state.tagId == null && (!state.cat || state.cat === 'text')) {
+      if (
+        res.item &&
+        !state.search &&
+        state.tagId == null &&
+        (!state.cat || state.cat === 'text' || (res.item.type === 'note' && state.cat === 'note'))
+      ) {
+        if (res.item.type === 'note') state.availableTypes.note = true;
         state.items = [res.item].concat(state.items.filter(function (x) { return x.id !== res.item.id; }));
         state.hasLoaded = true;
         renderListView();
@@ -3254,13 +3523,16 @@
       updateNoteHeaderState();
       showToast((e && e.message) || '保存失败');
     }
-  });
+  }
+
+  noteSaveBtn.addEventListener('click', function () { submitNoteSave(false); });
 
   function openDiscardNoteModal() {
+    var isEdit = state.noteEditId != null;
     modalSheet.innerHTML = '';
     var mt = document.createElement('div');
     mt.className = 'modal-title';
-    mt.textContent = '放弃这条未保存的笔记？';
+    mt.textContent = isEdit ? '放弃这次修改？' : '放弃这条未保存的笔记？';
     var mm = document.createElement('div');
     mm.className = 'modal-msg';
     mm.textContent = '退出后当前编辑内容不会被保存。';
@@ -3277,10 +3549,7 @@
     leave.textContent = '放弃并返回';
     leave.addEventListener('click', function () {
       closeModal();
-      state.noteDraft = '';
-      state.view = 'list';
-      renderListView();
-      window.scrollTo(0, state.savedScroll || 0);
+      exitNoteEditor();
     });
     foot.appendChild(stay);
     foot.appendChild(leave);
@@ -3290,7 +3559,7 @@
     modalMask.hidden = false;
   }
 
-  addFavBtn.addEventListener('click', openNoteEditor);
+  addFavBtn.addEventListener('click', function () { openNoteEditor(null); });
 
   // --- Full-screen WeChat "编辑标签" page (single item & multi-select batch) ---
   function openTagEditor(favs, returnView) {
@@ -3939,8 +4208,15 @@
       if (state.selectMode) exitSelectMode();
       return;
     }
-    if (state.view === 'note_editor' && state.noteDraft.trim()) {
-      openDiscardNoteModal();
+    if (state.view === 'note_editor') {
+      var noteDirty = state.noteEditId != null
+        ? (state.noteDraft !== state.noteEditInitial)
+        : !!state.noteDraft.trim();
+      if (noteDirty) {
+        openDiscardNoteModal();
+        return;
+      }
+      exitNoteEditor();
       return;
     }
     state.view = 'list';

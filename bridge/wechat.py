@@ -1102,14 +1102,32 @@ class WeChatClient:
         *,
         message_id: str | None = None,
         text: str | None = None,
+        note_text: str | None = None,
     ) -> dict:
-        """Add a chat message (text/link/location/image/video) or standalone text to WeChat Favorites
-        (`admin` scope, agent-wechat >= 4.2.0). Exactly one of `message_id` or `text` must be provided."""
-        if (message_id is None) == (text is None):
-            raise ValueError("Specify exactly one of message_id or text")
-        body: dict[str, Any] = {"messageId": str(message_id)} if message_id is not None else {"text": str(text)}
+        """Add a chat message (text/link/location/image/video), standalone text, or plain-text note
+        (agent-wechat >= 4.4.0) to WeChat Favorites (`admin` scope). Exactly one of `message_id`,
+        `text`, or `note_text` must be provided."""
+        provided = sum(x is not None for x in (message_id, text, note_text))
+        if provided != 1:
+            raise ValueError("Specify exactly one of message_id, text, or note_text")
+        if message_id is not None:
+            body: dict[str, Any] = {"messageId": str(message_id)}
+        elif text is not None:
+            body = {"text": str(text)}
+        else:
+            body = {"note": {"text": str(note_text)}}
         res = await self._req(
             "POST", self._a("favorites"), json=body, timeout=_SEND_TIMEOUT,
+        )
+        return res if isinstance(res, dict) else {}
+
+    async def edit_favorite_note(self, fav_id: int | str, text: str) -> dict:
+        """Replace the text of an untitled plain-text Favorites note (`admin` scope, agent-wechat >= 4.4.0)."""
+        res = await self._req(
+            "PUT",
+            self._a(f"favorites/{_id(str(fav_id))}/note"),
+            json={"text": str(text)},
+            timeout=_SEND_TIMEOUT,
         )
         return res if isinstance(res, dict) else {}
 

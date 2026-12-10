@@ -16,7 +16,14 @@ import httpx
 
 from bridge.config import BridgeConfig, Config, TelegramConfig, WeChatConfig
 from bridge.core import Bridge
-from bridge.favorites import _fmt_bytes, validate_fav_tag_name
+from bridge.favorites import (
+    _fmt_bytes,
+    extract_fav_note_info,
+    fav_note_abstract,
+    fav_note_html_byte_len,
+    validate_fav_note_text,
+    validate_fav_tag_name,
+)
 from tests.fakes import FakeBot, FakeDaemon, FakeUser, _CallbackEvent
 
 BOB = "wxid_bob"
@@ -32,6 +39,7 @@ class FavDaemon(FakeDaemon):
         self.usage: dict | None = {"usedBytes": 128 * 1024 * 1024, "totalBytes": 2 * 1024 * 1024 * 1024}
         self.calls: list[tuple[str, str, dict | None, dict]] = []
         self.change_override: dict | None = None
+        self.note_edit_override: dict | None = None
         self.http_error: tuple[int, str] | None = None
         self._next_tag_id: int = 50
 
@@ -77,6 +85,50 @@ class FavDaemon(FakeDaemon):
         self.fav_by_id[fid] = item
         return item
 
+    def add_native_note(
+        self,
+        fid: int,
+        text: str,
+        *,
+        title: str | None = None,
+        tags: list[dict] | None = None,
+        status: str = "complete",
+        extra_data_items: list[dict] | None = None,
+        updated_at: int = 1_733_000_000,
+    ) -> dict:
+        html_size = fav_note_html_byte_len(text)
+        abstract = fav_note_abstract(text)
+        data_items: list[dict] = [
+            {
+                "type": "file",
+                "typeCode": 8,
+                "title": f"{fid:032x}.htm",
+                "description": f"{html_size}B",
+                "format": ".htm",
+                "size": html_size,
+            },
+        ]
+        if abstract:
+            data_items.append({
+                "type": "text",
+                "typeCode": 1,
+                "title": None,
+                "description": abstract,
+                "format": None,
+                "size": None,
+            })
+        if extra_data_items:
+            data_items.extend(extra_data_items)
+        return self.add_fav(
+            fid, "note",
+            title=title,
+            description=None,
+            tags=tags,
+            status=status,
+            updated_at=updated_at,
+            data_items=data_items,
+        )
+
     def handler(self, request: httpx.Request) -> httpx.Response:
         path = request.url.path.removeprefix("/v1/")
         rest = path.split("/")[2:]
@@ -99,7 +151,11 @@ class FavDaemon(FakeDaemon):
                 items = [it for it in items if any(t.get("id") == tid for t in it.get("tags") or [])]
             offset = int(params["cursor"]) if params.get("cursor") else 0
             limit = int(params.get("limit") or 50)
-            page = items[offset:offset + limit]
+            # Match real agent-wechat FavoriteSummary: list entries omit detail-only `dataItems`
+            page = [
+                {k: v for k, v in it.items() if k not in ("dataItems", "link", "location", "chatHistory")}
+                for it in items[offset:offset + limit]
+            ]
             nxt = str(offset + limit) if offset + limit < len(items) else None
             return httpx.Response(200, json={"items": page, "nextCursor": nxt, "usage": self.usage})
 
@@ -111,7 +167,13 @@ class FavDaemon(FakeDaemon):
             if self.change_override is not None:
                 return httpx.Response(200, json={"id": None, "favorite": None, **self.change_override})
             new_id = max((it["id"] for it in self.fav_items), default=200) + 1
-            if body and body.get("text"):
+            if body and isinstance(body.get("note"), dict):
+                note_raw = str(body["note"].get("text") or "")
+                _, nerr = validate_fav_note_text(note_raw)
+                if nerr:
+                    return httpx.Response(400, json={"error": {"code": "invalid_favorite_text"}})
+                created = self.add_native_note(new_id, note_raw)
+            elif body and body.get("text"):
                 created = self.add_fav(new_id, "text", title=body["text"], description="")
             else:
                 created = self.add_fav(new_id, "text", title=f"来自消息 {body.get('messageId')}", description="")
@@ -120,6 +182,57 @@ class FavDaemon(FakeDaemon):
                 "outcome": "applied",
                 "serviceCode": None,
                 "favorite": created,
+                "profileError": None,
+            })
+
+        if len(rest) == 3 and rest[0] == "favorites" and rest[2] == "note" and m == "PUT":
+            fid = int(rest[1])
+            self.calls.append((m, f"favorites/{fid}/note", body, params))
+            if self.http_error:
+                st, code = self.http_error
+                return httpx.Response(st, json={"error": {"code": code}})
+            new_text = str((body or {}).get("text") or "")
+            _, nerr = validate_fav_note_text(new_text)
+            if nerr:
+                return httpx.Response(400, json={"error": {"code": "invalid_favorite_text"}})
+            item = self.fav_by_id.get(fid)
+            if item is None:
+                return httpx.Response(404, json={"error": {"code": "favorite_not_found"}})
+            if item.get("type") != "note":
+                return httpx.Response(400, json={"error": {"code": "favorite_not_a_note"}})
+            if item.get("status") == "pending":
+                return httpx.Response(409, json={"error": {"code": "favorite_details_incomplete"}})
+            if not extract_fav_note_info(item)["is_plain_editable"]:
+                return httpx.Response(400, json={"error": {"code": "unsupported_favorite_note"}})
+            if self.note_edit_override is not None:
+                return httpx.Response(200, json={"id": fid, **self.note_edit_override})
+            html_size = fav_note_html_byte_len(new_text)
+            abstract = fav_note_abstract(new_text)
+            item["dataItems"] = [
+                {
+                    "type": "file",
+                    "typeCode": 8,
+                    "title": f"{fid:032x}.htm",
+                    "description": f"{html_size}B",
+                    "format": ".htm",
+                    "size": html_size,
+                },
+                {
+                    "type": "text",
+                    "typeCode": 1,
+                    "title": None,
+                    "description": abstract,
+                    "format": None,
+                    "size": None,
+                },
+            ]
+            item["updatedAt"] = int(item.get("updatedAt") or 0) + 60
+            self.fav_items = [item] + [it for it in self.fav_items if it["id"] != fid]
+            return httpx.Response(200, json={
+                "id": fid,
+                "outcome": "applied",
+                "conflictCopyId": None,
+                "serviceCode": None,
                 "profileError": None,
             })
 
@@ -414,6 +527,96 @@ class FavoritesTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(validate_fav_tag_name("a" * 29)[1])
         self.assertEqual(_fmt_bytes(512), "512 B")
         self.assertEqual(_fmt_bytes(2048), "2.0 KB")
+
+        # v4.4.0 note text validation limits
+        self.assertEqual(validate_fav_note_text("第一行\r\n\r\n第二行"), ("第一行\n\n第二行", None))
+        self.assertIsNotNone(validate_fav_note_text("")[1])
+        self.assertIsNotNone(validate_fav_note_text("\n  \n")[1])
+        self.assertIsNotNone(validate_fav_note_text("a\x00b")[1])
+        self.assertIsNotNone(validate_fav_note_text("x" * 10_001)[1])
+        self.assertIsNotNone(validate_fav_note_text(("a" * 5000 + "\n") * 20 + "b")[1])
+        self.assertEqual(fav_note_html_byte_len("a & b\n\nc"), len("<p>a &amp; b</p><br/><p>c</p>".encode()))
+
+    async def test_v44_native_note_create_edit_and_conflict_commands(self):
+        from tests.fakes import tg_event
+
+        # 1) WeChatClient enforces exactly one of message_id / text / note_text
+        with self.assertRaises(ValueError):
+            await self.b.wx.add_favorite()
+        with self.assertRaises(ValueError):
+            await self.b.wx.add_favorite(text="a", note_text="b")
+
+        # 2) Private `/fav note` creates a native note (multiline with blank line preserved)
+        txt, kw = await self.private("/fav note\n露营清单\n\n帐篷\n炉头")
+        self.assertIn("新建收藏笔记", txt)
+        self.assertEqual(
+            self.daemon.calls[-1][:3],
+            ("POST", "favorites", {"note": {"text": "露营清单\n\n帐篷\n炉头"}}),
+        )
+        new_fid = max(self.daemon.fav_by_id)
+        self.assertEqual(self.daemon.fav_by_id[new_fid]["type"], "note")
+
+        # Bare `/fav 笔记` still filters by type `note` and hydrates untitled native note titles
+        list_txt, _ = await self.private("/fav 笔记")
+        self.assertIn("📝 笔记", list_txt)
+        self.assertIn("露营清单", list_txt)
+
+        # Detail view renders native note body cleanly and hides internal `.htm` body file
+        det_txt, _ = await self.private(f"/fav {new_fid}")
+        self.assertIn("露营清单", det_txt)
+        self.assertIn("炉头", det_txt)
+        self.assertNotIn(".htm", det_txt)
+        self.assertNotIn("附件 / 条目", det_txt)
+
+        # 3) Private `/fav edit <id> <new text>` updates native note via PUT .../note
+        ed_txt, _ = await self.private(f"/fav edit {new_fid}\n露营清单\n帐篷\n睡袋")
+        self.assertIn(f"已更新收藏笔记 <code>{new_fid}</code>", ed_txt)
+        self.assertEqual(
+            self.daemon.calls[-1][:3],
+            ("PUT", f"favorites/{new_fid}/note", {"text": "露营清单\n帐篷\n睡袋"}),
+        )
+        det_after, _ = await self.private(f"/fav {new_fid}")
+        self.assertIn("睡袋", det_after)
+
+        # 4) Conflict copy outcome surfaces conflictCopyId + both jump buttons
+        copy_item = self.daemon.add_native_note(888, "冲突修改版", title="Conflicting edit(2026-4-17)")
+        self.daemon.note_edit_override = {
+            "outcome": "conflict_copy",
+            "conflictCopyId": copy_item["id"],
+            "serviceCode": None,
+            "profileError": None,
+        }
+        try:
+            cf_txt, cf_kw = await self.private(f"/fav edit {new_fid} 冲突修改版")
+            self.assertIn("冲突副本", cf_txt)
+            self.assertIn("888", cf_txt)
+            btn_labels = self.labels(cf_kw["buttons"])
+            self.assertIn("📄 查看冲突副本", btn_labels)
+            self.assertIn("📝 查看原笔记", btn_labels)
+        finally:
+            self.daemon.note_edit_override = None
+
+        # 5) Attempting to edit non-note or titled/media note returns friendly errors
+        err_not_note, _ = await self.private("/fav edit 101 改成笔记")
+        self.assertIn("不是微信笔记", err_not_note)
+        err_media, _ = await self.private("/fav edit 104 改成纯文本")
+        self.assertIn("仅支持编辑无标题的纯文本收藏笔记", err_media)
+        err_conflict_copy, _ = await self.private("/fav edit 888 改冲突副本")
+        self.assertIn("仅支持编辑无标题的纯文本收藏笔记", err_conflict_copy)
+
+        # 6) Bridged chat `/fav note <text>` also creates native note
+        self.b.store.link(BOB, -611, "小王")
+        await self.b.on_tg_message(tg_event(-611, 401, "/fav note 聊天里顺手建一篇笔记"))
+        self.assertEqual(
+            self.daemon.calls[-1][:3],
+            ("POST", "favorites", {"note": {"text": "聊天里顺手建一篇笔记"}}),
+        )
+        self.assertIn("新建收藏笔记", self.b.bot.sent[-1].text)
+
+        # 7) `/fav help` documents note creation & editing
+        help_txt, _ = await self.private("/fav help")
+        self.assertIn("/fav note", help_txt)
+        self.assertIn("/fav edit", help_txt)
 
 
 def _make_init_data(bot_token: str, user_id: int) -> str:
@@ -896,9 +1099,12 @@ class FavoritesMiniAppTests(unittest.IsolatedAsyncioTestCase):
         # 2) Friendly Chinese mappings for v4.4.0 profile_busy and favorite note codes
         self.assertIn("正在同步写入", _fav_api_error(WeChatError(503, "profile_busy", True)))
         self.assertIn("暂时不可读", _fav_api_error(WeChatError(409, "profile_unavailable", False)))
+        self.assertIn("刷新收藏详情失败", _fav_api_error(WeChatError(502, "favorite_details_failed", False)))
         self.assertIn("尚未同步完整", _fav_api_error(WeChatError(409, "favorite_details_incomplete", False)))
         self.assertIn("纯文本收藏笔记", _fav_api_error(WeChatError(400, "unsupported_favorite_note", False)))
         self.assertIn("不是微信笔记", _fav_api_error(WeChatError(400, "favorite_not_a_note", False)))
+        self.assertIn("冲突副本未能保存", _fav_api_error(WeChatError(409, "favorite_note_conflict_unsaved", False)))
+        self.assertIn("安全验证", _fav_api_error(WeChatError(409, "favorites_security_check_required", False)))
 
     async def test_v44_favorites_link_detail_share_to_moments(self):
         from bridge.web import load_text
@@ -959,6 +1165,215 @@ class FavoritesMiniAppTests(unittest.IsolatedAsyncioTestCase):
         html_src = load_text("favorites.html")
         self.assertIn("share_to_moments", html_src)
         self.assertIn("分享到朋友圈", html_src)
+
+    async def test_v44_favorites_mini_app_native_note_create_edit_and_conflict(self):
+        from bridge.web import load_text
+
+        good_init = _make_init_data(self.bot_token, 999)
+
+        # Pre-seed an untitled native note (created on phone), a rich media note, a titled conflict copy,
+        # and a long >800-char phone note
+        self.daemon.add_native_note(210, "手机端记事\n第二行内容")
+        self.daemon.add_native_note(
+            211, "含图笔记",
+            extra_data_items=[{"type": "image", "typeCode": 2, "title": "pic.jpg", "description": None, "format": "jpg", "size": 12000}],
+        )
+        self.daemon.add_native_note(212, "冲突正文", title="Conflicting edit(2026-4-17)")
+        long_phone_note = "\n".join(f"第{i:03d}行：这是一段比较长的手机端笔记正文内容" for i in range(60))
+        self.daemon.add_native_note(213, long_phone_note)
+
+        # 1) On v4.3.0 daemon: noteSupported is False and canEditNote is False
+        self.daemon.daemon_version = "4.3.0"
+        self.b.web_app.invalidate_all_caches()
+        async with self.http.post(
+            f"{self.base}/favorites/list/data",
+            json={"action": "list", "initData": good_init},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            l43 = await r.json()
+        self.assertFalse(l43["noteSupported"])
+        ticket = l43["ticket"]
+
+        # Untitled phone note summary is hydrated in list & searchable by body text
+        it210 = next(x for x in l43["items"] if x["id"] == 210)
+        self.assertEqual(it210["previewTitle"], "手机端记事")
+        self.assertEqual(it210["previewSub"], "第二行内容")
+        self.assertEqual(it210["noteText"], "手机端记事\n第二行内容")
+
+        async with self.http.post(
+            f"{self.base}/favorites/list/data",
+            json={"action": "search", "query": "第二行内容", "ticket": ticket},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            sres = await r.json()
+        self.assertEqual([x["id"] for x in sres["items"]], [210])
+
+        async with self.http.post(
+            f"{self.base}/favorites/list/data",
+            json={"action": "detail", "favId": 210, "ticket": ticket},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            d43 = await r.json()
+        self.assertFalse(d43["item"]["canEditNote"])
+
+        # 2) On v4.4.0 daemon: capability enabled; editability accurately gated by note type/structure
+        self.daemon.daemon_version = "4.4.0"
+        self.b.web_app.invalidate_all_caches()
+        async with self.http.post(
+            f"{self.base}/favorites/list/data",
+            json={"action": "list", "ticket": ticket},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            l44 = await r.json()
+        self.assertTrue(l44["noteSupported"])
+
+        async with self.http.post(
+            f"{self.base}/favorites/list/data",
+            json={"action": "detail", "favId": 210, "ticket": ticket},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            d210 = await r.json()
+        self.assertTrue(d210["item"]["canEditNote"])
+        self.assertFalse(d210["item"]["noteAbstractTruncated"])
+        self.assertEqual(d210["item"]["editableNoteText"], "手机端记事\n第二行内容")
+        self.assertEqual(d210["item"]["dataItems"], [])  # internal .htm & text abstract hidden
+
+        # Media-containing note: not editable, real image attachment preserved
+        async with self.http.post(
+            f"{self.base}/favorites/list/data",
+            json={"action": "detail", "favId": 211, "ticket": ticket},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            d211 = await r.json()
+        self.assertFalse(d211["item"]["canEditNote"])
+        self.assertEqual(d211["item"]["noteText"], "含图笔记")
+        self.assertEqual(len(d211["item"]["dataItems"]), 1)
+        self.assertEqual(d211["item"]["dataItems"][0]["type"], "image")
+
+        # Titled conflict copy note: not editable, body text still rendered cleanly
+        async with self.http.post(
+            f"{self.base}/favorites/list/data",
+            json={"action": "detail", "favId": 212, "ticket": ticket},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            d212 = await r.json()
+        self.assertFalse(d212["item"]["canEditNote"])
+        self.assertEqual(d212["item"]["title"], "Conflicting edit(2026-4-17)")
+        self.assertEqual(d212["item"]["noteText"], "冲突正文")
+
+        # Long >800-char phone note flags noteAbstractTruncated=True so UI warns before overwrite
+        async with self.http.post(
+            f"{self.base}/favorites/list/data",
+            json={"action": "detail", "favId": 213, "ticket": ticket},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            d213 = await r.json()
+        self.assertTrue(d213["item"]["canEditNote"])
+        self.assertTrue(d213["item"]["noteAbstractTruncated"])
+
+        # 3) `add_note` RPC validation & lossless >800-char + blank-line + >64KiB body support
+        async with self.http.post(
+            f"{self.base}/favorites/list/data",
+            json={"action": "add_note", "text": "\n  \n", "ticket": ticket},
+        ) as r:
+            self.assertEqual(r.status, 400)
+
+        large_note = "# 大纲\n\n" + ("\n".join("长行内容_" + ("A" * 180) for _ in range(380)))
+        self.assertGreater(len(large_note.encode("utf-8")), 64 * 1024)
+        async with self.http.post(
+            f"{self.base}/favorites/list/data",
+            json={"action": "add_note", "text": large_note, "ticket": ticket},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            created = await r.json()
+        self.assertTrue(created["ok"])
+        self.assertEqual(created["item"]["type"], "note")
+        new_id = created["id"]
+        # Re-opening detail restores full text losslessly from verified session cache
+        async with self.http.post(
+            f"{self.base}/favorites/list/data",
+            json={"action": "detail", "favId": new_id, "ticket": ticket},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            dnew = await r.json()
+        self.assertTrue(dnew["item"]["canEditNote"])
+        self.assertFalse(dnew["item"]["noteAbstractTruncated"])
+        self.assertEqual(dnew["item"]["editableNoteText"], large_note)
+
+        # 4) `edit_note` RPC: applied, conflict_copy, unconfirmed, and refused
+        async with self.http.post(
+            f"{self.base}/favorites/list/data",
+            json={"action": "edit_note", "favId": 210, "text": "已修改标题\n\n新段落", "ticket": ticket},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            ed = await r.json()
+        self.assertTrue(ed["ok"])
+        self.assertEqual(ed["outcome"], "applied")
+        self.assertEqual(ed["item"]["editableNoteText"], "已修改标题\n\n新段落")
+        self.assertFalse(ed["item"]["noteAbstractTruncated"])
+
+        self.daemon.note_edit_override = {
+            "outcome": "conflict_copy",
+            "conflictCopyId": 212,
+            "serviceCode": None,
+            "profileError": None,
+        }
+        try:
+            async with self.http.post(
+                f"{self.base}/favorites/list/data",
+                json={"action": "edit_note", "favId": 210, "text": "并发修改内容", "ticket": ticket},
+            ) as r:
+                self.assertEqual(r.status, 200)
+                cf = await r.json()
+            self.assertTrue(cf["ok"])
+            self.assertEqual(cf["outcome"], "conflict_copy")
+            self.assertEqual(cf["conflictCopyId"], 212)
+            self.assertIn("冲突副本", cf["message"])
+        finally:
+            self.daemon.note_edit_override = None
+
+        self.daemon.note_edit_override = {
+            "outcome": "unconfirmed",
+            "conflictCopyId": None,
+            "serviceCode": None,
+            "profileError": None,
+        }
+        try:
+            async with self.http.post(
+                f"{self.base}/favorites/list/data",
+                json={"action": "edit_note", "favId": 210, "text": "待确认内容", "ticket": ticket},
+            ) as r:
+                self.assertEqual(r.status, 200)
+                unc = await r.json()
+            self.assertTrue(unc["ok"])
+            self.assertEqual(unc["outcome"], "unconfirmed")
+        finally:
+            self.daemon.note_edit_override = None
+
+        self.daemon.note_edit_override = {
+            "outcome": "refused",
+            "conflictCopyId": None,
+            "serviceCode": -100,
+            "profileError": None,
+        }
+        try:
+            async with self.http.post(
+                f"{self.base}/favorites/list/data",
+                json={"action": "edit_note", "favId": 210, "text": "被拒绝内容", "ticket": ticket},
+            ) as r:
+                self.assertEqual(r.status, 400)
+                self.assertIn("-100", (await r.json())["error"])
+        finally:
+            self.daemon.note_edit_override = None
+
+        # 5) Template hooks & invariants
+        html_src = load_text("favorites.html")
+        self.assertIn("add_note", html_src)
+        self.assertIn("edit_note", html_src)
+        self.assertIn("canEditNote", html_src)
+        self.assertIn("openConflictCopyModal", html_src)
+        self.assertIn("openOverwriteTruncatedNoteModal", html_src)
+        self.assertIn("noteAbstractTruncated", html_src)
 
 
 if __name__ == "__main__":
