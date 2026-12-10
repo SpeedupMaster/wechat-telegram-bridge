@@ -2708,7 +2708,7 @@
   }
 
   function startInlineVideo(vcard, vm, posterUrl, restorePoster, posterDims) {
-    var url = vm.fullUrl || vm.thumbUrl;
+    var url = vm.full === false ? '' : (vm.fullUrl || vm.thumbUrl);
     if (!url) return;
     stopActiveVideo();
 
@@ -5043,10 +5043,10 @@
       }
     }
 
-    // Media (photos or video)
+    // Media (photos or video; thumbnail-only share-card items with full === false stay in photos)
     var media = Array.isArray(post.media) ? post.media : [];
-    var videos = media.filter(function (m) { return m && m.kind === 'video'; });
-    var photos = media.filter(function (m) { return m && m.kind !== 'video'; });
+    var videos = media.filter(function (m) { return m && m.kind === 'video' && m.full !== false && !!m.fullUrl; });
+    var photos = media.filter(function (m) { return m && !(m.kind === 'video' && m.full !== false && !!m.fullUrl); });
 
     if (videos.length) {
       var vm = videos[0];

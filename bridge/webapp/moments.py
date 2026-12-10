@@ -363,10 +363,15 @@ class MomentsWebMixin:
                 fell_back_to_full = False
                 try:
                     raw, mime = await self.bridge.wx.moment_media(pid, idx, variant=variant)
-                except WeChatError:
+                except WeChatError as thumb_err:
                     if variant != "thumb":
                         raise
-                    raw, mime = await self.bridge.wx.moment_media(pid, idx, variant="full")
+                    try:
+                        raw, mime = await self.bridge.wx.moment_media(pid, idx, variant="full")
+                    except WeChatError as full_err:
+                        if full_err.code == "moment_media_full_not_offered":
+                            raise thumb_err from None
+                        raise
                     fell_back_to_full = True
 
                 if mime == "image/x-wxgf":
@@ -436,13 +441,14 @@ class MomentsWebMixin:
                 idx = int(m.get("index", 0))
                 _add(pid, idx, "thumb")
                 thumb_count += 1
-            if photos and full_count < _MOMENTS_PREWARM_FULL_MAX:
+            full_photos = [m for m in photos if m.get("full") is not False]
+            if full_photos and full_count < _MOMENTS_PREWARM_FULL_MAX:
                 if single_post:
-                    for ph in photos[:_MOMENTS_PREWARM_FULL_MAX - full_count]:
+                    for ph in full_photos[:_MOMENTS_PREWARM_FULL_MAX - full_count]:
                         _add(pid, int(ph.get("index", 0)), "full")
                         full_count += 1
                 elif p_idx < 2 and len(photos) == 1:
-                    idx0 = int(photos[0].get("index", 0))
+                    idx0 = int(full_photos[0].get("index", 0))
                     _add(pid, idx0, "full")
                     full_count += 1
 
@@ -496,16 +502,18 @@ class MomentsWebMixin:
                     continue
                 idx = int(item.get("index", pos))
                 mkind = str(item.get("kind") or "image")
+                has_full = item.get("full") is not False
                 base_m = f"{self.prefix}/moments/{quote(eid)}/media/{quote(pid, safe='')}/{idx}"
                 t_q = quote(ticket, safe="")
                 media_out.append({
                     "index": idx,
                     "kind": mkind,
+                    "full": has_full,
                     "width": item.get("width"),
                     "height": item.get("height"),
                     "durationSeconds": item.get("durationSeconds"),
                     "thumbUrl": f"{base_m}?variant=thumb&ticket={t_q}",
-                    "fullUrl": f"{base_m}?variant=full&ticket={t_q}",
+                    "fullUrl": f"{base_m}?variant=full&ticket={t_q}" if has_full else "",
                 })
 
         share_out = None

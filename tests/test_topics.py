@@ -309,7 +309,10 @@ class TopicModeTests(unittest.IsolatedAsyncioTestCase):
 
         # Auto-rename on contact change updates the standalone group title via bot.
         self.daemon.add_contact("wxid_bob", "Bob Remark", remark="Bob Remark")
-        await self.b.handle_event({"cursor": "2", "kind": "contacts.updated", "data": {"contactId": "wxid_bob"}})
+        await self.b.handle_event({
+            "cursor": "2", "kind": "contact.updated",
+            "data": {"contactId": "wxid_bob", "origin": "live", "source": "remote_sync"},
+        })
         self.assertEqual(self.b.bot.title_edits[-1], (602, "Bob Remark"))
 
         # Basic group -> supergroup migration updates topics table and msgmap.

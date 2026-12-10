@@ -53,6 +53,8 @@ MOMENT_ERRORS = {
     "upload_in_use": "该上传文件正在被其他发布任务使用，请稍后再试",
     "idempotency_conflict": "相同的请求键已用于其他内容，请重试",
     "idempotency_key_conflict": "相同的请求键已用于其他内容，请重试",
+    # agent-wechat v4.4.0: Moments share-card thumbnail-only media
+    "moment_media_full_not_offered": "该分享卡片仅提供缩略图，不提供原图",
 }
 
 

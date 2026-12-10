@@ -280,6 +280,13 @@ class MomentsDaemon(FakeDaemon):
             post = self.posts_by_id.get(pid)
             if post is not None and post.get("deleted"):
                 return httpx.Response(404, json={"error": {"code": "moment_media_unavailable"}})
+            if post is not None and params.get("variant") != "thumb":
+                m_item = next(
+                    (it for pos, it in enumerate(post.get("media") or []) if int(it.get("index", pos)) == idx),
+                    None,
+                )
+                if m_item is not None and m_item.get("full") is False:
+                    return httpx.Response(404, json={"error": {"code": "moment_media_full_not_offered"}})
             if params.get("variant") == "thumb" and (pid, idx) in self.thumb_missing:
                 return httpx.Response(404, json={"error": {"code": "moment_media_unavailable"}})
             blob = self.media_blobs.get((pid, idx))
@@ -1281,6 +1288,84 @@ class MomentsMiniAppTests(unittest.IsolatedAsyncioTestCase):
         html_src = load_text("moments.html")
         self.assertIn("openShareUrl(openTarget, share.readerUrl || '')", html_src)
         self.assertIn("window.addEventListener('pageshow'", html_src)
+
+    async def test_v44_moments_share_card_thumbnail_only_media_and_errors(self):
+        from bridge.web import load_text
+
+        # Share-card link (image, full=False) & video-link share card (video, full=False)
+        self.daemon.add_post(
+            "10000000000091", BOB, text="分享文章", kind="share",
+            media=[{"index": 0, "kind": "image", "full": False, "width": 300, "height": 300, "durationSeconds": None}],
+            share={"kind": "article", "title": "封面缩略图文章", "url": "https://example.com/a"},
+        )
+        self.daemon.media_blobs[("10000000000091", 0)] = (b"\xff\xd8\xff\xe0SHARE_THUMB", "image/jpeg")
+
+        self.daemon.add_post(
+            "10000000000092", BOB, text="视频外链", kind="share",
+            media=[{"index": 0, "kind": "video", "full": False, "width": 640, "height": 360, "durationSeconds": None}],
+            share={"kind": "link", "title": "外部视频页", "url": "https://example.com/v"},
+        )
+        self.daemon.media_blobs[("10000000000092", 0)] = (b"\xff\xd8\xff\xe0VIDEO_LINK_THUMB", "image/jpeg")
+
+        owner_init = _make_init_data(self.bot_token, 999)
+        async with self.http.post(f"{self.base}/moments/feed/data", json={"initData": owner_init}) as r:
+            self.assertEqual(r.status, 200)
+            data = await r.json()
+        ticket = data["ticket"]
+
+        # Ordinary post (legacy omitted `full`) defaults to full=True with fullUrl populated
+        p_norm = next(p for p in data["items"] if p["id"] == "10000000000001")
+        self.assertTrue(p_norm["media"][0]["full"])
+        self.assertIn("variant=full", p_norm["media"][0]["fullUrl"])
+
+        # Share cards with full=False expose full=False, thumbUrl, and empty fullUrl
+        p_art = next(p for p in data["items"] if p["id"] == "10000000000091")
+        p_vlink = next(p for p in data["items"] if p["id"] == "10000000000092")
+        for p in (p_art, p_vlink):
+            m0 = p["media"][0]
+            self.assertFalse(m0["full"])
+            self.assertIn("variant=thumb", m0["thumbUrl"])
+            self.assertEqual(m0["fullUrl"], "")
+
+        # Background prewarm (both feed and single-post) warms ONLY thumb for full=False items
+        self.b.web_app.invalidate_all_caches()
+        self.daemon.calls.clear()
+        await self.b.web_app.prewarm_moments_media([p_art, p_vlink], single_post=False)
+        await self.b.web_app.prewarm_moments_media([p_art], single_post=True)
+        media_calls = [c for c in self.daemon.calls if "/media/" in c[1]]
+        self.assertTrue(media_calls)
+        self.assertTrue(all(c[2].get("variant") == "thumb" for c in media_calls), media_calls)
+        self.assertIn(("10000000000091", 0, "thumb"), self.b.web_app._moments_media_cache)
+        self.assertNotIn(("10000000000091", 0, "full"), self.b.web_app._moments_media_cache)
+
+        # Direct variant=full request against a full=False post surfaces 404 friendly Chinese error
+        async with self.http.get(
+            f"{self.base}/moments/feed/media/10000000000091/0?variant=full&ticket={ticket}",
+        ) as r:
+            self.assertEqual(r.status, 404)
+            err = await r.json()
+        self.assertIn("仅提供缩略图", err["error"])
+
+        # When thumb download fails on a full=False item, fallback 404 moment_media_full_not_offered
+        # must not mask the original thumb error
+        self.b.web_app.invalidate_all_caches()
+        self.daemon.thumb_missing.add(("10000000000091", 0))
+        try:
+            async with self.http.get(
+                f"{self.base}/moments/feed/media/10000000000091/0?variant=thumb&ticket={ticket}",
+            ) as r:
+                self.assertEqual(r.status, 404)
+                err_thumb = await r.json()
+            self.assertIn("不可用或尚未缓存", err_thumb["error"])
+        finally:
+            self.daemon.thumb_missing.discard(("10000000000091", 0))
+
+        # moments.html guards thumbnail-only video share cards from entering inline video player
+        html_src = load_text("moments.html")
+        self.assertIn("m.full !== false && !!m.fullUrl", html_src)
+        self.assertIn("vm.full === false", html_src)
+        self.assertNotIn("backdrop-filter", html_src)
+        self.assertNotIn(".src !== ", html_src)
 
 
 if __name__ == "__main__":

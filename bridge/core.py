@@ -800,10 +800,13 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
                 if self.web_app is not None:
                     self.web_app.invalidate_directory()
                 await self.on_friend_request_event(data)
-            elif kind == "contacts.updated":
+            elif kind in ("contact.updated", "contacts.updated"):
+                # agent-wechat v4.4.0 (#1164) replaced `contacts.updated` with `contact.updated`;
+                # keep the old kind for replaying pre-upgrade event logs and older daemons.
+                cid = data.get("contactId")
                 if self.web_app is not None:
-                    self.web_app.invalidate_contact(data.get("contactId"))
-                await self.on_wx_profile_changed(data.get("contactId"))
+                    self.web_app.invalidate_contact(cid)
+                await self.on_wx_profile_changed(cid)
             elif kind == "group.updated":
                 if self.web_app is not None:
                     self.web_app.invalidate_group(data.get("groupId"))

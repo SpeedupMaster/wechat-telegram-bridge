@@ -292,7 +292,10 @@ class CallBridgeTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("<b>小夏</b>", self.b.bot.sent[-1].text)
 
         self.daemon.contacts["wxid_x"]["remark"] = "夏老师"
-        await self.b.handle_event({"cursor": "2", "kind": "contacts.updated", "data": {"contactId": "wxid_x"}})
+        await self.b.handle_event({
+            "cursor": "2", "kind": "contact.updated",
+            "data": {"contactId": "wxid_x", "origin": "live", "source": "remote_sync"},
+        })
         self.daemon.add_message("gx2", "room@chatroom", "again", sender="wxid_x")
         await self.b.handle_event({"cursor": "1", "kind": "message.committed", "data": {
             "messageId": "gx2", "threadId": "room@chatroom", "origin": "live", "direction": "incoming"}})

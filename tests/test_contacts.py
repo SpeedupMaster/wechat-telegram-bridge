@@ -377,13 +377,19 @@ class ContactsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.b._link_title("wxid_dan"), "Dan Nick")
         self.assertEqual(await self.b._contact_names("wxid_dan"), ("阿丹", "Dan Nick"))
 
-        # The daemon's contacts.updated events for the sync don't rename either
-        await self.b.handle_event({"cursor": "9", "kind": "contacts.updated", "data": {"contactId": "wxid_dan"}})
+        # The daemon's contact.updated events for the sync don't rename either
+        await self.b.handle_event({
+            "cursor": "9", "kind": "contact.updated",
+            "data": {"contactId": "wxid_dan", "origin": "contact_sync", "source": "remote_sync"},
+        })
         self.assertEqual(self.b.user.titles, [])
 
         # Once things are quiet again, a real remark change is followed as before
         self.b._names_quiet_until = 0
-        await self.b.handle_event({"cursor": "10", "kind": "contacts.updated", "data": {"contactId": "wxid_dan"}})
+        await self.b.handle_event({
+            "cursor": "10", "kind": "contact.updated",
+            "data": {"contactId": "wxid_dan", "origin": "live", "source": "remote_sync"},
+        })
         self.assertEqual(self.b.user.titles, [(630, "阿丹")])
 
         # Nothing left to resume counts as done; titles already match
@@ -403,22 +409,39 @@ class ContactsTests(unittest.IsolatedAsyncioTestCase):
     async def test_follows_wechat_renames(self):
         self.daemon.add_thread("wxid_bob", "Bob")
         self.b.store.link("wxid_bob", -600, "Bob")
-        await self.b.handle_event({"cursor": "1", "kind": "contacts.updated", "data": {"contactId": "wxid_bob"}})
+        await self.b.handle_event({
+            "cursor": "1", "kind": "contact.updated",
+            "data": {"contactId": "wxid_bob", "origin": "live", "source": "remote_sync"},
+        })
         self.assertEqual(self.b.user.titles, [])  # nothing changed
 
         self.daemon.threads["wxid_bob"]["displayName"] = "Bob Boss"
-        await self.b.handle_event({"cursor": "2", "kind": "contacts.updated", "data": {"contactId": "wxid_bob"}})
+        await self.b.handle_event({
+            "cursor": "2", "kind": "contact.updated",
+            "data": {"contactId": "wxid_bob", "origin": "live", "source": "remote_sync"},
+        })
         self.assertEqual(self.b.user.titles, [(600, "Bob Boss")])
-        await self.b.handle_event({"cursor": "3", "kind": "contacts.updated", "data": {"contactId": "wxid_bob"}})
+        await self.b.handle_event({
+            "cursor": "3", "kind": "contact.updated",
+            "data": {"contactId": "wxid_bob", "origin": "lookup"},
+        })
         self.assertEqual(len(self.b.user.titles), 1)
+
+        # Legacy contacts.updated replay (pre-v4.4.0 cursors / older daemons) stays supported
+        self.daemon.threads["wxid_bob"]["displayName"] = "Bob Legacy"
+        await self.b.handle_event({"cursor": "3b", "kind": "contacts.updated", "data": {"contactId": "wxid_bob"}})
+        self.assertEqual(self.b.user.titles[-1], (600, "Bob Legacy"))
+
+        # Nullable contactId on contact.updated is ignored safely
+        await self.b.handle_event({"cursor": "3c", "kind": "contact.updated", "data": {"contactId": None}})
 
         self.daemon.add_thread("9@chatroom", "Team", kind="group")
         self.b.store.link("9@chatroom", -601, "👥 Team")
         self.daemon.threads["9@chatroom"]["displayName"] = "Team 2"
         await self.b.handle_event({"cursor": "4", "kind": "group.updated", "data": {"groupId": "9@chatroom"}})
         self.assertEqual(self.b.user.titles[-1], (601, "👥 Team 2"))
-        await self.b.handle_event({"cursor": "5", "kind": "contacts.updated", "data": {"contactId": "wxid_unbound"}})
-        self.assertEqual(len(self.b.user.titles), 2)
+        await self.b.handle_event({"cursor": "5", "kind": "contact.updated", "data": {"contactId": "wxid_unbound"}})
+        self.assertEqual(len(self.b.user.titles), 3)
 
     async def test_auto_rename_can_be_turned_off(self):
         await self.b.close()
@@ -426,7 +449,7 @@ class ContactsTests(unittest.IsolatedAsyncioTestCase):
         await self.make_bridge(auto_rename=False)
         self.daemon.add_thread("wxid_bob", "Bob Boss")
         self.b.store.link("wxid_bob", -600, "Bob")
-        await self.b.handle_event({"cursor": "1", "kind": "contacts.updated", "data": {"contactId": "wxid_bob"}})
+        await self.b.handle_event({"cursor": "1", "kind": "contact.updated", "data": {"contactId": "wxid_bob"}})
         self.assertEqual(self.b.user.titles, [])
 
     async def test_contact_buttons_need_wechat_login(self):

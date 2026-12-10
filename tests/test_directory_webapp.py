@@ -663,10 +663,13 @@ class DirectoryMiniAppTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(c1["contact"]["pinned"])
         self.assertEqual(self.daemon.http_calls, [])
 
-        # 3) SSE contacts.updated invalidates both contact & directory caches so updates appear immediately
+        # 3) SSE contact.updated (v4.4.0+) invalidates both contact & directory caches so updates appear immediately
         self.daemon.contacts[FRIEND_L]["remark"] = "林主管"
         self.daemon.contacts[FRIEND_L]["displayName"] = "林主管"
-        await self.b.handle_event({"kind": "contacts.updated", "data": {"contactId": FRIEND_L}})
+        await self.b.handle_event({
+            "kind": "contact.updated",
+            "data": {"contactId": FRIEND_L, "origin": "live", "source": "remote_sync"},
+        })
         self.assertIsNone(self.b.web_app._directory_cache)
         self.assertNotIn(FRIEND_L, self.b.web_app._contact_cache)
 
@@ -674,6 +677,19 @@ class DirectoryMiniAppTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(r.status, 200)
             c2 = await r.json()
         self.assertEqual(c2["contact"]["displayName"], "林主管")
+
+        # 3b) Nullable contactId clears all contact caches, and legacy contacts.updated replay still works
+        await self.b.web_app.prewarm_directory()
+        self.assertIsNotNone(self.b.web_app._directory_cache)
+        self.assertIn(FRIEND_L, self.b.web_app._contact_cache)
+        await self.b.handle_event({"kind": "contact.updated", "data": {"contactId": None}})
+        self.assertIsNone(self.b.web_app._directory_cache)
+        self.assertEqual(self.b.web_app._contact_cache, {})
+
+        await self.b.web_app.prewarm_directory()
+        await self.b.handle_event({"kind": "contacts.updated", "data": {"contactId": FRIEND_L}})
+        self.assertIsNone(self.b.web_app._directory_cache)
+        self.assertNotIn(FRIEND_L, self.b.web_app._contact_cache)
 
         # 4) SSE friend_request.updated invalidates directory cache
         await self.b.web_app.prewarm_directory()

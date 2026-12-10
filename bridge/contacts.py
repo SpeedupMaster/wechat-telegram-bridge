@@ -407,7 +407,8 @@ class ContactsMixin:
         done = f"已把备注改为 <b>{_esc(remark)}</b>" if remark else "已清除备注"
         follow = f"，{noun}标题会跟着更新" if self.cfg.bridge.auto_rename else ""
         await say(f"✅ {done}。几秒后同步到手机微信{follow}。")
-        # The daemon also reports the change as contacts.updated; following it here as well covers a missed event
+        # The daemon also reports the change as contact.updated (v4.4.0+; contacts.updated on older daemons);
+        # following it here as well covers a missed event
         await self._await_remark(wx_id, remark)
         await self.on_wx_profile_changed(wx_id, asked=True)
 
@@ -476,7 +477,7 @@ class ContactsMixin:
             await event.reply("\n".join(lines), parse_mode="html")
         finally:
             self._names_syncing = False
-            # the daemon's contacts.updated events for this sync may still be on their way
+            # the daemon's contact.updated events for this sync may still be on their way
             self._names_quiet_until = time.monotonic() + 120
 
     # --- friend request cards ---------------------------------------------------
