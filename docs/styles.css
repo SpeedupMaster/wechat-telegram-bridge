@@ -251,8 +251,13 @@ button {
   color: var(--tg-blue-deep);
   margin-bottom: 12px;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 6px 8px;
+}
+
+.hero-kicker span {
+  white-space: nowrap;
 }
 
 .hero-kicker .wx {
@@ -410,33 +415,40 @@ button {
   display: none !important;
 }
 
-/* Hero Mobile Showcase (3 real iPhones side-by-side in Hero!) */
+/* Hero Mobile Showcase (4 real Titanium iPhone renders side-by-side in Hero!) */
 .hero-mobile-stage {
-  background: var(--surface);
+  background:
+    radial-gradient(560px 320px at 14% 10%, rgba(7, 193, 96, 0.08), transparent 65%),
+    radial-gradient(560px 320px at 88% 12%, rgba(42, 171, 238, 0.09), transparent 65%),
+    var(--surface);
   border: 1px solid var(--line-strong);
-  border-radius: 20px;
-  padding: 26px 24px 24px;
+  border-radius: 22px;
+  padding: 26px 22px 24px;
   box-shadow: var(--shadow-frame);
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 20px;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 16px;
   justify-items: center;
+  align-items: start;
 }
 
 .hms-item {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
+  width: 100%;
 }
 
 .hms-label {
-  font-size: 13px;
+  font-size: 13.5px;
   font-weight: 600;
   color: var(--text);
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  flex-wrap: wrap;
+  justify-content: center;
 }
 
 .hms-sub {
@@ -446,6 +458,168 @@ button {
   background: var(--raised);
   padding: 2px 7px;
   border-radius: 5px;
+}
+
+.real-phone-btn {
+  width: 100%;
+  display: flex;
+  justify-content: center;
+}
+
+.real-phone-img {
+  width: 100%;
+  max-width: 264px;
+  height: auto;
+  display: block;
+  cursor: zoom-in;
+  transition: transform 220ms var(--ease), filter 220ms var(--ease);
+}
+
+.real-phone-img:hover {
+  transform: translateY(-4px);
+}
+
+/* 2-col layout for Cards & Reader section */
+.cards-two-col {
+  display: grid;
+  grid-template-columns: 356px minmax(0, 1fr);
+  gap: 20px;
+  align-items: stretch;
+  margin-bottom: 18px;
+}
+
+.reader-card-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.reader-pill-row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.reader-pill {
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px 12px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-2);
+}
+
+.reader-pill strong {
+  display: block;
+  font-size: 12.5px;
+  color: var(--text);
+  margin-bottom: 2px;
+}
+
+/* 8-in-1 Mini App Showcase Grids */
+.miniapp-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 0 0 14px;
+  flex-wrap: wrap;
+}
+
+.miniapp-group-head h3 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--text);
+  letter-spacing: -0.01em;
+}
+
+.miniapp-grid-3 {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 18px;
+  margin-bottom: 24px;
+}
+
+.miniapp-grid-4 {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 16px;
+  margin-bottom: 20px;
+}
+
+.miniapp-card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  padding: 16px 15px 15px;
+  box-shadow: var(--shadow-card);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+}
+
+.miniapp-card-head {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.miniapp-card-head h4 {
+  margin: 0;
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.miniapp-card .real-phone-img {
+  max-width: 256px;
+}
+
+.miniapp-grid-4 .miniapp-card .real-phone-img {
+  max-width: 224px;
+}
+
+.miniapp-bullets {
+  margin: 0;
+  padding: 11px 12px;
+  list-style: none;
+  width: 100%;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  font-size: 12.5px;
+  line-height: 1.56;
+  color: var(--text-2);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  flex: 1;
+}
+
+.miniapp-bullets li {
+  position: relative;
+  padding-left: 12px;
+}
+
+.miniapp-bullets li::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 8px;
+  width: 4.5px;
+  height: 4.5px;
+  border-radius: 50%;
+  background: var(--wx-green);
+}
+
+.miniapp-bullets strong {
+  color: var(--text);
 }
 
 /* Hero Desktop Split Window */
@@ -1996,9 +2170,10 @@ details.faq-item[open] summary::after { content: "−"; color: var(--wx-green-de
 }
 .lightbox-inner img {
   max-width: 100%;
-  max-height: 76vh;
+  max-height: 82vh;
   width: auto;
   height: auto;
+  margin: 0 auto;
   border-radius: 10px;
   display: block;
 }
@@ -2025,13 +2200,18 @@ details.faq-item[open] summary::after { content: "−"; color: var(--wx-green-de
    Responsive Breakpoints (Tablet & Mobile)
    ========================================================= */
 @media (max-width: 1120px) {
-  .hero-mobile-stage {
+  .hero-mobile-stage,
+  .miniapp-grid-4 {
     grid-template-columns: repeat(2, 1fr);
   }
-  .hero-mobile-stage .hms-item:last-child {
+  .miniapp-grid-3 {
+    grid-template-columns: repeat(2, 1fr);
+  }
+  .miniapp-grid-3 .miniapp-card:last-child {
     grid-column: 1 / -1;
   }
-  .mtproto-grid {
+  .mtproto-grid,
+  .cards-two-col {
     grid-template-columns: 1fr;
   }
   .cards-three-col {
@@ -2096,12 +2276,19 @@ details.faq-item[open] summary::after { content: "−"; color: var(--wx-green-de
   .hero-sec { padding: 28px 0 36px; }
   .page-sec { padding: 44px 0; }
   .hero-mobile-stage,
+  .miniapp-grid-3,
+  .miniapp-grid-4,
   .cards-three-col,
+  .reader-card-grid,
+  .reader-pill-row,
   .phones-3,
   .cap-strip,
   .transfer-stats,
   .cmd-grid {
     grid-template-columns: 1fr;
+  }
+  .miniapp-grid-3 .miniapp-card:last-child {
+    grid-column: auto;
   }
   .hero-mobile-stage { padding: 18px 12px; }
   .phone-col,
