@@ -1,6 +1,8 @@
 """WeChat Moments Mini App viewer, feed/album enrichment, posting, deletion, and Range media proxy."""
 from __future__ import annotations
 
+import asyncio
+import hashlib
 import io
 import json
 import logging
@@ -48,6 +50,15 @@ _MOMENT_UPLOAD_IMG_MAX = 25 * 1024 * 1024
 _MOMENT_UPLOAD_VID_MAX = 80 * 1024 * 1024
 _MOMENT_UPLOAD_MEM_MAX = 4 * 1024 * 1024
 _MOMENT_POST_CAP_TTL = 60.0
+_MOMENTS_MEDIA_CACHE_MAX_ITEMS = 160
+_MOMENTS_MEDIA_CACHE_MAX_BYTES = 64 * 1024 * 1024
+_MOMENTS_MEDIA_CACHE_ITEM_MAX_BYTES = 10 * 1024 * 1024
+_MOMENTS_MEDIA_CACHE_TTL = 1800.0
+_MOMENTS_TICKET_BUCKET_SECS = 600
+_MOMENTS_TICKET_MIN_REMAIN = 600.0
+_MOMENTS_PREWARM_POSTS = 6
+_MOMENTS_PREWARM_THUMBS_MAX = 18
+_MOMENTS_PREWARM_FULL_MAX = 2
 
 
 def _safe_http_url(raw: object) -> str:
@@ -293,9 +304,167 @@ class MomentsWebMixin:
         self._moments_post_supported_cache = (supported, now)
         return supported
 
+    def _stable_moments_ticket(self, eid: str, incoming: str = "") -> str:
+        """Keep Moments media URLs cache-stable across reloads/actions within a 10-minute bucket."""
+        bot_token = self.bridge.cfg.telegram.bot_token
+        token = f"m:{eid}"
+        now = time.time()
+        if incoming and verify_handoff_ticket(incoming, token, bot_token, now=now):
+            exp_s, _, _ = incoming.partition(".")
+            if exp_s.isdigit() and int(exp_s) - now >= _MOMENTS_TICKET_MIN_REMAIN:
+                return incoming
+        bucket_now = float((int(now) // _MOMENTS_TICKET_BUCKET_SECS) * _MOMENTS_TICKET_BUCKET_SECS)
+        return make_handoff_ticket(token, bot_token, ttl=1800.0, now=bucket_now)
+
+    def _get_cached_moment_media(self, key: tuple[str, int, str]) -> tuple[bytes, str, str] | None:
+        entry = self._moments_media_cache.get(key)
+        if entry is None:
+            return None
+        raw, mime, etag, exp = entry
+        if time.monotonic() >= exp:
+            self._moments_media_cache.pop(key, None)
+            self._moments_media_cache_bytes = max(0, self._moments_media_cache_bytes - len(raw))
+            return None
+        self._moments_media_cache.move_to_end(key)
+        return raw, mime, etag
+
+    def _put_cached_moment_media(self, key: tuple[str, int, str], raw: bytes, mime: str, etag: str) -> None:
+        if not raw or len(raw) > _MOMENTS_MEDIA_CACHE_ITEM_MAX_BYTES:
+            return
+        if prev := self._moments_media_cache.pop(key, None):
+            self._moments_media_cache_bytes = max(0, self._moments_media_cache_bytes - len(prev[0]))
+        self._moments_media_cache[key] = (raw, mime, etag, time.monotonic() + _MOMENTS_MEDIA_CACHE_TTL)
+        self._moments_media_cache_bytes += len(raw)
+        self._moments_media_cache.move_to_end(key)
+        while (
+            len(self._moments_media_cache) > _MOMENTS_MEDIA_CACHE_MAX_ITEMS
+            or self._moments_media_cache_bytes > _MOMENTS_MEDIA_CACHE_MAX_BYTES
+        ):
+            _, evicted = self._moments_media_cache.popitem(last=False)
+            self._moments_media_cache_bytes = max(0, self._moments_media_cache_bytes - len(evicted[0]))
+
+    def _evict_moment_media(self, pid: str) -> None:
+        if not pid:
+            return
+        for key in [k for k in self._moments_media_cache if k[0] == pid]:
+            evicted = self._moments_media_cache.pop(key, None)
+            if evicted is not None:
+                self._moments_media_cache_bytes = max(0, self._moments_media_cache_bytes - len(evicted[0]))
+
+    async def _fetch_moment_media(self, pid: str, idx: int, variant: str) -> tuple[bytes, str, str]:
+        """Fetch, transcode (WXGF/video poster), ETag-hash, and LRU-cache Moments media with singleflight dedup."""
+        key = (pid, idx, variant)
+        if cached := self._get_cached_moment_media(key):
+            return cached
+
+        task = self._moments_media_inflight.get(key)
+        if task is None:
+            async def _run() -> tuple[bytes, str, str]:
+                fell_back_to_full = False
+                try:
+                    raw, mime = await self.bridge.wx.moment_media(pid, idx, variant=variant)
+                except WeChatError:
+                    if variant != "thumb":
+                        raise
+                    raw, mime = await self.bridge.wx.moment_media(pid, idx, variant="full")
+                    fell_back_to_full = True
+
+                if mime == "image/x-wxgf":
+                    ffmpeg = stickers.find_ffmpeg()
+                    if ffmpeg:
+                        try:
+                            def _decode_wxgf_jpeg(data: bytes, ff: str) -> bytes:
+                                im = stickers.wxgf_to_image(data, ff)
+                                buf = io.BytesIO()
+                                stickers.on_white(im).save(buf, "JPEG", quality=88, progressive=True)
+                                return buf.getvalue()
+
+                            raw = await stickers.run_in_media_executor(_decode_wxgf_jpeg, raw, ffmpeg)
+                            mime = "image/jpeg"
+                        except Exception:
+                            pass
+                elif mime.startswith("video/") and variant == "thumb":
+                    meta = await stickers.run_in_media_executor(stickers.extract_video_meta_and_thumb, raw)
+                    if meta and meta[3]:
+                        raw = meta[3]
+                        mime = "image/jpeg"
+                elif not mime.startswith("video/"):
+                    mime = _sniff_web_image_mime(raw, mime)
+
+                etag = f'"{hashlib.sha256(raw).hexdigest()[:20]}"'
+                self._put_cached_moment_media(key, raw, mime, etag)
+                if fell_back_to_full and not mime.startswith("video/"):
+                    self._put_cached_moment_media((pid, idx, "full"), raw, mime, etag)
+                return raw, mime, etag
+
+            task = asyncio.create_task(_run())
+            self._moments_media_inflight[key] = task
+
+            def _cleanup(t: asyncio.Task, k: tuple[str, int, str] = key) -> None:
+                if self._moments_media_inflight.get(k) is t:
+                    self._moments_media_inflight.pop(k, None)
+                if not t.cancelled():
+                    t.exception()
+
+            task.add_done_callback(_cleanup)
+        return await asyncio.shield(task)
+
+    async def prewarm_moments_media(self, posts: list[dict], *, single_post: bool = False) -> None:
+        """Warm top visible Moments thumbnails (and first single-photo full images) with bounded concurrency."""
+        targets: list[tuple[str, int, str]] = []
+        seen: set[tuple[str, int, str]] = set()
+        thumb_count = 0
+        full_count = 0
+
+        def _add(pid: str, idx: int, variant: str) -> None:
+            k = (pid, idx, variant)
+            if k not in seen and self._get_cached_moment_media(k) is None:
+                seen.add(k)
+                targets.append(k)
+
+        for p_idx, post in enumerate(posts[:_MOMENTS_PREWARM_POSTS]):
+            if not isinstance(post, dict) or post.get("deleted"):
+                continue
+            pid = str(post.get("id") or "").strip()
+            if not pid:
+                continue
+            media_list = [m for m in (post.get("media") or []) if isinstance(m, dict)]
+            photos = [m for m in media_list if m.get("kind") != "video"]
+            for m in media_list:
+                if thumb_count >= _MOMENTS_PREWARM_THUMBS_MAX:
+                    break
+                idx = int(m.get("index", 0))
+                _add(pid, idx, "thumb")
+                thumb_count += 1
+            if photos and full_count < _MOMENTS_PREWARM_FULL_MAX:
+                if single_post:
+                    for ph in photos[:_MOMENTS_PREWARM_FULL_MAX - full_count]:
+                        _add(pid, int(ph.get("index", 0)), "full")
+                        full_count += 1
+                elif p_idx < 2 and len(photos) == 1:
+                    idx0 = int(photos[0].get("index", 0))
+                    _add(pid, idx0, "full")
+                    full_count += 1
+
+        if not targets:
+            return
+
+        async def _warm_one(pid: str, idx: int, variant: str) -> None:
+            async with self._moments_prewarm_sem:
+                try:
+                    await self._fetch_moment_media(pid, idx, variant)
+                except Exception:
+                    return
+
+        await asyncio.gather(*(_warm_one(p, i, v) for p, i, v in targets), return_exceptions=True)
+
+    def _maybe_prewarm_moments_media(self, posts: list[dict], *, single_post: bool = False) -> None:
+        if self._bg_prewarm_enabled and posts and getattr(self.bridge, "wx_ready", False):
+            self._spawn(self.prewarm_moments_media(posts, single_post=single_post))
+
     async def _enrich_moment_for_web(
         self, post: dict, eid: str, ticket: str, seen_uids: set[str], seen_pids: set[str],
-        *, post_supported: bool = False,
+        *, post_supported: bool = False, name_cache: dict[str, str] | None = None,
     ) -> dict:
         pid = str(post.get("id") or "")
         deleted = bool(post.get("deleted"))
@@ -306,7 +475,13 @@ class MomentsWebMixin:
             seen_uids.add(author_id)
 
         async def _name(uid: str | None, fallback: str | None = None) -> str:
-            return await self.bridge._moment_person_name(uid, fallback)
+            uid_s = str(uid or "").strip()
+            if name_cache is not None and uid_s and uid_s in name_cache:
+                return name_cache[uid_s]
+            resolved = await self.bridge._moment_person_name(uid, fallback)
+            if name_cache is not None and uid_s:
+                name_cache[uid_s] = resolved
+            return resolved
 
         author_name = await _name(author_id, post.get("authorName"))
         avatar_url = (
@@ -489,7 +664,7 @@ class MomentsWebMixin:
                 headers={"Cache-Control": "no-store"},
             )
 
-        ticket = make_handoff_ticket(f"m:{eid}", self.bridge.cfg.telegram.bot_token)
+        ticket = self._stable_moments_ticket(eid, str(payload.get("ticket") or ""))
         seen_uids: set[str] = set()
         seen_pids: set[str] = set()
         self_id = str(getattr(self.bridge, "_self_wxid", "") or "").strip()
@@ -816,6 +991,7 @@ class MomentsWebMixin:
                 res = await self.bridge.wx.delete_moment(moment_id)
                 if eid in self._moments_allowed_posts:
                     self._moments_allowed_posts[eid].discard(moment_id)
+                self._evict_moment_media(moment_id)
                 return web.json_response(
                     {
                         "ticket": ticket,
@@ -850,11 +1026,13 @@ class MomentsWebMixin:
                     return web.json_response({"error": "朋友圈动态 ID 无效"}, status=400, headers={"Cache-Control": "no-store"})
                 raw_post = await self.bridge.wx.moment(moment_id, refresh=refresh)
                 post_sup = await self._moments_post_supported([raw_post])
+                name_cache: dict[str, str] = {}
                 enriched = await self._enrich_moment_for_web(
-                    raw_post, eid, ticket, seen_uids, seen_pids, post_supported=post_sup,
+                    raw_post, eid, ticket, seen_uids, seen_pids, post_supported=post_sup, name_cache=name_cache,
                 )
                 profile = await _build_profile(str(raw_post.get("author") or self_id), "动态详情")
                 self._note_moments_allowed(eid, seen_uids, seen_pids)
+                self._maybe_prewarm_moments_media([enriched], single_post=True)
                 return web.json_response(
                     {
                         "ticket": ticket,
@@ -872,12 +1050,13 @@ class MomentsWebMixin:
             )
             raw_items = page.get("items") or []
             post_sup = await self._moments_post_supported(raw_items)
-            items = [
-                await self._enrich_moment_for_web(
-                    p, eid, ticket, seen_uids, seen_pids, post_supported=post_sup,
+            name_cache = {}
+            items = list(await asyncio.gather(*(
+                self._enrich_moment_for_web(
+                    p, eid, ticket, seen_uids, seen_pids, post_supported=post_sup, name_cache=name_cache,
                 )
                 for p in raw_items
-            ]
+            )))
             profile = await _build_profile(author or self_id, "朋友圈")
 
             unread_notices = 0
@@ -901,6 +1080,7 @@ class MomentsWebMixin:
                     notices_supported = False
 
             self._note_moments_allowed(eid, seen_uids, seen_pids)
+            self._maybe_prewarm_moments_media(items, single_post=False)
             return web.json_response(
                 {
                     "ticket": ticket,
@@ -1041,7 +1221,9 @@ class MomentsWebMixin:
                     status=502, headers={"Cache-Control": "no-store"},
                 )
             self._note_moments_upload(eid, src_id)
-            ticket = make_handoff_ticket(f"m:{eid}", self.bridge.cfg.telegram.bot_token)
+            ticket = self._stable_moments_ticket(
+                eid, str(request.headers.get("X-Moments-Ticket") or request.query.get("ticket") or ""),
+            )
             return web.json_response(
                 {"ticket": ticket, "ok": True, "sourceId": src_id, "kind": kind, "size": out_size},
                 headers={"Cache-Control": "no-store"},
@@ -1106,43 +1288,23 @@ class MomentsWebMixin:
             variant = "full"
         idx = int(idx_s)
         try:
-            raw, mime = await self.bridge.wx.moment_media(pid, idx, variant=variant)
+            raw, mime, etag = await self._fetch_moment_media(pid, idx, variant)
         except WeChatError as e:
-            if variant == "thumb":
-                try:
-                    raw, mime = await self.bridge.wx.moment_media(pid, idx, variant="full")
-                except WeChatError as e2:
-                    return web.json_response(
-                        {"error": _moment_api_error(e2)},
-                        status=e2.status if 400 <= e2.status < 600 else 502,
-                        headers={"Cache-Control": "no-store"},
-                    )
-            else:
-                return web.json_response(
-                    {"error": _moment_api_error(e)},
-                    status=e.status if 400 <= e.status < 600 else 502,
-                    headers={"Cache-Control": "no-store"},
-                )
+            return web.json_response(
+                {"error": _moment_api_error(e)},
+                status=e.status if 400 <= e.status < 600 else 502,
+                headers={"Cache-Control": "no-store"},
+            )
 
-        if mime == "image/x-wxgf":
-            ffmpeg = stickers.find_ffmpeg()
-            if ffmpeg:
-                try:
-                    im = await stickers.run_in_media_executor(stickers.wxgf_to_image, raw, ffmpeg)
-                    import io as _io
-                    buf = _io.BytesIO()
-                    stickers.on_white(im).save(buf, "JPEG", quality=90)
-                    raw = buf.getvalue()
-                    mime = "image/jpeg"
-                except Exception:
-                    pass
-        elif mime.startswith("video/") and variant == "thumb":
-            meta = await stickers.run_in_media_executor(stickers.extract_video_meta_and_thumb, raw)
-            if meta and meta[3]:
-                raw = meta[3]
-                mime = "image/jpeg"
-        elif not mime.startswith("video/"):
-            mime = _sniff_web_image_mime(raw, mime)
+        headers = {
+            "Cache-Control": "private, max-age=1800, immutable",
+            "ETag": etag,
+            "X-Content-Type-Options": "nosniff",
+            "Accept-Ranges": "bytes",
+        }
+        inm = (request.headers.get("If-None-Match") or "").strip()
+        if inm and not request.headers.get("Range") and (inm == etag or inm == "*"):
+            return web.Response(status=304, headers=headers)
 
         total = len(raw)
         rng = _parse_single_range(request.headers.get("Range"), total)
@@ -1151,11 +1313,6 @@ class MomentsWebMixin:
                 status=416,
                 headers={"Content-Range": f"bytes */{total}", "Cache-Control": "no-store"},
             )
-        headers = {
-            "Cache-Control": "private, max-age=300",
-            "X-Content-Type-Options": "nosniff",
-            "Accept-Ranges": "bytes",
-        }
         if rng is not None:
             start, end = rng
             headers["Content-Range"] = f"bytes {start}-{end}/{total}"

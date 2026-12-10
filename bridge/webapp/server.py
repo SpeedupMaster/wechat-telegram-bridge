@@ -95,6 +95,10 @@ class WebApp(
         self._moments_allowed_avatars: OrderedDict[str, set[str]] = OrderedDict()
         self._moments_allowed_posts: OrderedDict[str, set[str]] = OrderedDict()
         self._moments_allowed_uploads: OrderedDict[str, set[str]] = OrderedDict()
+        self._moments_media_cache: OrderedDict[tuple[str, int, str], tuple[bytes, str, str, float]] = OrderedDict()
+        self._moments_media_cache_bytes: int = 0
+        self._moments_media_inflight: dict[tuple[str, int, str], asyncio.Task] = {}
+        self._moments_prewarm_sem: asyncio.Semaphore = asyncio.Semaphore(4)
         self._moments_post_supported_cache: tuple[bool, float] | None = None
         self._contact_entries: OrderedDict[str, tuple[str, str]] = OrderedDict()
         self._group_entries: OrderedDict[str, tuple[str, str]] = OrderedDict()
@@ -168,6 +172,7 @@ class WebApp(
             *self._avatar_fetches.values(),
             *self._contact_inflight.values(),
             *self._group_inflight.values(),
+            *self._moments_media_inflight.values(),
         ]
         if self._bg_cache_task is not None:
             pending.append(self._bg_cache_task)
@@ -184,6 +189,7 @@ class WebApp(
             await asyncio.gather(*pending, return_exceptions=True)
         self._contact_inflight.clear()
         self._group_inflight.clear()
+        self._moments_media_inflight.clear()
         await self.article_fetcher.close()
         for conns in list(self.clients.values()):
             for ws in list(conns):
@@ -241,6 +247,8 @@ class WebApp(
         self._labels_cache = None
         self._directory_cache = None
         self._group_cache.clear()
+        self._moments_media_cache.clear()
+        self._moments_media_cache_bytes = 0
         self._moments_post_supported_cache = None
 
     async def _health(self, request: web.Request) -> web.Response:

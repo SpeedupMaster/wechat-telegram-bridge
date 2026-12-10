@@ -1899,10 +1899,31 @@
     object-fit: contain;
     display: block;
   }
+  .lb-img.lb-fill {
+    width: 100vw;
+    height: calc(100vh - 96px);
+  }
+  @media (min-width: 641px) {
+    .lb-img.lb-fill {
+      width: min(82vw, 720px);
+      height: calc(100vh - 120px);
+    }
+  }
   .lb-spin {
     position: absolute;
-    color: rgba(255, 255, 255, 0.72);
-    font-size: 13px;
+    left: 50%;
+    bottom: calc(24px + var(--safe-bottom));
+    transform: translateX(-50%);
+    padding: 5px 13px;
+    border-radius: 999px;
+    background: rgba(24, 24, 24, 0.76);
+    color: rgba(255, 255, 255, 0.88);
+    font-size: 12.5px;
+    line-height: 1.3;
+    letter-spacing: 0.2px;
+    pointer-events: none;
+    z-index: 4;
+    white-space: nowrap;
   }
   .lb-spin[hidden] { display: none; }
 </style>
@@ -2310,26 +2331,176 @@
     }, {passive: true});
   }
 
-  // Lightbox with swipe support
+  // Client-side image prefetch cache (bounded LRU) + instant progressive lightbox
+  var prefetchedUrls = {};
+  var prefetchedQueue = [];
+  var loadedFullUrls = {};
+  var lbLoadSeq = 0;
+  var lbPendingLoader = null;
+
+  function markFullLoaded(url) {
+    if (url) loadedFullUrls[url] = true;
+  }
+
+  function prefetchImage(url) {
+    if (!url || prefetchedUrls[url] || loadedFullUrls[url]) return;
+    prefetchedUrls[url] = true;
+    prefetchedQueue.push(url);
+    if (prefetchedQueue.length > 64) {
+      var old = prefetchedQueue.shift();
+      delete prefetchedUrls[old];
+    }
+    var im = new Image();
+    im.decoding = 'async';
+    im.onload = function () { markFullLoaded(url); };
+    im.onerror = function () { delete prefetchedUrls[url]; };
+    im.src = url;
+  }
+
+  function clearLbPendingLoader() {
+    if (lbPendingLoader) {
+      lbPendingLoader.onload = null;
+      lbPendingLoader.onerror = null;
+      lbPendingLoader = null;
+    }
+  }
+
+  function applyLbPreviewBox(item) {
+    lbImg.style.width = '';
+    lbImg.style.height = '';
+    lbImg.classList.remove('lb-fill');
+    var nw = Number(item && item.width);
+    var nh = Number(item && item.height);
+    if (nw > 0 && nh > 0 && isFinite(nw) && isFinite(nh)) {
+      var vw = Math.max(240, window.innerWidth || 390);
+      var vh = Math.max(240, (window.innerHeight || 720) - 96);
+      var scale = Math.min(vw / nw, vh / nh, 1);
+      lbImg.style.width = Math.max(1, Math.round(nw * scale)) + 'px';
+      lbImg.style.height = Math.max(1, Math.round(nh * scale)) + 'px';
+    } else {
+      lbImg.classList.add('lb-fill');
+    }
+  }
+
+  function clearLbPreviewBox() {
+    lbImg.style.width = '';
+    lbImg.style.height = '';
+    lbImg.classList.remove('lb-fill');
+  }
+
+  function prefetchAdjacentLb(idx) {
+    if (lbItems.length <= 1) return;
+    var nextItem = lbItems[(idx + 1) % lbItems.length];
+    if (nextItem) {
+      if (nextItem.thumbUrl) prefetchImage(nextItem.thumbUrl);
+      if (nextItem.fullUrl) prefetchImage(nextItem.fullUrl);
+    }
+    if (lbItems.length > 2) {
+      var prevItem = lbItems[(idx - 1 + lbItems.length) % lbItems.length];
+      if (prevItem) {
+        if (prevItem.thumbUrl) prefetchImage(prevItem.thumbUrl);
+        if (prevItem.fullUrl) prefetchImage(prevItem.fullUrl);
+      }
+    }
+  }
+
+  // Lightbox with progressive thumb->full upgrade, swipe support, and adjacent prefetch
   function showLbItem(idx) {
     if (!lbItems.length) return;
     lbIdx = (idx + lbItems.length) % lbItems.length;
     var item = lbItems[lbIdx];
+    var seq = ++lbLoadSeq;
+    clearLbPendingLoader();
     lbCounter.textContent = lbItems.length > 1 ? ((lbIdx + 1) + ' / ' + lbItems.length) : '';
     lbPrev.hidden = lbItems.length <= 1;
     lbNext.hidden = lbItems.length <= 1;
-    lbSpin.hidden = false;
-    var targetSrc = item.fullUrl || item.thumbUrl;
-    var fallbackSrc = item.thumbUrl || '';
-    lbImg.onload = function () { lbSpin.hidden = true; };
+
+    var thumbSrc = item.thumbUrl || '';
+    var fullSrc = item.fullUrl || thumbSrc;
+
+    if (!thumbSrc || fullSrc === thumbSrc || loadedFullUrls[fullSrc]) {
+      clearLbPreviewBox();
+      lbSpin.textContent = '加载中…';
+      lbSpin.hidden = !!loadedFullUrls[fullSrc];
+      lbImg.onload = function () {
+        if (seq !== lbLoadSeq) return;
+        markFullLoaded(fullSrc);
+        lbSpin.hidden = true;
+      };
+      lbImg.onerror = function () {
+        if (seq !== lbLoadSeq) return;
+        if (thumbSrc && fullSrc !== thumbSrc) {
+          delete loadedFullUrls[fullSrc];
+          lbImg.onerror = function () {
+            if (seq !== lbLoadSeq) return;
+            lbSpin.textContent = '图片加载失败';
+            lbSpin.hidden = false;
+          };
+          lbImg.src = thumbSrc;
+        } else {
+          lbSpin.textContent = '图片加载失败';
+          lbSpin.hidden = false;
+        }
+      };
+      lbImg.src = fullSrc;
+      if (lbImg.complete && lbImg.naturalWidth > 0) {
+        markFullLoaded(fullSrc);
+        lbSpin.hidden = true;
+      }
+      prefetchAdjacentLb(lbIdx);
+      return;
+    }
+
+    // Instant progressive open: paint cached thumbnail immediately at full-res box size, then swap sharp original offscreen
+    var thumbOk = false;
+    applyLbPreviewBox(item);
+    lbImg.onload = function () {
+      if (seq !== lbLoadSeq) return;
+      thumbOk = true;
+    };
     lbImg.onerror = function () {
-      if (fallbackSrc && lbImg.src !== fallbackSrc) {
-        lbImg.src = fallbackSrc;
+      if (seq !== lbLoadSeq) return;
+      thumbOk = false;
+    };
+    lbImg.src = thumbSrc;
+    if (lbImg.complete && lbImg.naturalWidth > 0) thumbOk = true;
+
+    lbSpin.textContent = '原图加载中…';
+    lbSpin.hidden = false;
+
+    var loader = new Image();
+    loader.decoding = 'async';
+    lbPendingLoader = loader;
+    loader.onload = function () {
+      if (seq !== lbLoadSeq) return;
+      lbPendingLoader = null;
+      markFullLoaded(fullSrc);
+      function commitSwap() {
+        if (seq !== lbLoadSeq) return;
+        lbImg.onload = null;
+        lbImg.onerror = null;
+        clearLbPreviewBox();
+        lbImg.src = fullSrc;
+        lbSpin.hidden = true;
+      }
+      if (typeof loader.decode === 'function') {
+        loader.decode().then(commitSwap, commitSwap);
       } else {
-        lbSpin.textContent = '图片加载失败';
+        commitSwap();
       }
     };
-    lbImg.src = targetSrc;
+    loader.onerror = function () {
+      if (seq !== lbLoadSeq) return;
+      lbPendingLoader = null;
+      if (thumbOk || (lbImg.complete && lbImg.naturalWidth > 0)) {
+        lbSpin.hidden = true;
+      } else {
+        lbSpin.textContent = '图片加载失败';
+        lbSpin.hidden = false;
+      }
+    };
+    loader.src = fullSrc;
+    prefetchAdjacentLb(lbIdx);
   }
   function openLightbox(items, idx) {
     lbItems = items || [];
@@ -2339,12 +2510,20 @@
     }
     lbSpin.textContent = '原图加载中…';
     lb.hidden = false;
+    syncOverlayBackButton();
     showLbItem(idx || 0);
   }
   function closeLightbox() {
+    ++lbLoadSeq;
+    clearLbPendingLoader();
+    clearLbPreviewBox();
     lb.hidden = true;
+    lbSpin.hidden = true;
+    lbImg.onload = null;
+    lbImg.onerror = null;
     lbImg.removeAttribute('src');
     lbItems = [];
+    syncOverlayBackButton();
   }
   lbClose.addEventListener('click', function (e) { e.stopPropagation(); closeLightbox(); });
   lbPrev.addEventListener('click', function (e) { e.stopPropagation(); showLbItem(lbIdx - 1); });
@@ -3010,6 +3189,10 @@
       if (activeVideo) { stopActiveVideo(); return; }
       return;
     }
+    if (!lb.hidden && lbItems.length > 1) {
+      if (e.key === 'ArrowLeft') { e.preventDefault(); showLbItem(lbIdx - 1); return; }
+      if (e.key === 'ArrowRight') { e.preventDefault(); showLbItem(lbIdx + 1); return; }
+    }
     if (!activeVideo || !lb.hidden || !sheetMask.hidden || !composerMask.hidden) return;
     var tag = (document.activeElement && document.activeElement.tagName) || '';
     if (tag === 'INPUT' || tag === 'TEXTAREA') return;
@@ -3188,6 +3371,7 @@
   }
 
   function handleMomentsBack() {
+    if (!lb.hidden) { closeLightbox(); return; }
     if (!sheetMask.hidden) { closeDeleteSheet(); return; }
     if (!audOverlay.hidden) { closeAudiencePicker(); return; }
     if (!postOverlay.hidden) { requestClosePostComposer(); return; }
@@ -3245,7 +3429,7 @@
   backBtn.addEventListener('click', handleMomentsBack);
 
   function canNavigateBack() {
-    return !audOverlay.hidden || !postOverlay.hidden || !cameraSheetMask.hidden || navStack.length > 0 || state.mode !== 'feed' || backToPrev;
+    return !lb.hidden || !audOverlay.hidden || !postOverlay.hidden || !cameraSheetMask.hidden || navStack.length > 0 || state.mode !== 'feed' || backToPrev;
   }
 
   (function bindTgBackButton(handler) {
@@ -3550,15 +3734,17 @@
 
   function replacePostInPlace(updated) {
     if (!updated || !updated.id) return;
+    var foundIdx = -1;
     for (var i = 0; i < state.posts.length; i++) {
       if (state.posts[i] && state.posts[i].id === updated.id) {
         state.posts[i] = updated;
+        foundIdx = i;
         break;
       }
     }
     var curEl = feedEl.querySelector('article[data-post-id="' + updated.id + '"]');
     if (curEl && curEl.parentNode) {
-      curEl.parentNode.replaceChild(buildPostNode(updated), curEl);
+      curEl.parentNode.replaceChild(buildPostNode(updated, foundIdx >= 0 ? foundIdx : 0), curEl);
     }
   }
 
@@ -4230,7 +4416,18 @@
     if (!cache) {
       var ld = document.createElement('div');
       ld.className = 'aud-empty';
-      ld.textContent = '正在加载好友与标签…';
+      if (audDraft.error) {
+        ld.textContent = audDraft.error;
+        var rbtn = document.createElement('button');
+        rbtn.type = 'button';
+        rbtn.className = 'retry-btn';
+        rbtn.textContent = '重试';
+        rbtn.addEventListener('click', function () { loadAudienceIntoPicker(); });
+        ld.appendChild(document.createElement('br'));
+        ld.appendChild(rbtn);
+      } else {
+        ld.textContent = '正在加载好友与标签…';
+      }
       audBody.appendChild(ld);
       return;
     }
@@ -4369,6 +4566,23 @@
     audBody.appendChild(listHost);
   }
 
+  async function loadAudienceIntoPicker() {
+    if (!audDraft) return;
+    audDraft.error = '';
+    renderAudiencePicker();
+    try {
+      await ensureAudienceLoaded();
+      if (audDraft) renderAudiencePicker();
+    } catch (e) {
+      var msg = (e && e.message) || '加载好友列表失败';
+      if (audDraft) {
+        audDraft.error = msg;
+        renderAudiencePicker();
+      }
+      showToast(msg);
+    }
+  }
+
   async function openAudiencePicker(mode) {
     if (!postDraft || postDraft.submitting) return;
     if (mode === 'mentions' && postDraft.visibility && postDraft.visibility.kind === 'only_me') {
@@ -4386,6 +4600,7 @@
     audDraft = {
       mode: mode,
       query: '',
+      error: '',
       kind: (postDraft.visibility && postDraft.visibility.kind) || 'everyone',
       users: usersMap,
       labelIds: labelsMap
@@ -4395,12 +4610,7 @@
     renderAudiencePicker();
     syncOverlayBackButton();
     if (!state.audienceCache) {
-      try {
-        await ensureAudienceLoaded();
-        if (audDraft) renderAudiencePicker();
-      } catch (e) {
-        showToast((e && e.message) || '加载好友列表失败');
-      }
+      await loadAudienceIntoPicker();
     }
   }
 
@@ -4494,7 +4704,9 @@
     return {w: rw, h: rh};
   }
 
-  function buildPostNode(post) {
+  function buildPostNode(post, postIndex) {
+    var isTopPost = typeof postIndex === 'number' && postIndex < 3;
+    var isFirstPost = postIndex === 0;
     var art = document.createElement('article');
     art.className = 'post';
     if (post.id) art.setAttribute('data-post-id', post.id);
@@ -4581,8 +4793,9 @@
         vcard.style.height = '';
         vcard.innerHTML = '';
         var vimg = document.createElement('img');
-        vimg.loading = 'lazy';
+        vimg.loading = isTopPost ? 'eager' : 'lazy';
         vimg.decoding = 'async';
+        if (isFirstPost) { try { vimg.fetchPriority = 'high'; } catch (e) {} }
         vimg.alt = '视频封面';
         if (vbox) {
           vimg.style.width = vbox.w + 'px';
@@ -4627,13 +4840,17 @@
       var sbox = document.createElement('div');
       sbox.className = 'media-single';
       var simg = document.createElement('img');
-      simg.loading = 'lazy';
+      simg.loading = isTopPost ? 'eager' : 'lazy';
       simg.decoding = 'async';
+      if (isFirstPost) { try { simg.fetchPriority = 'high'; } catch (e) {} }
       simg.alt = '图片';
       var sboxSize = fitMediaBox(p0.width, p0.height, 215, 245, 84, 84);
       if (sboxSize) {
         simg.style.width = sboxSize.w + 'px';
         simg.style.height = sboxSize.h + 'px';
+      }
+      if (p0.fullUrl && typeof postIndex === 'number' && postIndex < 2) {
+        simg.onload = function () { prefetchImage(p0.fullUrl); };
       }
       simg.src = p0.thumbUrl || p0.fullUrl;
       simg.onerror = function () {
@@ -4644,6 +4861,9 @@
         ph.textContent = '图片加载失败';
         sbox.appendChild(ph);
       };
+      sbox.addEventListener('pointerdown', function () {
+        if (p0.fullUrl) prefetchImage(p0.fullUrl);
+      }, {passive: true});
       sbox.addEventListener('click', function () { openLightbox(photos, 0); });
       sbox.appendChild(simg);
       mwrap1.appendChild(sbox);
@@ -4657,8 +4877,9 @@
         var cell = document.createElement('div');
         cell.className = 'media-cell';
         var img = document.createElement('img');
-        img.loading = 'lazy';
+        img.loading = isTopPost ? 'eager' : 'lazy';
         img.decoding = 'async';
+        if (isFirstPost && idx < 3) { try { img.fetchPriority = 'high'; } catch (e) {} }
         img.alt = '图片 ' + (idx + 1);
         img.src = ph.thumbUrl || ph.fullUrl;
         img.onerror = function () {
@@ -4669,6 +4890,9 @@
           br.textContent = '加载失败';
           cell.appendChild(br);
         };
+        cell.addEventListener('pointerdown', function () {
+          if (ph.fullUrl) prefetchImage(ph.fullUrl);
+        }, {passive: true});
         cell.addEventListener('click', function () { openLightbox(photos, idx); });
         cell.appendChild(img);
         grid.appendChild(cell);
@@ -5126,7 +5350,7 @@
       return;
     }
     var frag = document.createDocumentFragment();
-    state.posts.forEach(function (post) { frag.appendChild(buildPostNode(post)); });
+    state.posts.forEach(function (post, idx) { frag.appendChild(buildPostNode(post, idx)); });
     feedEl.appendChild(frag);
     renderFooter('');
   }

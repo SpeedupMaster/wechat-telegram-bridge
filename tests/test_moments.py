@@ -41,6 +41,7 @@ class MomentsDaemon(FakeDaemon):
         self.posts_by_id: dict[str, dict] = {}
         self.album_notices: dict[str, str] = {}
         self.media_blobs: dict[tuple[str, int], tuple[bytes, str]] = {}
+        self.thumb_missing: set[tuple[str, int]] = set()
         self.calls: list[tuple[str, str, dict]] = []
         self.http_error: tuple[int, str] | None = None
         self.media_error: tuple[int, str] | None = None
@@ -278,6 +279,8 @@ class MomentsDaemon(FakeDaemon):
                 return httpx.Response(st, json={"error": {"code": code}})
             post = self.posts_by_id.get(pid)
             if post is not None and post.get("deleted"):
+                return httpx.Response(404, json={"error": {"code": "moment_media_unavailable"}})
+            if params.get("variant") == "thumb" and (pid, idx) in self.thumb_missing:
                 return httpx.Response(404, json={"error": {"code": "moment_media_unavailable"}})
             blob = self.media_blobs.get((pid, idx))
             if blob is None:
@@ -1078,6 +1081,152 @@ class MomentsMiniAppTests(unittest.IsolatedAsyncioTestCase):
         for needle in (
             "postBtn", "cameraSheetMask", "postOverlay", "audOverlay",
             "发表文字", "提醒谁看", "谁可以看", "create_post", "delete_post", "该朋友圈动态已被删除",
+        ):
+            self.assertIn(needle, html_src)
+        self.assertNotIn("backdrop-filter", html_src)
+
+    async def test_moments_media_cache_singleflight_etag_stable_ticket_prewarm_and_progressive_ui(self):
+        import asyncio
+        from PIL import Image
+        from bridge.web import load_text
+
+        owner_init = _make_init_data(self.bot_token, 999)
+
+        # 1) Stable ticket across reloads & actions keeps media URLs browser-cacheable
+        async with self.http.post(f"{self.base}/moments/feed/data", json={"initData": owner_init}) as r:
+            self.assertEqual(r.status, 200)
+            d1 = await r.json()
+        t1 = d1["ticket"]
+        p0_media = d1["items"][0]["media"][0]
+
+        async with self.http.post(f"{self.base}/moments/feed/data", json={"ticket": t1}) as r:
+            self.assertEqual(r.status, 200)
+            d2 = await r.json()
+        self.assertEqual(d2["ticket"], t1)
+        self.assertEqual(d2["items"][0]["media"][0]["thumbUrl"], p0_media["thumbUrl"])
+        self.assertEqual(d2["items"][0]["media"][0]["fullUrl"], p0_media["fullUrl"])
+
+        # 2) Server RAM LRU cache + ETag + 304 Not Modified + immutable Cache-Control
+        self.daemon.calls.clear()
+        full_url = f"http://127.0.0.1:{self.b.web_app.bound_port}{p0_media['fullUrl']}"
+        async with self.http.get(full_url) as r:
+            self.assertEqual(r.status, 200)
+            self.assertIn("immutable", r.headers.get("Cache-Control", ""))
+            etag = r.headers.get("ETag", "")
+            self.assertTrue(etag.startswith('"') and etag.endswith('"'))
+            body1 = await r.read()
+        self.assertEqual(body1, b"\xff\xd8\xff\xe0FAKE_JPEG_DATA")
+
+        # Second fetch serves from RAM cache (0 extra daemon calls)
+        async with self.http.get(full_url) as r:
+            self.assertEqual(r.status, 200)
+            self.assertEqual(await r.read(), body1)
+
+        # Conditional GET with matching ETag returns 304 without body
+        async with self.http.get(full_url, headers={"If-None-Match": etag}) as r:
+            self.assertEqual(r.status, 304)
+            self.assertEqual(await r.read(), b"")
+
+        p0_media_calls = [c for c in self.daemon.calls if c[1] == "moments/10000000000001/media/0/content"]
+        self.assertEqual(len(p0_media_calls), 1)
+
+        # 3) Singleflight dedup + off-loop progressive JPEG WXGF transcode runs only ONCE
+        self.daemon.add_post(
+            "10000000000077", BOB, text="WXGF 原图", kind="images",
+            media=[{"index": 0, "kind": "image", "width": 1080, "height": 1440, "durationSeconds": None}],
+        )
+        self.daemon.media_blobs[("10000000000077", 0)] = (b"FAKE_WXGF_PAYLOAD", "image/x-wxgf")
+        async with self.http.post(f"{self.base}/moments/feed/data", json={"ticket": t1}) as r:
+            self.assertEqual(r.status, 200)
+            d3 = await r.json()
+        wxgf_post = next(p for p in d3["items"] if p["id"] == "10000000000077")
+        wxgf_url = f"http://127.0.0.1:{self.b.web_app.bound_port}{wxgf_post['media'][0]['fullUrl']}"
+        self.daemon.calls.clear()
+
+        decode_calls = 0
+
+        def fake_wxgf_decode(raw: bytes, _ff: str):
+            nonlocal decode_calls
+            decode_calls += 1
+            time.sleep(0.03)
+            return Image.new("RGB", (12, 12), (10, 180, 90))
+
+        async def _get_bytes(url: str) -> tuple[int, str, bytes]:
+            async with self.http.get(url) as resp:
+                return resp.status, resp.content_type, await resp.read()
+
+        with (
+            patch("bridge.webapp.moments.stickers.find_ffmpeg", return_value="/usr/bin/ffmpeg"),
+            patch("bridge.webapp.moments.stickers.wxgf_to_image", side_effect=fake_wxgf_decode),
+        ):
+            results = await asyncio.gather(_get_bytes(wxgf_url), _get_bytes(wxgf_url), _get_bytes(wxgf_url))
+        for st, ct, raw in results:
+            self.assertEqual(st, 200)
+            self.assertEqual(ct, "image/jpeg")
+            self.assertTrue(raw.startswith(b"\xff\xd8\xff"))
+        self.assertEqual(decode_calls, 1)
+        wxgf_calls = [c for c in self.daemon.calls if c[1] == "moments/10000000000077/media/0/content"]
+        self.assertEqual(len(wxgf_calls), 1)
+
+        # 4) Thumb falling back to full caches BOTH thumb and full variants (0 extra calls on full open)
+        self.daemon.add_post(
+            "10000000000078", BOB, text="无缩略图回退", kind="images",
+            media=[{"index": 0, "kind": "image", "width": 800, "height": 600, "durationSeconds": None}],
+        )
+        self.daemon.media_blobs[("10000000000078", 0)] = (b"\xff\xd8\xff\xe0FALLBACK_FULL", "image/jpeg")
+        self.daemon.thumb_missing.add(("10000000000078", 0))
+        async with self.http.post(f"{self.base}/moments/feed/data", json={"ticket": t1}) as r:
+            self.assertEqual(r.status, 200)
+            d4 = await r.json()
+        fb_post = next(p for p in d4["items"] if p["id"] == "10000000000078")
+        self.daemon.calls.clear()
+
+        async with self.http.get(f"http://127.0.0.1:{self.b.web_app.bound_port}{fb_post['media'][0]['thumbUrl']}") as r:
+            self.assertEqual(r.status, 200)
+            self.assertEqual(await r.read(), b"\xff\xd8\xff\xe0FALLBACK_FULL")
+        calls_after_thumb = [c for c in self.daemon.calls if c[1] == "moments/10000000000078/media/0/content"]
+        self.assertEqual(len(calls_after_thumb), 2)  # thumb (404) + full (200)
+
+        async with self.http.get(f"http://127.0.0.1:{self.b.web_app.bound_port}{fb_post['media'][0]['fullUrl']}") as r:
+            self.assertEqual(r.status, 200)
+            self.assertEqual(await r.read(), b"\xff\xd8\xff\xe0FALLBACK_FULL")
+        calls_after_full = [c for c in self.daemon.calls if c[1] == "moments/10000000000078/media/0/content"]
+        self.assertEqual(len(calls_after_full), 2)  # served straight from RAM cache!
+
+        # 5) Deleting own post evicts its cached media immediately
+        self.daemon.daemon_version = "4.3.0"
+        self.daemon.add_post(
+            "10000000000079", "wxid_me", text="待删除带图动态", kind="images",
+            media=[{"index": 0, "kind": "image", "width": 600, "height": 600, "durationSeconds": None}],
+        )
+        self.daemon.media_blobs[("10000000000079", 0)] = (b"\xff\xd8\xff\xe0OWN_IMG", "image/jpeg")
+        async with self.http.post(f"{self.base}/moments/feed/data", json={"ticket": t1}) as r:
+            self.assertEqual(r.status, 200)
+            d5 = await r.json()
+        own_post = next(p for p in d5["items"] if p["id"] == "10000000000079")
+        async with self.http.get(f"http://127.0.0.1:{self.b.web_app.bound_port}{own_post['media'][0]['fullUrl']}") as r:
+            self.assertEqual(r.status, 200)
+        self.assertIn(("10000000000079", 0, "full"), self.b.web_app._moments_media_cache)
+
+        async with self.http.post(
+            f"{self.base}/moments/feed/data",
+            json={"ticket": t1, "action": "delete_post", "momentId": "10000000000079"},
+        ) as r:
+            self.assertEqual(r.status, 200)
+        self.assertNotIn(("10000000000079", 0, "full"), self.b.web_app._moments_media_cache)
+
+        # 6) Background prewarm populates thumbs + top single-photo full image into RAM cache
+        self.b.web_app.invalidate_all_caches()
+        self.assertEqual(len(self.b.web_app._moments_media_cache), 0)
+        await self.b.web_app.prewarm_moments_media([d1["items"][0]])
+        self.assertIn(("10000000000001", 0, "thumb"), self.b.web_app._moments_media_cache)
+        self.assertIn(("10000000000001", 0, "full"), self.b.web_app._moments_media_cache)
+
+        # 7) moments.html has progressive instant lightbox, prefetch, and eager priority hooks without backdrop-filter
+        html_src = load_text("moments.html")
+        for needle in (
+            "lbLoadSeq", "prefetchImage", "prefetchAdjacentLb", "applyLbPreviewBox",
+            "pointerdown", "fetchPriority", "loadAudienceIntoPicker", "decoding = 'async'",
         ):
             self.assertIn(needle, html_src)
         self.assertNotIn("backdrop-filter", html_src)
