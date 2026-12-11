@@ -87,6 +87,15 @@ class ParseTests(unittest.TestCase):
         self.assertEqual(art.account, "示例博主")
         self.assertEqual(art.published, 1795099128)
         self.assertEqual(art.cover, "https://sns-na-i2.xhscdn.com/1040g008cover?imageView2/2/w/1080/format/jpg")
+        self.assertEqual(art.media_kind, "video")
+        self.assertFalse(art.has_explicit_title)
+        self.assertEqual(art.video_size, (1280, 720))
+        self.assertEqual(
+            art.video_urls,
+            ("https://sns-bak-v1.xhscdn.com/stream/v.mp4",
+             "https://sns-video-v2.xhscdn.com/stream/v.mp4?sign=abc&t=1",
+             "https://sns-video-v2.xhscdn.com/stream/v265.mp4?sign=x"),
+        )
         srcs = re.findall(r'<source src="([^"]+)"', art.content)
         # unsigned backups first, signed master later, h265 after h264, no duplicates or foreign hosts
         self.assertEqual(srcs, ["https://sns-bak-v1.xhscdn.com/stream/v.mp4",
@@ -140,6 +149,9 @@ class ParseTests(unittest.TestCase):
             self.assertIn('width="1080" height="1440"', art.content)
             self.assertIn('referrerpolicy="no-referrer"', art.content)
             self.assertEqual(art.cover, imgs[0])
+            self.assertEqual(art.media_kind, "images")
+            self.assertTrue(art.has_explicit_title)
+            self.assertEqual(art.image_urls, tuple(imgs))
 
     def test_unusable_pages_fall_back_to_the_original(self):
         for page in ("<html>登录</html>", _page(None), _page({**VIDEO_NOTE, "video": {"media": {}}})):
@@ -257,6 +269,257 @@ class ReaderWebTests(unittest.IsolatedAsyncioTestCase):
         self.b.cfg.bridge.links_in_app = False
         self.assertIsNone(self.web.article_link(NOTE_URL))
         self.assertIsNone(self.web.article_link("https://mp.weixin.qq.com/s/abcDEF123"))  # articles are plain links now
+
+
+class DirectMediaTests(unittest.IsolatedAsyncioTestCase):
+    async def test_download_video_and_images_bounds_order_and_ssrf(self):
+        from tests.test_bridge import _png
+
+        mp4 = b"\x00\x00\x00\x18ftypmp42XHS_VIDEO_OK"
+        big_mp4 = b"\x00\x00\x00\x18ftypmp42" + b"X" * (2 * 1024 * 1024 + 128)
+        img1 = _png(64, 64, (220, 40, 60))
+        img2 = _png(64, 64, (40, 120, 220))
+        flaky_attempts = 0
+        seen_urls: list[str] = []
+
+        def handler(req: httpx.Request) -> httpx.Response:
+            nonlocal flaky_attempts
+            seen_urls.append(str(req.url))
+            assert "referer" not in {k.lower() for k in req.headers}
+            path = req.url.path
+            if path == "/bad_html.mp4":
+                return httpx.Response(200, content=b"<html>forbidden</html>", headers={"content-type": "text/html"})
+            if path == "/huge.mp4":
+                return httpx.Response(200, content=mp4, headers={"content-length": str(999 * 1024 * 1024)})
+            if path == "/ok.mp4":
+                return httpx.Response(200, content=mp4, headers={"content-type": "video/mp4"})
+            if path == "/spool.mp4":
+                return httpx.Response(200, content=big_mp4, headers={"content-type": "video/mp4"})
+            if path == "/img1":
+                return httpx.Response(200, content=img1, headers={"content-type": "image/png"})
+            if path == "/img2":
+                flaky_attempts += 1
+                if flaky_attempts == 1:
+                    return httpx.Response(503)
+                return httpx.Response(200, content=img2, headers={"content-type": "image/png"})
+            if path == "/bad_img":
+                return httpx.Response(200, content=b"not-an-image", headers={"content-type": "text/plain"})
+            return httpx.Response(404)
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            # Video skips non-xhscdn, HTML error, oversized stream, and returns the first valid MP4
+            vid = await xhs.download_video(
+                [
+                    "https://evil.example/a.mp4",
+                    "https://sns-bak-v1.xhscdn.com/bad_html.mp4",
+                    "https://sns-bak-v1.xhscdn.com/huge.mp4",
+                    "https://sns-bak-v1.xhscdn.com/ok.mp4",
+                ],
+                max_bytes=5 * 1024 * 1024,
+                client=client,
+            )
+            self.assertIsNotNone(vid)
+            self.assertEqual((vid.filename, vid.mime, vid.read()), ("xhs-video.mp4", "video/mp4", mp4))
+            self.assertIsNone(vid.path)
+            self.assertFalse(any("evil.example" in u for u in seen_urls))
+
+            # >2 MiB video spools into a private temp directory removed cleanly on Media.close()
+            big = await xhs.download_video(
+                ["https://sns-bak-v1.xhscdn.com/spool.mp4"],
+                max_bytes=5 * 1024 * 1024,
+                client=client,
+            )
+            self.assertIsNotNone(big)
+            self.assertIsNotNone(big.path)
+            spool_path = Path(big.path)
+            self.assertTrue(spool_path.exists())
+            self.assertEqual(big.size, len(big_mp4))
+            big.close()
+            self.assertFalse(spool_path.parent.exists())
+
+            # Images retry transient 503 once, preserve order, ignore invalid bodies, and enforce limit=10
+            imgs = await xhs.download_images(
+                [
+                    "https://sns-na-i2.xhscdn.com/img1",
+                    "https://sns-na-i2.xhscdn.com/bad_img",
+                    "https://sns-na-i2.xhscdn.com/img2",
+                    "https://evil.example/img3",
+                ],
+                limit=10,
+                client=client,
+            )
+            self.assertEqual([m.read() for m in imgs], [img1, img2])
+            self.assertEqual(flaky_attempts, 2)
+
+    def test_format_xhs_caption_clean_no_stats_and_remaining_hint(self):
+        from bridge.formatting import format_xhs_caption
+
+        # Untitled long video note: no duplicate title, expandable blockquote, safe #tags, no stats
+        cap_vid = format_xhs_caption(
+            account="示例博主",
+            title="周末公园散步记录 好看",
+            has_explicit_title=False,
+            description=(
+                "周末公园散步记录，今天天气超级好，沿湖走了将近五公里还顺路喝了一杯手冲咖啡，"
+                "一路上微风习习阳光洒在水面上特别治愈，感觉整个人都彻底放松了下来 #城市漫步 #周末日常"
+            ),
+            orig_url=NOTE_URL,
+            is_album=False,
+        )
+        self.assertTrue(cap_vid.startswith("📕 <b>小红书 · 示例博主</b>\n<blockquote expandable>"))
+        self.assertNotIn("<b>周末公园散步记录 好看</b>", cap_vid)
+        self.assertIn("\n<i>#\u2060城市漫步 #\u2060周末日常</i></blockquote>", cap_vid)
+        self.assertNotIn("❤️", cap_vid)
+        self.assertNotIn("原链接", cap_vid)  # single video/photo puts link in inline button
+
+        # Album with 15 images (sent 10): clean title + body + remaining hint linking to original
+        cap_15 = format_xhs_caption(
+            account="小王",
+            title="周末探店",
+            has_explicit_title=True,
+            description="人均50",
+            orig_url=NOTE_URL,
+            is_album=True,
+            sent_images=10,
+            total_images=15,
+        )
+        self.assertEqual(
+            cap_15,
+            "📕 <b>小红书 · 小王</b>\n"
+            "<blockquote><b>周末探店</b>\n人均50</blockquote>\n"
+            f'<i>共 15 张，剩余 5 张请点 <a href="{NOTE_URL.replace("&", "&amp;")}">原链接</a> 查看</i>',
+        )
+
+class DirectBridgeTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        from tests.fakes import BridgeTestMixin
+
+        await BridgeTestMixin.asyncSetUp(self)
+
+    async def asyncTearDown(self):
+        from tests.fakes import BridgeTestMixin
+
+        await BridgeTestMixin.asyncTearDown(self)
+
+    async def test_bridge_direct_xhs_video_single_photo_15_photo_album_and_fallback(self):
+        from tests.fakes import _png
+        from bridge.wechat import Media
+
+        daemon, b, bot = self.daemon, self.b, self.b.bot
+        self.assertIsNone(b.web_app)  # works even WITHOUT Mini App configured
+        daemon.add_thread("wxid_alice", "Alice")
+        b.store.link("wxid_alice", -1001, "Alice")
+
+        mp4 = b"\x00\x00\x00\x18ftypmp42XHS_VID"
+        cov_png = _png(320, 180, (255, 36, 66))
+        pic_pngs = [_png(120, 120, (i * 15 % 255, 80, 160)) for i in range(15)]
+
+        # 1) Video note -> native video with official cover, clean caption, and inline 原链接 button
+        vid_art = xhs.parse_note(_page(VIDEO_NOTE), NOTE_URL)
+        daemon.add_message(
+            "m_xhs_vid", "wxid_alice", "[Link] 视频", type_=49, appMessageType=5,
+            link={"title": "视频", "description": "摘要", "url": NOTE_URL},
+        )
+        with (
+            mock.patch.object(A, "fetch_article", new=mock.AsyncMock(return_value=vid_art)),
+            mock.patch.object(xhs, "download_video", new=mock.AsyncMock(return_value=Media(mp4, "video/mp4", "xhs-video.mp4"))),
+            mock.patch.object(xhs, "download_image", new=mock.AsyncMock(return_value=Media(cov_png, "image/png", "cov.png"))),
+            mock.patch("bridge.stickers.extract_video_meta_and_thumb", return_value=(1280, 720, 12.0, b"\xff\xd8\xffraw")),
+        ):
+            await b.forward_to_tg(-1001, daemon.threads["wxid_alice"], daemon.messages["m_xhs_vid"])
+
+        sent_vid = bot.sent[-1]
+        self.assertEqual((sent_vid.file.name, sent_vid.file.read()), ("xhs-video.mp4", mp4))
+        self.assertTrue(sent_vid.kwargs["supports_streaming"])
+        self.assertEqual(sent_vid.kwargs["thumb"].name, "thumb.jpg")
+        self.assertEqual(sent_vid.kwargs["cover"].name, "cover.jpg")
+        self.assertIn("📕 <b>小红书 · 示例博主</b>", sent_vid.kwargs["caption"])
+        self.assertNotIn("❤️", sent_vid.kwargs["caption"])
+        self.assertEqual(sent_vid.kwargs["buttons"][0][0].text, "🔗 原链接")
+
+        # 2) Single-photo copy-link text share -> extracts single photo + clean caption + inline button
+        one_note = {
+            **IMAGE_NOTE,
+            "imageList": [{"fileId": "1040g00one", "width": 1080, "height": 1440}],
+        }
+        one_art = xhs.parse_note(_page(one_note), SHARE_URL)
+        daemon.add_message(
+            "m_xhs_one", "wxid_alice",
+            f"87 小王发布了一篇小红书笔记，快来看吧！ 😆 abcd1234 😆 {SHARE_URL}，复制本条信息，打开小红书查看！",
+            type_=1,
+        )
+        with (
+            mock.patch.object(A, "fetch_article", new=mock.AsyncMock(return_value=one_art)),
+            mock.patch.object(xhs, "download_images", new=mock.AsyncMock(return_value=[Media(pic_pngs[0], "image/png", "xhs-1.png")])),
+        ):
+            await b.forward_to_tg(-1001, daemon.threads["wxid_alice"], daemon.messages["m_xhs_one"])
+
+        sent_one = bot.sent[-1]
+        self.assertEqual(sent_one.file.name, "xhs-1.png")
+        self.assertEqual(
+            sent_one.kwargs["caption"],
+            "📕 <b>小红书 · 小王</b>\n<blockquote><b>周末探店</b>\n人均50</blockquote>",
+        )
+        self.assertEqual(sent_one.kwargs["buttons"][0][0].text, "🔗 原链接")
+
+        # 3) 15-photo note -> downloads ONLY first 10 images, sends 10-photo album + remaining 5 hint
+        many_note = {
+            **IMAGE_NOTE,
+            "imageList": [{"fileId": f"1040g00img{i:02d}", "width": 1080, "height": 1440} for i in range(15)],
+        }
+        many_art = xhs.parse_note(_page(many_note), NOTE_URL)
+        seen_limit = {}
+
+        async def fake_dl_imgs(urls, *, limit=10, **_kw):
+            seen_limit["total_urls"] = len(urls)
+            seen_limit["limit"] = limit
+            return [Media(pic_pngs[i], "image/png", f"xhs-{i + 1}.png") for i in range(min(limit, len(urls)))]
+
+        daemon.add_message(
+            "m_xhs_15", "wxid_alice", "[Link] 15图", type_=49, appMessageType=5,
+            link={"title": "周末探店", "description": "人均50", "url": NOTE_URL},
+        )
+        with (
+            mock.patch.object(A, "fetch_article", new=mock.AsyncMock(return_value=many_art)),
+            mock.patch.object(xhs, "download_images", side_effect=fake_dl_imgs),
+        ):
+            await b.forward_to_tg(-1001, daemon.threads["wxid_alice"], daemon.messages["m_xhs_15"])
+
+        self.assertEqual(seen_limit, {"total_urls": 15, "limit": 10})
+        sent_album = bot.sent[-1]
+        self.assertIsInstance(sent_album.file, list)
+        self.assertEqual(len(sent_album.file), 10)
+        self.assertIn("共 15 张，剩余 5 张请点", sent_album.kwargs["caption"])
+        self.assertNotIn("❤️", sent_album.kwargs["caption"])
+        self.assertNotIn("buttons", sent_album.kwargs)
+
+        # 4) Blocked note falls back seamlessly to standard Xiaohongshu link card
+        fake_card = _png(800, 220, (255, 255, 255))
+        daemon.add_message(
+            "m_xhs_blk", "wxid_alice", "[Link] 拦截", type_=49, appMessageType=5,
+            link={"title": "被拦截笔记", "description": "摘要", "url": NOTE_URL},
+        )
+        with (
+            mock.patch.object(A, "fetch_article", side_effect=A.ArticleError("blocked", code="xhs_blocked", fallback_original=True)),
+            mock.patch("bridge.cards.render_link_card", return_value=fake_card),
+        ):
+            await b.forward_to_tg(-1001, daemon.threads["wxid_alice"], daemon.messages["m_xhs_blk"])
+        sent_blk = bot.sent[-1]
+        self.assertEqual(sent_blk.file.name, "link-card.png")
+        self.assertEqual(sent_blk.kwargs["buttons"][0][0].text, "📕 打开小红书")
+
+        # 5) Disabling xhs_direct_media skips fetching and sends link card directly
+        b.cfg.bridge.xhs_direct_media = False
+        daemon.add_message(
+            "m_xhs_off", "wxid_alice", "[Link] 关闭直发", type_=49, appMessageType=5,
+            link={"title": "卡片模式", "description": "摘要", "url": NOTE_URL},
+        )
+        with (
+            mock.patch.object(A, "fetch_article", side_effect=AssertionError("must not fetch when disabled")),
+            mock.patch("bridge.cards.render_link_card", return_value=fake_card),
+        ):
+            await b.forward_to_tg(-1001, daemon.threads["wxid_alice"], daemon.messages["m_xhs_off"])
+        self.assertEqual(bot.sent[-1].file.name, "link-card.png")
 
 
 if __name__ == "__main__":

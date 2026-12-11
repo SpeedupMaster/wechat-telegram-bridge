@@ -245,6 +245,30 @@ class FakeTelegramBotApiServer:
                 media_key = method.removeprefix("send").lower()
                 res[media_key] = {"file_id": f"f-{self.next_msg_id}"}
             return httpx.Response(200, json={"ok": True, "result": res})
+        if method == "sendMediaGroup":
+            cid = int(params["chat_id"])
+            tid = params.get("message_thread_id")
+            if tid is not None and (cid, int(tid)) in self.deleted_topics:
+                return httpx.Response(400, json={
+                    "ok": False, "error_code": 400, "description": "Bad Request: message thread not found"
+                })
+            media_raw = params.get("media")
+            media_list = json.loads(media_raw) if isinstance(media_raw, str) else list(media_raw or [])
+            rows = []
+            for entry in media_list:
+                self.next_msg_id += 1
+                row: dict = {
+                    "message_id": self.next_msg_id,
+                    "chat": {"id": cid},
+                    "photo": [{"file_id": f"f-{self.next_msg_id}"}],
+                }
+                if tid is not None:
+                    row["is_topic_message"] = True
+                    row["message_thread_id"] = int(tid)
+                if entry.get("caption"):
+                    row["caption"] = entry["caption"]
+                rows.append(row)
+            return httpx.Response(200, json={"ok": True, "result": rows})
         if method == "getFile":
             fid = params["file_id"]
             if fid in self.too_big_file_ids:
@@ -1140,6 +1164,40 @@ class BotApiBridgeIntegrationTests(unittest.IsolatedAsyncioTestCase):
         retry_files = {f: b for m, f, b in self.tg_server.uploaded_files[-2:] if m == "sendVideo"}
         self.assertEqual(retry_files["video"], video_bytes)
         self.assertEqual(retry_files["thumbnail"], thumb_bytes)
+
+    async def test_send_media_group_for_photo_album(self):
+        import io
+        import json
+
+        pics = []
+        raw_pics = []
+        for idx, col in enumerate(((220, 40, 60), (40, 180, 90), (40, 90, 220))):
+            b = _png(64, 64, col)
+            raw_pics.append(b)
+            f = io.BytesIO(b)
+            f.name = f"xhs-{idx + 1}.png"
+            pics.append(f)
+
+        sent_msgs = await self.b.bot.send_file(
+            FORUM,
+            pics,
+            caption="📕 <b>小红书 · 小王</b>\n<blockquote><b>周末探店</b>\n人均50</blockquote>",
+            parse_mode="html",
+            force_document=False,
+        )
+        self.assertIsInstance(sent_msgs, list)
+        self.assertEqual(len(sent_msgs), 3)
+        mg_call = [p for m, p, _ in self.tg_server.calls if m == "sendMediaGroup"][-1]
+        self.assertNotIn("reply_markup", mg_call)
+        media_spec = json.loads(mg_call["media"]) if isinstance(mg_call["media"], str) else mg_call["media"]
+        self.assertEqual(len(media_spec), 3)
+        self.assertEqual([m["media"] for m in media_spec], ["attach://photo_0", "attach://photo_1", "attach://photo_2"])
+        self.assertIn("周末探店", media_spec[0]["caption"])
+        self.assertEqual(media_spec[0]["parse_mode"], "HTML")
+        self.assertNotIn("caption", media_spec[1])
+        self.assertNotIn("caption", media_spec[2])
+        mg_files = {f: b for m, f, b in self.tg_server.uploaded_files[-3:] if m == "sendMediaGroup"}
+        self.assertEqual([mg_files["photo_0"], mg_files["photo_1"], mg_files["photo_2"]], raw_pics)
 
 
 if __name__ == "__main__":

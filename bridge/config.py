@@ -94,6 +94,9 @@ class BridgeConfig:
     # With web_app_name set, Xiaohongshu notes open in a built-in reader Mini App (no link prompt; video plays
     # inline); falls back to the original page when blocked.
     xhs_reader: bool = True
+    # Extract Xiaohongshu note videos and photo albums (first 10 images) and send them natively in Telegram chats
+    # without needing the Mini App; falls back to the link card when blocked, oversized, or unavailable.
+    xhs_direct_media: bool = True
     # Douyin video cards open Douyin's official embed player in the same Mini App (图文/profiles open the link).
     douyin_reader: bool = True
     bilibili_reader: bool = True  # same for Bilibili videos (official embed player)
@@ -147,6 +150,7 @@ class BridgeConfig:
             "link_card_images",
             "article_reader",
             "xhs_reader",
+            "xhs_direct_media",
             "douyin_reader",
             "bilibili_reader",
             "links_in_app",
@@ -311,6 +315,7 @@ ENV = {
     "WEB_APP_LISTEN": ("bridge", "web_app_listen"),
     "WEB_APP_NAME": ("bridge", "web_app_name"),
     "ARTICLE_PROXY": ("bridge", "article_proxy"),
+    "XHS_DIRECT_MEDIA": ("bridge", "xhs_direct_media"),
     "CF_ACCOUNT_ID": ("bridge", "cf_account_id"),
     "CF_API_TOKEN": ("bridge", "cf_api_token"),
     "VOICE_STT_MODEL": ("bridge", "voice_stt_model"),
@@ -323,7 +328,13 @@ ENV = {
     "TG_TRANSFER_WORKERS": ("bridge", "tg_transfer_workers"),
 }
 INT_KEYS = {"api_id", "forum_chat", "official_accounts_forum_chat", "tg_transfer_workers"}
-BOOL_KEYS = {"auto_relogin", "bridge_official_accounts", "emoji_to_wechat", "moment_notifications"}
+BOOL_KEYS = {
+    "auto_relogin",
+    "bridge_official_accounts",
+    "emoji_to_wechat",
+    "moment_notifications",
+    "xhs_direct_media",
+}
 _LEGACY_BRIDGE_KEYS = {
     "call_web_url": "web_app_url",
     "call_web_listen": "web_app_listen",

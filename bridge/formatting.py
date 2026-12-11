@@ -893,6 +893,52 @@ def _channels_body(link: dict | None, body: str = "", *, has_video: bool = False
     return "\n".join(("🎬 <b>视频号</b>", _wrap_channels_quote(quote_html, quote_plain)))
 
 
+def format_xhs_caption(
+    *,
+    account: str = "",
+    title: str = "",
+    has_explicit_title: bool = False,
+    description: str = "",
+    orig_url: str = "",
+    is_album: bool = False,
+    sent_images: int = 0,
+    total_images: int = 0,
+) -> str:
+    """Format a clean Telegram HTML caption for a directly extracted Xiaohongshu video or photo note."""
+    author = (account or "").strip()
+    header = f"📕 <b>小红书 · {_esc(author)}</b>" if author else "📕 <b>小红书</b>"
+
+    quote_html: list[str] = []
+    quote_plain: list[str] = []
+    clean_title = _CHANNELS_MULTI_NL_RE.sub("\n\n", (title or "").strip())
+    clean_desc = _CHANNELS_MULTI_NL_RE.sub("\n\n", (description or "").strip())
+    if has_explicit_title and clean_title:
+        quote_plain.append(clean_title)
+        quote_html.append(f"<b>{_esc(_neutralize_channels_hashtags(clean_title))}</b>")
+    if clean_desc:
+        main_desc, trailing_tags = _split_channels_trailing_tags(clean_desc)
+        quote_plain.append(main_desc)
+        quote_html.append(_esc(_neutralize_channels_hashtags(main_desc)))
+        if trailing_tags:
+            quote_plain.append(trailing_tags)
+            quote_html.append(f"<i>{_esc(_neutralize_channels_hashtags(trailing_tags))}</i>")
+    elif not has_explicit_title and clean_title and clean_title != "小红书笔记":
+        quote_plain.append(clean_title)
+        quote_html.append(_esc(_neutralize_channels_hashtags(clean_title)))
+
+    quote_block = _wrap_channels_quote(quote_html, quote_plain)
+    remaining = max(0, int(total_images) - int(sent_images)) if (total_images > 0 and sent_images > 0) else 0
+    footer = ""
+    if remaining > 0:
+        if orig_url:
+            footer = f'<i>共 {total_images} 张，剩余 {remaining} 张请点 <a href="{_esc(orig_url)}">原链接</a> 查看</i>'
+        else:
+            footer = f"<i>共 {total_images} 张，剩余 {remaining} 张请点原链接查看</i>"
+    elif is_album and orig_url:
+        footer = f'<a href="{_esc(orig_url)}">🔗 原链接</a>'
+    return "\n".join(p for p in (header, quote_block, footer) if p)
+
+
 def _guess_image_media(data: bytes, stem: str) -> Media:
     if data.startswith(b"\x89PNG\r\n\x1a\n"):
         return Media(data, "image/png", f"{stem}.png")

@@ -1300,6 +1300,58 @@ class BotApiClient:
             }
             return self._note_sent_raw(await self._api("sendLocation", json_body=body))
 
+        if isinstance(file, (list, tuple)):
+            items = list(file)
+            if not items:
+                raise ValueError("send_file album list cannot be empty")
+            if len(items) == 1:
+                file = items[0]
+            else:
+                album_caps: list[str]
+                if isinstance(caption, (list, tuple)):
+                    album_caps = [str(c or "") for c in caption]
+                else:
+                    album_caps = [str(caption or "")]
+                pm = _normalize_parse_mode(parse_mode)
+                fps: list[Any] = []
+                files_map: dict[str, Any] = {}
+                media_specs: list[dict[str, Any]] = []
+                try:
+                    for idx, item in enumerate(items):
+                        iname, imime, isize = _inspect_upload_source(item, mime_type or "image/jpeg")
+                        if self.max_upload_bytes and isize > self.max_upload_bytes:
+                            raise BotApiFileTooBigError(
+                                f"file size {isize} exceeds official Telegram Bot API "
+                                f"{self.max_upload_bytes // 1048576} MB upload limit"
+                            )
+                        ituple, ifp = _open_upload_tuple(item, iname, imime)
+                        if ifp is not None:
+                            fps.append(ifp)
+                        key = f"photo_{idx}"
+                        files_map[key] = ituple
+                        spec: dict[str, Any] = {"type": "photo", "media": f"attach://{key}"}
+                        cap_i = album_caps[idx] if idx < len(album_caps) else ""
+                        if cap_i:
+                            spec["caption"] = cap_i
+                            if pm:
+                                spec["parse_mode"] = pm
+                        media_specs.append(spec)
+                    data_album: dict[str, Any] = {
+                        k: v for k, v in common.items() if k != "reply_markup"
+                    }
+                    data_album["media"] = json.dumps(media_specs, ensure_ascii=False)
+                    res = await self._api(
+                        "sendMediaGroup",
+                        data=data_album,
+                        files=files_map,
+                        timeout=httpx.Timeout(300.0, connect=15.0),
+                    )
+                    rows = res if isinstance(res, list) else [res]
+                    return [self._note_sent_raw(r) for r in rows if isinstance(r, dict)]
+                finally:
+                    for ifp in fps:
+                        ifp.close()
+
         attrs = attributes or []
         is_sticker = any(isinstance(a, types.DocumentAttributeSticker) for a in attrs)
         name, mime, size = _inspect_upload_source(file, mime_type)

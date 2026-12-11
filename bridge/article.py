@@ -70,6 +70,11 @@ class Article:
     cover: str = ""
     description: str = ""
     content: str = ""  # sanitized HTML of the article body ("" = show the description + cover only)
+    media_kind: str = ""  # "", "video", "images" (structured hint for native chat extraction)
+    has_explicit_title: bool = False
+    image_urls: tuple[str, ...] = ()
+    video_urls: tuple[str, ...] = ()
+    video_size: tuple[int, int] = (0, 0)
 
 
 def normalize_url(url: str) -> str:

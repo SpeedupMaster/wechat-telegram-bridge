@@ -11,15 +11,21 @@ link's token has:
 """
 from __future__ import annotations
 
+import asyncio
 import html
 import json
 import logging
+import os
 import re
+import shutil
+import tempfile
+from collections.abc import Sequence
 from typing import Any
 from urllib.parse import urljoin, urlsplit, urlunsplit
 
 from .article import USER_AGENT, Article, ArticleError, MAX_PAGE_BYTES, MAX_REDIRECTS
 from .mem import maybe_trim_memory
+from .wechat import Media
 
 import httpx
 
@@ -39,6 +45,9 @@ _VIDEO_KEY_RE = re.compile(r"^[0-9A-Za-z_-]+(?:/[0-9A-Za-z_-]+)*$")
 VIDEO_ORIGIN_BASE = "https://sns-video-bd.xhscdn.com/"
 _FALLBACK = "小红书限制了服务器访问，正在打开原笔记…"
 _TITLE_RE = re.compile(r"<title[^>]*>([^<]{0,80})", re.I)
+MAX_DIRECT_IMAGES = 10
+MAX_IMAGE_BYTES = 10 * 1024 * 1024
+_SPOOL_MEDIA_BYTES = 2 * 1024 * 1024
 log = logging.getLogger(__name__)
 
 
@@ -192,7 +201,9 @@ def parse_note(page: str, url: str) -> Article:
     if not note:
         raise ArticleError(_FALLBACK, code="xhs_no_note", fallback_original=True)
     desc = clean_text(str(note.get("desc") or ""))
-    title = clean_text(str(note.get("title") or ""))
+    raw_title = clean_text(str(note.get("title") or ""))
+    has_explicit_title = bool(raw_title)
+    title = raw_title
     if not title:  # untitled (typical for videos): first line of the text, without its hashtags
         first = next((ln for ln in desc.split("\n") if ln.strip()), "")
         title = _SPACES_RE.sub(" ", _HASHTAG_RE.sub("", first)).strip() or first
@@ -200,6 +211,10 @@ def parse_note(page: str, url: str) -> Article:
     images = [img for img in note.get("imageList") or [] if isinstance(img, dict)]
     parts: list[str] = []
     cover = ""
+    media_kind = ""
+    image_urls: list[str] = []
+    video_urls: list[str] = []
+    video_size = (0, 0)
     video = note.get("video") if isinstance(note.get("video"), dict) else None
     if str(note.get("type") or "") == "video" and video:
         sources = _video_sources(video)
@@ -209,7 +224,10 @@ def parse_note(page: str, url: str) -> Article:
         if not sources:
             log.info("Xiaohongshu video note without a playable stream (%s)", _describe_video(video))
             raise ArticleError(_FALLBACK, code="xhs_no_video", fallback_original=True)
+        media_kind = "video"
+        video_urls = list(sources)
         w, h = _video_size(video)
+        video_size = (w, h)
         size = f' width="{w}" height="{h}"' if w and h else ""
         poster = f' poster="{html.escape(cover)}"' if cover else ""
         srcs = "".join(f'<source src="{html.escape(u)}" type="video/mp4">' for u in sources)
@@ -221,10 +239,14 @@ def parse_note(page: str, url: str) -> Article:
             if not src:
                 continue
             cover = cover or src
+            if src not in image_urls:
+                image_urls.append(src)
             w, h = _int(img.get("width")), _int(img.get("height"))
             size = f' width="{w}" height="{h}"' if w and h else ""
             parts.append(f'<figure class="wx-pic"><img src="{html.escape(src)}" loading="lazy" '
                          f'referrerpolicy="no-referrer"{size}></figure>')
+        if image_urls:
+            media_kind = "images"
         if not parts and not desc:
             raise ArticleError(_FALLBACK, code="xhs_empty", fallback_original=True)
     if desc:
@@ -244,7 +266,235 @@ def parse_note(page: str, url: str) -> Article:
         cover=cover,
         description=desc,
         content="".join(parts),
+        media_kind=media_kind,
+        has_explicit_title=has_explicit_title,
+        image_urls=tuple(image_urls),
+        video_urls=tuple(video_urls),
+        video_size=video_size,
     )
+
+
+def _sniff_image_mime(head: bytes) -> tuple[str, str] | None:
+    if head.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg", "jpg"
+    if head.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png", "png"
+    if len(head) >= 12 and head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        return "image/webp", "webp"
+    if head.startswith((b"GIF87a", b"GIF89a")):
+        return "image/gif", "gif"
+    return None
+
+
+def _media_headers() -> dict[str, str]:
+    return {"User-Agent": USER_AGENT, "Accept": "*/*"}
+
+
+async def _open_cdn_stream(client: httpx.AsyncClient, url: str):
+    """Follow up to 3 redirects strictly within `xhscdn.com` and yield `(url, resp)`."""
+    current = _https_media(url)
+    if not current:
+        return None
+    for _ in range(4):
+        cm = client.stream("GET", current, headers=_media_headers())
+        resp = await cm.__aenter__()
+        if resp.is_redirect:
+            loc = resp.headers.get("location", "")
+            await cm.__aexit__(None, None, None)
+            nxt = _https_media(urljoin(current, loc))
+            if not nxt:
+                return None
+            current = nxt
+            continue
+        return cm, resp
+    return None
+
+
+async def download_image(
+    url: str,
+    *,
+    max_bytes: int = MAX_IMAGE_BYTES,
+    proxy: str = "",
+    timeout: float = 20.0,
+    client: httpx.AsyncClient | None = None,
+    stem: str = "xhs-img",
+) -> Media | None:
+    """Download one Xiaohongshu CDN image (no Referer) within `max_bytes`, returning None on failure."""
+    safe_url = _https_media(url)
+    if not safe_url or max_bytes <= 0:
+        return None
+    own = client is None
+    sess = client or httpx.AsyncClient(
+        timeout=httpx.Timeout(timeout, connect=10.0),
+        follow_redirects=False,
+        proxy=proxy or None,
+        trust_env=False,
+    )
+    try:
+        opened = await _open_cdn_stream(sess, safe_url)
+        if opened is None:
+            return None
+        cm, resp = opened
+        try:
+            if resp.status_code != 200:
+                return None
+            cl = resp.headers.get("content-length")
+            if cl and cl.isdigit() and int(cl) > max_bytes:
+                return None
+            buf = bytearray()
+            async for chunk in resp.aiter_bytes():
+                if not chunk:
+                    continue
+                if len(buf) + len(chunk) > max_bytes:
+                    return None
+                buf += chunk
+            data = bytes(buf)
+        finally:
+            await cm.__aexit__(None, None, None)
+        sniffed = _sniff_image_mime(data[:16])
+        if sniffed is None:
+            return None
+        mime, ext = sniffed
+        return Media(data, mime, f"{stem}.{ext}")
+    except httpx.HTTPError as e:
+        log.info("Xiaohongshu image download failed (%s): %s", type(e).__name__, e)
+        return None
+    finally:
+        if own:
+            await sess.aclose()
+
+
+async def download_images(
+    urls: Sequence[str],
+    *,
+    limit: int = MAX_DIRECT_IMAGES,
+    max_bytes: int = MAX_IMAGE_BYTES,
+    proxy: str = "",
+    concurrency: int = 4,
+    timeout: float = 20.0,
+    client: httpx.AsyncClient | None = None,
+) -> list[Media]:
+    """Download up to `limit` Xiaohongshu CDN images concurrently, preserving note order."""
+    targets = [u for u in urls if _https_media(u)][: max(0, int(limit))]
+    if not targets:
+        return []
+    own = client is None
+    sess = client or httpx.AsyncClient(
+        timeout=httpx.Timeout(timeout, connect=10.0),
+        follow_redirects=False,
+        proxy=proxy or None,
+        trust_env=False,
+    )
+    sem = asyncio.Semaphore(max(1, int(concurrency)))
+
+    async def _one(idx: int, u: str) -> Media | None:
+        async with sem:
+            m = await download_image(
+                u, max_bytes=max_bytes, timeout=timeout, client=sess, stem=f"xhs-{idx + 1}",
+            )
+            if m is None:
+                m = await download_image(
+                    u, max_bytes=max_bytes, timeout=timeout, client=sess, stem=f"xhs-{idx + 1}",
+                )
+            return m
+
+    try:
+        results = await asyncio.gather(*(_one(i, u) for i, u in enumerate(targets)))
+        return [m for m in results if m is not None]
+    finally:
+        if own:
+            await sess.aclose()
+
+
+async def download_video(
+    sources: Sequence[str],
+    max_bytes: int,
+    *,
+    proxy: str = "",
+    timeout: float = 45.0,
+    client: httpx.AsyncClient | None = None,
+) -> Media | None:
+    """Download the first working Xiaohongshu MP4 stream within `max_bytes` (spools >2 MiB to temp file)."""
+    cands = [u for u in sources if _https_media(u)]
+    if not cands or max_bytes <= 0:
+        return None
+    own = client is None
+    sess = client or httpx.AsyncClient(
+        timeout=httpx.Timeout(timeout, connect=10.0),
+        follow_redirects=False,
+        proxy=proxy or None,
+        trust_env=False,
+    )
+    try:
+        for u in cands:
+            tmp_dir: str | None = None
+            tmp_path: str | None = None
+            tmp_fp = None
+            try:
+                opened = await _open_cdn_stream(sess, u)
+                if opened is None:
+                    continue
+                cm, resp = opened
+                try:
+                    if resp.status_code != 200:
+                        continue
+                    ct = (resp.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
+                    if ct.startswith(("text/", "application/json", "image/")):
+                        continue
+                    cl = resp.headers.get("content-length")
+                    if cl and cl.isdigit() and int(cl) > max_bytes:
+                        log.info("Xiaohongshu video stream exceeds %d bytes (%s); trying next", max_bytes, cl)
+                        continue
+                    buf = bytearray()
+                    total = 0
+                    too_big = False
+                    async for chunk in resp.aiter_bytes():
+                        if not chunk:
+                            continue
+                        total += len(chunk)
+                        if total > max_bytes:
+                            too_big = True
+                            break
+                        if tmp_fp is None and total > _SPOOL_MEDIA_BYTES:
+                            tmp_dir = tempfile.mkdtemp(prefix="xhs-vid-")
+                            tmp_path = os.path.join(tmp_dir, "xhs-video.mp4")
+                            tmp_fp = open(tmp_path, "wb")
+                            if buf:
+                                tmp_fp.write(buf)
+                                buf.clear()
+                        if tmp_fp is not None:
+                            tmp_fp.write(chunk)
+                        else:
+                            buf += chunk
+                finally:
+                    await cm.__aexit__(None, None, None)
+
+                if too_big or total == 0:
+                    if tmp_fp is not None:
+                        tmp_fp.close()
+                        tmp_fp = None
+                    if tmp_dir:
+                        shutil.rmtree(tmp_dir, ignore_errors=True)
+                        tmp_dir = None
+                        tmp_path = None
+                    continue
+
+                if tmp_fp is not None:
+                    tmp_fp.close()
+                    tmp_fp = None
+                    return Media(b"", "video/mp4", "xhs-video.mp4", path=tmp_path)
+                return Media(bytes(buf), "video/mp4", "xhs-video.mp4")
+            except httpx.HTTPError as e:
+                log.info("Xiaohongshu video stream failed (%s): %s", type(e).__name__, e)
+                if tmp_fp is not None:
+                    tmp_fp.close()
+                if tmp_dir:
+                    shutil.rmtree(tmp_dir, ignore_errors=True)
+                continue
+        return None
+    finally:
+        if own:
+            await sess.aclose()
 
 
 async def fetch_note(url: str, session: Any, *, uses_curl: bool, net_errors: tuple[type[BaseException], ...]) -> Article:

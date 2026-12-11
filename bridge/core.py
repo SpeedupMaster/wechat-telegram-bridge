@@ -97,6 +97,7 @@ from .formatting import (
     format_chat_history_compact,
     format_help,
     format_wx_body,
+    format_xhs_caption,
     forum_setup_text,
     history_items_from_sources,
     parse_chat_history,
@@ -294,6 +295,7 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
         self.web_app: WebApp | None = (
             _webapp().WebApp(self, b.web_app_url, b.web_app_listen, b.web_app_name)
             if b.web_app_url else None)
+        self._xhs_fetcher = None
         self.stt: CloudflareWhisperClient | None = (
             CloudflareWhisperClient(
                 b.cf_account_id,
@@ -666,6 +668,9 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
             await asyncio.gather(*tasks, return_exceptions=True)
         if self.web_app is not None:
             await self.web_app.stop()
+        if self._xhs_fetcher is not None:
+            await self._xhs_fetcher.close()
+            self._xhs_fetcher = None
         if self.stt is not None:
             await self.stt.close()
         if self._calls_sock is not None:
@@ -2014,6 +2019,88 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
         finally:
             self._transcribing_voices.discard(key)
 
+    def _get_article_fetcher(self):
+        if self.web_app is not None:
+            return self.web_app.article_fetcher
+        if self._xhs_fetcher is None:
+            from . import article as articles
+
+            self._xhs_fetcher = articles.ArticleFetcher(proxy=self.cfg.bridge.article_proxy)
+        return self._xhs_fetcher
+
+    async def _prepare_xhs_direct_media(self, url: str, dl_cap: int) -> dict | None:
+        """Fetch a Xiaohongshu note and download its video or first 10 images for direct native Telegram delivery.
+
+        Returns `None` on any block, timeout, oversize video, or download error so the caller seamlessly falls back
+        to the existing Xiaohongshu link card.
+        """
+        from . import article as articles, xhs
+
+        if not xhs.is_note_url(url):
+            return None
+        norm = xhs.normalize_url(url)
+        art: articles.Article | None = None
+        if self.web_app is not None:
+            cached = self.web_app.article_cache.get(norm)
+            if isinstance(cached, articles.Article) and cached.media_kind:
+                art = cached
+        if art is None:
+            try:
+                with articles.use_fetcher(self._get_article_fetcher()):
+                    fetched = await articles.fetch_article(norm)
+            except articles.ArticleError as e:
+                log.info("Xiaohongshu direct extract skipped for %s ([%s] %s); falling back to card", url, e.code, e)
+                return None
+            except Exception as e:
+                log.info("Xiaohongshu direct extract failed for %s (%s); falling back to card", url, e)
+                return None
+            if not isinstance(fetched, articles.Article):
+                return None
+            art = fetched
+            if self.web_app is not None:
+                self.web_app.article_cache.put(norm, art)
+                try:
+                    self.store.save_cached_article(norm, {
+                        "url": art.url, "title": art.title, "account": art.account,
+                        "author": art.author, "published": art.published, "cover": art.cover,
+                        "description": art.description, "content": art.content,
+                    })
+                except Exception:
+                    pass
+
+        proxy = self.cfg.bridge.article_proxy
+        if art.media_kind == "video" and art.video_urls:
+            async with self._media_dl_sem:
+                vid = await xhs.download_video(art.video_urls, dl_cap, proxy=proxy)
+            if vid is None:
+                log.info("Xiaohongshu video download failed or exceeded limit for %s; falling back to card", url)
+                return None
+            cov = await xhs.download_image(art.cover, proxy=proxy) if art.cover else None
+            return {
+                "kind": "video",
+                "article": art,
+                "orig_url": url,
+                "media": vid,
+                "cover": cov.data if cov is not None else None,
+            }
+
+        if art.media_kind == "images" and art.image_urls:
+            img_cap = min(dl_cap, xhs.MAX_IMAGE_BYTES) if dl_cap > 0 else xhs.MAX_IMAGE_BYTES
+            async with self._media_dl_sem:
+                imgs = await xhs.download_images(
+                    art.image_urls, limit=xhs.MAX_DIRECT_IMAGES, max_bytes=img_cap, proxy=proxy,
+                )
+            if not imgs:
+                log.info("Xiaohongshu image download failed for %s; falling back to card", url)
+                return None
+            return {
+                "kind": "images",
+                "article": art,
+                "orig_url": url,
+                "images": imgs,
+            }
+        return None
+
     # --- sending to Telegram ----------------------------------------------
     async def forward_to_tg(self, chat: int, thread: dict, msg: dict) -> None:
         outgoing = self._is_user_outgoing(msg)
@@ -2026,6 +2113,7 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
         voice_failed_reason = ""
         channels_video_err = ""
         channels_cover: bytes | None = None
+        xhs_direct: dict | None = None
         wx_dl_s = 0.0
         t = msg.get("type")
         is_sticker = is_sticker_message(msg)
@@ -2071,25 +2159,38 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
             if media is None and channels_cover:
                 media = _guess_image_media(channels_cover, "channels-cover")
                 channels_cover = None
-        elif (link_info := _msg_link(msg))[0] and self.cfg.bridge.link_card_images:
+        elif (link_info := _msg_link(msg))[0]:
             link, link_app_type, is_native_link = link_info
-            music = link.get("music") if isinstance(link.get("music"), dict) else None
-            card_app_type = link_app_type or (music.get("subtype") if music else None)
-            card_source = link.get("sourceName") or (music.get("appName") if music else None)
-            card_desc = _music_summary_desc(link)
-            thumb_bytes = await self.wx.download_link_thumbnail(msg) if is_native_link else None
-            card_png = await asyncio.to_thread(
-                cards.render_link_card,
-                title=_normalize_wx_text(link.get("title")),
-                description=_normalize_wx_text(card_desc),
-                url=_link_url(link) or link.get("url"),
-                source_name=_normalize_wx_text(card_source),
-                app_type=card_app_type,
-                thumbnail_bytes=thumb_bytes,
-            )
-            self._schedule_card_cache_clear()
-            if card_png:
-                media = Media(card_png, "image/png", "link-card.png")
+            raw_link_url = _link_url(link)
+            raw_low = raw_link_url.lower()
+            if (
+                self.cfg.bridge.xhs_direct_media
+                and any(h in raw_low for h in ("xiaohongshu.com", "rednote.com", "xhslink.com", "xhslink.cn"))
+            ):
+                t_dl0 = time.monotonic()
+                xhs_direct = await self._prepare_xhs_direct_media(raw_link_url, dl_cap)
+                wx_dl_s = time.monotonic() - t_dl0
+                if xhs_direct is not None and xhs_direct["kind"] == "video":
+                    media = xhs_direct["media"]
+                    channels_cover = xhs_direct["cover"]
+            if xhs_direct is None and self.cfg.bridge.link_card_images:
+                music = link.get("music") if isinstance(link.get("music"), dict) else None
+                card_app_type = link_app_type or (music.get("subtype") if music else None)
+                card_source = link.get("sourceName") or (music.get("appName") if music else None)
+                card_desc = _music_summary_desc(link)
+                thumb_bytes = await self.wx.download_link_thumbnail(msg) if is_native_link else None
+                card_png = await asyncio.to_thread(
+                    cards.render_link_card,
+                    title=_normalize_wx_text(link.get("title")),
+                    description=_normalize_wx_text(card_desc),
+                    url=raw_link_url or link.get("url"),
+                    source_name=_normalize_wx_text(card_source),
+                    app_type=card_app_type,
+                    thumbnail_bytes=thumb_bytes,
+                )
+                self._schedule_card_cache_clear()
+                if card_png:
+                    media = Media(card_png, "image/png", "link-card.png")
         elif is_contact_card:
             avatar_bytes: bytes | None = None
             if summary.get("avatarAvailable") is True:
@@ -2164,10 +2265,15 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
                 silent = bool(outcome) and outcome not in _MISSED_CALL_OUTCOMES
         else:
             silent = outgoing and self.cfg.bridge.outgoing_silent
-        media_size = media.size if isinstance(media, Media) else 0
-        media_name = media.filename if isinstance(media, Media) else ""
-        should_trim = isinstance(media, Media) and (
-            media.path is not None or media_size >= TRIM_MEDIA_BYTES or is_sticker
+        xhs_imgs_size = (
+            sum(m.size for m in xhs_direct.get("images", ()))
+            if xhs_direct and xhs_direct.get("kind") == "images" else 0
+        )
+        media_size = media.size if isinstance(media, Media) else xhs_imgs_size
+        media_name = media.filename if isinstance(media, Media) else ("xhs-album" if xhs_imgs_size else "")
+        should_trim = (
+            (isinstance(media, Media) and (media.path is not None or media_size >= TRIM_MEDIA_BYTES or is_sticker))
+            or xhs_imgs_size >= TRIM_MEDIA_BYTES
         )
         t_tg0 = time.monotonic()
         try:
@@ -2175,12 +2281,17 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
                 chat, thread, header, prefix, msg, media, reply_to, silent,
                 channels_video_err=channels_video_err,
                 channels_cover=channels_cover,
+                xhs_direct=xhs_direct,
                 voice_meta=voice_meta,
             )
         finally:
             if isinstance(media, Media):
                 media.close()  # large downloads were streamed to a temp file
+            if xhs_direct and xhs_direct.get("kind") == "images":
+                for im in xhs_direct.get("images") or ():
+                    im.close()
             media = None
+            xhs_direct = None
             if should_trim:
                 maybe_trim_memory()
         tg_send_s = time.monotonic() - t_tg0
@@ -2397,6 +2508,7 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
     async def _send_tg(self, chat, thread, header, prefix, msg, media, reply_to, silent,
                        *, channels_video_err: str = "",
                        channels_cover: bytes | None = None,
+                       xhs_direct: dict | None = None,
                        voice_meta: tuple[int, bytes] | None = None) -> list:
         async def go(chat_id: int) -> list:
             out = []
@@ -2426,10 +2538,103 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
                     f"\n<i>（视频无法获取：{_esc(MEDIA_REASONS.get(channels_video_err, channels_video_err))}）</i>"
                     if is_channels and channels_video_err else ""
                 )
+                is_xhs_video = xhs_direct is not None and xhs_direct.get("kind") == "video"
+                is_xhs_images = xhs_direct is not None and xhs_direct.get("kind") == "images"
+                xhs_buttons = (
+                    [[Button.url("🔗 原链接", xhs_direct["orig_url"])]]
+                    if (xhs_direct and xhs_direct.get("orig_url")) else None
+                )
+                if is_xhs_images:
+                    xhs_art = xhs_direct["article"]
+                    xhs_imgs = xhs_direct["images"]
+                    xhs_orig = xhs_direct["orig_url"]
+                    is_album = len(xhs_imgs) >= 2
+                    xhs_cap = (
+                        header + prefix + link_note
+                        + format_xhs_caption(
+                            account=xhs_art.account,
+                            title=xhs_art.title,
+                            has_explicit_title=xhs_art.has_explicit_title,
+                            description=xhs_art.description,
+                            orig_url=xhs_orig,
+                            is_album=is_album,
+                            sent_images=len(xhs_imgs),
+                            total_images=len(xhs_art.image_urls),
+                        )
+                    )
+                    xhs_parts = _chunks(xhs_cap, TG_CAPTION_LIMIT, rest_size=TG_TEXT_LIMIT) if xhs_cap else [""]
+                    sent_xhs: list = []
+                    try:
+                        if is_album:
+                            res_album = await self.bot.send_file(
+                                chat_id,
+                                [im.tg_file() for im in xhs_imgs],
+                                caption=xhs_parts[0] or None,
+                                parse_mode="html",
+                                reply_to=reply,
+                                silent=silent,
+                                force_document=False,
+                            )
+                            sent_xhs = list(res_album) if isinstance(res_album, list) else [res_album]
+                        else:
+                            one_btn = xhs_buttons if len(xhs_parts) == 1 else None
+                            try:
+                                res_one = await self.bot.send_file(
+                                    chat_id,
+                                    xhs_imgs[0].tg_file(),
+                                    caption=xhs_parts[0] or None,
+                                    parse_mode="html",
+                                    reply_to=reply,
+                                    silent=silent,
+                                    force_document=False,
+                                    buttons=one_btn,
+                                )
+                                sent_xhs = [res_one]
+                            except errors.RPCError as e:
+                                if _dead_chat(e) or _topic_gone(e) or not one_btn:
+                                    raise
+                                link_tail = f'\n<a href="{_esc(xhs_orig)}">🔗 原链接</a>' if xhs_orig else ""
+                                fb_parts = _chunks(
+                                    (xhs_cap + link_tail).strip("\n"), TG_CAPTION_LIMIT, rest_size=TG_TEXT_LIMIT,
+                                )
+                                res_one = await self.bot.send_file(
+                                    chat_id,
+                                    xhs_imgs[0].tg_file(),
+                                    caption=fb_parts[0] or None,
+                                    parse_mode="html",
+                                    reply_to=reply,
+                                    silent=silent,
+                                    force_document=False,
+                                )
+                                sent_xhs = [res_one]
+                                xhs_parts = fb_parts
+                                xhs_buttons = None
+                    except BotApiFileTooBigError:
+                        log.info("Xiaohongshu photo/album exceeded Bot API size limit; falling back to link")
+                    except errors.RPCError as e:
+                        if _dead_chat(e) or _topic_gone(e):
+                            raise
+                        log.info("Telegram refused Xiaohongshu photo/album (%s); falling back to link", e)
+                    if sent_xhs:
+                        out.extend(sent_xhs)
+                        cont_reply = getattr(sent_xhs[0], "id", None) or top
+                        rest_xhs = xhs_parts[1:]
+                        for idx, extra in enumerate(rest_xhs):
+                            out.append(await self.bot.send_message(
+                                chat_id, extra, parse_mode="html", reply_to=cont_reply,
+                                silent=silent, link_preview=False,
+                                buttons=(
+                                    xhs_buttons
+                                    if (not is_album and xhs_buttons and idx == len(rest_xhs) - 1) else None
+                                ),
+                            ))
+                        return out
+                    send_media = None
+
                 is_rendered_contact_card = (
                     is_contact_card and isinstance(send_media, Media) and send_media.filename == "contact-card.png"
                 )
-                if isinstance(send_media, Media) and (is_link or is_chat_history or is_rendered_contact_card):
+                if isinstance(send_media, Media) and not is_xhs_video and (is_link or is_chat_history or is_rendered_contact_card):
                     f = send_media.tg_file()
                     card_tail = contact_card_caption_tail(summary) if is_rendered_contact_card else ""
                     extra_cap = link_note if is_link else card_tail
@@ -2553,13 +2758,30 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
                     if is_contact_card and isinstance(send_media, str):
                         send_media = None
                 if isinstance(send_media, Media):
-                    is_video = t == VIDEO or (is_channels and send_media.mime.startswith("video/"))
-                    caption = (
-                        header + prefix
-                        + (self._body(msg, has_video=is_video)
-                           if (t == APP and msg.get("appMessageType") not in (*APP_FILE_TYPES, APP_SHARED_STICKER)) or is_contact_card else "")
-                        + channels_err_note
+                    is_video = (
+                        t == VIDEO
+                        or ((is_channels or is_xhs_video) and send_media.mime.startswith("video/"))
                     )
+                    if is_xhs_video:
+                        xhs_art = xhs_direct["article"]
+                        caption = (
+                            header + prefix + link_note
+                            + format_xhs_caption(
+                                account=xhs_art.account,
+                                title=xhs_art.title,
+                                has_explicit_title=xhs_art.has_explicit_title,
+                                description=xhs_art.description,
+                                orig_url=xhs_direct["orig_url"],
+                                is_album=False,
+                            )
+                        )
+                    else:
+                        caption = (
+                            header + prefix
+                            + (self._body(msg, has_video=is_video)
+                               if (t == APP and msg.get("appMessageType") not in (*APP_FILE_TYPES, APP_SHARED_STICKER)) or is_contact_card else "")
+                            + channels_err_note
+                        )
                     if is_sticker:
                         if sticker is not None:
                             sk_kind, sk_bytes, sk_meta = sticker
@@ -2617,11 +2839,17 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
                         self._voice_stt_buttons()
                         if (t == VOICE and send_media.mime.startswith("audio/")) else None
                     )
-                    is_video = t == VIDEO or (is_channels and send_media.mime.startswith("video/"))
+                    is_video = (
+                        t == VIDEO
+                        or ((is_channels or is_xhs_video) and send_media.mime.startswith("video/"))
+                    )
                     cap_parts = _chunks(caption, TG_CAPTION_LIMIT, rest_size=TG_TEXT_LIMIT) if caption else [""]
                     media_buttons = (
                         card_buttons if (is_contact_card and len(cap_parts) == 1 and card_buttons)
-                        else (voice_buttons if (len(cap_parts) == 1 and voice_buttons) else None)
+                        else (
+                            xhs_buttons if (is_xhs_video and len(cap_parts) == 1 and xhs_buttons)
+                            else (voice_buttons if (len(cap_parts) == 1 and voice_buttons) else None)
+                        )
                     )
                     kwargs = dict(
                         caption=cap_parts[0] or None, parse_mode="html", reply_to=reply,
@@ -2650,7 +2878,7 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
                             await stickers.run_in_media_executor(
                                 lambda raw=channels_cover: stickers.prepare_video_cover_and_thumb(raw)
                             )
-                            if (is_channels and channels_cover) else None
+                            if ((is_channels or is_xhs_video) and channels_cover) else None
                         )
                         if vmeta is not None:
                             vw, vh, vdur, vthumb = vmeta
@@ -2660,6 +2888,15 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
                                 )
                             ]
                             video_thumb_bytes = vthumb
+                        elif is_xhs_video and (xhs_direct["article"].video_size[0] > 0 or cmeta is not None):
+                            xw, xh = xhs_direct["article"].video_size
+                            if (xw <= 0 or xh <= 0) and cmeta is not None:
+                                xw, xh = cmeta[0], cmeta[1]
+                            kwargs["attributes"] = [
+                                types.DocumentAttributeVideo(
+                                    duration=0.0, w=xw, h=xh, supports_streaming=True
+                                )
+                            ]
                         elif cmeta is not None:
                             cw, ch, _, _ = cmeta
                             link_dur = extract_channels_meta(msg).get("durationSeconds") or 0
@@ -2723,7 +2960,7 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
                     try:
                         first_media = await self.bot.send_file(chat_id, send_file_obj, **send_kwargs)
                     except BotApiFileTooBigError:
-                        if is_contact_card:
+                        if is_contact_card or is_xhs_video:
                             send_media = None
                         else:
                             send_media = (
@@ -2748,8 +2985,9 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
                                 e = e_plain
                         if first_media is not None:
                             pass
-                        elif is_contact_card:
-                            log.info("Telegram refused contact card avatar (%s); falling back to text card", e)
+                        elif is_contact_card or is_xhs_video:
+                            log.info("Telegram refused %s media (%s); falling back to link/text",
+                                     "Xiaohongshu video" if is_xhs_video else "contact card avatar", e)
                             send_media = None
                         else:
                             # e.g. a photo too large/odd-sized for Telegram's photo type: send it as a file instead
@@ -2773,10 +3011,14 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
                         cont_reply = getattr(first_media, "id", None) or top
                         rest_caps = cap_parts[1:]
                         for idx, extra in enumerate(rest_caps):
+                            extra_btns = (
+                                card_buttons if (is_contact_card and idx == len(rest_caps) - 1)
+                                else (xhs_buttons if (is_xhs_video and xhs_buttons and idx == len(rest_caps) - 1) else None)
+                            )
                             out.append(await self.bot.send_message(
                                 chat_id, extra, parse_mode="html", reply_to=cont_reply,
                                 silent=silent, link_preview=False,
-                                buttons=card_buttons if (is_contact_card and idx == len(rest_caps) - 1) else None,
+                                buttons=extra_btns,
                             ))
                         if send_size >= tgtransfer.LOG_MEDIA_MIN_BYTES:
                             t_up = time.monotonic() - t_up0
