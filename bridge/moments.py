@@ -42,8 +42,8 @@ _MOMENTS_NO_WEB_APP = (
 )
 
 MOMENT_ERRORS = {
-    "forbidden": "daemon 令牌缺少朋友圈所需的 read / media / send 权限",
-    "insufficient_scope": "daemon 令牌缺少朋友圈所需的 read / media / send 权限",
+    "forbidden": "daemon 令牌缺少朋友圈所需的 read / media / send / read-state 权限",
+    "insufficient_scope": "daemon 令牌缺少朋友圈所需的 read / media / send / read-state 权限",
     "invalid_moments_request": "朋友圈查询参数无效",
     "moment_not_found": "找不到该条朋友圈动态",
     "moment_media_unavailable": "该朋友圈媒体不可用或尚未缓存",
@@ -83,6 +83,12 @@ MOMENT_ERRORS = {
     "invalid_moment_cover_url": "分享卡片封面图片地址无效（仅支持公网 HTTPS 图片地址）",
     "profile_busy": "微信资料正在同步写入，请稍后重试",
     "profile_unavailable": "微信资料暂时不可读，请稍后再试",
+    # agent-wechat v4.5.0: Moments Channels streaming & Range errors
+    "channels_download_failed": "视频号视频下载失败，请稍后重试",
+    "channels_media_too_large": "视频号媒体超出大小限制",
+    "channels_post_unavailable": "该视频号动态暂时不可用",
+    "channels_range_not_satisfiable": "视频分段范围无效",
+    "channels_unsupported_media": "暂不支持播放该视频号媒体类型",
 }
 
 
@@ -244,6 +250,9 @@ class MomentsMixin:
         since = float(getattr(self, "since", 0) or 0)
         if at_ts > 0 and since > 0 and at_ts < since - 60:
             return
+        read_up_to = int(getattr(self, "_moment_notices_read_up_to", 0) or 0)
+        if at_ts > 0 and read_up_to > 0 and at_ts < read_up_to:
+            return
 
         kind = str(data.get("kind") or "other").strip().lower()
         from_name = await self._moment_person_name(frm, data.get("fromName"))
@@ -299,6 +308,25 @@ class MomentsMixin:
         except Exception as e:
             log.info("Could not mark removed moment notice %s: %s", rec["notice_id"], e)
         self.store.mark_moment_notice_removed(rec["notice_id"], updated_html)
+
+    async def on_moment_notice_read(self, data: dict) -> None:
+        """Handle `moment_notice.read` cross-device/local read-state sync events (agent-wechat >= 4.5.0)."""
+        origin = str(data.get("origin") or "").strip() or "unknown"
+        raw_up_to = data.get("upTo")
+        try:
+            up_to = int(raw_up_to) if raw_up_to is not None else 0
+        except (TypeError, ValueError):
+            up_to = 0
+        try:
+            updated = int(data.get("updated") or 0)
+        except (TypeError, ValueError):
+            updated = 0
+        if up_to > 0 and up_to > int(getattr(self, "_moment_notices_read_up_to", 0) or 0):
+            self._moment_notices_read_up_to = up_to
+        log.debug(
+            "Moments notices marked read (origin=%s, upTo=%s, updated=%d)",
+            origin, up_to or None, updated,
+        )
 
     # --- commands -----------------------------------------------------------------
     async def cmd_moments(self, event, arg: str = "") -> None:

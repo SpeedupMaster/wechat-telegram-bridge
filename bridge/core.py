@@ -280,6 +280,7 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
         self._label_picks: dict[str, dict] = {}  # pick id -> /contact or /labels contact label editor
         self._fav_sessions: dict[str, dict] = {}  # sid -> /fav cursor pagination state
         self._fav_tag_picks: dict[str, dict] = {}  # pid -> /fav item tag editor
+        self._moment_notices_read_up_to: int = 0  # latest Unix cutoff from `moment_notice.read` (v4.5.0+)
         self._calls_retry_sleep: float = 300.0
         self._calls_client_id: str = ""
         self._calls_caps: dict = {}
@@ -814,6 +815,8 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
                 await self.on_friend_request_event(data)
             elif kind == "moment_notice.committed":
                 await self.on_moment_notice_committed(data)
+            elif kind == "moment_notice.read":
+                await self.on_moment_notice_read(data)
             elif kind == "moment_notice.removed":
                 await self.on_moment_notice_removed(data)
             elif kind in ("contact.updated", "contacts.updated"):

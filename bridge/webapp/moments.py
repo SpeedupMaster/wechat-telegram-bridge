@@ -59,6 +59,9 @@ _MOMENT_POST_CAP_TTL = 60.0
 _MOMENTS_MEDIA_CACHE_MAX_ITEMS = 160
 _MOMENTS_MEDIA_CACHE_MAX_BYTES = 64 * 1024 * 1024
 _MOMENTS_MEDIA_CACHE_ITEM_MAX_BYTES = 10 * 1024 * 1024
+_MOMENTS_VIDEO_THUMB_FALLBACK_MAX_BYTES = 16 * 1024 * 1024
+_MOMENTS_STREAM_CHUNK_BYTES = 64 * 1024
+_MOMENTS_MEDIA_KINDS_MAX = 2000
 _MOMENTS_MEDIA_CACHE_TTL = 1800.0
 _MOMENTS_TICKET_BUCKET_SECS = 600
 _MOMENTS_TICKET_MIN_REMAIN = 600.0
@@ -712,6 +715,26 @@ class MomentsWebMixin:
         self._moments_share_post_supported_cache = (supported, now)
         return supported
 
+    async def _moments_notices_read_supported(self) -> bool:
+        """Detect whether the daemon supports v4.5.0 `POST /moment-notices/read` cross-device read sync."""
+        now = time.monotonic()
+        cached = self._moments_notices_read_supported_cache
+        if cached is not None and now - cached[1] < _MOMENT_POST_CAP_TTL:
+            return cached[0]
+        ver = await self.bridge.wx.daemon_version()
+        supported = bool(ver is not None and ver >= (4, 5, 0))
+        self._moments_notices_read_supported_cache = (supported, now)
+        return supported
+
+    def _note_moment_media_kind(self, pid: str, idx: int, kind: str) -> None:
+        if not pid or not kind:
+            return
+        key = (pid, int(idx))
+        self._moments_media_kinds[key] = kind
+        self._moments_media_kinds.move_to_end(key)
+        while len(self._moments_media_kinds) > _MOMENTS_MEDIA_KINDS_MAX:
+            self._moments_media_kinds.popitem(last=False)
+
     def _stable_moments_ticket(self, eid: str, incoming: str = "") -> str:
         """Keep Moments media URLs cache-stable across reloads/actions within a 10-minute bucket."""
         bot_token = self.bridge.cfg.telegram.bot_token
@@ -758,6 +781,33 @@ class MomentsWebMixin:
             evicted = self._moments_media_cache.pop(key, None)
             if evicted is not None:
                 self._moments_media_cache_bytes = max(0, self._moments_media_cache_bytes - len(evicted[0]))
+        for key in [k for k in self._moments_media_kinds if k[0] == pid]:
+            self._moments_media_kinds.pop(key, None)
+
+    async def _read_bounded_moment_media(
+        self, pid: str, idx: int, variant: str, max_bytes: int,
+    ) -> tuple[bytes, str] | None:
+        """Read one Moments media copy up to `max_bytes`; returns None if larger (avoids buffering huge videos)."""
+        if not hasattr(self.bridge.wx, "open_moment_media_stream"):
+            raw, mime = await self.bridge.wx.moment_media(pid, idx, variant=variant)
+            return (raw, mime) if len(raw) <= max_bytes else None
+        async with self.bridge.wx.open_moment_media_stream(pid, idx, variant=variant) as upstream:
+            if upstream.status_code not in (200, 206):
+                raise WeChatError(502, "moment_media_unavailable", True)
+            cl_raw = (upstream.headers.get("content-length") or "").strip()
+            if cl_raw.isdigit() and int(cl_raw) > max_bytes:
+                return None
+            mime = (upstream.headers.get("content-type") or "application/octet-stream").split(";")[0].strip().lower()
+            buf = bytearray()
+            async for chunk in upstream.aiter_bytes(_MOMENTS_STREAM_CHUNK_BYTES):
+                if not chunk:
+                    continue
+                if len(buf) + len(chunk) > max_bytes:
+                    return None
+                buf.extend(chunk)
+            if not buf:
+                raise WeChatError(502, "moment_media_unavailable", True)
+            return bytes(buf), mime
 
     async def _fetch_moment_media(self, pid: str, idx: int, variant: str) -> tuple[bytes, str, str]:
         """Fetch, transcode (WXGF/video poster), ETag-hash, and LRU-cache Moments media with singleflight dedup."""
@@ -769,13 +819,30 @@ class MomentsWebMixin:
         if task is None:
             async def _run() -> tuple[bytes, str, str]:
                 fell_back_to_full = False
+                is_video = self._moments_media_kinds.get((pid, idx)) == "video"
                 try:
-                    raw, mime = await self.bridge.wx.moment_media(pid, idx, variant=variant)
+                    if variant == "thumb" and is_video:
+                        got = await self._read_bounded_moment_media(
+                            pid, idx, "thumb", _MOMENTS_VIDEO_THUMB_FALLBACK_MAX_BYTES,
+                        )
+                        if got is None:
+                            raise WeChatError(404, "moment_media_unavailable", False)
+                        raw, mime = got
+                    else:
+                        raw, mime = await self.bridge.wx.moment_media(pid, idx, variant=variant)
                 except WeChatError as thumb_err:
                     if variant != "thumb":
                         raise
                     try:
-                        raw, mime = await self.bridge.wx.moment_media(pid, idx, variant="full")
+                        if is_video:
+                            got_full = await self._read_bounded_moment_media(
+                                pid, idx, "full", _MOMENTS_VIDEO_THUMB_FALLBACK_MAX_BYTES,
+                            )
+                            if got_full is None:
+                                raise thumb_err from None
+                            raw, mime = got_full
+                        else:
+                            raw, mime = await self.bridge.wx.moment_media(pid, idx, variant="full")
                     except WeChatError as full_err:
                         if full_err.code == "moment_media_full_not_offered":
                             raise thumb_err from None
@@ -910,6 +977,7 @@ class MomentsWebMixin:
                     continue
                 idx = int(item.get("index", pos))
                 mkind = str(item.get("kind") or "image")
+                self._note_moment_media_kind(pid, idx, mkind)
                 has_full = item.get("full") is not False
                 base_m = f"{self.prefix}/moments/{quote(eid)}/media/{quote(pid, safe='')}/{idx}"
                 t_q = quote(ticket, safe="")
@@ -944,6 +1012,7 @@ class MomentsWebMixin:
                 "coverUrl": _safe_http_url(sh.get("coverUrl")),
                 "appId": str(sh.get("appId") or "").strip(),
                 "itemId": str(sh.get("itemId") or "").strip(),
+                "liveStatus": str(sh.get("liveStatus") or "").strip(),
             }
 
         loc_label = _format_moment_location(post.get("location"))
@@ -1511,9 +1580,46 @@ class MomentsWebMixin:
                     await self._enrich_notice_for_web(n, eid, ticket, seen_uids, seen_pids)
                     for n in (n_page.get("items") or [])
                 ]
+                notices_read_sup = await self._moments_notices_read_supported()
                 self._note_moments_allowed(eid, seen_uids, seen_pids)
                 return web.json_response(
-                    {"ticket": ticket, "items": n_items, "next": n_page.get("next")},
+                    {
+                        "ticket": ticket,
+                        "items": n_items,
+                        "next": n_page.get("next"),
+                        "noticesReadSupported": notices_read_sup,
+                    },
+                    headers={"Cache-Control": "no-store"},
+                )
+
+            if action == "mark_notices_read":
+                try:
+                    res = await self.bridge.wx.mark_moment_notices_read()
+                except WeChatError as e:
+                    if e.status == 404:
+                        self._moments_notices_read_supported_cache = (False, time.monotonic())
+                        return web.json_response(
+                            {
+                                "ticket": ticket,
+                                "ok": False,
+                                "supported": False,
+                                "error": "当前 agent-wechat 版本不支持同步朋友圈通知已读状态（需要 >= 4.5.0）",
+                            },
+                            status=404,
+                            headers={"Cache-Control": "no-store"},
+                        )
+                    raise
+                self._moments_notices_read_supported_cache = (True, time.monotonic())
+                return web.json_response(
+                    {
+                        "ticket": ticket,
+                        "ok": True,
+                        "supported": True,
+                        "updated": int(res.get("updated") or 0),
+                        "upTo": res.get("upTo"),
+                        "remoteSync": str(res.get("remoteSync") or "not_needed"),
+                        "serviceCode": res.get("serviceCode"),
+                    },
                     headers={"Cache-Control": "no-store"},
                 )
 
@@ -1561,10 +1667,12 @@ class MomentsWebMixin:
             unread_notices = 0
             latest_notice_avatar = ""
             notices_supported = False
+            notices_read_supported = False
             if not author and not before:
                 try:
                     u_page = await self.bridge.wx.moment_notices(unread=True, limit=20)
                     notices_supported = True
+                    notices_read_supported = await self._moments_notices_read_supported()
                     u_items = u_page.get("items") or []
                     unread_notices = len(u_items)
                     if u_items:
@@ -1577,6 +1685,7 @@ class MomentsWebMixin:
                             )
                 except WeChatError:
                     notices_supported = False
+                    notices_read_supported = False
 
             share_draft_out = None
             if not before and eid.startswith("s_"):
@@ -1595,6 +1704,7 @@ class MomentsWebMixin:
                     "next": page.get("next"),
                     "notice": page.get("notice") or "",
                     "noticesSupported": notices_supported,
+                    "noticesReadSupported": notices_read_supported,
                     "unreadNotices": unread_notices,
                     "latestNoticeAvatarUrl": latest_notice_avatar,
                     "canPost": post_sup,
@@ -1796,7 +1906,159 @@ class MomentsWebMixin:
             },
         )
 
-    async def _moments_media(self, request: web.Request) -> web.Response:
+    async def _proxy_moment_media_stream(
+        self, request: web.Request, pid: str, idx: int, variant: str,
+    ) -> web.StreamResponse:
+        """Stream Moments video / large media directly from daemon with HTTP Range pass-through (v4.5.0+).
+
+        When an older daemon (< 4.5.0) ignores `Range` and replies `200 OK` with a small video
+        (<= `_MOMENTS_MEDIA_CACHE_ITEM_MAX_BYTES`), slices and caches it for iOS Safari `206` compatibility;
+        larger responses and native `206` streams are forwarded chunk-by-chunk with bounded constant RAM.
+        """
+        range_hdr = (request.headers.get("Range") or "").strip() or None
+        if_range_hdr = (request.headers.get("If-Range") or "").strip() or None
+        inm_hdr = None if range_hdr else ((request.headers.get("If-None-Match") or "").strip() or None)
+        try:
+            async with self.bridge.wx.open_moment_media_stream(
+                pid,
+                idx,
+                variant=variant,
+                range_header=range_hdr,
+                if_range=if_range_hdr,
+                if_none_match=inm_hdr,
+            ) as upstream:
+                up_status = upstream.status_code
+                up_etag = (upstream.headers.get("etag") or "").strip()
+                up_cr = (upstream.headers.get("content-range") or "").strip()
+                up_cl_raw = (upstream.headers.get("content-length") or "").strip()
+                up_cl = int(up_cl_raw) if up_cl_raw.isdigit() else None
+                mime = (
+                    upstream.headers.get("content-type") or "application/octet-stream"
+                ).split(";")[0].strip().lower()
+
+                if up_status == 304:
+                    h304 = {
+                        "Cache-Control": "private, max-age=1800, immutable",
+                        "X-Content-Type-Options": "nosniff",
+                        "Accept-Ranges": "bytes",
+                    }
+                    if up_etag:
+                        h304["ETag"] = up_etag
+                    return web.Response(status=304, headers=h304)
+
+                if up_status == 416:
+                    h416 = {"Cache-Control": "no-store", "Accept-Ranges": "bytes"}
+                    if up_cr:
+                        h416["Content-Range"] = up_cr
+                    if up_etag:
+                        h416["ETag"] = up_etag
+                    return web.Response(status=416, headers=h416)
+
+                async def _stream_through(
+                    status: int,
+                    *,
+                    prefix_bytes: bytes = b"",
+                    include_cl: bool = True,
+                ) -> web.StreamResponse:
+                    hdrs = {
+                        "Cache-Control": "private, max-age=1800",
+                        "X-Content-Type-Options": "nosniff",
+                        "Accept-Ranges": "bytes",
+                    }
+                    if up_etag:
+                        hdrs["ETag"] = up_etag
+                    if status == 206 and up_cr:
+                        hdrs["Content-Range"] = up_cr
+                    if include_cl and up_cl is not None:
+                        hdrs["Content-Length"] = str(up_cl)
+                    resp = web.StreamResponse(status=status, headers=hdrs)
+                    resp.content_type = mime
+                    await resp.prepare(request)
+                    try:
+                        if prefix_bytes:
+                            await resp.write(prefix_bytes)
+                        async for chunk in upstream.aiter_bytes(_MOMENTS_STREAM_CHUNK_BYTES):
+                            if chunk:
+                                await resp.write(chunk)
+                        await resp.write_eof()
+                    except (ConnectionResetError, BrokenPipeError):
+                        pass
+                    return resp
+
+                # Native v4.5.0+ 206 Partial Content: stream directly with zero full-file buffering.
+                if up_status == 206:
+                    return await _stream_through(206)
+
+                # If-Range mismatch (200) or full video without Range or known > cache cap: stream 200 directly.
+                should_buffer_for_legacy_range = bool(
+                    range_hdr
+                    and not if_range_hdr
+                    and (up_cl is None or up_cl <= _MOMENTS_MEDIA_CACHE_ITEM_MAX_BYTES)
+                )
+                if not should_buffer_for_legacy_range:
+                    if mime.startswith("video/") or (
+                        up_cl is not None and up_cl > _MOMENTS_MEDIA_CACHE_ITEM_MAX_BYTES
+                    ):
+                        return await _stream_through(200)
+
+                # Buffer up to cache limit (legacy Range slicing or small non-video item); spill to 200 stream if larger.
+                buf = bytearray()
+                async for chunk in upstream.aiter_bytes(_MOMENTS_STREAM_CHUNK_BYTES):
+                    if not chunk:
+                        continue
+                    if len(buf) + len(chunk) > _MOMENTS_MEDIA_CACHE_ITEM_MAX_BYTES:
+                        return await _stream_through(200, prefix_bytes=bytes(buf) + chunk)
+                    buf.extend(chunk)
+                raw = bytes(buf)
+                if not raw:
+                    raise WeChatError(502, "moment_media_unavailable", True)
+                if not mime.startswith("video/"):
+                    if mime == "image/x-wxgf":
+                        ffmpeg = stickers.find_ffmpeg()
+                        if ffmpeg:
+                            try:
+                                def _decode_wxgf_jpeg(data: bytes, ff: str) -> bytes:
+                                    im = stickers.wxgf_to_image(data, ff)
+                                    out = io.BytesIO()
+                                    stickers.on_white(im).save(out, "JPEG", quality=88, progressive=True)
+                                    return out.getvalue()
+
+                                raw = await stickers.run_in_media_executor(_decode_wxgf_jpeg, raw, ffmpeg)
+                                mime = "image/jpeg"
+                            except Exception:
+                                pass
+                    else:
+                        mime = _sniff_web_image_mime(raw, mime)
+
+                etag = up_etag or f'"{hashlib.sha256(raw).hexdigest()[:20]}"'
+                self._put_cached_moment_media((pid, idx, variant), raw, mime, etag)
+                headers = {
+                    "Cache-Control": "private, max-age=1800, immutable",
+                    "ETag": etag,
+                    "X-Content-Type-Options": "nosniff",
+                    "Accept-Ranges": "bytes",
+                }
+                if range_hdr and not if_range_hdr:
+                    total = len(raw)
+                    rng = _parse_single_range(range_hdr, total)
+                    if rng == "invalid":
+                        return web.Response(
+                            status=416,
+                            headers={"Content-Range": f"bytes */{total}", "Cache-Control": "no-store"},
+                        )
+                    if rng is not None:
+                        start, end = rng
+                        headers["Content-Range"] = f"bytes {start}-{end}/{total}"
+                        return web.Response(status=206, body=raw[start:end + 1], content_type=mime, headers=headers)
+                return web.Response(status=200, body=raw, content_type=mime, headers=headers)
+        except WeChatError as e:
+            return web.json_response(
+                {"error": _moment_api_error(e)},
+                status=e.status if 400 <= e.status < 600 else 502,
+                headers={"Cache-Control": "no-store"},
+            )
+
+    async def _moments_media(self, request: web.Request) -> web.StreamResponse:
         eid = request.match_info["eid"]
         pid = request.match_info["pid"]
         idx_s = request.match_info["index"]
@@ -1813,8 +2075,15 @@ class MomentsWebMixin:
         if variant not in ("thumb", "full"):
             variant = "full"
         idx = int(idx_s)
+
+        cached = self._get_cached_moment_media((pid, idx, variant))
+        if cached is None and variant == "full" and hasattr(self.bridge.wx, "open_moment_media_stream"):
+            is_video = self._moments_media_kinds.get((pid, idx)) == "video"
+            if is_video or request.headers.get("Range"):
+                return await self._proxy_moment_media_stream(request, pid, idx, variant)
+
         try:
-            raw, mime, etag = await self._fetch_moment_media(pid, idx, variant)
+            raw, mime, etag = cached if cached is not None else await self._fetch_moment_media(pid, idx, variant)
         except WeChatError as e:
             return web.json_response(
                 {"error": _moment_api_error(e)},

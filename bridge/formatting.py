@@ -1218,6 +1218,14 @@ MEDIA_REASONS = {
     "wecom_privacy_unsupported": "企业微信联系人不支持该朋友权限设置",
     "wecom_context_required": "查找该企业微信联系人需要所在群上下文",
     "wecom_contact_required": "指定群聊上下文时仅支持查找企业微信联系人",
+    # agent-wechat v4.5.0: Favorites media downloads, rich notes & Channels streaming
+    "favorite_item_not_found": "找不到该收藏附件条目",
+    "favorite_media_too_large": "收藏附件超过微信 200 MB 大小限制",
+    "favorite_note_changed": "该收藏笔记正在被其他操作修改，请刷新后重试",
+    "favorite_note_item_not_found": "保留的收藏笔记附件不存在",
+    "favorite_note_media_limit": "单篇收藏笔记最多支持 30 个媒体附件",
+    "invalid_favorite_note": "收藏笔记内容或附件格式无效",
+    "channels_range_not_satisfiable": "视频分段范围无效",
 }
 
 WX_TYPE_NAMES = {

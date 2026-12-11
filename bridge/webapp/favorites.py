@@ -375,6 +375,8 @@ class FavoritesWebMixin:
             data_items_out.append({
                 "type": dt,
                 "typeLabel": dlabel,
+                "dataId": str(d.get("dataId") or "").strip(),
+                "htmlId": str(d.get("htmlId") or "").strip(),
                 "title": replace_wx_emojis(str(d.get("title") or "").strip()),
                 "description": replace_wx_emojis(str(d.get("description") or "").strip()),
                 "format": str(d.get("format") or "").strip(),

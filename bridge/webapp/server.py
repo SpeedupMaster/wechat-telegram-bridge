@@ -95,12 +95,14 @@ class WebApp(
         self._moments_allowed_avatars: OrderedDict[str, set[str]] = OrderedDict()
         self._moments_allowed_posts: OrderedDict[str, set[str]] = OrderedDict()
         self._moments_allowed_uploads: OrderedDict[str, set[str]] = OrderedDict()
+        self._moments_media_kinds: OrderedDict[tuple[str, int], str] = OrderedDict()
         self._moments_media_cache: OrderedDict[tuple[str, int, str], tuple[bytes, str, str, float]] = OrderedDict()
         self._moments_media_cache_bytes: int = 0
         self._moments_media_inflight: dict[tuple[str, int, str], asyncio.Task] = {}
         self._moments_prewarm_sem: asyncio.Semaphore = asyncio.Semaphore(4)
         self._moments_post_supported_cache: tuple[bool, float] | None = None
         self._moments_share_post_supported_cache: tuple[bool, float] | None = None
+        self._moments_notices_read_supported_cache: tuple[bool, float] | None = None
         self._moments_share_drafts: OrderedDict[str, dict] = OrderedDict()
         self._favorites_note_supported_cache: tuple[bool, float] | None = None
         self._fav_note_summary_cache: OrderedDict[tuple[int, int], str] = OrderedDict()
@@ -255,8 +257,10 @@ class WebApp(
         self._group_cache.clear()
         self._moments_media_cache.clear()
         self._moments_media_cache_bytes = 0
+        self._moments_media_kinds.clear()
         self._moments_post_supported_cache = None
         self._moments_share_post_supported_cache = None
+        self._moments_notices_read_supported_cache = None
         self._favorites_note_supported_cache = None
         self._fav_note_summary_cache.clear()
         self._fav_note_full_text.clear()

@@ -1375,6 +1375,101 @@ class FavoritesMiniAppTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("openOverwriteTruncatedNoteModal", html_src)
         self.assertIn("noteAbstractTruncated", html_src)
 
+    async def test_v45_favorites_error_codes_html_id_and_data_item_fields(self):
+        from bridge.favorites import _fav_api_error, _is_fav_note_body_item
+        from bridge.formatting import MEDIA_REASONS
+        from bridge.wechat import WeChatError
+
+        # 1) All v4.5.0 Favorites/note error codes map to friendly Chinese strings
+        expected = {
+            "favorite_item_not_found": "找不到该收藏附件条目",
+            "favorite_media_too_large": "200 MB",
+            "favorite_note_changed": "刷新后重试",
+            "favorite_note_item_not_found": "附件不存在",
+            "favorite_note_media_limit": "30 个",
+            "invalid_favorite_note": "格式无效",
+            "image_size_limit": "25 MB",
+            "media_expired": "已过期",
+            "unsupported_favorite_note": "纯文本收藏笔记",
+        }
+        for code, needle in expected.items():
+            self.assertIn(needle, _fav_api_error(WeChatError(400, code, False)), code)
+        for code in (
+            "favorite_item_not_found",
+            "favorite_media_too_large",
+            "favorite_note_changed",
+            "favorite_note_item_not_found",
+            "favorite_note_media_limit",
+            "invalid_favorite_note",
+        ):
+            self.assertIn(code, MEDIA_REASONS)
+
+        # 2) `_is_fav_note_body_item` & `extract_fav_note_info` recognize v4.5.0 `htmlId == "WeNoteHtmlFile"`
+        self.assertTrue(_is_fav_note_body_item({"type": "file", "htmlId": "WeNoteHtmlFile", "dataId": "body_1"}))
+        rich_note = {
+            "id": 310,
+            "type": "note",
+            "status": "complete",
+            "title": None,
+            "description": None,
+            "dataItems": [
+                {
+                    "type": "file",
+                    "dataId": "body_310",
+                    "htmlId": "WeNoteHtmlFile",
+                    "title": "note.html",
+                    "format": "html",
+                    "size": 120,
+                },
+                {"type": "text", "dataId": "txt_310", "htmlId": None, "description": "图文笔记正文"},
+                {
+                    "type": "image",
+                    "dataId": "img_310",
+                    "htmlId": "WeNote_1",
+                    "title": "photo.jpg",
+                    "format": "jpg",
+                    "size": 4096,
+                },
+            ],
+        }
+        info = extract_fav_note_info(rich_note)
+        self.assertTrue(info["has_body_file"])
+        self.assertEqual(info["body_data_id"], "body_310")
+        self.assertTrue(info["has_supported_media_only"])
+        self.assertFalse(info["is_plain_editable"])
+        self.assertEqual(info["note_text"], "图文笔记正文")
+        self.assertEqual(len(info["visible_data_items"]), 1)
+        self.assertEqual(info["visible_data_items"][0]["dataId"], "img_310")
+
+        # Voice attachment marks `has_supported_media_only=False`
+        voice_note = {
+            "id": 311,
+            "type": "note",
+            "status": "complete",
+            "dataItems": [
+                {"type": "file", "dataId": "body_311", "htmlId": "WeNoteHtmlFile", "size": 60},
+                {"type": "voice", "dataId": "v_311", "htmlId": "WeNote_1", "size": 2048},
+            ],
+        }
+        self.assertFalse(extract_fav_note_info(voice_note)["has_supported_media_only"])
+
+        # 3) Mini App `detail` response exposes `dataId` and `htmlId` on visible `dataItems`
+        self.daemon.add_fav(
+            312,
+            "note",
+            data_items=rich_note["dataItems"],
+        )
+        good_init = _make_init_data(self.bot_token, 999)
+        async with self.http.post(
+            f"{self.base}/favorites/list/data",
+            json={"action": "detail", "favId": 312, "initData": good_init},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            detail = await r.json()
+        self.assertEqual(len(detail["item"]["dataItems"]), 1)
+        self.assertEqual(detail["item"]["dataItems"][0]["dataId"], "img_310")
+        self.assertEqual(detail["item"]["dataItems"][0]["htmlId"], "WeNote_1")
+
 
 if __name__ == "__main__":
     unittest.main()

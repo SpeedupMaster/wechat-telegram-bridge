@@ -80,10 +80,19 @@ FAV_ERRORS = {
     "profile_unavailable": "微信资料暂时不可读，请稍后再试",
     "favorite_details_failed": "从微信刷新收藏详情失败，请稍后重试",
     "favorite_details_incomplete": "该收藏笔记详情尚未同步完整，请稍后再试",
-    "unsupported_favorite_note": "仅支持编辑无标题的纯文本收藏笔记（包含图片、视频、文件或自定义标题/冲突副本的笔记暂不支持编辑）",
+    "unsupported_favorite_note": "当前暂不支持编辑该收藏笔记（语音、位置、Markdown、自定义标题/冲突副本等暂不支持；旧版服务端仅支持编辑无标题的纯文本收藏笔记）",
     "favorite_not_a_note": "该收藏条目不是微信笔记，无法按笔记编辑",
     "favorite_note_conflict_unsaved": "该笔记已在其他设备上修改，且冲突副本未能保存，请刷新查看最新内容后再试",
     "favorites_security_check_required": "微信要求在手机端完成安全验证后才能读取收藏详情",
+    # agent-wechat v4.5.0: Favorites media download & rich note codes
+    "favorite_item_not_found": "找不到该收藏附件条目",
+    "favorite_media_too_large": "收藏附件超过微信 200 MB 大小限制",
+    "favorite_note_changed": "该笔记正在被其他操作或设备修改，请刷新后重试",
+    "favorite_note_item_not_found": "保留的收藏笔记附件不存在，请刷新后重试",
+    "favorite_note_media_limit": "单篇收藏笔记最多支持 30 个图片、视频或文件附件",
+    "invalid_favorite_note": "收藏笔记内容或附件块格式无效",
+    "image_size_limit": "图片超过微信收藏 25 MB 大小限制",
+    "media_expired": "该收藏媒体文件已过期，无法下载",
 }
 
 
@@ -146,6 +155,8 @@ def fav_note_abstract(text: str) -> str:
 
 def _is_fav_note_body_item(d: dict) -> bool:
     """True when a `<dataitem>` represents a WeChat note's internal `.htm` body file."""
+    if str(d.get("htmlId") or "").strip() == "WeNoteHtmlFile":
+        return True
     if str(d.get("type") or "") != "file":
         return False
     fmt = str(d.get("format") or "").strip().lower()
@@ -206,10 +217,16 @@ def extract_fav_note_info(item: dict) -> dict:
             abstract_truncated = True
 
     visible_data_items = other_items if (ftype == "note" and body_items) else raw_items
+    body_data_id = str(body_items[0].get("dataId") or "").strip() if len(body_items) == 1 else ""
+    has_supported_media_only = bool(other_items) and all(
+        str(d.get("type") or "") in ("image", "video", "file") for d in other_items
+    )
     return {
         "note_text": note_text,
         "body_size": body_size,
+        "body_data_id": body_data_id,
         "has_body_file": bool(body_items),
+        "has_supported_media_only": has_supported_media_only,
         "is_plain_editable": is_plain_editable,
         "abstract_truncated": abstract_truncated,
         "visible_data_items": visible_data_items,

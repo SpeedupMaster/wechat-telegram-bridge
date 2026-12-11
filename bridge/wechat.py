@@ -15,6 +15,7 @@ import tempfile
 import time
 import uuid
 from collections import OrderedDict
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, AsyncIterator
@@ -1207,6 +1208,85 @@ class WeChatClient:
         )
         return data if isinstance(data, dict) else {}
 
+    @asynccontextmanager
+    async def open_moment_media_stream(
+        self,
+        moment_id: str,
+        index: int,
+        *,
+        variant: str = "full",
+        range_header: str | None = None,
+        if_range: str | None = None,
+        if_none_match: str | None = None,
+        download: bool = False,
+        filename: str | None = None,
+    ) -> AsyncIterator[httpx.Response]:
+        """Stream one Moments media item (photo, video, Channels video or cover) with HTTP Range pass-through."""
+        params: dict[str, Any] = {}
+        if variant in ("full", "thumb"):
+            params["variant"] = variant
+        if download:
+            params["download"] = "1"
+            if filename:
+                params["filename"] = filename
+        req_headers: dict[str, str] = {"Accept-Encoding": "identity"}
+        if range_header:
+            req_headers["Range"] = range_header
+        if if_range:
+            req_headers["If-Range"] = if_range
+        if if_none_match:
+            req_headers["If-None-Match"] = if_none_match
+        path = self._a(f"moments/{_id(str(moment_id))}/media/{int(index)}/content")
+        timeout = httpx.Timeout(600.0, connect=10.0, read=60.0)
+        delays = self._read_retry_delays
+        stream_ctx = None
+        resp: httpx.Response | None = None
+        for attempt in range(len(delays) + 1):
+            ctx = self.http.stream(
+                "GET",
+                self.base + path,
+                params=params or None,
+                headers=req_headers,
+                timeout=timeout,
+            )
+            try:
+                r = await ctx.__aenter__()
+            except _RETRYABLE_HTTP_ERRORS as e:
+                if attempt >= len(delays):
+                    raise
+                delay = delays[attempt]
+                log.warning(
+                    "WeChat GET %s stream failed (%s: %s); retrying in %.1fs (%d/%d)",
+                    path, type(e).__name__, e, delay, attempt + 1, len(delays),
+                )
+                if delay > 0:
+                    await asyncio.sleep(delay)
+                continue
+            if r.status_code >= 400 and r.status_code != 416:
+                try:
+                    await r.aread()
+                    err = _response_error(r)
+                finally:
+                    await ctx.__aexit__(None, None, None)
+                if attempt < len(delays) and err.retryable and err.status >= 500:
+                    delay = delays[attempt]
+                    log.warning(
+                        "WeChat GET %s stream failed (%s); retrying in %.1fs (%d/%d)",
+                        path, err, delay, attempt + 1, len(delays),
+                    )
+                    if delay > 0:
+                        await asyncio.sleep(delay)
+                    continue
+                raise err
+            stream_ctx = ctx
+            resp = r
+            break
+        assert stream_ctx is not None and resp is not None
+        try:
+            yield resp
+        finally:
+            await stream_ctx.__aexit__(None, None, None)
+
     async def moment_media(self, moment_id: str, index: int, *, variant: str = "full") -> tuple[bytes, str]:
         """Download one photo, video or thumbnail from a Moments post (`media` scope)."""
         params = {"variant": variant} if variant in ("full", "thumb") else None
@@ -1311,6 +1391,12 @@ class WeChatClient:
             "items": [it for it in (data.get("items") or []) if isinstance(it, dict)],
             "next": data.get("next"),
         }
+
+    async def mark_moment_notices_read(self) -> dict:
+        """Mark stored Moments notices read and notify other devices (`read-state` scope, >= 4.5.0).
+        Takes no Idempotency-Key: repeating it leaves the same state."""
+        data = await self._req("POST", self._a("moment-notices/read"), timeout=_SEND_TIMEOUT)
+        return data if isinstance(data, dict) else {}
 
     async def avatar(self, username: str) -> bytes | None:
         try:

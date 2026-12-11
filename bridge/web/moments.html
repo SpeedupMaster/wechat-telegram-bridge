@@ -1158,10 +1158,25 @@
   /* Notices list view */
   .notices-tabs {
     display: flex;
+    align-items: center;
     gap: 8px;
     padding: 10px 16px 8px;
     border-bottom: 0.5px solid var(--divider);
   }
+  .notices-read-btn {
+    margin-left: auto;
+    border: 0;
+    background: transparent;
+    color: var(--wx-blue);
+    font-size: 13px;
+    font-weight: 500;
+    padding: 4px 8px;
+    border-radius: 6px;
+    cursor: pointer;
+    flex: 0 0 auto;
+  }
+  .notices-read-btn:active { opacity: 0.65; }
+  .notices-read-btn:disabled { opacity: 0.4; cursor: default; }
   .notices-tab {
     border: 0;
     background: var(--card-bg);
@@ -1248,6 +1263,33 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  .live-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 1;
+    padding: 3px 6px;
+    border-radius: 4px;
+    margin-right: 6px;
+    vertical-align: 1px;
+  }
+  .live-badge.is-live {
+    background: rgba(250, 81, 81, 0.14);
+    color: #fa5151;
+  }
+  .live-badge.is-live::before {
+    content: "";
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: #fa5151;
+  }
+  .live-badge.is-ended {
+    background: rgba(128, 128, 128, 0.14);
+    color: var(--time);
   }
 
   /* Bottom comment / reply composer */
@@ -2481,6 +2523,8 @@
     notice: '',
     hasLoaded: false,
     noticesSupported: false,
+    noticesReadSupported: false,
+    markingNoticesRead: false,
     canPost: false,
     canPostShare: false,
     shareDraftConsumed: false,
@@ -5632,10 +5676,25 @@
       };
       var skind = share.kind || 'link';
       var skindLabel = share.kindLabel || SHARE_LABELS[skind] || '分享';
+      var liveStatus = (skind === 'channels_live' && share.liveStatus) ? share.liveStatus : '';
+      function makeLiveBadge(status) {
+        if (status !== 'live' && status !== 'ended') return null;
+        var b = document.createElement('span');
+        b.className = 'live-badge ' + (status === 'live' ? 'is-live' : 'is-ended');
+        b.textContent = status === 'live' ? '直播中' : '直播已结束';
+        return b;
+      }
       if ((skind === 'channels' || skind === 'channels_live') && videos.length) {
         var chLine = document.createElement('div');
         chLine.className = 'post-subline';
-        chLine.textContent = skindLabel + ' · ' + (share.source || share.title || '');
+        var chBadge = makeLiveBadge(liveStatus);
+        if (chBadge) chLine.appendChild(chBadge);
+        var chParts = [skindLabel];
+        if (share.source) chParts.push(share.source);
+        if (share.title && share.title !== share.source && share.title !== (post.text || '').trim()) {
+          chParts.push(share.title);
+        }
+        chLine.appendChild(document.createTextNode(chParts.join(' · ')));
         body.appendChild(chLine);
       } else {
         var openTarget = share.url || share.audioUrl || '';
@@ -5649,10 +5708,13 @@
         sinfo.className = 'share-info';
         var stitle = document.createElement('div');
         stitle.className = 'share-title';
-        stitle.textContent = share.title || share.subtitle || share.url || skindLabel;
+        var liveBadge = makeLiveBadge(liveStatus);
+        if (liveBadge) stitle.appendChild(liveBadge);
+        var titleText = share.title || share.subtitle || share.url || skindLabel;
+        stitle.appendChild(document.createTextNode(titleText));
         sinfo.appendChild(stitle);
         var subParts = [];
-        if (share.subtitle && share.subtitle !== stitle.textContent) subParts.push(share.subtitle);
+        if (share.subtitle && share.subtitle !== titleText) subParts.push(share.subtitle);
         if (share.album && share.album !== share.subtitle) subParts.push(share.album);
         if (subParts.length) {
           var ssub = document.createElement('div');
@@ -5908,6 +5970,18 @@
     });
     tabs.appendChild(tAll);
     tabs.appendChild(tUnread);
+    var hasUnreadNotices = state.unreadNotices > 0 || state.notices.some(function (n) { return !!(n && n.unread); });
+    if (state.noticesReadSupported && hasUnreadNotices) {
+      var readAllBtn = document.createElement('button');
+      readAllBtn.type = 'button';
+      readAllBtn.className = 'notices-read-btn';
+      readAllBtn.disabled = !!state.markingNoticesRead;
+      readAllBtn.textContent = state.markingNoticesRead ? '同步中…' : '全部已读';
+      readAllBtn.addEventListener('click', function () {
+        markNoticesRead({silent: false, clearItemDots: true});
+      });
+      tabs.appendChild(readAllBtn);
+    }
     frag.appendChild(tabs);
 
     state.notices.forEach(function (n) {
@@ -6071,6 +6145,41 @@
     renderFooter('');
   }
 
+  async function markNoticesRead(opts) {
+    var silent = !!(opts && opts.silent);
+    var clearItemDots = !!(opts && opts.clearItemDots);
+    if (!state.noticesReadSupported || state.markingNoticesRead) return;
+    state.markingNoticesRead = true;
+    if (!silent && state.mode === 'notices') renderAll();
+    try {
+      var res = await apiFetch({action: 'mark_notices_read'});
+      state.unreadNotices = 0;
+      state.latestNoticeAvatarUrl = '';
+      if (clearItemDots) {
+        state.notices.forEach(function (n) { if (n) n.unread = false; });
+      }
+      if (!silent) {
+        var rSync = res && res.remoteSync;
+        if (rSync === 'rejected' || rSync === 'failed') {
+          showToast('已标记为已读（暂未同步到其他设备）');
+        } else {
+          showToast('已全部标为已读');
+        }
+      }
+    } catch (e) {
+      if (!silent) {
+        showToast(e && e.message ? e.message : '标记已读失败');
+      }
+    } finally {
+      state.markingNoticesRead = false;
+      if (state.mode === 'notices' && clearItemDots) {
+        renderAll();
+      } else {
+        renderHeader();
+      }
+    }
+  }
+
   async function loadNotices(opts) {
     if (loading) return;
     loading = true;
@@ -6088,6 +6197,9 @@
         before: opts.reset ? '' : (state.noticesNext || ''),
         limit: 20
       });
+      if (typeof data.noticesReadSupported === 'boolean') {
+        state.noticesReadSupported = data.noticesReadSupported;
+      }
       var incoming = Array.isArray(data.items) ? data.items : [];
       if (opts.reset) {
         state.notices = incoming;
@@ -6099,6 +6211,13 @@
       state.noticesNext = data.next || null;
       state.hasLoaded = true;
       renderAll();
+      if (
+        opts.reset
+        && state.noticesReadSupported
+        && (state.unreadNotices > 0 || incoming.some(function (n) { return !!(n && n.unread); }))
+      ) {
+        markNoticesRead({silent: true, clearItemDots: false});
+      }
     } catch (e) {
       renderHeader();
       renderFooter(e && e.message ? e.message : '读取互动消息失败');
@@ -6147,6 +6266,7 @@
         if (data.profile) state.profile = data.profile;
         if (state.mode === 'feed' && opts.reset) {
           state.noticesSupported = !!data.noticesSupported;
+          state.noticesReadSupported = !!data.noticesReadSupported;
           state.unreadNotices = Number(data.unreadNotices || 0);
           state.latestNoticeAvatarUrl = data.latestNoticeAvatarUrl || '';
         }

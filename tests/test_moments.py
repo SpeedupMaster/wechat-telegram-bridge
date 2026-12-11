@@ -46,6 +46,10 @@ class MomentsDaemon(FakeDaemon):
         self.http_error: tuple[int, str] | None = None
         self.media_error: tuple[int, str] | None = None
         self.notices: list[dict] = []
+        self.notices_read_404: bool = False
+        self.notices_read_override: dict | None = None
+        self.native_range: bool = False
+        self.media_etag: dict[tuple[str, int], str] = {}
         self.moment_ops: dict[str, dict] = {}
         self.comment_op_override: dict | None = None
         self.post_op_override: dict | None = None
@@ -278,6 +282,35 @@ class MomentsDaemon(FakeDaemon):
             nxt = str(page[-1]["id"]) if len(items) > limit and page else None
             return httpx.Response(200, json={"items": page, "next": nxt})
 
+        if rest == ["moment-notices", "read"] and m == "POST":
+            assert request.headers.get("idempotency-key") is None, "POST moment-notices/read must not send Idempotency-Key"
+            self.calls.append((m, "moment-notices/read", {}))
+            if self.notices_read_404:
+                return httpx.Response(404, json={"error": {"code": "not_found"}})
+            if self.http_error:
+                st, code = self.http_error
+                return httpx.Response(st, json={"error": {"code": code}})
+            if self.notices_read_override is not None:
+                return httpx.Response(200, json=dict(self.notices_read_override))
+            updated = 0
+            up_to = 0
+            for n in self.notices:
+                at_val = int(n.get("at") or 0)
+                if at_val > up_to:
+                    up_to = at_val
+                if n.get("unread"):
+                    n["unread"] = False
+                    updated += 1
+            return httpx.Response(
+                200,
+                json={
+                    "updated": updated,
+                    "upTo": up_to or None,
+                    "remoteSync": "accepted" if up_to else "not_needed",
+                    "serviceCode": 0 if up_to else None,
+                },
+            )
+
         if len(rest) == 2 and rest[0] == "operations" and rest[1] in self.moment_ops and m == "GET":
             return httpx.Response(200, json=self.moment_ops[rest[1]])
 
@@ -302,7 +335,38 @@ class MomentsDaemon(FakeDaemon):
             blob = self.media_blobs.get((pid, idx))
             if blob is None:
                 return httpx.Response(404, json={"error": {"code": "moment_media_unavailable"}})
-            return httpx.Response(200, content=blob[0], headers={"content-type": blob[1]})
+            raw_bytes, ct = blob
+            if self.native_range:
+                from bridge.webapp.media import _parse_single_range
+
+                etag = self.media_etag.get((pid, idx)) or f'"{hashlib.sha256(raw_bytes).hexdigest()[:16]}"'
+                hdrs = {
+                    "content-type": ct,
+                    "accept-ranges": "bytes",
+                    "etag": etag,
+                }
+                range_hdr = request.headers.get("range")
+                if_range = request.headers.get("if-range")
+                inm = request.headers.get("if-none-match")
+                if not range_hdr and inm and (inm.strip() == etag or inm.strip() == "*"):
+                    return httpx.Response(304, headers={"accept-ranges": "bytes", "etag": etag})
+                if range_hdr and (not if_range or if_range.strip() == etag):
+                    total = len(raw_bytes)
+                    rng = _parse_single_range(range_hdr, total)
+                    if rng == "invalid":
+                        return httpx.Response(
+                            416,
+                            headers={"accept-ranges": "bytes", "content-range": f"bytes */{total}", "etag": etag},
+                        )
+                    if rng is not None:
+                        s_i, e_i = rng
+                        piece = raw_bytes[s_i:e_i + 1]
+                        hdrs["content-range"] = f"bytes {s_i}-{e_i}/{total}"
+                        hdrs["content-length"] = str(len(piece))
+                        return httpx.Response(206, content=piece, headers=hdrs)
+                hdrs["content-length"] = str(len(raw_bytes))
+                return httpx.Response(200, content=raw_bytes, headers=hdrs)
+            return httpx.Response(200, content=raw_bytes, headers={"content-type": ct})
 
         if rest == ["contacts"] and m == "GET":
             q = (params.get("search") or "").strip().lower()
@@ -1750,6 +1814,237 @@ class MomentsMiniAppTests(unittest.IsolatedAsyncioTestCase):
         # 5) Frontend constraints & hooks in moments.html
         html_src = load_text("moments.html")
         for needle in ("camSheetLink", "resolve_link", "fileShareCoverInput", "shareDraft", "分享链接"):
+            self.assertIn(needle, html_src)
+        self.assertNotIn("backdrop-filter", html_src)
+        self.assertNotIn(".src !== ", html_src)
+
+    async def test_v45_moment_notices_read_sync_and_sse_event(self):
+        from bridge.web import load_text
+
+        now_ts = int(time.time())
+        self.b.since = float(now_ts - 300)
+        self.daemon.notices = [
+            {
+                "id": "9902", "kind": "comment", "momentId": "10000000000001",
+                "from": BOB, "fromName": "Wang", "text": "赞一个",
+                "commentId": "502", "replyTo": None,
+                "at": now_ts - 10, "unread": True, "relatedToMe": True,
+            },
+            {
+                "id": "9901", "kind": "like", "momentId": "10000000000001",
+                "from": ALICE, "fromName": "Alice", "text": "",
+                "commentId": None, "replyTo": None,
+                "at": now_ts - 60, "unread": True, "relatedToMe": True,
+            },
+        ]
+        owner_init = _make_init_data(self.bot_token, 999)
+
+        # 1) On v4.4.0 daemon: noticesReadSupported=False, mark_notices_read returns 404 gracefully
+        self.daemon.daemon_version = "4.4.0"
+        self.daemon.notices_read_404 = True
+        self.b.web_app.invalidate_all_caches()
+        async with self.http.post(f"{self.base}/moments/feed/data", json={"initData": owner_init}) as r:
+            self.assertEqual(r.status, 200)
+            f44 = await r.json()
+        self.assertTrue(f44["noticesSupported"])
+        self.assertFalse(f44["noticesReadSupported"])
+        self.assertEqual(f44["unreadNotices"], 2)
+        ticket = f44["ticket"]
+
+        async with self.http.post(
+            f"{self.base}/moments/feed/data", json={"ticket": ticket, "action": "mark_notices_read"},
+        ) as r:
+            self.assertEqual(r.status, 404)
+            res404 = await r.json()
+        self.assertFalse(res404["supported"])
+        self.assertIn("4.5.0", res404["error"])
+
+        # 2) On v4.5.0 daemon: feed & notices expose noticesReadSupported=True, mark_notices_read clears unread
+        self.daemon.daemon_version = "4.5.0"
+        self.daemon.notices_read_404 = False
+        self.b.web_app.invalidate_all_caches()
+        async with self.http.post(f"{self.base}/moments/feed/data", json={"ticket": ticket}) as r:
+            self.assertEqual(r.status, 200)
+            f45 = await r.json()
+        self.assertTrue(f45["noticesReadSupported"])
+        self.assertEqual(f45["unreadNotices"], 2)
+
+        async with self.http.post(
+            f"{self.base}/moments/feed/data", json={"ticket": ticket, "action": "notices", "unread": True},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            n45 = await r.json()
+        self.assertTrue(n45["noticesReadSupported"])
+        self.assertEqual(len(n45["items"]), 2)
+
+        async with self.http.post(
+            f"{self.base}/moments/feed/data", json={"ticket": ticket, "action": "mark_notices_read"},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            mres = await r.json()
+        self.assertTrue(mres["ok"])
+        self.assertTrue(mres["supported"])
+        self.assertEqual(mres["updated"], 2)
+        self.assertEqual(mres["upTo"], now_ts - 10)
+        self.assertEqual(mres["remoteSync"], "accepted")
+        self.assertTrue(all(not n["unread"] for n in self.daemon.notices))
+
+        # Feed now reflects 0 unread notices
+        async with self.http.post(f"{self.base}/moments/feed/data", json={"ticket": ticket}) as r:
+            self.assertEqual(r.status, 200)
+            f_after = await r.json()
+        self.assertEqual(f_after["unreadNotices"], 0)
+
+        # 3) `moment_notice.read` SSE event records cutoff and suppresses strictly older stale notices
+        cutoff = now_ts + 50
+        await self.b.handle_event({
+            "cursor": "701",
+            "kind": "moment_notice.read",
+            "data": {"origin": "remote", "upTo": cutoff, "updated": 2},
+        })
+        self.assertEqual(self.b._moment_notices_read_up_to, cutoff)
+
+        sent_before = len(self.b.bot.sent)
+        # Strictly older than remote read cutoff -> suppressed
+        await self.b.handle_event({
+            "cursor": "702",
+            "kind": "moment_notice.committed",
+            "data": {
+                "id": "9910", "momentId": "10000000000001", "kind": "like",
+                "from": BOB, "fromName": "Wang", "text": "",
+                "commentId": None, "replyTo": None,
+                "at": cutoff - 5, "unread": True, "relatedToMe": True,
+            },
+        })
+        self.assertEqual(len(self.b.bot.sent), sent_before)
+
+        # Newer than remote read cutoff -> pushed normally
+        await self.b.handle_event({
+            "cursor": "703",
+            "kind": "moment_notice.committed",
+            "data": {
+                "id": "9911", "momentId": "10000000000001", "kind": "like",
+                "from": BOB, "fromName": "Wang", "text": "",
+                "commentId": None, "replyTo": None,
+                "at": cutoff + 5, "unread": True, "relatedToMe": True,
+            },
+        })
+        self.assertEqual(len(self.b.bot.sent), sent_before + 1)
+
+        # 4) moments.html exposes read-sync hooks without violating template invariants
+        html_src = load_text("moments.html")
+        for needle in ("mark_notices_read", "markNoticesRead", "notices-read-btn", "全部已读", "noticesReadSupported"):
+            self.assertIn(needle, html_src)
+        self.assertNotIn("backdrop-filter", html_src)
+        self.assertNotIn(".src !== ", html_src)
+
+    async def test_v45_moments_channels_streaming_range_proxy_and_live_status(self):
+        from bridge.moments import _moment_api_error
+        from bridge.web import load_text
+        from bridge.wechat import WeChatError
+
+        # 1) Add Channels video post + live/ended Channels Live posts
+        video_bytes = b"CHVIDEO-" + (b"0123456789ABCDEF" * 64)  # 1032 bytes
+        self.daemon.add_post(
+            "10000000000101", BOB,
+            text="分享一个视频号",
+            kind="channels",
+            media=[{"index": 0, "kind": "video", "full": True, "width": 1080, "height": 1920, "durationSeconds": 45.0}],
+            share={"kind": "channels", "title": "雪山延时摄影", "source": "风光日记", "url": None},
+        )
+        self.daemon.media_blobs[("10000000000101", 0)] = (video_bytes, "video/mp4")
+        self.daemon.media_etag[("10000000000101", 0)] = '"ch-etag-1"'
+
+        self.daemon.add_post(
+            "10000000000102", ALICE,
+            text="来看直播",
+            kind="channels_live",
+            share={
+                "kind": "channels_live",
+                "title": "晚间音乐会",
+                "source": "城市电台",
+                "url": None,
+                "itemId": "live_999",
+                "liveStatus": "live",
+            },
+        )
+        self.daemon.add_post(
+            "10000000000103", ALICE,
+            text="回放",
+            kind="channels_live",
+            share={
+                "kind": "channels_live",
+                "title": "昨日复盘",
+                "source": "城市电台",
+                "url": None,
+                "itemId": "live_998",
+                "liveStatus": "ended",
+            },
+        )
+
+        self.daemon.daemon_version = "4.5.0"
+        self.daemon.native_range = True
+        self.b.web_app.invalidate_all_caches()
+        owner_init = _make_init_data(self.bot_token, 999)
+        async with self.http.post(f"{self.base}/moments/feed/data", json={"initData": owner_init}) as r:
+            self.assertEqual(r.status, 200)
+            feed = await r.json()
+
+        p_ch = next(p for p in feed["items"] if p["id"] == "10000000000101")
+        p_live = next(p for p in feed["items"] if p["id"] == "10000000000102")
+        p_ended = next(p for p in feed["items"] if p["id"] == "10000000000103")
+        self.assertEqual(p_ch["media"][0]["kind"], "video")
+        self.assertIn("variant=full", p_ch["media"][0]["fullUrl"])
+        self.assertEqual(p_live["share"]["liveStatus"], "live")
+        self.assertEqual(p_ended["share"]["liveStatus"], "ended")
+
+        ch_full_url = f"http://127.0.0.1:{self.b.web_app.bound_port}{p_ch['media'][0]['fullUrl']}"
+
+        # 2) Native 206 Range streaming passes straight through without buffering into RAM LRU cache
+        async with self.http.get(ch_full_url, headers={"Range": "bytes=0-15"}) as r:
+            self.assertEqual(r.status, 206)
+            self.assertEqual(r.headers.get("Content-Range"), f"bytes 0-15/{len(video_bytes)}")
+            self.assertEqual(r.headers.get("ETag"), '"ch-etag-1"')
+            self.assertEqual(r.headers.get("Accept-Ranges"), "bytes")
+            self.assertEqual(await r.read(), video_bytes[:16])
+        self.assertNotIn(("10000000000101", 0, "full"), self.b.web_app._moments_media_cache)
+
+        # 3) Out-of-range request forwards 416 Range Not Satisfiable
+        async with self.http.get(ch_full_url, headers={"Range": "bytes=99999-100000"}) as r:
+            self.assertEqual(r.status, 416)
+            self.assertEqual(r.headers.get("Content-Range"), f"bytes */{len(video_bytes)}")
+
+        # 4) Stale If-Range returns full 200 stream (not incorrectly sliced to 206)
+        async with self.http.get(
+            ch_full_url, headers={"Range": "bytes=0-15", "If-Range": '"stale-etag"'},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            self.assertEqual(await r.read(), video_bytes)
+        self.assertNotIn(("10000000000101", 0, "full"), self.b.web_app._moments_media_cache)
+
+        # 5) Conditional GET (If-None-Match without Range) forwards 304 Not Modified
+        async with self.http.get(ch_full_url, headers={"If-None-Match": '"ch-etag-1"'}) as r:
+            self.assertEqual(r.status, 304)
+            self.assertEqual(await r.read(), b"")
+
+        # 6) Missing thumb on a large Channels video never buffers full video past the thumb fallback cap
+        self.daemon.thumb_missing.add(("10000000000101", 0))
+        ch_thumb_url = f"http://127.0.0.1:{self.b.web_app.bound_port}{p_ch['media'][0]['thumbUrl']}"
+        try:
+            with patch("bridge.webapp.moments._MOMENTS_VIDEO_THUMB_FALLBACK_MAX_BYTES", 64):
+                async with self.http.get(ch_thumb_url) as r:
+                    self.assertEqual(r.status, 404)
+                    self.assertIn("不可用", (await r.json())["error"])
+        finally:
+            self.daemon.thumb_missing.discard(("10000000000101", 0))
+
+        # 7) v4.5.0 Channels error codes & moments.html liveStatus hooks
+        self.assertIn("视频号视频下载失败", _moment_api_error(WeChatError(500, "channels_download_failed", True)))
+        self.assertIn("视频号媒体超出大小限制", _moment_api_error(WeChatError(413, "channels_media_too_large", False)))
+        self.assertIn("read-state", _moment_api_error(WeChatError(403, "forbidden", False)))
+
+        html_src = load_text("moments.html")
+        for needle in ("live-badge", "makeLiveBadge", "直播中", "直播已结束", "share.liveStatus"):
             self.assertIn(needle, html_src)
         self.assertNotIn("backdrop-filter", html_src)
         self.assertNotIn(".src !== ", html_src)
