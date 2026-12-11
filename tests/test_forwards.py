@@ -3183,32 +3183,55 @@ class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
             payload = await resp.json()
 
         it_oa, _it_txt, it_tg, it_dy, it_xhs, it_nested = payload["items"]
-        # Cross-origin targets (OA, Douyin, Bilibili, plain web) and t.me omit readerUrl
-        self.assertEqual(it_oa["readerUrl"], "")
+        # Cross-origin targets (OA, Douyin, Bilibili, plain web) emit `t.me/<bot>/<app>?startapp=r_<aid>`
+        # so history.html opens them in a separate Mini App sheet inside Telegram via `web_app_open_tg_link`.
+        self.assertTrue(it_oa["readerUrl"].startswith("https://t.me/mybot/app?startapp=r_"), it_oa["readerUrl"])
         self.assertEqual(it_tg["readerUrl"], "")
-        self.assertEqual(it_dy["readerUrl"], "")
-        self.assertEqual(it_nested["nestedItems"][0]["readerUrl"], "")
+        self.assertTrue(it_dy["readerUrl"].startswith("https://t.me/mybot/app?startapp=r_"), it_dy["readerUrl"])
+        self.assertTrue(
+            it_nested["nestedItems"][0]["readerUrl"].startswith("https://t.me/mybot/app?startapp=r_"),
+            it_nested["nestedItems"][0]["readerUrl"],
+        )
+
+        async with self.http.get(f"{self.base}/?tgWebAppStartParam={it_oa['readerUrl'].rsplit('startapp=', 1)[1]}") as resp:
+            self.assertEqual(resp.status, 200)
+            self.assertIn(oa_url, await resp.text())
 
         # Same-origin Xiaohongshu keeps /read/{aid}?back=1 for cards, nested items, and inline URLs
         self.assertTrue(it_xhs["readerUrl"].startswith("/wxcall/read/") and it_xhs["readerUrl"].endswith("?back=1"))
         nested_xhs_rurl = it_nested["nestedItems"][1]["readerUrl"]
         self.assertTrue(nested_xhs_rurl.startswith("/wxcall/read/") and nested_xhs_rurl.endswith("?back=1"))
-        self.assertEqual(list(payload["readerLinks"].keys()), [xhs_url])
+        self.assertEqual(set(payload["readerLinks"].keys()), {inline_url, bili_url, xhs_url})
+        self.assertTrue(payload["readerLinks"][inline_url].startswith("https://t.me/mybot/app?startapp=r_"))
+        self.assertTrue(payload["readerLinks"][bili_url].startswith("https://t.me/mybot/app?startapp=r_"))
         self.assertTrue(payload["readerLinks"][xhs_url].endswith("?back=1"))
+        self.assertNotIn(tg_url, payload["readerLinks"])
 
-        self.b.cfg.bridge.xhs_reader = False
+        self.b.cfg.bridge.links_in_app = False
         try:
+            async with self.http.post(f"{self.base}/history/{hid}/data", json={"initData": good_init}) as resp:
+                self.assertEqual(resp.status, 200)
+                payload_links_off = await resp.json()
+            self.assertEqual(payload_links_off["items"][0]["readerUrl"], "")
+            self.assertNotIn(inline_url, payload_links_off["readerLinks"])
+            self.assertTrue(payload_links_off["readerLinks"][bili_url].startswith("https://t.me/mybot/app?startapp=r_"))
+            self.assertTrue(payload_links_off["readerLinks"][xhs_url].endswith("?back=1"))
+
+            self.b.cfg.bridge.xhs_reader = False
             async with self.http.post(f"{self.base}/history/{hid}/data", json={"initData": good_init}) as resp:
                 self.assertEqual(resp.status, 200)
                 payload_off = await resp.json()
             self.assertEqual(payload_off["items"][4]["readerUrl"], "")
-            self.assertEqual(payload_off["readerLinks"], {})
+            self.assertEqual(list(payload_off["readerLinks"].keys()), [bili_url])
         finally:
+            self.b.cfg.bridge.links_in_app = True
             self.b.cfg.bridge.xhs_reader = True
 
         html_src = load_text("history.html")
         self.assertIn("openShareUrl(item.url, item.readerUrl || '')", html_src)
         self.assertIn("openShareUrl(u, readerLinks[u] || '')", html_src)
+        self.assertIn("if (/^https:\\/\\/t\\.me(\\/|$)/i.test(readerUrl))", html_src)
+        self.assertIn("post('web_app_open_tg_link', {path_full: rp})", html_src)
         self.assertIn("mp\\.weixin\\.qq\\.com", html_src)
 
 

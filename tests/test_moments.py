@@ -1373,12 +1373,24 @@ class MomentsMiniAppTests(unittest.IsolatedAsyncioTestCase):
             data = await r.json()
         by_id = {p["id"]: p for p in data["items"]}
 
-        # Cross-origin redirecting targets (OA, Bilibili, Douyin) and t.me omit readerUrl
-        # so moments.html opens them via web_app_open_link / web_app_open_tg_link without leaving Moments.
-        self.assertEqual(by_id["10000000000088"]["share"]["readerUrl"], "")
+        # Cross-origin redirecting targets (OA, Bilibili, Douyin) emit `t.me/<bot>/<app>?startapp=r_<aid>`
+        # so moments.html launches them in a separate Mini App sheet via `web_app_open_tg_link` (staying inside
+        # Telegram without jumping to an external browser or closing Moments); t.me links stay native (`""`).
+        oa_reader_url = by_id["10000000000088"]["share"]["readerUrl"]
+        bili_reader_url = by_id["10000000000090"]["share"]["readerUrl"]
+        dy_reader_url = by_id["10000000000095"]["share"]["readerUrl"]
+        self.assertTrue(oa_reader_url.startswith("https://t.me/mybot/app?startapp=r_"), oa_reader_url)
+        self.assertTrue(bili_reader_url.startswith("https://t.me/mybot/app?startapp=r_"), bili_reader_url)
+        self.assertTrue(dy_reader_url.startswith("https://t.me/mybot/app?startapp=r_"), dy_reader_url)
         self.assertEqual(by_id["10000000000089"]["share"]["readerUrl"], "")
-        self.assertEqual(by_id["10000000000090"]["share"]["readerUrl"], "")
-        self.assertEqual(by_id["10000000000095"]["share"]["readerUrl"], "")
+
+        # Opening the OA startapp deep link serves redirect.html that upgrades mp.weixin.qq.com to https
+        oa_start = oa_reader_url.rsplit("startapp=", 1)[1]
+        async with self.http.get(f"{self.base}/?tgWebAppStartParam={oa_start}") as r:
+            self.assertEqual(r.status, 200)
+            oa_page = await r.text()
+        self.assertIn("location.replace", oa_page)
+        self.assertIn(oa_url, oa_page)
 
         # Same-origin Xiaohongshu reader still emits /read/{aid}?back=1 (native BackButton returns to Moments)
         xhs_reader_url = by_id["10000000000096"]["share"]["readerUrl"]
@@ -1387,19 +1399,32 @@ class MomentsMiniAppTests(unittest.IsolatedAsyncioTestCase):
             xhs_reader_url,
         )
 
-        # Disabling xhs_reader stops emitting readerUrl for Xiaohongshu cards too
-        self.b.cfg.bridge.xhs_reader = False
+        # Disabling links_in_app stops emitting readerUrl for OA cards while keeping Bilibili & Xiaohongshu
+        self.b.cfg.bridge.links_in_app = False
         try:
             async with self.http.post(f"{self.base}/moments/feed/data", json={"ticket": data["ticket"]}) as r:
                 self.assertEqual(r.status, 200)
-                data_off = await r.json()
-            p_xhs_off = next(p for p in data_off["items"] if p["id"] == "10000000000096")
+                data_links_off = await r.json()
+            off_by_id = {p["id"]: p for p in data_links_off["items"]}
+            self.assertEqual(off_by_id["10000000000088"]["share"]["readerUrl"], "")
+            self.assertTrue(off_by_id["10000000000090"]["share"]["readerUrl"].startswith("https://t.me/mybot/app?startapp=r_"))
+            self.assertTrue(off_by_id["10000000000096"]["share"]["readerUrl"].endswith("?back=1"))
+
+            # Disabling both xhs_reader and links_in_app clears Xiaohongshu readerUrl too
+            self.b.cfg.bridge.xhs_reader = False
+            async with self.http.post(f"{self.base}/moments/feed/data", json={"ticket": data["ticket"]}) as r:
+                self.assertEqual(r.status, 200)
+                data_all_off = await r.json()
+            p_xhs_off = next(p for p in data_all_off["items"] if p["id"] == "10000000000096")
             self.assertEqual(p_xhs_off["share"]["readerUrl"], "")
         finally:
+            self.b.cfg.bridge.links_in_app = True
             self.b.cfg.bridge.xhs_reader = True
 
         html_src = load_text("moments.html")
         self.assertIn("openShareUrl(openTarget, share.readerUrl || '')", html_src)
+        self.assertIn("if (/^https:\\/\\/t\\.me(\\/|$)/i.test(readerUrl))", html_src)
+        self.assertIn("postTg('web_app_open_tg_link', {path_full: rp})", html_src)
         self.assertIn("window.addEventListener('pageshow'", html_src)
         self.assertIn("mp\\.weixin\\.qq\\.com", html_src)
 

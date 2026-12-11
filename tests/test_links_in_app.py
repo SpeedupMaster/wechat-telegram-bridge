@@ -141,14 +141,17 @@ class MiniAppWebTests(unittest.IsolatedAsyncioTestCase):
         xhs_url = "https://www.xiaohongshu.com/explore/66112233445566778899aabb"
         tg_url = "https://t.me/mychannel/42"
 
-        # 1) With back=True (Moments / Favorites / History), only same-origin reader URLs (Xiaohongshu)
-        #    emit `/read/{aid}?back=1` (without eager prefetch); cross-origin redirect links (OA, plain web,
-        #    Bilibili, Douyin) return "" so the caller opens them via web_app_open_link and preserves Back UX.
+        # 1) With back=True (Moments / Favorites / History):
+        #    - Same-origin reader URLs (Xiaohongshu) emit `/read/{aid}?back=1` (native BackButton returns cleanly).
+        #    - Cross-origin redirect/player targets (OA, plain web, Bilibili, Douyin) emit the `t.me/<bot>/<app>?startapp=r_<aid>`
+        #      Mini App deep link (without eager prefetch) so callers launch them inside Telegram via `web_app_open_tg_link`
+        #      instead of jumping to an external browser, while keeping the caller Mini App open underneath.
+        #    - Telegram-native links (`t.me/...`) return "".
         with mock.patch.object(A, "fetch_article", side_effect=AssertionError("must not eagerly prefetch")):
-            self.assertEqual(self.web.reader_page_url(oa_url, back=True), "")
-            self.assertEqual(self.web.reader_page_url(plain_url, back=True), "")
-            self.assertEqual(self.web.reader_page_url(bili_url, back=True), "")
-            self.assertEqual(self.web.reader_page_url(dy_url, back=True), "")
+            oa_back = self.web.reader_page_url(oa_url, back=True)
+            plain_back = self.web.reader_page_url(plain_url, back=True)
+            bili_back = self.web.reader_page_url(bili_url, back=True)
+            dy_back = self.web.reader_page_url(dy_url, back=True)
             self.assertEqual(self.web.reader_page_url(tg_url, back=True), "")
             xhs_path = self.web.reader_page_url(xhs_url, back=True)
             # Non-back reader_page_url & chat article_link keep all redirect/player targets unchanged
@@ -157,20 +160,27 @@ class MiniAppWebTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNotNone(self.web.article_link(oa_url))
             await asyncio.sleep(0.05)
 
+        tg_reader_re = r"https://t\.me/mybot/app\?startapp=r_[A-Za-z0-9]{16}"
+        self.assertTrue(re.fullmatch(tg_reader_re, oa_back), oa_back)
+        self.assertTrue(re.fullmatch(tg_reader_re, plain_back), plain_back)
+        self.assertTrue(re.fullmatch(tg_reader_re, bili_back), bili_back)
+        self.assertTrue(re.fullmatch(tg_reader_re, dy_back), dy_back)
         self.assertTrue(re.fullmatch(r"/wxcall/read/[A-Za-z0-9]{16}\?back=1", xhs_path), xhs_path)
         self.assertTrue(re.fullmatch(r"/wxcall/read/[A-Za-z0-9]{16}", oa_direct), oa_direct)
         self.assertTrue(re.fullmatch(r"/wxcall/read/[A-Za-z0-9]{16}", bili_direct), bili_direct)
 
-        # 2) Direct OA /read/{aid} still serves redirect.html (chat cards unaffected)
-        async with self.http.get(f"http://127.0.0.1:{self.web.bound_port}{oa_direct}") as r:
+        # 2) Opening the emitted OA `startapp=r_<aid>` deep link serves redirect.html (upgrades mp.weixin.qq.com to https)
+        oa_start = oa_back.rsplit("startapp=", 1)[1]
+        async with self.http.get(f"{self.base}/?tgWebAppStartParam={oa_start}") as r:
             self.assertEqual(r.status, 200)
             oa_page = await r.text()
         self.assertIn("location.replace", oa_page)
         self.assertIn("mp\\.weixin\\.qq\\.com", oa_page)
 
-        # 3) Direct Bilibili /read/{aid} still serves player.html (chat cards unaffected)
+        # 3) Opening the emitted Bilibili `startapp=r_<aid>` deep link serves player.html
+        bili_start = bili_back.rsplit("startapp=", 1)[1]
         with mock.patch.object(A, "fetch_article", side_effect=mock.AsyncMock(return_value=bilibili.article_for(BV))):
-            async with self.http.get(f"http://127.0.0.1:{self.web.bound_port}{bili_direct}") as r:
+            async with self.http.get(f"{self.base}/?tgWebAppStartParam={bili_start}") as r:
                 self.assertEqual(r.status, 200)
                 player_page = await r.text()
         self.assertIn(f"https://player.bilibili.com/player.html?bvid={BV}", player_page)
@@ -203,22 +213,38 @@ class MiniAppWebTests(unittest.IsolatedAsyncioTestCase):
                 fb_direct_page = await r.text()
             self.assertIn("window.location.replace", fb_direct_page)
 
-        # 5) Respects xhs_reader=False for back=True and links_in_app=False for direct back=False
+        # 5) Respects xhs_reader=False, links_in_app=False, and missing app_name
         self.b.cfg.bridge.xhs_reader = False
         try:
+            # With links_in_app=True, XHS falls back to the plain t.me Mini App handoff link
+            self.assertTrue(re.fullmatch(tg_reader_re, self.web.reader_page_url(xhs_url, back=True)))
+            self.b.cfg.bridge.links_in_app = False
             self.assertEqual(self.web.reader_page_url(xhs_url, back=True), "")
         finally:
             self.b.cfg.bridge.xhs_reader = True
+            self.b.cfg.bridge.links_in_app = True
 
         self.b.cfg.bridge.links_in_app = False
         try:
+            self.assertEqual(self.web.reader_page_url(oa_url, back=True), "")
             self.assertEqual(self.web.reader_page_url(oa_url, back=False), "")
+            self.assertTrue(re.fullmatch(tg_reader_re, self.web.reader_page_url(bili_url, back=True)))
             self.assertTrue(self.web.reader_page_url(bili_url, back=False).startswith("/wxcall/read/"))
             self.assertTrue(self.web.reader_page_url(xhs_url, back=True).startswith("/wxcall/read/"))
         finally:
             self.b.cfg.bridge.links_in_app = True
 
-        # 6) Inline & Markdown URL extractors match frontend boundary rules; back=True maps only same-origin readers
+        orig_app_name = self.web.app_name
+        self.web.app_name = ""
+        try:
+            # Without a configured BotFather Mini App short name, cross-origin links fall back to ""
+            self.assertEqual(self.web.reader_page_url(oa_url, back=True), "")
+            self.assertEqual(self.web.reader_page_url(bili_url, back=True), "")
+            self.assertTrue(self.web.reader_page_url(xhs_url, back=True).endswith("?back=1"))
+        finally:
+            self.web.app_name = orig_app_name
+
+        # 6) Inline & Markdown URL extractors match frontend boundary rules; back=True maps same-origin and t.me deep links
         self.assertEqual(
             extract_inline_urls("看这篇 https://mp.weixin.qq.com/s/abc123，还有 (https://example.com/x)."),
             ["https://mp.weixin.qq.com/s/abc123", "https://example.com/x"],
@@ -230,8 +256,12 @@ class MiniAppWebTests(unittest.IsolatedAsyncioTestCase):
         mapped = self.web.reader_links_for_urls(
             [oa_url, bili_url, dy_url, xhs_url, tg_url], back=True,
         )
-        self.assertEqual(list(mapped.keys()), [xhs_url])
+        self.assertEqual(set(mapped.keys()), {oa_url, bili_url, dy_url, xhs_url})
+        self.assertTrue(re.fullmatch(tg_reader_re, mapped[oa_url]))
+        self.assertTrue(re.fullmatch(tg_reader_re, mapped[bili_url]))
+        self.assertTrue(re.fullmatch(tg_reader_re, mapped[dy_url]))
         self.assertTrue(mapped[xhs_url].endswith("?back=1"))
+        self.assertNotIn(tg_url, mapped)
 
 
 if __name__ == "__main__":

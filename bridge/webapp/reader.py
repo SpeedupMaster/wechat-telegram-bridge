@@ -70,7 +70,7 @@ class ReaderWebMixin:
             return "link"
         return None
 
-    def article_link(self, url: str | None) -> str | None:
+    def article_link(self, url: str | None, *, prefetch: bool = True) -> str | None:
         """t.me Mini App link for a link card's button (None = keep the plain URL)."""
         kind = self.reader_kind(url) if self.app_name else None
         me = getattr(self.bridge, "bot_me", None)
@@ -79,7 +79,7 @@ class ReaderWebMixin:
         # other pages keep their exact URL; site readers use the canonical https form
         key = articles.normalize_url(url) if kind == "fetch" else url.strip()
         aid = self.bridge.store.article_id(key)
-        if kind == "fetch":  # share tokens expire; resolve while the card is fresh
+        if prefetch and kind == "fetch":  # share tokens expire; resolve while the card is fresh
             self._prefetch(key)
         return f"https://t.me/{me.username}/{quote(self.app_name)}?startapp={READER_PREFIX}{aid}"
 
@@ -94,28 +94,34 @@ class ReaderWebMixin:
         return bool(cfg.xhs_reader and xhs.is_note_url(url))
 
     def reader_page_url(self, url: str | None, *, back: bool = False) -> str:
-        """Same-origin `/read/{aid}` URL for opening a link in place inside an already-open Mini App.
+        """Mini App reader URL for opening a link from an already-open Mini App (Moments, Favorites, History).
 
-        When `back=True` (Moments, Favorites, History), only URLs rendered on our own origin
-        (currently Xiaohongshu notes) return a `/read/{aid}?back=1` path so Telegram's native
-        BackButton returns cleanly to the caller page. Cross-origin redirecting links (Official
-        Account articles, ordinary web pages, Douyin/Bilibili embed players) return `""` so the
-        caller opens them via `web_app_open_link` without leaving the Mini App or losing scroll state.
+        When `back=True`:
+        - Same-origin reader URLs (currently Xiaohongshu notes) return `/read/{aid}?back=1` so the page
+          opens in place and Telegram's native BackButton returns cleanly to the caller.
+        - Cross-origin redirecting targets (Official Account articles, ordinary web pages when
+          `links_in_app=True`, Douyin/Bilibili embed players) return the `https://t.me/<bot>/<app>?startapp=r_<aid>`
+          Mini App deep link (without eager prefetch) when `app_name` and `bot_me` are available. The caller
+          opens it via `web_app_open_tg_link`, launching a separate Mini App sheet inside Telegram instead of
+          jumping to an external browser (as `web_app_open_link` forces on iOS/Desktop) while keeping the
+          caller Mini App and its scroll state intact.
+        - Otherwise (disabled in config, Telegram-native link, or no `app_name`/`bot_me`), returns `""`.
         """
         if back:
-            if not self.supports_same_origin_reader(url):
-                return ""
-            kind = "fetch"
-        else:
-            kind = self.reader_kind(url)
-            if kind is None:
-                return ""
+            if self.supports_same_origin_reader(url):
+                key = articles.normalize_url(url)
+                aid = self.bridge.store.article_id(key)
+                return f"{self.prefix}/read/{aid}?back=1"
+            return self.article_link(url, prefetch=False) or ""
+        kind = self.reader_kind(url)
+        if kind is None:
+            return ""
         key = articles.normalize_url(url) if kind == "fetch" else url.strip()
         aid = self.bridge.store.article_id(key)
-        return f"{self.prefix}/read/{aid}?back=1" if back else f"{self.prefix}/read/{aid}"
+        return f"{self.prefix}/read/{aid}"
 
     def reader_links_for_urls(self, urls: Iterable[str], *, back: bool = False) -> dict[str, str]:
-        """Map each eligible raw URL to its same-origin `/read/{aid}` Mini App path."""
+        """Map each eligible raw URL to its Mini App reader path or `t.me` Mini App deep link."""
         out: dict[str, str] = {}
         for raw in urls:
             u = (raw or "").strip()

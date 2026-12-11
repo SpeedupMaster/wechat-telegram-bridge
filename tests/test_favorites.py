@@ -1207,14 +1207,19 @@ class FavoritesMiniAppTests(unittest.IsolatedAsyncioTestCase):
         )
         good_init = _make_init_data(self.bot_token, 999)
 
-        # OA & Bilibili links omit readerUrl so favorites.html uses web_app_open_link (keeps Favorites open)
+        # OA & Bilibili links emit `t.me/<bot>/<app>?startapp=r_<aid>` so favorites.html opens them in a
+        # separate Mini App sheet inside Telegram via web_app_open_tg_link (keeps Favorites open underneath).
         async with self.http.post(
             f"{self.base}/favorites/list/data",
             json={"action": "detail", "favId": 120, "initData": good_init},
         ) as r:
             self.assertEqual(r.status, 200)
             d_link = await r.json()
-        self.assertEqual(d_link["item"]["link"]["readerUrl"], "")
+        oa_rurl = d_link["item"]["link"]["readerUrl"]
+        self.assertTrue(oa_rurl.startswith("https://t.me/mybot/app?startapp=r_"), oa_rurl)
+        async with self.http.get(f"{self.base}/?tgWebAppStartParam={oa_rurl.rsplit('startapp=', 1)[1]}") as r:
+            self.assertEqual(r.status, 200)
+            self.assertIn(oa_url, await r.text())
 
         async with self.http.post(
             f"{self.base}/favorites/list/data",
@@ -1222,7 +1227,7 @@ class FavoritesMiniAppTests(unittest.IsolatedAsyncioTestCase):
         ) as r:
             self.assertEqual(r.status, 200)
             d_bili = await r.json()
-        self.assertEqual(d_bili["item"]["link"]["readerUrl"], "")
+        self.assertTrue(d_bili["item"]["link"]["readerUrl"].startswith("https://t.me/mybot/app?startapp=r_"))
 
         # Same-origin Xiaohongshu link keeps /read/{aid}?back=1
         async with self.http.post(
@@ -1241,11 +1246,23 @@ class FavoritesMiniAppTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(r.status, 200)
             d_note = await r.json()
         rlinks = d_note["item"]["readerLinks"]
-        self.assertEqual(list(rlinks.keys()), [xhs_url])
+        self.assertEqual(set(rlinks.keys()), {md_url, bili_url, dy_url, xhs_url})
+        self.assertTrue(rlinks[md_url].startswith("https://t.me/mybot/app?startapp=r_"))
+        self.assertTrue(rlinks[bili_url].startswith("https://t.me/mybot/app?startapp=r_"))
+        self.assertTrue(rlinks[dy_url].startswith("https://t.me/mybot/app?startapp=r_"))
         self.assertTrue(rlinks[xhs_url].startswith("/wxcall/read/") and rlinks[xhs_url].endswith("?back=1"))
+        self.assertNotIn(tg_url, rlinks)
 
-        self.b.cfg.bridge.xhs_reader = False
+        self.b.cfg.bridge.links_in_app = False
         try:
+            async with self.http.post(
+                f"{self.base}/favorites/list/data",
+                json={"action": "detail", "favId": 120, "ticket": d_note["ticket"]},
+            ) as r:
+                self.assertEqual(r.status, 200)
+                d_oa_off = await r.json()
+            self.assertEqual(d_oa_off["item"]["link"]["readerUrl"], "")
+            self.b.cfg.bridge.xhs_reader = False
             async with self.http.post(
                 f"{self.base}/favorites/list/data",
                 json={"action": "detail", "favId": 122, "ticket": d_note["ticket"]},
@@ -1254,11 +1271,14 @@ class FavoritesMiniAppTests(unittest.IsolatedAsyncioTestCase):
                 d_off = await r.json()
             self.assertEqual(d_off["item"]["link"]["readerUrl"], "")
         finally:
+            self.b.cfg.bridge.links_in_app = True
             self.b.cfg.bridge.xhs_reader = True
 
         html_src = load_text("favorites.html")
         self.assertIn("openShareUrl(fav.link.url, fav.link.readerUrl || '')", html_src)
         self.assertIn("openShareUrl(href, readerLinks && readerLinks[href])", html_src)
+        self.assertIn("if (/^https:\\/\\/t\\.me(\\/|$)/i.test(readerUrl))", html_src)
+        self.assertIn("postTg('web_app_open_tg_link', {path_full: rp})", html_src)
         self.assertIn("mp\\.weixin\\.qq\\.com", html_src)
 
     async def test_v44_favorites_profile_busy_auto_retry_and_friendly_errors(self):
