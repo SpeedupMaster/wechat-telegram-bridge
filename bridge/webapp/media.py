@@ -8,6 +8,8 @@ import re
 import time
 from urllib.parse import quote
 
+from aiohttp import web
+
 from ..formatting import _avatar_photo
 from ..wechat import is_group_id, is_wecom_group_id
 
@@ -65,8 +67,86 @@ def _content_disposition_attachment(filename: str) -> str:
     return f'attachment; filename="{ascii_name}"; filename*=UTF-8\'\'{quote(clean, safe="")}'
 
 
+async def _proxy_passthrough_stream(
+    request: web.Request,
+    upstream,
+    *,
+    default_mime: str,
+    download_name: str = "",
+    as_download: bool = False,
+    cache_control: str = "private, max-age=300",
+    chunk_size: int = 65536,
+) -> web.StreamResponse:
+    """Zero-buffer proxy for an upstream `GET`/`HEAD` media stream (`304`, `416`, `206`, `200`, `HEAD`)."""
+    up_status = upstream.status_code
+    up_etag = (upstream.headers.get("etag") or "").strip()
+    up_cr = (upstream.headers.get("content-range") or "").strip()
+    up_cl_raw = (upstream.headers.get("content-length") or "").strip()
+    up_cl = int(up_cl_raw) if up_cl_raw.isdigit() else None
+    mime = (
+        upstream.headers.get("content-type") or default_mime
+    ).split(";")[0].strip().lower() or default_mime
+
+    if up_status == 304:
+        h304 = {
+            "Cache-Control": f"{cache_control}, immutable" if "immutable" not in cache_control else cache_control,
+            "X-Content-Type-Options": "nosniff",
+            "Accept-Ranges": "bytes",
+        }
+        if up_etag:
+            h304["ETag"] = up_etag
+        return web.Response(status=304, headers=h304)
+
+    if up_status == 416:
+        h416 = {"Cache-Control": "no-store", "Accept-Ranges": "bytes"}
+        if up_cr:
+            h416["Content-Range"] = up_cr
+        if up_etag:
+            h416["ETag"] = up_etag
+        return web.Response(status=416, headers=h416)
+
+    headers = {
+        "Cache-Control": cache_control,
+        "X-Content-Type-Options": "nosniff",
+        "Accept-Ranges": "bytes",
+        "Content-Type": mime,
+    }
+    if up_etag:
+        headers["ETag"] = up_etag
+    if up_cr:
+        headers["Content-Range"] = up_cr
+    if as_download:
+        headers["Content-Disposition"] = _content_disposition_attachment(download_name)
+    resp = web.StreamResponse(status=up_status, headers=headers)
+    if up_cl is not None:
+        resp.content_length = up_cl
+    await resp.prepare(request)
+    if request.method == "HEAD":
+        await resp.write_eof()
+        return resp
+    try:
+        async for chunk in upstream.aiter_bytes(chunk_size):
+            if chunk:
+                await resp.write(chunk)
+        await resp.write_eof()
+    except (ConnectionResetError, BrokenPipeError):
+        pass
+    return resp
+
+
 class WebAvatarMixin:
-    """Cached WeChat avatar fetch/decode shared by the History and Moments Mini Apps."""
+    """Cached WeChat avatar fetch/decode and shared media capability checks mixed into `WebApp`."""
+
+    async def _video_stream_v46_supported(self) -> bool:
+        """Detect whether the daemon supports v4.6.0 on-demand HTTP Range video streaming on `/media/{id}/content`."""
+        now = time.monotonic()
+        cached = getattr(self, "_video_stream_v46_supported_cache", None)
+        if cached is not None and now - cached[1] < 60.0:
+            return cached[0]
+        ver = await self.bridge.wx.daemon_version()
+        supported = bool(ver is not None and ver >= (4, 6, 0))
+        self._video_stream_v46_supported_cache = (supported, now)
+        return supported
 
     def _remember_openim_room(self, uid: str, room_id: str) -> None:
         if not uid or not uid.endswith("@openim") or not is_group_id(room_id):

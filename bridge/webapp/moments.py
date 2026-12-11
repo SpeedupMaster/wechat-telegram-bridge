@@ -1913,12 +1913,13 @@ class MomentsWebMixin:
     async def _proxy_moment_media_stream(
         self, request: web.Request, pid: str, idx: int, variant: str,
     ) -> web.StreamResponse:
-        """Stream Moments video / large media directly from daemon with HTTP Range pass-through (v4.5.0+).
+        """Stream Moments video / large media directly from daemon with HTTP Range & HEAD pass-through (v4.5.0+/v4.6.0+).
 
         When an older daemon (< 4.5.0) ignores `Range` and replies `200 OK` with a small video
         (<= `_MOMENTS_MEDIA_CACHE_ITEM_MAX_BYTES`), slices and caches it for iOS Safari `206` compatibility;
-        larger responses and native `206` streams are forwarded chunk-by-chunk with bounded constant RAM.
+        larger responses, `HEAD` probes, and native `206` streams are forwarded with bounded constant RAM.
         """
+        is_head = request.method == "HEAD"
         range_hdr = (request.headers.get("Range") or "").strip() or None
         if_range_hdr = (request.headers.get("If-Range") or "").strip() or None
         inm_hdr = None if range_hdr else ((request.headers.get("If-None-Match") or "").strip() or None)
@@ -1930,6 +1931,7 @@ class MomentsWebMixin:
                 range_header=range_hdr,
                 if_range=if_range_hdr,
                 if_none_match=inm_hdr,
+                method="HEAD" if is_head else "GET",
             ) as upstream:
                 up_status = upstream.status_code
                 up_etag = (upstream.headers.get("etag") or "").strip()
@@ -1973,11 +1975,14 @@ class MomentsWebMixin:
                         hdrs["ETag"] = up_etag
                     if status == 206 and up_cr:
                         hdrs["Content-Range"] = up_cr
-                    if include_cl and up_cl is not None:
-                        hdrs["Content-Length"] = str(up_cl)
                     resp = web.StreamResponse(status=status, headers=hdrs)
                     resp.content_type = mime
+                    if include_cl and up_cl is not None:
+                        resp.content_length = up_cl
                     await resp.prepare(request)
+                    if is_head:
+                        await resp.write_eof()
+                        return resp
                     try:
                         if prefix_bytes:
                             await resp.write(prefix_bytes)
@@ -1989,7 +1994,11 @@ class MomentsWebMixin:
                         pass
                     return resp
 
-                # Native v4.5.0+ 206 Partial Content: stream directly with zero full-file buffering.
+                # HEAD probes return authoritative metadata headers with no body and never buffer into RAM cache.
+                if is_head:
+                    return await _stream_through(up_status)
+
+                # Native v4.5.0+/v4.6.0+ 206 Partial Content: stream directly with zero full-file buffering.
                 if up_status == 206:
                     return await _stream_through(206)
 
@@ -2080,10 +2089,11 @@ class MomentsWebMixin:
             variant = "full"
         idx = int(idx_s)
 
+        is_head = request.method == "HEAD"
         cached = self._get_cached_moment_media((pid, idx, variant))
-        if cached is None and variant == "full" and hasattr(self.bridge.wx, "open_moment_media_stream"):
+        if cached is None and hasattr(self.bridge.wx, "open_moment_media_stream"):
             is_video = self._moments_media_kinds.get((pid, idx)) == "video"
-            if is_video or request.headers.get("Range"):
+            if is_head or (variant == "full" and (is_video or request.headers.get("Range"))):
                 return await self._proxy_moment_media_stream(request, pid, idx, variant)
 
         try:

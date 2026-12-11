@@ -89,6 +89,8 @@ MOMENT_ERRORS = {
     "channels_post_unavailable": "该视频号动态暂时不可用",
     "channels_range_not_satisfiable": "视频分段范围无效",
     "channels_unsupported_media": "暂不支持播放该视频号媒体类型",
+    # agent-wechat v4.6.0: expired CDN media error surfaced from /download*
+    "media_expired": "该朋友圈媒体已过期，无法播放",
 }
 
 

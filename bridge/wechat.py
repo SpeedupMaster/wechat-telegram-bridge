@@ -1375,8 +1375,9 @@ class WeChatClient:
         if_none_match: str | None = None,
         download: bool = False,
         filename: str | None = None,
+        method: str = "GET",
     ) -> AsyncIterator[httpx.Response]:
-        """Stream a verified daemon media asset (`GET /media/{id}/content`) with Range pass-through."""
+        """Stream a daemon media asset (`GET`/`HEAD /media/{id}/content`; v4.6.0+ streams uncached videos on demand)."""
         params: dict[str, Any] = {}
         if representation in ("original", "preview"):
             params["representation"] = representation
@@ -1390,6 +1391,7 @@ class WeChatClient:
             range_header=range_header,
             if_range=if_range,
             if_none_match=if_none_match,
+            method=method,
         ) as resp:
             yield resp
 
@@ -1404,8 +1406,9 @@ class WeChatClient:
         if_none_match: str | None = None,
         download: bool = False,
         filename: str | None = None,
+        method: str = "GET",
     ) -> AsyncIterator[httpx.Response]:
-        """Stream a Channels favorite's cover or video (`GET /favorites/{id}/channels/content`, >= 4.5.0)."""
+        """Stream a Channels favorite's cover or video (`GET`/`HEAD /favorites/{id}/channels/content`, >= 4.5.0)."""
         params: dict[str, Any] = {}
         if variant in ("full", "thumb"):
             params["variant"] = variant
@@ -1419,6 +1422,7 @@ class WeChatClient:
             range_header=range_header,
             if_range=if_range,
             if_none_match=if_none_match,
+            method=method,
         ) as resp:
             yield resp
 
@@ -1507,8 +1511,10 @@ class WeChatClient:
         range_header: str | None = None,
         if_range: str | None = None,
         if_none_match: str | None = None,
+        method: str = "GET",
     ) -> AsyncIterator[httpx.Response]:
-        """Stream a media content endpoint from the daemon with Range/If-Range/If-None-Match pass-through."""
+        """Stream a media content endpoint from the daemon with Range/If-Range/If-None-Match & HEAD pass-through."""
+        req_method = "HEAD" if str(method or "GET").upper() == "HEAD" else "GET"
         req_headers: dict[str, str] = {"Accept-Encoding": "identity"}
         if range_header:
             req_headers["Range"] = range_header
@@ -1522,7 +1528,7 @@ class WeChatClient:
         resp: httpx.Response | None = None
         for attempt in range(len(delays) + 1):
             ctx = self.http.stream(
-                "GET",
+                req_method,
                 self.base + path,
                 params=params or None,
                 headers=req_headers,
@@ -1535,8 +1541,8 @@ class WeChatClient:
                     raise
                 delay = delays[attempt]
                 log.warning(
-                    "WeChat GET %s stream failed (%s: %s); retrying in %.1fs (%d/%d)",
-                    path, type(e).__name__, e, delay, attempt + 1, len(delays),
+                    "WeChat %s %s stream failed (%s: %s); retrying in %.1fs (%d/%d)",
+                    req_method, path, type(e).__name__, e, delay, attempt + 1, len(delays),
                 )
                 if delay > 0:
                     await asyncio.sleep(delay)
@@ -1550,8 +1556,8 @@ class WeChatClient:
                 if attempt < len(delays) and err.retryable and err.status >= 500:
                     delay = delays[attempt]
                     log.warning(
-                        "WeChat GET %s stream failed (%s); retrying in %.1fs (%d/%d)",
-                        path, err, delay, attempt + 1, len(delays),
+                        "WeChat %s %s stream failed (%s); retrying in %.1fs (%d/%d)",
+                        req_method, path, err, delay, attempt + 1, len(delays),
                     )
                     if delay > 0:
                         await asyncio.sleep(delay)
@@ -1578,8 +1584,9 @@ class WeChatClient:
         if_none_match: str | None = None,
         download: bool = False,
         filename: str | None = None,
+        method: str = "GET",
     ) -> AsyncIterator[httpx.Response]:
-        """Stream one Moments media item (photo, video, Channels video or cover) with HTTP Range pass-through."""
+        """Stream one Moments media item (photo, video, Channels video or cover) with HTTP Range & HEAD pass-through."""
         params: dict[str, Any] = {}
         if variant in ("full", "thumb"):
             params["variant"] = variant
@@ -1593,6 +1600,7 @@ class WeChatClient:
             range_header=range_header,
             if_range=if_range,
             if_none_match=if_none_match,
+            method=method,
         ) as resp:
             yield resp
 
@@ -2638,6 +2646,73 @@ def _pick(assets: list[dict], mtype: int) -> dict | None:
     ok = [a for a in assets if a.get("state") == "available" and _eligible_asset(a, mtype)]
     ok.sort(key=lambda a: order.index(v) if (v := a.get("actualVariant") or a.get("variant")) in order else 99)
     return ok[0] if ok else None
+
+
+def select_streamable_video_asset(
+    items: list[dict],
+    max_bytes: int,
+    *,
+    variant_order: tuple[str, ...] = ("original", "normal"),
+) -> dict | str | None:
+    """Pick a video `MediaAsset` streamable via `GET/HEAD /media/{id}/content` on agent-wechat >= 4.6.0.
+
+    Prefers already-cached (`state == "available"`) assets over uncached streamable ones so local
+    verified copies are served straight from disk without CDN traffic. Returns a `MediaAsset` dict,
+    a machine-readable/Chinese terminal error string, or `None` when callers should fall back to
+    an explicit media-transfer job.
+    """
+    def _is_video_asset(a: dict) -> bool:
+        variant = a.get("actualVariant") or a.get("variant")
+        kind = a.get("kind")
+        ct = (a.get("contentType") or "").split(";")[0].strip().lower()
+        return variant != "thumbnail" and (kind is None or kind == "video") and not ct.startswith("image/")
+
+    video_items = [a for a in items if isinstance(a, dict) and _is_video_asset(a)]
+    if not video_items:
+        return "unsupported_media"
+
+    def _within_size(a: dict) -> bool:
+        return (a.get("byteLength") or 0) <= max_bytes and (a.get("advertisedByteLength") or 0) <= max_bytes
+
+    def _streamable(a: dict) -> bool:
+        return bool(a.get("id")) and (a.get("state") == "available" or _asset_can_fetch(a))
+
+    # 1) Prefer already-cached copies first, in variant order, then any other cached video asset.
+    cached = [a for a in video_items if a.get("state") == "available" and a.get("id") and _within_size(a)]
+    for v in variant_order:
+        for a in cached:
+            if (a.get("actualVariant") or a.get("variant")) == v:
+                return a
+    if cached:
+        return cached[0]
+
+    # 2) Otherwise pick an uncached streamable video asset in variant order.
+    streamable = [a for a in video_items if _streamable(a) and _within_size(a)]
+    for v in variant_order:
+        for a in streamable:
+            if (a.get("actualVariant") or a.get("variant")) == v:
+                return a
+    if streamable:
+        return streamable[0]
+
+    # 3) Classify terminal failure reasons without starting a futile transfer job.
+    big = [
+        a for a in video_items
+        if (a.get("advertisedByteLength") or 0) > max_bytes or (a.get("byteLength") or 0) > max_bytes
+    ]
+    if len(big) == len(video_items):
+        return "文件太大"
+    states = {a.get("state") for a in video_items}
+    if not any(a.get("state") == "available" or _asset_can_fetch(a) for a in video_items):
+        reasons = [a["reason"] for a in video_items if a.get("reason")]
+        if reasons:
+            return reasons[0]
+        if "cancelled" in states:
+            return "media_cancelled"
+        if "expired" in states:
+            return "media_expired"
+        return "下载失败" if "failed" in states else "unsupported_media"
+    return None
 
 
 def _ext(mime: str) -> str:

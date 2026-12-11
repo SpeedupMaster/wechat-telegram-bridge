@@ -314,7 +314,7 @@ class MomentsDaemon(FakeDaemon):
         if len(rest) == 2 and rest[0] == "operations" and rest[1] in self.moment_ops and m == "GET":
             return httpx.Response(200, json=self.moment_ops[rest[1]])
 
-        if len(rest) == 5 and rest[0] == "moments" and rest[2] == "media" and rest[4] == "content" and m == "GET":
+        if len(rest) == 5 and rest[0] == "moments" and rest[2] == "media" and rest[4] == "content" and m in ("GET", "HEAD"):
             pid, idx = rest[1], int(rest[3])
             self.calls.append((m, f"moments/{pid}/media/{idx}/content", params))
             if self.media_error:
@@ -363,10 +363,14 @@ class MomentsDaemon(FakeDaemon):
                         piece = raw_bytes[s_i:e_i + 1]
                         hdrs["content-range"] = f"bytes {s_i}-{e_i}/{total}"
                         hdrs["content-length"] = str(len(piece))
-                        return httpx.Response(206, content=piece, headers=hdrs)
+                        return httpx.Response(206, content=b"" if m == "HEAD" else piece, headers=hdrs)
                 hdrs["content-length"] = str(len(raw_bytes))
-                return httpx.Response(200, content=raw_bytes, headers=hdrs)
-            return httpx.Response(200, content=raw_bytes, headers={"content-type": ct})
+                return httpx.Response(200, content=b"" if m == "HEAD" else raw_bytes, headers=hdrs)
+            return httpx.Response(
+                200,
+                content=b"" if m == "HEAD" else raw_bytes,
+                headers={"content-type": ct, "content-length": str(len(raw_bytes))},
+            )
 
         if rest == ["contacts"] and m == "GET":
             q = (params.get("search") or "").strip().lower()
@@ -2178,6 +2182,56 @@ class MomentsMiniAppTests(unittest.IsolatedAsyncioTestCase):
         )
         res = subprocess.run([node, "-e", harness], capture_output=True, text=True, encoding="utf-8")
         self.assertEqual(res.returncode, 0, res.stderr)
+
+    async def test_v46_moments_media_head_and_expired_error(self):
+        from bridge.moments import _moment_api_error
+        from bridge.wechat import WeChatError
+
+        video_bytes = b"\x00\x00\x00\x18ftypmp42" + (b"MOMENTS_STREAM_BYTES_" * 8)
+        self.daemon.add_post(
+            "10000000000201",
+            "wxid_alice",
+            author_name="Alice",
+            text="朋友圈普通视频流",
+            kind="video",
+            media=[{"index": 0, "kind": "video", "width": 720, "height": 1280, "durationSeconds": 6.0}],
+        )
+        self.daemon.media_blobs[("10000000000201", 0)] = (video_bytes, "video/mp4")
+        self.daemon.media_etag[("10000000000201", 0)] = '"mvid-etag-46"'
+        self.daemon.daemon_version = "4.6.0"
+        self.daemon.native_range = True
+        self.b.web_app.invalidate_all_caches()
+
+        owner_init = _make_init_data(self.bot_token, 999)
+        async with self.http.post(f"{self.base}/moments/feed/data", json={"initData": owner_init}) as r:
+            self.assertEqual(r.status, 200)
+            feed = await r.json()
+        p_vid = next(p for p in feed["items"] if p["id"] == "10000000000201")
+        full_url = f"http://127.0.0.1:{self.b.web_app.bound_port}{p_vid['media'][0]['fullUrl']}"
+        self.daemon.calls.clear()
+
+        # Full HEAD forwards HEAD upstream with authoritative Content-Length and empty body
+        async with self.http.head(full_url) as r:
+            self.assertEqual(r.status, 200)
+            self.assertEqual(r.headers.get("Content-Length"), str(len(video_bytes)))
+            self.assertEqual(r.headers.get("Content-Type"), "video/mp4")
+            self.assertEqual(r.headers.get("ETag"), '"mvid-etag-46"')
+            self.assertEqual(r.headers.get("Accept-Ranges"), "bytes")
+            self.assertEqual(await r.read(), b"")
+
+        # Range HEAD forwards HEAD upstream and replies 206 with Content-Range and empty body
+        async with self.http.head(full_url, headers={"Range": "bytes=0-15"}) as r:
+            self.assertEqual(r.status, 206)
+            self.assertEqual(r.headers.get("Content-Range"), f"bytes 0-15/{len(video_bytes)}")
+            self.assertEqual(r.headers.get("Content-Length"), "16")
+            self.assertEqual(await r.read(), b"")
+
+        media_calls = [c for c in self.daemon.calls if c[1] == "moments/10000000000201/media/0/content"]
+        self.assertEqual([c[0] for c in media_calls], ["HEAD", "HEAD"])
+        self.assertNotIn(("10000000000201", 0, "full"), self.b.web_app._moments_media_cache)
+
+        # v4.6.0 expired CDN error maps to friendly Moments message
+        self.assertIn("已过期", _moment_api_error(WeChatError(410, "media_expired", False)))
 
 
 if __name__ == "__main__":

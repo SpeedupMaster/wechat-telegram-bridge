@@ -36,6 +36,7 @@ from ..wechat import (
     is_group_id,
     is_sticker_message,
     is_wecom_group_id,
+    select_streamable_video_asset,
 )
 from .auth import (
     HISTORY_PREFIX,
@@ -48,7 +49,12 @@ from .auth import (
     verify_init_data,
 )
 from .reader import extract_inline_urls
-from .media import _content_disposition_attachment, _parse_single_range, _sniff_web_image_mime
+from .media import (
+    _content_disposition_attachment,
+    _parse_single_range,
+    _proxy_passthrough_stream,
+    _sniff_web_image_mime,
+)
 
 log = logging.getLogger(__name__)
 
@@ -1352,6 +1358,7 @@ class HistoryWebMixin:
             return web.json_response({"error": "聊天记录不存在"}, status=404, headers={"Cache-Control": "no-store"})
         want_thumb = request.query.get("variant") == "thumb"
         as_download = request.query.get("dl") == "1"
+        is_head = request.method == "HEAD"
         if want_thumb and item_kind not in ("image", "video", "channels"):
             return web.json_response({"error": "该附件无缩略图"}, status=404, headers={"Cache-Control": "no-store"})
 
@@ -1361,6 +1368,123 @@ class HistoryWebMixin:
             max_bytes = 25 * 1024 * 1024
         else:
             max_bytes = max(50 * 1024 * 1024, self.bridge.cfg.bridge.max_media_mb * 1024 * 1024)
+
+        def _history_media_error_response(raw_code: object, *, http_status: int | None = None) -> web.Response:
+            code = str(raw_code or "下载失败")
+            friendly = MEDIA_REASONS.get(code, code)
+            if code in ("media_expired", "已过期"):
+                status = 410
+            elif code in ("文件太大", "channels_media_too_large", "source_size_limit"):
+                status = 413
+            elif http_status is not None and 400 <= http_status < 600:
+                status = http_status
+            else:
+                status = 404
+            return web.json_response(
+                {"error": friendly, "code": code},
+                status=status,
+                headers={"Cache-Control": "no-store"},
+            )
+
+        # agent-wechat >= 4.6.0 streams uncached chat/chat-history/Channels videos on demand via
+        # /media/{id}/content with Range/If-Range/If-None-Match/HEAD support and zero local disk spill.
+        if (
+            not want_thumb
+            and item_kind in ("video", "channels")
+            and hasattr(self.bridge.wx, "open_media_content_stream")
+            and await self._video_stream_v46_supported()
+        ):
+            picked: dict | str | None = None
+            if item_kind == "channels":
+                if not source_mid:
+                    picked = "channels_post_unavailable"
+                else:
+                    try:
+                        orig_msg = await self.bridge.wx.message(source_mid)
+                    except WeChatError as e:
+                        orig_msg = None
+                        picked = e.code
+                    except Exception as e:
+                        log.info("History Channels source fetch failed (%s/%s): %s", source_mid, item_id, e)
+                        orig_msg = None
+                        picked = "下载失败"
+                    if isinstance(orig_msg, dict):
+                        if not (orig_msg.get("type") == APP and orig_msg.get("appMessageType") == APP_CHANNELS):
+                            picked = "channels_unsupported_media"
+                        else:
+                            try:
+                                items = await self.bridge.wx.message_media(source_mid)
+                                picked = select_streamable_video_asset(
+                                    items, max_bytes, variant_order=("normal", "original"),
+                                )
+                                if picked == "unsupported_media":
+                                    picked = "channels_unsupported_media"
+                            except WeChatError as e:
+                                picked = e.code
+                            except Exception as e:
+                                log.info("History Channels media list failed (%s/%s): %s", source_mid, item_id, e)
+                                picked = None
+            else:
+                if wx_msg:
+                    try:
+                        items = await self.bridge.wx.chat_history_item_media(wx_msg, item_id)
+                        picked = select_streamable_video_asset(
+                            items, max_bytes, variant_order=("normal", "original"),
+                        )
+                    except WeChatError as e:
+                        picked = e.code
+                    except Exception as e:
+                        log.info("History item video media list failed (%s/%s): %s", wx_msg, item_id, e)
+                        picked = None
+                if not isinstance(picked, dict) and source_mid and (
+                    not wx_msg or picked in (None, "chat_history_item_not_found", "unsupported_media", "not_found")
+                ):
+                    try:
+                        items = await self.bridge.wx.message_media(source_mid)
+                        picked = select_streamable_video_asset(
+                            items, max_bytes, variant_order=("normal", "original"),
+                        )
+                    except WeChatError as e:
+                        picked = e.code
+                    except Exception as e:
+                        log.info("History source video media list failed (%s/%s): %s", source_mid, item_id, e)
+                        picked = picked or None
+
+            if isinstance(picked, dict) and picked.get("id"):
+                range_hdr = (request.headers.get("Range") or "").strip() or None
+                if_range_hdr = (request.headers.get("If-Range") or "").strip() or None
+                inm_hdr = None if range_hdr else ((request.headers.get("If-None-Match") or "").strip() or None)
+                dl_name = str(picked.get("filename") or fallback_name or f"video-{item_id}.mp4").strip()
+                picked_ct = (picked.get("contentType") or "").split(";")[0].strip().lower()
+                default_mime = picked_ct if picked_ct.startswith("video/") else "video/mp4"
+                try:
+                    async with self.bridge.wx.open_media_content_stream(
+                        str(picked["id"]),
+                        range_header=range_hdr,
+                        if_range=if_range_hdr,
+                        if_none_match=inm_hdr,
+                        download=as_download,
+                        filename=dl_name if as_download else None,
+                        method="HEAD" if is_head else "GET",
+                    ) as upstream:
+                        return await _proxy_passthrough_stream(
+                            request,
+                            upstream,
+                            default_mime=default_mime,
+                            download_name=dl_name,
+                            as_download=as_download,
+                            cache_control="private, max-age=300",
+                        )
+                except WeChatError as e:
+                    if e.code == "media_not_available" and picked.get("state") != "available":
+                        log.info(
+                            "History v4.6.0 on-demand video stream returned media_not_available (%s/%s); falling back to download",
+                            wx_msg or source_mid, item_id,
+                        )
+                    else:
+                        return _history_media_error_response(e.code, http_status=e.status)
+            elif isinstance(picked, str):
+                return _history_media_error_response(picked)
 
         if item_kind == "sticker" and source_mid:
             if cached := self._get_cached_sticker(source_mid):
@@ -1667,16 +1791,17 @@ class HistoryWebMixin:
             resp = web.StreamResponse(status=status, headers={**headers, "Content-Type": content_type})
             resp.content_length = length
             await resp.prepare(request)
-            remaining = length
-            with open(media.path, "rb") as fp:
-                if start > 0:
-                    fp.seek(start)
-                while remaining > 0:
-                    chunk = fp.read(min(65536, remaining))
-                    if not chunk:
-                        break
-                    await resp.write(chunk)
-                    remaining -= len(chunk)
+            if not is_head:
+                remaining = length
+                with open(media.path, "rb") as fp:
+                    if start > 0:
+                        fp.seek(start)
+                    while remaining > 0:
+                        chunk = fp.read(min(65536, remaining))
+                        if not chunk:
+                            break
+                        await resp.write(chunk)
+                        remaining -= len(chunk)
             await resp.write_eof()
             return resp
         finally:

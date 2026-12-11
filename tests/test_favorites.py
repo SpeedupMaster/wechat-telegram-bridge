@@ -47,6 +47,7 @@ class FavDaemon(FakeDaemon):
         self._next_tag_id: int = 50
         self.fav_item_assets: dict[tuple[int, str], list[dict]] = {}
         self.fav_media_blobs: dict[str, tuple[bytes, str, bytes | None, str | None]] = {}
+        self.fav_media_content_errors: dict[str, tuple[int, str]] = {}
         self.fav_channels_blobs: dict[tuple[int, str], tuple[bytes, str]] = {}
         self.fav_uploads: dict[str, dict] = {}
         self._next_upload_id: int = 1
@@ -186,6 +187,7 @@ class FavDaemon(FakeDaemon):
                     if a.get("state") == "pending":
                         a["state"] = "available"
                         a["actualVariant"] = a.get("variant")
+                        self.fav_media_content_errors.pop(str(a.get("id") or ""), None)
             jid = f"fjob_{self._next_job_id}"
             self._next_job_id += 1
             job = {"id": jid, "state": "available", "reason": None, "retryable": False}
@@ -197,8 +199,12 @@ class FavDaemon(FakeDaemon):
             if job is not None:
                 return httpx.Response(200, json=job)
 
-        if len(rest) == 3 and rest[0] == "media" and rest[2] == "content" and m == "GET":
+        if len(rest) == 3 and rest[0] == "media" and rest[2] == "content" and m in ("GET", "HEAD"):
             aid = rest[1]
+            self.calls.append((m, f"media/{aid}/content", None, params))
+            if aid in self.fav_media_content_errors:
+                st, code = self.fav_media_content_errors[aid]
+                return httpx.Response(st, json={"error": {"code": code}})
             blob = self.fav_media_blobs.get(aid)
             if blob is not None:
                 raw_b, mime, prev_b, prev_mime = blob
@@ -208,7 +214,7 @@ class FavDaemon(FakeDaemon):
                     data_b, ct = raw_b, mime
                 return self._serve_range_bytes(request, data_b, ct, etag=f'"asset-{aid}"')
 
-        if len(rest) == 4 and rest[0] == "favorites" and rest[2] == "channels" and rest[3] == "content" and m == "GET":
+        if len(rest) == 4 and rest[0] == "favorites" and rest[2] == "channels" and rest[3] == "content" and m in ("GET", "HEAD"):
             fid = int(rest[1])
             variant = params.get("variant") or "full"
             self.calls.append((m, f"favorites/{fid}/channels/content", None, params))
@@ -470,7 +476,7 @@ class FavDaemon(FakeDaemon):
             chunk = data_b[start:end + 1]
             return httpx.Response(
                 206,
-                content=chunk,
+                content=b"" if request.method == "HEAD" else chunk,
                 headers={
                     "Content-Type": ct,
                     "Content-Range": f"bytes {start}-{end}/{total}",
@@ -481,7 +487,7 @@ class FavDaemon(FakeDaemon):
             )
         return httpx.Response(
             200,
-            content=data_b,
+            content=b"" if request.method == "HEAD" else data_b,
             headers={
                 "Content-Type": ct,
                 "Content-Length": str(total),
@@ -2128,6 +2134,127 @@ class FavoritesMiniAppTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(r.status, 200)
             self.assertIn(f'"sig": "{draft_sig}"', await r.text())
         self.assertEqual(self.b.web_app._authorize_moments(draft_eid, sig=draft_sig), "")
+
+    async def test_v46_favorites_video_on_demand_streaming_head_and_fallback(self):
+        self.daemon.daemon_version = "4.6.0"
+        self.b.wx._daemon_version = None
+        self.b.web_app.invalidate_all_caches()
+
+        jpeg_bytes = b"\xff\xd8\xff\xe0" + b"\x00" * 32
+        video_bytes = b"0123456789ABCDEF" * 8
+
+        # Uncached ("pending") favorite video, Channels favorite, expired video, and oversized video
+        self.daemon.add_fav(
+            601, "video", title="流式短片.mp4",
+            data_items=[{"type": "video", "dataId": "vid_601", "title": "流式短片.mp4", "format": "mp4", "size": len(video_bytes)}],
+        )
+        self.daemon.fav_item_assets[(601, "vid_601")] = [
+            {"id": "a_601_t", "kind": "image", "variant": "thumbnail", "state": "available",
+             "contentType": "image/jpeg", "byteLength": len(jpeg_bytes)},
+            {"id": "a_601_o", "kind": "video", "variant": "original", "actualVariant": None,
+             "state": "pending", "retryable": True, "contentType": "video/mp4",
+             "advertisedByteLength": len(video_bytes), "filename": "流式短片.mp4"},
+        ]
+        self.daemon.fav_media_blobs["a_601_o"] = (video_bytes, "video/mp4", None, None)
+
+        self.daemon.add_fav(
+            602, "channels", title="海边流式",
+            channels={"kind": "video", "author": "摄影师", "description": "海边", "durationSeconds": 12,
+                      "hasCover": True, "playable": True, "liveStatus": None},
+        )
+        self.daemon.fav_channels_blobs[(602, "full")] = (video_bytes, "video/mp4")
+
+        self.daemon.add_fav(
+            603, "video", title="过期视频.mp4",
+            data_items=[{"type": "video", "dataId": "vid_603", "title": "过期视频.mp4", "format": "mp4", "size": 128}],
+        )
+        self.daemon.fav_item_assets[(603, "vid_603")] = [
+            {"id": "a_603_o", "kind": "video", "variant": "original", "state": "expired",
+             "reason": "media_expired", "retryable": False},
+        ]
+
+        self.daemon.add_fav(
+            604, "video", title="超大视频.mp4",
+            data_items=[{"type": "video", "dataId": "vid_604", "title": "超大视频.mp4", "format": "mp4", "size": 300 * 1024 * 1024}],
+        )
+        self.daemon.fav_item_assets[(604, "vid_604")] = [
+            {"id": "a_604_o", "kind": "video", "variant": "original", "state": "pending",
+             "retryable": True, "advertisedByteLength": 300 * 1024 * 1024},
+        ]
+
+        good_init = _make_init_data(self.bot_token, 999)
+        async with self.http.post(
+            f"{self.base}/favorites/list/data",
+            json={"action": "list", "limit": 50, "initData": good_init},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            ticket = (await r.json())["ticket"]
+
+        host = f"http://127.0.0.1:{self.b.web_app.bound_port}"
+        async with self.http.post(
+            f"{self.base}/favorites/list/data",
+            json={"action": "detail", "favId": 601, "ticket": ticket},
+        ) as r:
+            vid_url = host + (await r.json())["item"]["dataItems"][0]["mediaUrl"]
+
+        self.daemon.calls.clear()
+
+        # 1) Uncached video streams 206 directly on v4.6.0 with ZERO transfer jobs
+        async with self.http.get(vid_url, headers={"Range": "bytes=0-15"}) as r:
+            self.assertEqual(r.status, 206)
+            self.assertEqual(r.headers.get("Content-Range"), f"bytes 0-15/{len(video_bytes)}")
+            self.assertEqual(r.headers.get("ETag"), '"asset-a_601_o"')
+            self.assertEqual(await r.read(), video_bytes[:16])
+        self.assertFalse(any(p.endswith("/media-transfers") for _, p, _, _ in self.daemon.calls))
+
+        # 2) HEAD (both full 200 and Range 206) forwards HEAD upstream and returns authoritative headers with empty body
+        async with self.http.head(vid_url) as r:
+            self.assertEqual(r.status, 200)
+            self.assertEqual(r.headers.get("Content-Length"), str(len(video_bytes)))
+            self.assertEqual(r.headers.get("Content-Type"), "video/mp4")
+            self.assertEqual(r.headers.get("ETag"), '"asset-a_601_o"')
+            self.assertEqual(await r.read(), b"")
+        async with self.http.head(vid_url, headers={"Range": "bytes=0-7"}) as r:
+            self.assertEqual(r.status, 206)
+            self.assertEqual(r.headers.get("Content-Range"), f"bytes 0-7/{len(video_bytes)}")
+            self.assertEqual(r.headers.get("Content-Length"), "8")
+            self.assertEqual(await r.read(), b"")
+        head_calls = [c for c in self.daemon.calls if c[0] == "HEAD" and c[1] == "media/a_601_o/content"]
+        self.assertEqual(len(head_calls), 2)
+        self.assertFalse(any(p.endswith("/media-transfers") for _, p, _, _ in self.daemon.calls))
+
+        # 3) HEAD on Channels favorite forwards HEAD upstream with exact Content-Length and empty body
+        async with self.http.post(
+            f"{self.base}/favorites/list/data",
+            json={"action": "detail", "favId": 602, "ticket": ticket},
+        ) as r:
+            ch_url = host + (await r.json())["item"]["channels"]["videoUrl"]
+        async with self.http.head(ch_url) as r:
+            self.assertEqual(r.status, 200)
+            self.assertEqual(r.headers.get("Content-Length"), str(len(video_bytes)))
+            self.assertEqual(await r.read(), b"")
+        self.assertTrue(any(m == "HEAD" and p == "favorites/602/channels/content" for m, p, _, _ in self.daemon.calls))
+
+        # 4) Expired (410) and oversized (413) pending videos fail cleanly without starting a transfer job
+        for fid, expected_status in ((603, 410), (604, 413)):
+            async with self.http.post(
+                f"{self.base}/favorites/list/data",
+                json={"action": "detail", "favId": fid, "ticket": ticket},
+            ) as r:
+                u = host + (await r.json())["item"]["dataItems"][0]["mediaUrl"]
+            async with self.http.get(u) as r:
+                self.assertEqual(r.status, expected_status)
+        self.assertFalse(any(p.endswith("/media-transfers") for _, p, _, _ in self.daemon.calls))
+
+        # 5) If /media/{id}/content returns 404 media_not_available for an uncached asset, falls back to transfer job
+        self.daemon.fav_media_content_errors["a_601_o"] = (404, "media_not_available")
+        try:
+            async with self.http.get(vid_url, headers={"Range": "bytes=8-15"}) as r:
+                self.assertEqual(r.status, 206)
+                self.assertEqual(await r.read(), video_bytes[8:16])
+        finally:
+            self.daemon.fav_media_content_errors.pop("a_601_o", None)
+        self.assertTrue(any(p == "favorites/601/items/vid_601/media-transfers" for _, p, _, _ in self.daemon.calls))
 
 
 if __name__ == "__main__":

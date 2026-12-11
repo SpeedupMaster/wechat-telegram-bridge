@@ -106,6 +106,7 @@ class WebApp(
         self._moments_share_drafts: OrderedDict[str, dict] = OrderedDict()
         self._favorites_note_supported_cache: tuple[bool, float] | None = None
         self._favorites_v45_supported_cache: tuple[bool, float] | None = None
+        self._video_stream_v46_supported_cache: tuple[bool, float] | None = None
         self._fav_note_summary_cache: OrderedDict[tuple[int, int], str] = OrderedDict()
         self._fav_note_full_text: OrderedDict[int, tuple[int, str]] = OrderedDict()
         self._fav_allowed_items: OrderedDict[str, dict[tuple[int, str], dict]] = OrderedDict()
@@ -275,6 +276,7 @@ class WebApp(
         self._moments_notices_read_supported_cache = None
         self._favorites_note_supported_cache = None
         self._favorites_v45_supported_cache = None
+        self._video_stream_v46_supported_cache = None
         self._fav_note_summary_cache.clear()
         self._fav_note_full_text.clear()
         self._fav_preview_cache.clear()

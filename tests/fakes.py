@@ -102,7 +102,10 @@ class FakeDaemon:
         self.item_media: dict[tuple[str, str], list[dict]] = {}  # (message id, item id) -> media assets
         self.item_media_errors: dict[tuple[str, str], tuple[int, str]] = {}
         self.media_bytes: dict[str, tuple[bytes, str]] = {}  # asset id -> (bytes, content_type)
+        self.media_content_range: bool = False  # when True, /media/{id}/content serves native Range/If-Range/If-None-Match/HEAD
+        self.media_content_errors: dict[str, tuple[int, str]] = {}  # asset id -> (status, error_code)
         self.content_requests: list[tuple[str, str | None]] = []  # (asset id, representation)
+        self.content_methods: list[tuple[str, str]] = []  # (HTTP method, asset id)
         self.media_transfers: list[tuple[str, dict]] = []
         self.item_media_transfers: list[tuple[str, str, dict]] = []
         self.item_transfer_actual_variant: dict[str, str] = {}  # asset id -> overridden actualVariant on download
@@ -228,6 +231,7 @@ class FakeDaemon:
                         a["state"] = "available"
                         aid = str(a.get("id") or "")
                         a["actualVariant"] = self.item_transfer_actual_variant.get(aid, a.get("variant"))
+                        self.media_content_errors.pop(aid, None)
                         break
                 self.transfer_jobs[jid] = {"id": jid, "state": "available"}
             return httpx.Response(202, json={"id": jid, "state": "queued"})
@@ -248,6 +252,7 @@ class FakeDaemon:
                     ):
                         a["state"] = "available"
                         a.setdefault("actualVariant", a.get("variant"))
+                        self.media_content_errors.pop(str(a.get("id") or ""), None)
                         break
                 self.transfer_jobs[jid] = {"id": jid, "state": "available"}
             return httpx.Response(202, json={"id": jid, "state": "queued"})
@@ -263,13 +268,43 @@ class FakeDaemon:
         if rest[0] == "media" and rest[2] == "content":
             representation = request.url.params.get("representation")
             self.content_requests.append((rest[1], representation))
+            self.content_methods.append((m, rest[1]))
+            if rest[1] in self.media_content_errors:
+                st, code = self.media_content_errors[rest[1]]
+                return httpx.Response(st, json={"error": {"code": code, "retryable": st >= 500}})
             if representation and f"{rest[1]}#{representation}" in self.media_bytes:
                 raw, ctype = self.media_bytes[f"{rest[1]}#{representation}"]
-                return httpx.Response(200, content=raw, headers={"content-type": ctype})
-            if rest[1] in self.media_bytes:
+            elif rest[1] in self.media_bytes:
                 raw, ctype = self.media_bytes[rest[1]]
-                return httpx.Response(200, content=raw, headers={"content-type": ctype})
-            return httpx.Response(200, content=b"\x89PNG", headers={"content-type": "image/png"})
+            else:
+                raw, ctype = b"\x89PNG", "image/png"
+            if self.media_content_range or m == "HEAD":
+                from bridge.webapp.media import _parse_single_range
+
+                etag = f'"asset-{rest[1]}"'
+                hdrs = {"content-type": ctype, "accept-ranges": "bytes", "etag": etag}
+                range_hdr = request.headers.get("range")
+                if_range = request.headers.get("if-range")
+                inm = request.headers.get("if-none-match")
+                if not range_hdr and inm and (inm.strip() == etag or inm.strip() == "*"):
+                    return httpx.Response(304, headers={"accept-ranges": "bytes", "etag": etag})
+                if range_hdr and (not if_range or if_range.strip() == etag):
+                    total = len(raw)
+                    rng = _parse_single_range(range_hdr, total)
+                    if rng == "invalid":
+                        return httpx.Response(
+                            416,
+                            headers={"accept-ranges": "bytes", "content-range": f"bytes */{total}", "etag": etag},
+                        )
+                    if rng is not None:
+                        s_i, e_i = rng
+                        piece = raw[s_i:e_i + 1]
+                        hdrs["content-range"] = f"bytes {s_i}-{e_i}/{total}"
+                        hdrs["content-length"] = str(len(piece))
+                        return httpx.Response(206, content=b"" if m == "HEAD" else piece, headers=hdrs)
+                hdrs["content-length"] = str(len(raw))
+                return httpx.Response(200, content=b"" if m == "HEAD" else raw, headers=hdrs)
+            return httpx.Response(200, content=raw, headers={"content-type": ctype})
         if rest[0] == "threads" and len(rest) == 1:
             self.thread_list_queries.append(dict(request.url.params))
             limit = int(request.url.params.get("limit", "20"))

@@ -3234,6 +3234,141 @@ class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("post('web_app_open_tg_link', {path_full: rp})", html_src)
         self.assertIn("mp\\.weixin\\.qq\\.com", html_src)
 
+    async def test_v46_history_video_and_channels_on_demand_streaming_and_head(self):
+        from bridge.formatting import MEDIA_REASONS
+
+        for code in ("media_not_available", "unsupported_image_size", "unsupported_image_variant"):
+            self.assertIn(code, MEDIA_REASONS)
+
+        self.daemon.daemon_version = "4.6.0"
+        self.daemon.media_content_range = True
+        self.b.web_app.invalidate_all_caches()
+
+        vid_bytes = b"\x00\x00\x00\x18ftypmp42" + (b"HISTORY_VIDEO_STREAM_" * 6)
+        ch_bytes = b"\x00\x00\x00\x18ftypmp42" + (b"CHANNELS_VIDEO_STREAM_" * 5)
+
+        self.daemon.add_thread("wxid_alice", "Alice", kind="direct")
+        self.daemon.add_message(
+            "src_ch_v46", "wxid_alice", "", type_=49, appMessageType=51,
+            sender="wxid_alice", server="88101",
+            link={"sourceName": "旅行号", "description": "海边日落", "durationSeconds": 20},
+        )
+        self.daemon.media["src_ch_v46"] = [
+            {"id": "a_ch_v46", "kind": "video", "state": "pending", "retryable": True,
+             "variant": "normal", "actualVariant": None, "contentType": "video/mp4",
+             "advertisedByteLength": len(ch_bytes), "filename": "sunset.mp4"},
+        ]
+        self.daemon.media_bytes["a_ch_v46"] = (ch_bytes, "video/mp4")
+
+        self.daemon.add_message(
+            "m_v46_hist", "wxid_alice", "[Chat History] v4.6 流式视频测试",
+            type_=49, appMessageType=19, sender="wxid_alice", server="88102",
+            chatHistory={
+                "title": "v4.6 流式视频测试",
+                "truncated": False,
+                "items": [
+                    {"id": "0", "kind": "video", "senderName": "Alice", "title": "demo.mp4",
+                     "sentAt": "2026-12-11T10:00:00+08:00"},
+                    {"id": "1", "kind": "channels", "senderName": "Alice", "title": "海边日落",
+                     "sentAt": "2026-12-11T10:01:00+08:00"},
+                    {"id": "2", "kind": "video", "senderName": "Alice", "title": "expired.mp4",
+                     "sentAt": "2026-12-11T10:02:00+08:00"},
+                    {"id": "3", "kind": "video", "senderName": "Alice", "title": "huge.mp4",
+                     "sentAt": "2026-12-11T10:03:00+08:00"},
+                ],
+            },
+        )
+        self.daemon.item_media[("m_v46_hist", "0")] = [
+            {"id": "a_hv_v46", "itemId": "0", "kind": "video", "state": "pending", "retryable": True,
+             "variant": "normal", "actualVariant": None, "contentType": "video/mp4",
+             "advertisedByteLength": len(vid_bytes), "filename": "demo.mp4"},
+        ]
+        self.daemon.media_bytes["a_hv_v46"] = (vid_bytes, "video/mp4")
+
+        self.daemon.item_media[("m_v46_hist", "2")] = [
+            {"id": "a_hv_exp", "itemId": "2", "kind": "video", "state": "expired",
+             "variant": "normal", "reason": "media_expired", "retryable": False},
+        ]
+        self.daemon.item_media[("m_v46_hist", "3")] = [
+            {"id": "a_hv_big", "itemId": "3", "kind": "video", "state": "pending",
+             "variant": "normal", "retryable": True, "advertisedByteLength": 500 * 1024 * 1024},
+        ]
+
+        hid = self.b.store.history_id("m_v46_hist", "wxid_alice", "88102")
+        self.b.store.save_history_sources(
+            "wxid_alice",
+            wx_msg="m_v46_hist",
+            wx_server="88102",
+            sources=[{}, {"id": "src_ch_v46", "type": 49, "appMessageType": 51}, {}, {}],
+        )
+        good_init = _make_init_data(self.bot_token, 999)
+        async with self.http.post(f"{self.base}/history/{hid}/data", json={"initData": good_init}) as resp:
+            self.assertEqual(resp.status, 200)
+            payload = await resp.json()
+
+        host = f"http://127.0.0.1:{self.b.web_app.bound_port}"
+        vid_url = host + payload["items"][0]["mediaUrl"]
+        ch_url = host + payload["items"][1]["mediaUrl"]
+        exp_url = host + payload["items"][2]["mediaUrl"]
+        big_url = host + payload["items"][3]["mediaUrl"]
+
+        self.daemon.item_media_transfers.clear()
+        self.daemon.media_transfers.clear()
+        self.daemon.content_methods.clear()
+
+        # 1) Embedded chat-history video streams 206, 416, 304, and HEAD with ZERO transfer jobs
+        async with self.http.get(vid_url, headers={"Range": "bytes=0-15"}) as r:
+            self.assertEqual(r.status, 206)
+            self.assertEqual(r.headers.get("Content-Range"), f"bytes 0-15/{len(vid_bytes)}")
+            self.assertEqual(r.headers.get("ETag"), '"asset-a_hv_v46"')
+            self.assertEqual(await r.read(), vid_bytes[:16])
+        async with self.http.get(vid_url, headers={"Range": "bytes=99999-"}) as r:
+            self.assertEqual(r.status, 416)
+        async with self.http.get(vid_url, headers={"If-None-Match": '"asset-a_hv_v46"'}) as r:
+            self.assertEqual(r.status, 304)
+        async with self.http.head(vid_url) as r:
+            self.assertEqual(r.status, 200)
+            self.assertEqual(r.headers.get("Content-Length"), str(len(vid_bytes)))
+            self.assertEqual(r.headers.get("Content-Type"), "video/mp4")
+            self.assertEqual(await r.read(), b"")
+        async with self.http.head(vid_url, headers={"Range": "bytes=0-7"}) as r:
+            self.assertEqual(r.status, 206)
+            self.assertEqual(r.headers.get("Content-Range"), f"bytes 0-7/{len(vid_bytes)}")
+            self.assertEqual(r.headers.get("Content-Length"), "8")
+            self.assertEqual(await r.read(), b"")
+        self.assertEqual(self.daemon.item_media_transfers, [])
+        self.assertIn(("HEAD", "a_hv_v46"), self.daemon.content_methods)
+
+        # 2) Channels video streams 206 and HEAD directly via /media/{id}/content with ZERO transfer jobs
+        async with self.http.get(ch_url, headers={"Range": "bytes=4-19"}) as r:
+            self.assertEqual(r.status, 206)
+            self.assertEqual(r.headers.get("Content-Range"), f"bytes 4-19/{len(ch_bytes)}")
+            self.assertEqual(await r.read(), ch_bytes[4:20])
+        async with self.http.head(ch_url) as r:
+            self.assertEqual(r.status, 200)
+            self.assertEqual(r.headers.get("Content-Length"), str(len(ch_bytes)))
+            self.assertEqual(await r.read(), b"")
+        self.assertEqual(self.daemon.media_transfers, [])
+        self.assertIn(("HEAD", "a_ch_v46"), self.daemon.content_methods)
+
+        # 3) Expired (410) and oversized (413) videos return errors with ZERO transfers
+        async with self.http.get(exp_url) as r:
+            self.assertEqual(r.status, 410)
+            self.assertEqual((await r.json())["code"], "media_expired")
+        async with self.http.get(big_url) as r:
+            self.assertEqual(r.status, 413)
+        self.assertEqual(self.daemon.item_media_transfers, [])
+
+        # 4) media_not_available on uncached asset falls back cleanly to transfer job
+        self.daemon.media_content_errors["a_hv_v46"] = (404, "media_not_available")
+        try:
+            async with self.http.get(vid_url, headers={"Range": "bytes=0-11"}) as r:
+                self.assertEqual(r.status, 206)
+                self.assertEqual(await r.read(), vid_bytes[:12])
+        finally:
+            self.daemon.media_content_errors.pop("a_hv_v46", None)
+        self.assertEqual(len(self.daemon.item_media_transfers), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

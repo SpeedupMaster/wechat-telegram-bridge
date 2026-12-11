@@ -1421,6 +1421,10 @@ MEDIA_REASONS = {
     "favorite_note_media_limit": "单篇收藏笔记最多支持 30 个媒体附件",
     "invalid_favorite_note": "收藏笔记内容或附件格式无效",
     "channels_range_not_satisfiable": "视频分段范围无效",
+    # agent-wechat v4.6.0: on-demand video Range streaming & image limits
+    "media_not_available": "该媒体暂不可用或尚未缓存",
+    "unsupported_image_size": "图片尺寸超出支持范围",
+    "unsupported_image_variant": "暂不支持该图片格式或规格",
 }
 
 WX_TYPE_NAMES = {

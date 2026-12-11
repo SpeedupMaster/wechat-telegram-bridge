@@ -40,7 +40,7 @@ from ..favorites import (
 from ..favorites import _fmt_bytes as _fmt_fav_bytes
 from ..formatting import MEDIA_REASONS
 from ..web import load_text
-from ..wechat import Media, WeChatError
+from ..wechat import Media, WeChatError, select_streamable_video_asset
 from .auth import (
     FAVORITES_PREFIX,
     make_favorites_sig,
@@ -1639,8 +1639,10 @@ class FavoritesWebMixin:
         download_name: str,
         as_download: bool,
         cache_key: tuple[int, str, str] | None = None,
+        reraise_codes: frozenset[str] = frozenset(),
     ) -> web.StreamResponse:
-        """Proxy a daemon media/Channels stream with zero-buffer Range 206 streaming & image WXGF transcoding."""
+        """Proxy a daemon media/Channels stream with zero-buffer Range 206 / HEAD streaming & image WXGF transcoding."""
+        is_head = request.method == "HEAD"
         range_hdr = (request.headers.get("Range") or "").strip() or None
         try:
             async with stream_cm as upstream:
@@ -1671,9 +1673,10 @@ class FavoritesWebMixin:
                         h416["ETag"] = up_etag
                     return web.Response(status=416, headers=h416)
 
-                # Small images without Range: buffer so we can transcode WXGF (if needed), sniff MIME, and cache
+                # Small images without Range (GET only): buffer so we can transcode WXGF, sniff MIME, and cache
                 if (
-                    is_image
+                    not is_head
+                    and is_image
                     and not range_hdr
                     and up_status == 200
                     and (up_cl is None or up_cl <= _FAV_MEDIA_CACHE_ITEM_MAX_BYTES)
@@ -1772,6 +1775,9 @@ class FavoritesWebMixin:
                 if up_cl is not None:
                     resp.content_length = up_cl
                 await resp.prepare(request)
+                if is_head:
+                    await resp.write_eof()
+                    return resp
                 try:
                     async for chunk in upstream.aiter_bytes(65536):
                         if chunk:
@@ -1781,6 +1787,8 @@ class FavoritesWebMixin:
                     pass
                 return resp
         except WeChatError as e:
+            if e.code in reraise_codes:
+                raise
             code = e.code
             friendly = FAV_ERRORS.get(code) or MEDIA_REASONS.get(code) or code
             status = 410 if code == "media_expired" else (e.status if 400 <= e.status < 600 else 502)
@@ -1820,8 +1828,40 @@ class FavoritesWebMixin:
         as_download = request.query.get("download") in ("1", "true", "yes") or (item_type == "file" and variant == "full")
         want_thumb = variant == "thumb"
         is_image = want_thumb or item_type == "image"
+        is_video = not want_thumb and item_type in ("video", "sight")
+        is_head = request.method == "HEAD"
         range_hdr = (request.headers.get("Range") or "").strip() or None
+        if_range_hdr = (request.headers.get("If-Range") or "").strip() or None
+        inm_hdr = None if range_hdr else ((request.headers.get("If-None-Match") or "").strip() or None)
         cache_key = (fid, data_id, variant) if is_image else None
+
+        def _fav_asset_error_response(raw_code: object) -> web.Response:
+            code = str(raw_code or "下载失败")
+            friendly = FAV_ERRORS.get(code) or MEDIA_REASONS.get(code) or code
+            if code in ("media_expired", "已过期"):
+                status = 410
+            elif code in ("文件太大", "favorite_media_too_large", "image_size_limit"):
+                status = 413
+            elif code in ("favorite_item_not_found", "favorite_not_found", "unsupported_media", "media_asset_not_found"):
+                status = 404
+            else:
+                status = 502
+            return web.json_response(
+                {"error": friendly, "code": code},
+                status=status,
+                headers={"Cache-Control": "no-store"},
+            )
+
+        def _fav_download_name(asset_obj: dict) -> str:
+            fmt = str(meta.get("format") or "").strip().lstrip(".")
+            raw_name = str(asset_obj.get("filename") or meta.get("title") or "").strip()
+            if raw_name and fmt and "." not in raw_name:
+                raw_name = f"{raw_name}.{fmt}"
+            fallback_name = (
+                f"fav-{fid}-{data_id}.jpg" if is_image
+                else (f"fav-{fid}-{data_id}.mp4" if item_type in ("video", "sight") else f"fav-{fid}-{data_id}.{fmt or 'bin'}")
+            )
+            return _safe_fav_filename(raw_name, fallback_name)
 
         if cache_key is not None and not range_hdr:
             if cached := self._get_cached_fav_media(cache_key):
@@ -1834,6 +1874,59 @@ class FavoritesWebMixin:
                 if as_download:
                     headers["Content-Disposition"] = _content_disposition_attachment(name_c)
                 return web.Response(body=raw_c, content_type=mime_c, headers=headers)
+
+        # agent-wechat >= 4.6.0 streams uncached Favorites videos on demand via /media/{id}/content
+        # without waiting for a full transfer job (and serves cached videos straight from disk).
+        if is_video and await self._video_stream_v46_supported():
+            try:
+                items = await self.bridge.wx.favorite_item_media(fid, data_id)
+            except WeChatError as e:
+                return _fav_asset_error_response(e.code)
+            except Exception as e:
+                log.info("Favorites video asset lookup failed (%s/%s): %s", fid, data_id, e)
+                items = None
+            if items is not None:
+                picked = select_streamable_video_asset(
+                    items, _FAV_MEDIA_DOWNLOAD_MAX_BYTES, variant_order=("original", "normal"),
+                )
+                if isinstance(picked, str):
+                    return _fav_asset_error_response(picked)
+                if isinstance(picked, dict) and picked.get("id"):
+                    dl_name = _fav_download_name(picked)
+                    picked_ct = (picked.get("contentType") or "").split(";")[0].strip().lower()
+                    default_mime = picked_ct if picked_ct.startswith("video/") else "video/mp4"
+                    stream_cm = self.bridge.wx.open_media_content_stream(
+                        str(picked["id"]),
+                        range_header=range_hdr,
+                        if_range=if_range_hdr,
+                        if_none_match=inm_hdr,
+                        download=as_download,
+                        filename=dl_name if as_download else None,
+                        method="HEAD" if is_head else "GET",
+                    )
+                    fallback_codes = (
+                        frozenset({"media_not_available"})
+                        if picked.get("state") != "available"
+                        else frozenset()
+                    )
+                    try:
+                        return await self._proxy_fav_stream(
+                            request,
+                            stream_cm,
+                            is_image=False,
+                            default_mime=default_mime,
+                            download_name=dl_name,
+                            as_download=as_download,
+                            cache_key=None,
+                            reraise_codes=fallback_codes,
+                        )
+                    except WeChatError as e:
+                        if e.code != "media_not_available":
+                            raise
+                        log.info(
+                            "Favorites v4.6.0 on-demand stream returned media_not_available (%s/%s); falling back to transfer",
+                            fid, data_id,
+                        )
 
         lock_key = (fid, data_id, variant)
         lock = self._fav_item_locks.setdefault(lock_key, asyncio.Lock())
@@ -1870,21 +1963,7 @@ class FavoritesWebMixin:
                 self._fav_item_locks.pop(lock_key, None)
 
         if not isinstance(asset, dict) or not asset.get("id"):
-            code = str(asset or "下载失败")
-            friendly = FAV_ERRORS.get(code) or MEDIA_REASONS.get(code) or code
-            if code in ("media_expired", "已过期"):
-                status = 410
-            elif code in ("文件太大", "favorite_media_too_large", "image_size_limit"):
-                status = 413
-            elif code in ("favorite_item_not_found", "favorite_not_found", "unsupported_media", "media_asset_not_found"):
-                status = 404
-            else:
-                status = 502
-            return web.json_response(
-                {"error": friendly, "code": code},
-                status=status,
-                headers={"Cache-Control": "no-store"},
-            )
+            return _fav_asset_error_response(asset)
 
         asset_mime = (asset.get("contentType") or "").split(";")[0].strip().lower()
         rep: str | None = None
@@ -1899,18 +1978,8 @@ class FavoritesWebMixin:
             "image/jpeg" if is_image
             else ("video/mp4" if item_type in ("video", "sight") else (asset_mime or "application/octet-stream"))
         )
-        fmt = str(meta.get("format") or "").strip().lstrip(".")
-        raw_name = str(asset.get("filename") or meta.get("title") or "").strip()
-        if raw_name and fmt and "." not in raw_name:
-            raw_name = f"{raw_name}.{fmt}"
-        fallback_name = (
-            f"fav-{fid}-{data_id}.jpg" if is_image
-            else (f"fav-{fid}-{data_id}.mp4" if item_type in ("video", "sight") else f"fav-{fid}-{data_id}.{fmt or 'bin'}")
-        )
-        dl_name = _safe_fav_filename(raw_name, fallback_name)
+        dl_name = _fav_download_name(asset)
 
-        if_range_hdr = (request.headers.get("If-Range") or "").strip() or None
-        inm_hdr = None if range_hdr else ((request.headers.get("If-None-Match") or "").strip() or None)
         stream_cm = self.bridge.wx.open_media_content_stream(
             str(asset["id"]),
             representation=rep,
@@ -1919,6 +1988,7 @@ class FavoritesWebMixin:
             if_none_match=inm_hdr,
             download=as_download,
             filename=dl_name if as_download else None,
+            method="HEAD" if is_head else "GET",
         )
         return await self._proxy_fav_stream(
             request,
@@ -1931,7 +2001,7 @@ class FavoritesWebMixin:
         )
 
     async def _favorites_channels_media(self, request: web.Request) -> web.StreamResponse:
-        """Serve a v4.5.0 Channels favorite's cover image or Range-streamed video."""
+        """Serve a v4.5.0+ Channels favorite's cover image or Range-streamed video."""
         eid = request.match_info["eid"]
         if not self._authorize_fav_media(eid, request):
             return web.Response(status=403, text="forbidden")
@@ -1946,6 +2016,7 @@ class FavoritesWebMixin:
         variant = "thumb" if request.query.get("variant") == "thumb" else "full"
         as_download = request.query.get("download") in ("1", "true", "yes")
         is_image = variant == "thumb"
+        is_head = request.method == "HEAD"
         range_hdr = (request.headers.get("Range") or "").strip() or None
         cache_key = (fid, "__channels__", variant) if is_image else None
 
@@ -1972,6 +2043,7 @@ class FavoritesWebMixin:
             if_none_match=inm_hdr,
             download=as_download,
             filename=dl_name if as_download else None,
+            method="HEAD" if is_head else "GET",
         )
         return await self._proxy_fav_stream(
             request,
