@@ -972,6 +972,7 @@ class MomentsMiniAppTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("audio-only", html_src)
         self.assertIn("--cm-muted", html_src)
         self.assertIn("replyLabel.className = 'cm-reply'", html_src)
+        self.assertIn("colon.className = 'cm-colon'", html_src)
 
     async def test_v43_moments_post_upload_audience_delete_deleted_flag_and_cert_error(self):
         import io as _io

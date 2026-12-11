@@ -1121,6 +1121,11 @@
     font-size: 13px;
     font-weight: 400;
   }
+  .cm-colon {
+    margin-left: 3px;
+    margin-right: 1px;
+    color: var(--cm-muted);
+  }
   .cm-badge {
     color: var(--time);
     font-size: 12.5px;
@@ -6259,7 +6264,10 @@
             });
             crow.appendChild(target);
           }
-          crow.appendChild(document.createTextNode(': '));
+          var colon = document.createElement('span');
+          colon.className = 'cm-colon';
+          colon.textContent = ': ';
+          crow.appendChild(colon);
           if (cm.text) {
             crow.appendChild(document.createTextNode(cm.text));
           }
