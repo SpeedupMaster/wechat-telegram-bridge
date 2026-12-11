@@ -373,6 +373,7 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
         self._recall_notice_ttl: float = 5.0
         self._cmd_notice_ttl: float = 5.0
         self._panel_notice_ttl: float = 60.0
+        self._moment_notice_ttl: float = 3600.0
         self._sent_card_echoes: dict[tuple[str, str], tuple[dict, float]] = {}
         self._sent_card_waiters: dict[tuple[str, str], list[asyncio.Event]] = {}
         self._contact_card_regions: OrderedDict[str, str] = OrderedDict()
@@ -476,6 +477,7 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
             incoming=True, func=lambda e: not e.is_private and e.sender_id == self.owner_id
             and (self._is_forum_chat(e.chat_id)
                  or (e.raw_text or "").lstrip().lower().startswith("/oaforum"))))
+        self._resume_moment_notice_cleanups()
         await asyncio.gather(self.wechat_side(), self.user.run_until_disconnected())
 
     async def _main_topics(self) -> None:
@@ -501,6 +503,7 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
         self.bot.add_event_handler(self.on_raw_update, events.Raw(types.UpdateNewMessage))
         if self.topics and not self.forum_chat:
             await self.notify(forum_setup_text(self.bot_me.username), parse_mode="html")
+        self._resume_moment_notice_cleanups()
         await self.wechat_side()
 
     async def _pair_topics_owner(self, event) -> None:

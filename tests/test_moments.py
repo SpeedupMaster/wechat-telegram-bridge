@@ -515,6 +515,7 @@ class MomentsHiddenWithoutWebAppTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("朋友圈点赞", m.text)
         self.assertIn("<b>小王</b> 赞了你的朋友圈", m.text)
         self.assertIn("今天天气真好", m.text)
+        self.assertNotIn("点击下方按钮在 Mini App 中打开", m.text)
         self.assertIsNone(m.kwargs.get("buttons"))
 
 
@@ -1547,6 +1548,7 @@ class MomentsMiniAppTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("朋友圈点赞", m_like.text)
         self.assertIn("<b>小王</b> 赞了你的朋友圈", m_like.text)
         self.assertIn("九宫格测试😁", m_like.text)
+        self.assertTrue(m_like.text.endswith("\n点击下方按钮在 Mini App 中打开"))
         self.assertEqual(_btn_url(m_like.kwargs["buttons"][0][0]), "https://t.me/mybot/app?startapp=m_p_10000000000001")
 
         # 3) Comment notice -> emoji converted + comment blockquote + post snippet, then removed edits in place
@@ -1564,6 +1566,7 @@ class MomentsMiniAppTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("<b>陈明</b> 评论了你的朋友圈", m_cm.text)
         self.assertIn("拍得真好看🌹", m_cm.text)
         self.assertIn("动态：九宫格测试😁", m_cm.text)
+        self.assertTrue(m_cm.text.endswith("\n\n点击下方按钮在 Mini App 中打开"))
 
         # Replay of same notice id is deduplicated
         count_after_cm = len(self.b.bot.sent)
@@ -1584,6 +1587,8 @@ class MomentsMiniAppTests(unittest.IsolatedAsyncioTestCase):
             "data": {"id": "9502", "momentId": "10000000000001", "commentId": "301"},
         })
         self.assertIn("该评论已被删除", m_cm.text)
+        self.assertTrue(m_cm.text.endswith("\n\n点击下方按钮在 Mini App 中打开"))
+        self.assertLess(m_cm.text.index("该评论已被删除"), m_cm.text.index("点击下方按钮在 Mini App 中打开"))
         self.assertEqual(_btn_url(m_cm.kwargs["buttons"][0][0]), "https://t.me/mybot/app?startapp=m_p_10000000000001")
         edits_after = len(self.b.bot.edited)
         await self.b.handle_event({
@@ -2232,6 +2237,102 @@ class MomentsMiniAppTests(unittest.IsolatedAsyncioTestCase):
 
         # v4.6.0 expired CDN error maps to friendly Moments message
         self.assertIn("已过期", _moment_api_error(WeChatError(410, "media_expired", False)))
+
+    async def test_moment_notice_auto_cleanup_after_one_hour_and_restart_resume(self):
+        import asyncio
+        import sqlite3
+        from bridge.store import Store
+
+        # 1) Default TTL is 1 hour (3600s)
+        self.assertEqual(self.b._moment_notice_ttl, 3600.0)
+
+        now_ts = int(time.time())
+        self.b.since = float(now_ts - 60)
+        self.b._moment_notice_ttl = 0.02
+
+        await self.b.handle_event({
+            "cursor": "701", "kind": "moment_notice.committed",
+            "data": {
+                "id": "9901", "momentId": "10000000000001", "kind": "comment",
+                "from": BOB, "fromName": "Wang", "text": "一小时后自动删除",
+                "commentId": "901", "replyTo": None,
+                "at": now_ts, "unread": True, "relatedToMe": True,
+            },
+        })
+        sent_msg = self.b.bot.sent[-1]
+        self.assertTrue(sent_msg.text.endswith("\n\n点击下方按钮在 Mini App 中打开"))
+        self.assertFalse(self.b.store.get_moment_notice("9901")["deleted"])
+
+        # Wait past TTL -> bot deletes the notification and records deleted=True while keeping dedup row
+        await asyncio.sleep(0.08)
+        self.assertIn(sent_msg.id, self.b.bot.deleted)
+        rec = self.b.store.get_moment_notice("9901")
+        self.assertIsNotNone(rec)
+        self.assertTrue(rec["deleted"])
+
+        # Replay of the same notice is still deduplicated (does not re-send)
+        sent_count = len(self.b.bot.sent)
+        await self.b.handle_event({
+            "cursor": "701", "kind": "moment_notice.committed",
+            "data": {
+                "id": "9901", "momentId": "10000000000001", "kind": "comment",
+                "from": BOB, "fromName": "Wang", "text": "一小时后自动删除",
+                "commentId": "901", "replyTo": None,
+                "at": now_ts, "unread": True, "relatedToMe": True,
+            },
+        })
+        self.assertEqual(len(self.b.bot.sent), sent_count)
+
+        # Subsequent moment_notice.removed does NOT try to edit an already-deleted message
+        edits_before = len(self.b.bot.edited)
+        await self.b.handle_event({
+            "cursor": "702", "kind": "moment_notice.removed",
+            "data": {"id": "9901", "momentId": "10000000000001", "commentId": "901"},
+        })
+        self.assertEqual(len(self.b.bot.edited), edits_before)
+        self.assertTrue(self.b.store.get_moment_notice("9901")["removed"])
+
+        # 2) Restart recovery (`_resume_moment_notice_cleanups`) deletes expired uncleaned notices and skips deleted ones
+        self.b._moment_notice_ttl = 3600.0
+        self.b.store.save_moment_notice("9902", "10000000000001", "", 999, 88002, "expired-pending")
+        self.b.store.db.execute("UPDATE moment_notices SET created_at=? WHERE notice_id='9902'", (now_ts - 3700,))
+        self.b.store.save_moment_notice("9903", "10000000000001", "", 999, 88003, "already-deleted")
+        self.b.store.db.execute("UPDATE moment_notices SET created_at=? WHERE notice_id='9903'", (now_ts - 3700,))
+        self.b.store.mark_moment_notice_deleted("9903")
+
+        self.b.bot.deleted.clear()
+        self.b._resume_moment_notice_cleanups()
+        await asyncio.sleep(0.05)
+        self.assertIn(88002, self.b.bot.deleted)
+        self.assertNotIn(88003, self.b.bot.deleted)
+        self.assertTrue(self.b.store.get_moment_notice("9902")["deleted"])
+
+        # 3) Legacy SQLite DB without `deleted` column migrates cleanly on Store open
+        legacy_db = Path(self.tmp.name) / "legacy_moment_notices.db"
+        conn = sqlite3.connect(legacy_db)
+        conn.execute(
+            "CREATE TABLE moment_notices ("
+            "notice_id TEXT PRIMARY KEY, moment_id TEXT NOT NULL, comment_id TEXT NOT NULL DEFAULT '', "
+            "tg_chat INTEGER NOT NULL, tg_msg INTEGER NOT NULL, tg_text TEXT NOT NULL DEFAULT '', "
+            "removed INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL)"
+        )
+        conn.execute(
+            "INSERT INTO moment_notices VALUES('leg1', 'm1', '', 999, 77001, 'old', 0, ?)",
+            (now_ts - 100,),
+        )
+        conn.commit()
+        conn.close()
+        migrated = Store(legacy_db)
+        try:
+            leg = migrated.get_moment_notice("leg1")
+            self.assertIsNotNone(leg)
+            self.assertFalse(leg["deleted"])
+            self.assertEqual([r["notice_id"] for r in migrated.pending_moment_notices()], ["leg1"])
+            migrated.mark_moment_notice_deleted("leg1")
+            self.assertTrue(migrated.get_moment_notice("leg1")["deleted"])
+            self.assertEqual(migrated.pending_moment_notices(), [])
+        finally:
+            migrated.close()
 
 
 if __name__ == "__main__":

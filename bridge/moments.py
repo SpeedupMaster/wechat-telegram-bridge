@@ -1,8 +1,10 @@
 """WeChat Moments Mini App entry points and shared helpers (agent-wechat >= 4.1.0)."""
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
+import time
 
 import httpx
 from telethon import Button, errors
@@ -160,6 +162,8 @@ def _format_moment_notice(
     comment_text: str,
     reply_target: str,
     post_snippet: str,
+    *,
+    with_open_prompt: bool = False,
 ) -> str:
     """Render a `moment_notice.committed` payload into concise Telegram HTML."""
     who = f"<b>{_esc(from_name)}</b>"
@@ -169,26 +173,20 @@ def _format_moment_notice(
         lines = ["❤️ <b>朋友圈点赞</b>", f"{who} 赞了你的朋友圈"]
         if post_snippet:
             lines.append(f"<blockquote>{post_snippet}</blockquote>")
-        return "\n".join(lines)
-
-    if kind == "reply":
+    elif kind == "reply":
         target = "你" if not reply_target or reply_target == "你" else f"<b>{_esc(reply_target)}</b>"
         lines = ["💬 <b>朋友圈回复</b>", f"{who} 回复了{target}" + ("：" if body_text else "")]
         if body_text:
             lines.append(f"<blockquote>{body_text}</blockquote>")
         if post_snippet:
             lines.append(f"<i>动态：{post_snippet}</i>")
-        return "\n".join(lines)
-
-    if kind == "comment":
+    elif kind == "comment":
         lines = ["💬 <b>朋友圈评论</b>", f"{who} 评论了你的朋友圈" + ("：" if body_text else "")]
         if body_text:
             lines.append(f"<blockquote>{body_text}</blockquote>")
         if post_snippet:
             lines.append(f"<i>动态：{post_snippet}</i>")
-        return "\n".join(lines)
-
-    if kind == "mention":
+    elif kind == "mention":
         lines = ["🔔 <b>朋友圈提醒</b>", f"{who} 在朋友圈提到了你" + ("：" if body_text else "")]
         if body_text:
             lines.append(f"<blockquote>{body_text}</blockquote>")
@@ -196,16 +194,20 @@ def _format_moment_notice(
                 lines.append(f"<i>动态：{post_snippet}</i>")
         elif post_snippet:
             lines.append(f"<blockquote>{post_snippet}</blockquote>")
-        return "\n".join(lines)
+    else:
+        lines = ["🔔 <b>朋友圈互动</b>", f"{who} 与你的朋友圈有新互动" + ("：" if body_text else "")]
+        if body_text:
+            lines.append(f"<blockquote>{body_text}</blockquote>")
+            if post_snippet:
+                lines.append(f"<i>动态：{post_snippet}</i>")
+        elif post_snippet:
+            lines.append(f"<blockquote>{post_snippet}</blockquote>")
 
-    lines = ["🔔 <b>朋友圈互动</b>", f"{who} 与你的朋友圈有新互动" + ("：" if body_text else "")]
-    if body_text:
-        lines.append(f"<blockquote>{body_text}</blockquote>")
-        if post_snippet:
-            lines.append(f"<i>动态：{post_snippet}</i>")
-    elif post_snippet:
-        lines.append(f"<blockquote>{post_snippet}</blockquote>")
-    return "\n".join(lines)
+    body = "\n".join(lines)
+    if with_open_prompt:
+        sep = "\n" if body.endswith("</blockquote>") else "\n\n"
+        return f"{body}{sep}{_MOMENTS_OPEN_PROMPT}"
+    return body
 
 
 class MomentsMixin:
@@ -227,6 +229,40 @@ class MomentsMixin:
             if remark or nick:
                 return remark or nick
         return fb or uid_s or "未知用户"
+
+    def _schedule_delete_moment_notice(self, notice_id: str, chat_id: int, msg_id: int, delay: float) -> None:
+        """Auto-delete a pushed Moments notification after `delay` seconds and record completion in SQLite."""
+        wait = max(0.0, float(delay))
+
+        async def _drop() -> None:
+            try:
+                if wait > 0:
+                    await asyncio.sleep(wait)
+                try:
+                    await self.bot.delete_messages(chat_id, [msg_id])
+                except Exception as e:
+                    log.info(
+                        "Could not auto-delete moment notice %s (%s) in chat %s: %s",
+                        notice_id, msg_id, chat_id, e,
+                    )
+                if not getattr(self.store, "_closed", False):
+                    self.store.mark_moment_notice_deleted(notice_id)
+            except asyncio.CancelledError:
+                raise
+
+        task = asyncio.create_task(_drop())
+        self._notice_tasks.add(task)
+        task.add_done_callback(self._notice_tasks.discard)
+
+    def _resume_moment_notice_cleanups(self) -> None:
+        """Re-schedule auto-cleanup for recent uncleaned Moments notices after a bridge restart."""
+        ttl = getattr(self, "_moment_notice_ttl", 3600.0)
+        if ttl is None or ttl < 0:
+            return
+        now = time.time()
+        for rec in self.store.pending_moment_notices():
+            remaining = max(0.0, float(rec["created_at"]) + float(ttl) - now)
+            self._schedule_delete_moment_notice(rec["notice_id"], rec["tg_chat"], rec["tg_msg"], remaining)
 
     # --- real-time interaction notifications (agent-wechat >= 4.4.0 #1156) --------
     async def on_moment_notice_committed(self, data: dict) -> None:
@@ -275,16 +311,21 @@ class MomentsMixin:
         except (WeChatError, httpx.HTTPError, OSError):
             post_snippet = ""
 
-        msg_html = _format_moment_notice(kind, from_name, comment_text, reply_target, post_snippet)
         buttons = None
         if url := self._moments_web_url(moment_id=mid):
             buttons = [[Button.url("📸 查看动态", url)]]
+        msg_html = _format_moment_notice(
+            kind, from_name, comment_text, reply_target, post_snippet, with_open_prompt=bool(buttons),
+        )
 
         sent = await self.notify(msg_html, parse_mode="html", buttons=buttons, link_preview=False)
         if sent is not None and getattr(sent, "id", None) is not None and self.owner_id:
             self.store.save_moment_notice(
                 nid, mid, str(data.get("commentId") or "").strip(), self.owner_id, int(sent.id), msg_html,
             )
+            ttl = getattr(self, "_moment_notice_ttl", 3600.0)
+            if ttl is not None and ttl >= 0:
+                self._schedule_delete_moment_notice(nid, self.owner_id, int(sent.id), float(ttl))
 
     async def on_moment_notice_removed(self, data: dict) -> None:
         """Mark a previously pushed Moments notification when its comment is deleted."""
@@ -294,12 +335,21 @@ class MomentsMixin:
         rec = self.store.find_moment_notice(notice_id=nid, moment_id=mid, comment_id=cid)
         if rec is None or rec["removed"]:
             return
+        if rec.get("deleted"):
+            self.store.mark_moment_notice_removed(rec["notice_id"])
+            return
         base_html = rec["tg_text"] or "💬 <b>朋友圈互动</b>"
-        marker = "<i>↩️ 该评论已被删除</i>"
-        updated_html = base_html if marker in base_html else f"{base_html}\n\n{marker}"
         buttons = None
         if url := self._moments_web_url(moment_id=rec["moment_id"]):
             buttons = [[Button.url("📸 查看动态", url)]]
+        marker = "<i>↩️ 该评论已被删除</i>"
+        if marker in base_html:
+            updated_html = base_html
+        elif buttons and base_html.endswith(f"\n{_MOMENTS_OPEN_PROMPT}"):
+            prefix = base_html[: -(len(_MOMENTS_OPEN_PROMPT) + 1)].rstrip("\n")
+            updated_html = f"{prefix}\n\n{marker}\n\n{_MOMENTS_OPEN_PROMPT}"
+        else:
+            updated_html = f"{base_html}\n\n{marker}"
         try:
             await self.bot.edit_message(
                 rec["tg_chat"], rec["tg_msg"], updated_html,

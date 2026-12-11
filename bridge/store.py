@@ -111,6 +111,7 @@ CREATE TABLE IF NOT EXISTS moment_notices (
     tg_msg     INTEGER NOT NULL,
     tg_text    TEXT NOT NULL DEFAULT '',
     removed    INTEGER NOT NULL DEFAULT 0,
+    deleted    INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS moment_notices_comment ON moment_notices (moment_id, comment_id);
@@ -129,6 +130,9 @@ class Store:
         self.db.execute("PRAGMA journal_size_limit=4194304")
         self.db.execute("PRAGMA temp_store=FILE")
         self.db.executescript(SCHEMA)
+        mn_cols = {r[1] for r in self.db.execute("PRAGMA table_info(moment_notices)").fetchall()}
+        if "deleted" not in mn_cols:
+            self.db.execute("ALTER TABLE moment_notices ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0")
         self._cache_seq = 0
         self._closed = False
         self._max_sent = max(0, int(max_sent))
@@ -780,6 +784,7 @@ class Store:
             "tg_text": row[5],
             "removed": bool(row[6]),
             "created_at": row[7],
+            "deleted": bool(row[8]),
         }
 
     def get_moment_notice(self, notice_id: str) -> dict | None:
@@ -787,7 +792,7 @@ class Store:
         if not nid:
             return None
         row = self.db.execute(
-            "SELECT notice_id, moment_id, comment_id, tg_chat, tg_msg, tg_text, removed, created_at "
+            "SELECT notice_id, moment_id, comment_id, tg_chat, tg_msg, tg_text, removed, created_at, deleted "
             "FROM moment_notices WHERE notice_id=?",
             (nid,),
         ).fetchone()
@@ -802,7 +807,7 @@ class Store:
         cid = str(comment_id or "").strip()
         if mid and cid:
             row = self.db.execute(
-                "SELECT notice_id, moment_id, comment_id, tg_chat, tg_msg, tg_text, removed, created_at "
+                "SELECT notice_id, moment_id, comment_id, tg_chat, tg_msg, tg_text, removed, created_at, deleted "
                 "FROM moment_notices WHERE moment_id=? AND comment_id=? ORDER BY rowid DESC LIMIT 1",
                 (mid, cid),
             ).fetchone()
@@ -819,10 +824,10 @@ class Store:
         tg_text: str,
     ) -> None:
         self.db.execute(
-            "INSERT INTO moment_notices(notice_id, moment_id, comment_id, tg_chat, tg_msg, tg_text, removed, created_at) "
-            "VALUES(?, ?, ?, ?, ?, ?, 0, ?) "
+            "INSERT INTO moment_notices(notice_id, moment_id, comment_id, tg_chat, tg_msg, tg_text, removed, deleted, created_at) "
+            "VALUES(?, ?, ?, ?, ?, ?, 0, 0, ?) "
             "ON CONFLICT(notice_id) DO UPDATE SET tg_chat=excluded.tg_chat, tg_msg=excluded.tg_msg, "
-            "tg_text=excluded.tg_text",
+            "tg_text=excluded.tg_text, deleted=0",
             (
                 str(notice_id).strip(),
                 str(moment_id).strip(),
@@ -846,3 +851,18 @@ class Store:
             )
         else:
             self.db.execute("UPDATE moment_notices SET removed=1 WHERE notice_id=?", (nid,))
+
+    def mark_moment_notice_deleted(self, notice_id: str) -> None:
+        nid = str(notice_id or "").strip()
+        if not nid:
+            return
+        self.db.execute("UPDATE moment_notices SET deleted=1 WHERE notice_id=?", (nid,))
+
+    def pending_moment_notices(self, *, max_age_seconds: int = 48 * 3600) -> list[dict]:
+        cutoff = int(time.time()) - max(0, int(max_age_seconds))
+        rows = self.db.execute(
+            "SELECT notice_id, moment_id, comment_id, tg_chat, tg_msg, tg_text, removed, created_at, deleted "
+            "FROM moment_notices WHERE deleted=0 AND created_at >= ? ORDER BY created_at ASC",
+            (cutoff,),
+        ).fetchall()
+        return [rec for r in rows if (rec := self._moment_notice_row(r)) is not None]
