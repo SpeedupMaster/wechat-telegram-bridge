@@ -96,6 +96,7 @@ from .formatting import (
     format_chat_history_chunks,
     format_chat_history_compact,
     format_help,
+    format_start,  # noqa: F401
     format_wx_body,
     format_xhs_caption,
     forum_setup_text,
@@ -183,7 +184,6 @@ TOPIC_COLOR_OFFICIAL = 0xFFD67E
 _PRIVATE_NAV_ITEMS: tuple[tuple[str, str], ...] = (
     ("朋友圈", "moments"),
     ("通讯录", "directory"),
-    ("收藏夹", "favorites"),
 )
 
 
@@ -524,7 +524,7 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
         self.tg_ready.set()
 
     def _private_keyboard(self) -> types.ReplyKeyboardMarkup:
-        """Persistent bottom keyboard for the bot's private chat: 朋友圈 / 通讯录 / 收藏夹."""
+        """Persistent bottom keyboard for the bot's private chat: 朋友圈 / 通讯录."""
         wa = getattr(self, "web_app", None)
         use_webapp = bool(
             wa is not None and str(getattr(wa, "base_url", "") or "").lower().startswith("https://")
@@ -532,12 +532,7 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
         btns: list[types.KeyboardButton] = []
         for label, kind in _PRIVATE_NAV_ITEMS:
             if use_webapp:
-                if kind == "moments":
-                    url = wa.moments_link(signed=True)
-                elif kind == "directory":
-                    url = wa.directory_link(tab="main", signed=True)
-                else:
-                    url = wa.favorites_link(signed=True)
+                url = wa.moments_link(signed=True) if kind == "moments" else wa.directory_link(tab="main", signed=True)
                 btns.append(types.KeyboardButton(text=label, type=types.ButtonTypeSimpleWebView(url=url)))
             else:
                 btns.append(types.KeyboardButton(text=label, type=types.ButtonTypeDefault()))
@@ -643,16 +638,6 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
         if raw_s == "通讯录":
             self._link_wait = None
             await self.cmd_contacts(event, "")
-            return
-        if raw_s == "收藏夹":
-            self._link_wait = None
-            if not self.wx_ready:
-                await event.reply(
-                    "🔐 微信尚未登录，请先在手机微信上确认登录或扫码登录，也可以点击下方按钮重新发起登录。",
-                    buttons=self._wx_login_buttons(),
-                )
-                return
-            await self.cmd_favorites(event, "")
             return
         if raw.startswith("/"):
             self._link_wait = None

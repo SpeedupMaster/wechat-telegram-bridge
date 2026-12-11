@@ -1178,7 +1178,7 @@ class CommandAndPickerTests(BridgeTestMixin, unittest.IsolatedAsyncioTestCase):
         self.assertIsInstance(kb_plain, tl_types.ReplyKeyboardMarkup)
         self.assertTrue(kb_plain.resize)
         self.assertTrue(kb_plain.persistent)
-        self.assertEqual([b.text for b in kb_plain.rows[0].buttons], ["朋友圈", "通讯录", "收藏夹"])
+        self.assertEqual([b.text for b in kb_plain.rows[0].buttons], ["朋友圈", "通讯录"])
         self.assertTrue(all(isinstance(b.type, tl_types.ButtonTypeDefault) for b in kb_plain.rows[0].buttons))
         self.assertGreater(len(bytes(kb_plain)), 0)
 
@@ -1196,11 +1196,10 @@ class CommandAndPickerTests(BridgeTestMixin, unittest.IsolatedAsyncioTestCase):
             self.assertTrue(kb_wa.resize)
             self.assertTrue(kb_wa.persistent)
             btns = kb_wa.rows[0].buttons
-            self.assertEqual([b.text for b in btns], ["朋友圈", "通讯录", "收藏夹"])
+            self.assertEqual([b.text for b in btns], ["朋友圈", "通讯录"])
             self.assertTrue(all(isinstance(b.type, tl_types.ButtonTypeSimpleWebView) for b in btns))
             self.assertTrue(btns[0].type.url.startswith("https://example.com/wxcall/moments/feed?sig="))
             self.assertTrue(btns[1].type.url.startswith("https://example.com/wxcall/directory/main?sig="))
-            self.assertTrue(btns[2].type.url.startswith("https://example.com/wxcall/favorites/list?sig="))
             self.assertGreater(len(bytes(kb_wa)), 0)
 
             # /start, /help, /status in private chat attach the persistent bottom keyboard
@@ -1215,7 +1214,7 @@ class CommandAndPickerTests(BridgeTestMixin, unittest.IsolatedAsyncioTestCase):
         finally:
             self.b.web_app = None
 
-        # 3) Text-button fallback in on_bot_private dispatches 朋友圈 / 通讯录 / 收藏夹 cleanly
+        # 3) Text-button fallback in on_bot_private dispatches 朋友圈 / 通讯录 cleanly
         called: list[str] = []
 
         async def rec_moments(ev, arg=""):
@@ -1224,33 +1223,127 @@ class CommandAndPickerTests(BridgeTestMixin, unittest.IsolatedAsyncioTestCase):
         async def rec_contacts(ev, arg=""):
             called.append("contacts")
 
-        async def rec_favorites(ev, arg=""):
-            called.append("favorites")
-
-        orig_m, orig_c, orig_f = self.b.cmd_moments, self.b.cmd_contacts, self.b.cmd_favorites
+        orig_m, orig_c = self.b.cmd_moments, self.b.cmd_contacts
         self.b.cmd_moments = rec_moments
         self.b.cmd_contacts = rec_contacts
-        self.b.cmd_favorites = rec_favorites
         try:
             priv_replies: list[tuple[str, dict]] = []
 
             async def p_reply(text, **kw):
                 priv_replies.append((text, kw))
 
-            for txt in ("朋友圈", "通讯录", "收藏夹"):
+            for txt in ("朋友圈", "通讯录"):
                 ev = SimpleNamespace(
                     sender_id=999, chat_id=999, raw_text=txt, message=SimpleNamespace(), reply=p_reply,
                 )
                 await self.b.on_bot_private(ev)
-            self.assertEqual(called, ["moments", "contacts", "favorites"])
-
-            # When wx_ready is False, tapping 收藏夹 prompts WeChat login instead of hitting daemon
-            self.b.wx_ready = False
-            ev_fav = SimpleNamespace(
-                sender_id=999, chat_id=999, raw_text="收藏夹", message=SimpleNamespace(), reply=p_reply,
-            )
-            await self.b.on_bot_private(ev_fav)
-            self.assertEqual(called, ["moments", "contacts", "favorites"])
-            self.assertIn("微信尚未登录", priv_replies[-1][0])
+            self.assertEqual(called, ["moments", "contacts"])
         finally:
-            self.b.cmd_moments, self.b.cmd_contacts, self.b.cmd_favorites = orig_m, orig_c, orig_f
+            self.b.cmd_moments, self.b.cmd_contacts = orig_m, orig_c
+
+    async def test_start_and_help_distinct_and_valid_html(self):
+        from telethon.extensions import html as tl_html
+        from telethon.tl import types as tl_types
+
+        from bridge.formatting import (
+            GROUP_HELP,
+            HELP,
+            TG_TEXT_LIMIT,
+            TOPIC_GROUP_HELP,
+            TOPIC_HELP,
+            format_help,
+            format_start,
+        )
+        from bridge.tghtml import HTML as TG_HTML
+        from bridge.webapp import WebApp
+
+        self.b.owner_id = 999
+        self.b.tg_ready.set()
+        self.b.wx_ready = True
+        self.b.wx_state = "online"
+        self.b.wx.account = "wxid_demo"
+        self.b.store.link("wxid_alice", -501, "Alice")
+
+        replies: list[tuple[str, dict]] = []
+
+        async def fake_reply(text, **kw):
+            replies.append((text, kw))
+
+        # 1) Plain mode: /start is concise and distinct from /help, shows live status, keeps bottom keyboard
+        await self.b.on_bot_command(SimpleNamespace(raw_text="/start", reply=fake_reply))
+        start_plain, start_kw = replies[-1]
+        await self.b.on_bot_command(SimpleNamespace(raw_text="/help", reply=fake_reply))
+        help_plain, help_kw = replies[-1]
+
+        self.assertNotEqual(start_plain, help_plain)
+        self.assertLess(len(start_plain), len(help_plain))
+        self.assertIn("已连接 1 个会话", start_plain)
+        self.assertIn("wxid_demo", start_plain)
+        self.assertIn("<code>/help</code>", start_plain)
+        self.assertIn("<code>/status</code>", start_plain)
+        self.assertNotIn("底部快捷栏", start_plain)
+        self.assertIsInstance(start_kw.get("buttons"), tl_types.ReplyKeyboardMarkup)
+        self.assertIsInstance(help_kw.get("buttons"), tl_types.ReplyKeyboardMarkup)
+
+        # 2) WebApp mode: /start highlights bottom bar and /info; /help uses expandable group commands
+        self.b.web_app = WebApp(self.b, "https://example.com/wxcall", "127.0.0.1:0", "app")
+        try:
+            await self.b.on_bot_command(SimpleNamespace(raw_text="/start", reply=fake_reply))
+            start_wa, _ = replies[-1]
+            await self.b.on_bot_command(SimpleNamespace(raw_text="/help", reply=fake_reply))
+            help_wa, _ = replies[-1]
+            self.assertNotEqual(start_wa, help_wa)
+            self.assertLess(len(start_wa), len(help_wa))
+            self.assertIn("底部快捷栏", start_wa)
+            self.assertIn("朋友圈 / 通讯录", start_wa)
+            self.assertNotIn("朋友圈 / 通讯录 / 收藏夹", start_wa)
+            self.assertIn("<code>/info</code>", start_wa)
+            self.assertIn("底部快捷栏", help_wa)
+            self.assertIn("朋友圈 / 通讯录", help_wa)
+            self.assertNotIn("朋友圈 / 通讯录 / 收藏夹", help_wa)
+        finally:
+            self.b.web_app = None
+
+        # 3) format_start covers topics (with/without forum_ready) and bot_only modes cleanly
+        start_topics_unready = format_start(
+            topics=True, web_app=True, wx_state="在线", linked_count=0, forum_ready=False,
+        )
+        self.assertIn("话题模式", start_topics_unready)
+        self.assertIn("<code>/forum</code>", start_topics_unready)
+        start_topics_ready = format_start(
+            topics=True, web_app=False, wx_state="在线", linked_count=3, forum_ready=True,
+        )
+        self.assertNotIn("<code>/forum</code>", start_topics_ready)
+        start_bot_only = format_start(
+            topics=False, bot_only=True, web_app=True, wx_state="未登录（发 /wxlogin）", linked_count=0,
+        )
+        self.assertIn("群组模式（仅机器人）", start_bot_only)
+        self.assertIn("未登录（发 /wxlogin）", start_bot_only)
+
+        # 4) Every /start and /help variant parses cleanly in Telethon and tghtml within Telegram's limit
+        for tmpl in (HELP, GROUP_HELP, TOPIC_HELP, TOPIC_GROUP_HELP):
+            for web_app in (True, False):
+                rendered = format_help(tmpl, web_app=web_app)
+                plain, ents = tl_html.parse(rendered)
+                self.assertLess(len(plain), TG_TEXT_LIMIT)
+                self.assertNotIn("<", plain)
+                self.assertNotIn(">", plain)
+                plain2, _ = TG_HTML.parse(rendered)
+                self.assertEqual(plain, plain2)
+                if tmpl in (HELP, TOPIC_HELP):
+                    self.assertTrue(
+                        any(
+                            isinstance(e, tl_types.MessageEntityBlockquote) and getattr(e, "collapsed", False)
+                            for e in ents
+                        ),
+                        f"Expected expandable blockquote in private help (web_app={web_app})",
+                    )
+
+        for rendered in (start_plain, start_wa, start_topics_unready, start_topics_ready, start_bot_only):
+            plain, ents = tl_html.parse(rendered)
+            self.assertLess(len(plain), TG_TEXT_LIMIT)
+            self.assertNotIn("<", plain)
+            self.assertNotIn(">", plain)
+            plain2, _ = TG_HTML.parse(rendered)
+            self.assertEqual(plain, plain2)
+            self.assertTrue(any(isinstance(e, tl_types.MessageEntityBlockquote) for e in ents))

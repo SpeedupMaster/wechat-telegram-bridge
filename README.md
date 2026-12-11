@@ -361,6 +361,7 @@ docker compose logs telegram-bridge | grep "PAIRING CODE"
 | `/syncnames` | 从微信重新拉取全部好友资料与备注（不批量改 Telegram 标题，完成后列出不一致会话） |
 | `/status` | 查看运行时长、收发统计、微信登录态与待处理提醒 |
 | `/wxlogin` | 手动触发微信重新登录（手机确认或扫码） |
+| `/start` | 查看精简介绍、当前运行模式与快速上手说明 |
 | `/help` | 查看完整使用指南 |
 
 #### 桥接群 / 话题内命令

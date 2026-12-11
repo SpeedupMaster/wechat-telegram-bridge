@@ -26,6 +26,7 @@ from .formatting import (
     _short,
     _topic_gone,
     format_help,
+    format_start,
 )
 from .groups import GROUP_COMMANDS
 from .wechat import APP, APP_GROUP_NOTE, SEND_OK, WeChatError, is_group_id, is_group_note_message
@@ -944,7 +945,18 @@ class CommandsMixin:
         cmd, arg = cmd.split("@")[0].lower(), arg.strip()
         noun = "话题" if self.topics else "群"
         try:
-            if cmd in ("/start", "/help"):
+            if cmd == "/start":
+                start_body = format_start(
+                    topics=self.topics,
+                    bot_only=self.bot_only,
+                    web_app=self.web_app is not None,
+                    wx_state=self._wx_state_text(),
+                    wx_account=self.wx.account or "",
+                    linked_count=len(self._link_rows()),
+                    forum_ready=bool(self.forum_chat) if self.topics else True,
+                )
+                await event.reply(start_body, parse_mode="html", buttons=self._private_keyboard())
+            elif cmd == "/help":
                 help_body = format_help(TOPIC_HELP if self.topics else HELP, web_app=self.web_app is not None)
                 await event.reply(help_body, parse_mode="html", buttons=self._private_keyboard())
             elif cmd in ("/card", "/sharecard"):
