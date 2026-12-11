@@ -208,6 +208,45 @@ def _tune_tg_session(client: TelegramClient | None) -> None:
             pass
 
 
+def _extract_action_service_msg_ids(
+    result: object,
+    action_types: tuple[type, ...],
+    *,
+    chat_id: int | None = None,
+) -> list[int]:
+    """Extract Telegram service message IDs created by a chat/topic edit RPC (`Updates`)."""
+    if result is None or isinstance(result, bool):
+        return []
+    raw_updates = getattr(result, "updates", None)
+    if raw_updates is None:
+        single = getattr(result, "update", None)
+        raw_updates = [single] if single is not None else []
+    ids: list[int] = []
+    fallback_ids: list[int] = []
+    saw_service = False
+    for u in raw_updates:
+        msg = getattr(u, "message", None)
+        if isinstance(msg, types.MessageService):
+            saw_service = True
+            if not isinstance(msg.action, action_types):
+                continue
+            peer = getattr(msg, "peer_id", None)
+            if chat_id is not None and peer is not None:
+                try:
+                    if utils.get_peer_id(peer) != chat_id:
+                        continue
+                except Exception:
+                    pass
+            mid = getattr(msg, "id", None)
+            if isinstance(mid, int) and mid not in ids:
+                ids.append(mid)
+        elif isinstance(u, types.UpdateMessageID):
+            mid = getattr(u, "id", None)
+            if isinstance(mid, int) and mid not in fallback_ids:
+                fallback_ids.append(mid)
+    return ids if ids else ([] if saw_service else fallback_ids)
+
+
 class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMixin, TransfersMixin, ForwardsMixin, CallsMixin, CommandsMixin, LoginMixin):
     def __init__(self, cfg: Config, *, user_client: object = _UNSET, bot_client: object = _UNSET):
         self.cfg = cfg
@@ -325,6 +364,7 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
         self._chat_share_reqs: OrderedDict[int, dict] = OrderedDict()
         self._next_chat_req_id: int = (int(time.time() * 1000) & 0x3FFFFFFF) or 1
         self._recall_notice_ttl: float = 5.0
+        self._cmd_notice_ttl: float = 5.0
         self._sent_card_echoes: dict[tuple[str, str], tuple[dict, float]] = {}
         self._sent_card_waiters: dict[tuple[str, str], list[asyncio.Event]] = {}
         self._contact_card_regions: OrderedDict[str, str] = OrderedDict()
@@ -1593,8 +1633,59 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
             chat_id = utils.get_peer_id(types.PeerChat(tg_chat.id))
             self.store.link(tid, chat_id, title)
             log.info("Created Telegram group %r (%s) for WeChat chat %s", title, chat_id, tid)
+        await self._delete_edit_service_msgs(
+            self.user,
+            chat_id,
+            updates,
+            (types.MessageActionChatCreate, types.MessageActionChatAddUser),
+            label="chat create",
+        )
         await self._init_chat(chat_id, tg_chat.id, thread)
         return chat_id
+
+    async def _delete_edit_service_msgs(
+        self,
+        client,
+        chat_id: int,
+        result: object,
+        action_types: tuple[type, ...],
+        *,
+        label: str,
+    ) -> bool:
+        """Best-effort delete of Telegram service messages created by a title/photo/topic edit."""
+        msg_ids = _extract_action_service_msg_ids(result, action_types, chat_id=chat_id)
+        if not msg_ids:
+            return False
+        is_super = chat_id < -1000000000000
+        if client is not None and hasattr(client, "delete_messages"):
+            try:
+                await client.delete_messages(chat_id, msg_ids)
+                return True
+            except errors.MessageDeleteForbiddenError as e:
+                if isinstance(client, TelegramClient) and not is_super:
+                    try:
+                        await client.delete_messages(chat_id, msg_ids, revoke=False)
+                        return True
+                    except Exception as e2:
+                        log.debug("Could not delete %s service message %s locally in %s: %s",
+                                  label, msg_ids, chat_id, e2)
+                log.debug("Could not delete %s service message %s in %s via %s: %s",
+                          label, msg_ids, chat_id, "bot" if client is self.bot else "user", e)
+            except Exception as e:
+                log.debug("Could not delete %s service message %s in %s via %s: %s",
+                          label, msg_ids, chat_id, "bot" if client is self.bot else "user", e)
+        # Only supergroups/channels share message IDs across user and bot views.
+        if is_super:
+            user_client = getattr(self, "user", None)
+            alt = self.bot if client is user_client else (user_client if not self.bot_only else None)
+            if alt is not None and alt is not client and hasattr(alt, "delete_messages"):
+                try:
+                    await alt.delete_messages(chat_id, msg_ids)
+                    return True
+                except Exception as e:
+                    log.debug("Could not delete %s service message %s in %s via fallback client: %s",
+                              label, msg_ids, chat_id, e)
+        return False
 
     async def sync_avatar(self, chat_id: int, thread_id: str) -> str:
         """Set the Telegram group photo to the WeChat avatar. "" when it was set, otherwise why not."""
@@ -1608,11 +1699,14 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
             f = await client.upload_file(io.BytesIO(data), file_name="avatar.jpg")
             peer = utils.resolve_id(chat_id)[0]
             if chat_id < -1000000000000:  # upgraded to a supergroup
-                await client(functions.channels.EditPhotoRequest(
+                res = await client(functions.channels.EditPhotoRequest(
                     channel=await client.get_input_entity(chat_id), photo=types.InputChatUploadedPhoto(file=f)))
             else:
-                await client(functions.messages.EditChatPhotoRequest(
+                res = await client(functions.messages.EditChatPhotoRequest(
                     chat_id=peer, photo=types.InputChatUploadedPhoto(file=f)))
+            await self._delete_edit_service_msgs(
+                client, chat_id, res, (types.MessageActionChatEditPhoto,), label="chat photo",
+            )
             return ""
         except Exception as e:
             log.info("Could not set group avatar for %s: %s", thread_id, e)
@@ -1634,27 +1728,33 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
                 if topic is None:
                     return None, "这个会话没有对应的话题"
                 try:
-                    await self._forum_call("EditForumTopicRequest", chat_id, topic_id=topic, title=title)
+                    res = await self._forum_call("EditForumTopicRequest", chat_id, topic_id=topic, title=title)
                 except errors.RPCError as e:
                     if getattr(e, "message", "") != "TOPIC_NOT_MODIFIED":
                         raise
                     self.store.update_topic_title(thread_id, title)
                     return title, "unchanged"
                 self.store.update_topic_title(thread_id, title)
+                await self._delete_edit_service_msgs(
+                    self.bot, chat_id, res, (types.MessageActionTopicEdit,), label="topic title",
+                )
                 return title, ""
             client = self.bot if self.bot_only else self.user
             save_title = self.store.update_topic_title if self.topics else self.store.update_title
             try:
                 if chat_id < -1000000000000:
-                    await client(functions.channels.EditTitleRequest(
+                    res = await client(functions.channels.EditTitleRequest(
                         channel=await client.get_input_entity(chat_id), title=title))
                 else:
-                    await client(functions.messages.EditChatTitleRequest(
+                    res = await client(functions.messages.EditChatTitleRequest(
                         chat_id=utils.resolve_id(chat_id)[0], title=title))
             except errors.ChatNotModifiedError:
                 save_title(thread_id, title)
                 return title, "unchanged"
             save_title(thread_id, title)
+            await self._delete_edit_service_msgs(
+                client, chat_id, res, (types.MessageActionChatEditTitle,), label="chat title",
+            )
             return title, ""
         except Exception as e:
             log.info("Could not sync group title for %s: %s", thread_id, e)
@@ -1664,11 +1764,6 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
         if self.cfg.bridge.sync_avatar and not self._is_forum_chat(chat_id):  # topics have no photo
             # Fetching an avatar from WeChat can take a while; don't hold up the first message.
             self._spawn_bg(self.sync_avatar(chat_id, thread["id"]))
-        kind = "群聊" if thread.get("kind") == "group" else ("公众号/服务号" if _is_official_account(thread) else "联系人")
-        kw = {"reply_to": topic} if (topic := self._topic_for(chat_id, thread["id"])) else {}
-        await self.bot.send_message(chat_id, f"已连接微信{kind}：<b>{_esc(thread.get('displayName'))}</b>\n"
-                                             f"<code>{_esc(thread['id'])}</code>", parse_mode="html", silent=True,
-                                    **kw)
 
     # --- names ------------------------------------------------------------
     async def _contact_names(self, wx_id: str, *, fresh: bool = False) -> tuple[str, str]:
@@ -3502,19 +3597,29 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
                 return
             if cmd_name == "/avatar":
                 why = await self.sync_avatar(chat_id, thread_id)
-                await self.bot.send_message(chat_id, f"没有拿到这个会话的微信头像（{why}）" if why else "已更新群头像",
-                                            reply_to=await self._bot_reply_id(chat_id, msg.id))
+                if why:
+                    await self.bot.send_message(chat_id, f"没有拿到这个会话的微信头像（{why}）",
+                                                reply_to=await self._bot_reply_id(chat_id, msg.id))
+                else:
+                    await self._reply_and_cleanup_cmd(
+                        chat_id, thread_id, msg.id, "已更新群头像", label="/avatar reply",
+                    )
                 return
             if cmd_name in ("/rename", "/title"):
                 title, status = await self.sync_title(chat_id, thread_id)
                 if status == "unchanged":
-                    reply = f"{noun}标题已是最新：{_esc(title)}"
+                    await self._reply_and_cleanup_cmd(
+                        chat_id, thread_id, msg.id, f"{noun}标题已是最新：{_esc(title)}",
+                        parse_mode="html", label="/rename reply",
+                    )
                 elif status:
-                    reply = f"无法同步{noun}标题（{_esc(status)}）"
+                    await self.bot.send_message(chat_id, f"无法同步{noun}标题（{_esc(status)}）", parse_mode="html",
+                                                reply_to=await self._bot_reply_id(chat_id, msg.id))
                 else:
-                    reply = f"已更新{noun}标题：{_esc(title)}"
-                await self.bot.send_message(chat_id, reply, parse_mode="html",
-                                            reply_to=await self._bot_reply_id(chat_id, msg.id))
+                    await self._reply_and_cleanup_cmd(
+                        chat_id, thread_id, msg.id, f"已更新{noun}标题：{_esc(title)}",
+                        parse_mode="html", label="/rename reply",
+                    )
                 return
             if cmd_name == "/unlink":
                 self._unlink_thread(thread_id, chat_id)
@@ -4082,6 +4187,66 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
             if not self.bot_only and not is_super:
                 for uid in user_ids:
                     self._user_to_bot_msg.pop((chat_id, uid), None)
+
+    async def _delete_cmd_msg(self, chat_id: int, cmd_msg_id: int | None) -> bool:
+        """Delete a triggering command message (user client first in MTProto groups mode, bot fallback)."""
+        if not isinstance(cmd_msg_id, int):
+            return False
+        is_super = chat_id < -1000000000000
+        user_client = getattr(self, "user", None)
+        deleted = False
+        if not self.bot_only and user_client is not None and hasattr(user_client, "delete_messages"):
+            try:
+                await user_client.delete_messages(chat_id, [cmd_msg_id])
+                deleted = True
+            except Exception as e:
+                log.debug("Could not delete command message %s via user client in %s: %s",
+                          cmd_msg_id, chat_id, e)
+                fallback_id = cmd_msg_id if is_super else await self._bot_reply_id(chat_id, cmd_msg_id, wait=False)
+                if isinstance(fallback_id, int):
+                    try:
+                        await self.bot.delete_messages(chat_id, [fallback_id])
+                        deleted = True
+                    except Exception as e2:
+                        log.debug("Could not delete command message %s via bot in %s: %s",
+                                  fallback_id, chat_id, e2)
+        else:
+            try:
+                await self.bot.delete_messages(chat_id, [cmd_msg_id])
+                deleted = True
+            except Exception as e:
+                log.debug("Could not delete command message %s via bot in %s: %s", cmd_msg_id, chat_id, e)
+        if deleted and not self.bot_only and not is_super:
+            self._user_to_bot_msg.pop((chat_id, cmd_msg_id), None)
+        return deleted
+
+    async def _reply_and_cleanup_cmd(
+        self,
+        chat_id: int,
+        thread_id: str,
+        cmd_msg_id: int | None,
+        text: str,
+        *,
+        parse_mode: str | None = None,
+        label: str,
+    ) -> None:
+        """Delete a succeeded command message, post a silent confirmation, and auto-delete that reply."""
+        deleted = await self._delete_cmd_msg(chat_id, cmd_msg_id)
+        topic = self._topic_for(chat_id, thread_id)
+        reply_to = None if deleted else await self._bot_reply_id(chat_id, cmd_msg_id)
+        if topic is not None and reply_to is not None and reply_to != topic:
+            remember = getattr(self.bot, "_remember_msg_thread", None)
+            if callable(remember):
+                remember(chat_id, reply_to, topic)
+        target = reply_to if reply_to is not None else topic
+        kw: dict = {"silent": True}
+        if parse_mode is not None:
+            kw["parse_mode"] = parse_mode
+        if target is not None:
+            kw["reply_to"] = target
+        notice = await self.bot.send_message(chat_id, text, **kw)
+        if notice is not None and getattr(notice, "id", None) is not None:
+            self._schedule_delete_notice(chat_id, notice.id, self._cmd_notice_ttl, label=label)
 
     def _schedule_delete_notice(self, chat_id: int, msg_id: int, delay: float, *, label: str = "recall notice") -> None:
         async def _drop() -> None:

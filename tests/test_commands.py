@@ -1,10 +1,11 @@
 """Tests for bot command menus, /members, interactive /link, /find, and /open pickers."""
 from __future__ import annotations
 
+import asyncio
 import unittest
 from types import SimpleNamespace
 
-from telethon import types
+from telethon import errors, types
 
 from tests.fakes import BridgeTestMixin, _CallbackEvent, tg_event
 
@@ -886,3 +887,182 @@ class CommandAndPickerTests(BridgeTestMixin, unittest.IsolatedAsyncioTestCase):
         self.assertIn("/pat", replies[-1])
         await self.b.on_bot_command(SimpleNamespace(raw_text="/jielong", reply=_reply))
         self.assertIn("/jielong", replies[-1])
+
+    async def test_rename_and_avatar_cleanup_commands_replies_and_service_msgs(self):
+        from bridge.core import _extract_action_service_msg_ids
+
+        # Unit checks for _extract_action_service_msg_ids edge cases.
+        self.assertEqual(_extract_action_service_msg_ids(None, (types.MessageActionChatEditTitle,)), [])
+        self.assertEqual(_extract_action_service_msg_ids(True, (types.MessageActionChatEditTitle,)), [])
+        short_upd = types.UpdateShort(
+            update=types.UpdateNewMessage(
+                message=types.MessageService(
+                    id=701, peer_id=types.PeerChat(501), date=None,
+                    action=types.MessageActionChatEditTitle(title="X"),
+                ),
+                pts=1, pts_count=1,
+            ),
+            date=None,
+        )
+        self.assertEqual(
+            _extract_action_service_msg_ids(short_upd, (types.MessageActionChatEditTitle,), chat_id=-501),
+            [701],
+        )
+        self.assertEqual(
+            _extract_action_service_msg_ids(short_upd, (types.MessageActionChatEditTitle,), chat_id=-999),
+            [],
+        )
+        self.assertEqual(
+            _extract_action_service_msg_ids(short_upd, (types.MessageActionChatEditPhoto,), chat_id=-501),
+            [],
+        )
+        only_id = types.Updates(updates=[types.UpdateMessageID(id=702, random_id=1)], users=[], chats=[], date=None, seq=0)
+        self.assertEqual(_extract_action_service_msg_ids(only_id, (types.MessageActionChatEditTitle,)), [702])
+        wrong_svc_with_id = types.Updates(
+            updates=[
+                types.UpdateMessageID(id=703, random_id=1),
+                types.UpdateNewMessage(
+                    message=types.MessageService(
+                        id=703, peer_id=types.PeerChat(501), date=None,
+                        action=types.MessageActionChatCreate(title="G", users=[]),
+                    ),
+                    pts=1, pts_count=1,
+                ),
+            ],
+            users=[], chats=[], date=None, seq=0,
+        )
+        self.assertEqual(
+            _extract_action_service_msg_ids(wrong_svc_with_id, (types.MessageActionChatEditTitle,), chat_id=-501),
+            [],
+        )
+
+        # Basic group: /rename (updated & unchanged) and /avatar delete service msg + cmd immediately,
+        # and auto-delete the silent bot confirmation reply after TTL.
+        self.b.cfg.bridge.sync_avatar = False
+        self.b._cmd_notice_ttl = 0.01
+
+        async def _upload(f, file_name=None):
+            return ("uploaded", f.read())
+
+        self.b.user.upload_file = _upload
+
+        self.daemon.add_thread("filehelper", "文件传输助手")
+        self.daemon.add_message("m1", "filehelper", "hello")
+        await self.event("m1", "filehelper")
+        chat = self.b.store.chat_for_thread("filehelper")
+
+        # 1) /rename@mybot updates title, deletes title service message + command immediately, reply after TTL.
+        self.daemon.threads["filehelper"]["displayName"] = "文件传输助手 v2"
+        await self.b.on_tg_message(tg_event(chat, 101, "/rename@mybot"))
+        title_svc_id = self.b.user.service_msg_ids[-1]
+        self.assertIn(title_svc_id, self.b.user.deleted)
+        self.assertIn(101, self.b.user.deleted)
+        rename_reply = self.b.bot.sent[-1]
+        self.assertIn("已更新群标题：文件传输助手 v2", rename_reply.text)
+        self.assertTrue(rename_reply.kwargs.get("silent"))
+        self.assertIsNone(rename_reply.kwargs.get("reply_to"))
+        await asyncio.sleep(0.05)
+        self.assertIn(rename_reply.id, self.b.bot.deleted)
+
+        # 2) /title alias when title is unchanged (ChatNotModifiedError): still cleans up cmd + reply.
+        self.b.user.edit_title_error = errors.ChatNotModifiedError(request=None)
+        svc_before = len(self.b.user.service_msg_ids)
+        await self.b.on_tg_message(tg_event(chat, 102, "/title"))
+        self.b.user.edit_title_error = None
+        self.assertEqual(len(self.b.user.service_msg_ids), svc_before)
+        self.assertIn(102, self.b.user.deleted)
+        unchanged_reply = self.b.bot.sent[-1]
+        self.assertIn("群标题已是最新：文件传输助手 v2", unchanged_reply.text)
+        await asyncio.sleep(0.05)
+        self.assertIn(unchanged_reply.id, self.b.bot.deleted)
+
+        # 3) /avatar@mybot updates photo, deletes photo service message + command immediately, reply after TTL.
+        await self.b.on_tg_message(tg_event(chat, 103, "/avatar@mybot"))
+        photo_svc_id = self.b.user.service_msg_ids[-1]
+        self.assertIn(photo_svc_id, self.b.user.deleted)
+        self.assertIn(103, self.b.user.deleted)
+        avatar_reply = self.b.bot.sent[-1]
+        self.assertEqual(avatar_reply.text, "已更新群头像")
+        self.assertTrue(avatar_reply.kwargs.get("silent"))
+        self.assertIsNone(avatar_reply.kwargs.get("reply_to"))
+        await asyncio.sleep(0.05)
+        self.assertIn(avatar_reply.id, self.b.bot.deleted)
+
+        # 4) Failure cases must keep BOTH command and error reply visible.
+        orig_avatar_op = self.daemon.avatar_op
+        self.daemon.avatar_op = {"id": "av_fail", "state": "failed", "result": {"code": "avatar_not_advertised"}}
+        await self.b.on_tg_message(tg_event(chat, 104, "/avatar"))
+        self.daemon.avatar_op = orig_avatar_op
+        err_avatar = self.b.bot.sent[-1]
+        self.assertIn("没有拿到这个会话的微信头像", err_avatar.text)
+        self.assertNotIn(104, self.b.user.deleted)
+        await asyncio.sleep(0.05)
+        self.assertNotIn(err_avatar.id, self.b.bot.deleted)
+
+        self.b.user.edit_title_error = errors.BadRequestError(request=None, message="CHAT_ADMIN_REQUIRED")
+        await self.b.on_tg_message(tg_event(chat, 105, "/rename"))
+        self.b.user.edit_title_error = None
+        err_rename = self.b.bot.sent[-1]
+        self.assertIn("无法同步群标题", err_rename.text)
+        self.assertNotIn(105, self.b.user.deleted)
+        await asyncio.sleep(0.05)
+        self.assertNotIn(err_rename.id, self.b.bot.deleted)
+
+        # 5) Supergroup fallback: when user.delete_messages fails, bot deletes both service msg and command.
+        super_chat = -1005000000001
+        self.b.store.migrate_chat(chat, super_chat)
+        orig_user_del = self.b.user.delete_messages
+
+        async def _fail_user_del(cid, ids):
+            raise RuntimeError("user delete denied")
+
+        self.b.user.delete_messages = _fail_user_del
+        self.daemon.threads["filehelper"]["displayName"] = "文件传输助手 Super"
+        await self.b.on_tg_message(tg_event(super_chat, 201, "/rename"))
+        super_title_svc = self.b.user.service_msg_ids[-1]
+        self.assertIn(super_title_svc, self.b.bot.deleted)
+        self.assertIn(201, self.b.bot.deleted)
+        super_reply = self.b.bot.sent[-1]
+        self.assertIn("已更新群标题：文件传输助手 Super", super_reply.text)
+        await asyncio.sleep(0.05)
+        self.assertIn(super_reply.id, self.b.bot.deleted)
+
+        await self.b.on_tg_message(tg_event(super_chat, 202, "/avatar"))
+        super_photo_svc = self.b.user.service_msg_ids[-1]
+        self.assertNotEqual(super_photo_svc, super_title_svc)
+        self.assertIn(super_photo_svc, self.b.bot.deleted)
+        self.assertIn(202, self.b.bot.deleted)
+        super_av_reply = self.b.bot.sent[-1]
+        self.assertEqual(super_av_reply.text, "已更新群头像")
+        await asyncio.sleep(0.05)
+        self.assertIn(super_av_reply.id, self.b.bot.deleted)
+        self.b.user.delete_messages = orig_user_del
+
+        # 6) Basic group where user delete fails (and bot cannot delete user's message):
+        #    bot still sends reply quoting paired bot-side msg id and auto-deletes its own reply after TTL.
+        self.daemon.add_thread("wxid_fallback", "Fallback")
+        self.daemon.add_message("m_fb", "wxid_fallback", "hi")
+        await self.event("m_fb", "wxid_fallback")
+        fb_chat = self.b.store.chat_for_thread("wxid_fallback")
+        self.b._record_user_bot_pair(fb_chat, 301, 4301)
+        self.b.user.delete_messages = _fail_user_del
+        orig_bot_del = self.b.bot.delete_messages
+
+        async def _fail_cmd_bot_del(cid, ids):
+            if 4301 in ids:
+                raise RuntimeError("bot cannot delete user msg")
+            await orig_bot_del(cid, ids)
+
+        self.b.bot.delete_messages = _fail_cmd_bot_del
+        self.daemon.threads["wxid_fallback"]["displayName"] = "Fallback New"
+        await self.b.on_tg_message(tg_event(fb_chat, 301, "/rename"))
+        fb_reply = self.b.bot.sent[-1]
+        self.assertEqual(fb_reply.kwargs.get("reply_to"), 4301)
+        self.assertNotIn(4301, self.b.bot.deleted)
+        # Service message id from user-side basic group must NEVER be sent to bot.delete_messages.
+        fb_svc = self.b.user.service_msg_ids[-1]
+        self.assertNotIn(fb_svc, self.b.bot.deleted)
+        await asyncio.sleep(0.05)
+        self.assertIn(fb_reply.id, self.b.bot.deleted)
+        self.b.user.delete_messages = orig_user_del
+        self.b.bot.delete_messages = orig_bot_del

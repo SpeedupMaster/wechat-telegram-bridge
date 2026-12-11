@@ -55,9 +55,10 @@ class BridgeTests(BridgeTestMixin, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.b.user.created, ["Bob"])
         chat = self.b.store.chat_for_thread("wxid_bob")
         self.assertEqual(chat, -501)
+        # Group creation service message is auto-deleted and no "已连接微信..." banner is posted.
+        self.assertIn(self.b.user.service_msg_ids[0], self.b.user.deleted)
         texts = [s.text for s in self.b.bot.sent]
-        self.assertIn("已连接微信联系人", texts[0])
-        self.assertEqual(texts[1:], ["hello &lt;b&gt;", "second"])
+        self.assertEqual(texts, ["hello &lt;b&gt;", "second"])
 
     async def test_group_message_shows_sender(self):
         self.daemon.add_thread("123@chatroom", "Team", kind="group")

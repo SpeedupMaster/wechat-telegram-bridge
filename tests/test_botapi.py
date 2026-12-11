@@ -597,8 +597,10 @@ class BotApiBridgeIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("设为本群<b>管理员</b>", edit_call["text"])
         self.assertTrue(any(m == "answerCallbackQuery" for m, _, _ in self.tg_server.calls))
 
-        # /rename and /avatar in standalone group call setChatTitle and setChatPhoto.
+        # /rename and /avatar in standalone group call setChatTitle and setChatPhoto and auto-clean cmd + reply.
+        self.b._cmd_notice_ttl = 0.01
         self.daemon.threads["wxid_bob"]["displayName"] = "Bob Renamed"
+        calls_before = len(self.tg_server.calls)
         await self.b.bot.process_update({
             "update_id": 12,
             "message": {
@@ -618,8 +620,18 @@ class BotApiBridgeIntegrationTests(unittest.IsolatedAsyncioTestCase):
             },
         })
         await self._flush_handlers()
+        await asyncio.sleep(0.05)
         self.assertEqual(self.tg_server.chat_titles[-605], "Bob Renamed")
         self.assertTrue(any(m == "setChatPhoto" and f == "photo" for m, f, _ in self.tg_server.uploaded_files))
+        del_ids = {
+            p["message_id"]
+            for m, p, _ in self.tg_server.calls[calls_before:]
+            if m == "deleteMessage" and p["chat_id"] == -605
+        }
+        self.assertIn(302, del_ids)
+        self.assertIn(303, del_ids)
+        # Both bot confirmation replies were also scheduled and auto-deleted.
+        self.assertGreaterEqual(len(del_ids), 4)
 
         # Group migration update (`migrate_to_chat_id`) updates SQLite bindings automatically.
         super_id = -1006050000000
@@ -859,8 +871,7 @@ class BotApiBridgeIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.tg_server.chat_titles[-701], "Bob")
         self.assertTrue(any(m == "setChatPhoto" for m, _, _ in self.tg_server.uploaded_files))
         group_texts = [p["text"] for m, p, _ in self.tg_server.calls if m == "sendMessage" and p["chat_id"] == -701]
-        self.assertIn("hello 1", group_texts)
-        self.assertIn("hello 2", group_texts)
+        self.assertEqual(group_texts, ["hello 1", "hello 2"])
         self.assertNotIn("to be recalled", group_texts)
 
         # 4) Bidirectional messaging, quotes, and /recall inside bound group -701 work via bot-side IDs.

@@ -913,6 +913,20 @@ class FakeUser:
         self.inline_click_error: Exception | None = None
         self.inline_queries: list[tuple[object, str, object]] = []
         self.inline_sent: list[Sent] = []
+        self.service_msg_ids: list[int] = []
+        self._next_service_id: int = 800000
+        self.edit_title_error: Exception | None = None
+
+    def _service_update(self, peer, action, *, channel: bool = False):
+        self._next_service_id += 1
+        sid = self._next_service_id
+        self.service_msg_ids.append(sid)
+        msg = types.MessageService(id=sid, peer_id=peer, date=None, action=action)
+        upd = (
+            types.UpdateNewChannelMessage(message=msg, pts=1, pts_count=1)
+            if channel else types.UpdateNewMessage(message=msg, pts=1, pts_count=1)
+        )
+        return types.Updates(updates=[upd], users=[], chats=[], date=None, seq=0)
 
     async def inline_query(self, bot, query, *, entity=None, offset=None, geo_point=None):
         self.inline_queries.append((bot, query, entity))
@@ -974,14 +988,54 @@ class FakeUser:
             self.created.append(request.title)
             chat = types.Chat(id=500 + len(self.created), title=request.title, photo=types.ChatPhotoEmpty(),
                               participants_count=2, date=None, version=1)
+            self._next_service_id += 1
+            sid = self._next_service_id
+            self.service_msg_ids.append(sid)
+            created = types.MessageService(
+                id=sid,
+                peer_id=types.PeerChat(chat.id),
+                date=None,
+                action=types.MessageActionChatCreate(title=request.title, users=[]),
+            )
             return types.messages.InvitedUsers(
-                updates=types.Updates(updates=[], users=[], chats=[chat], date=None, seq=0), missing_invitees=[])
+                updates=types.Updates(
+                    updates=[types.UpdateNewMessage(message=created, pts=1, pts_count=1)],
+                    users=[], chats=[chat], date=None, seq=0,
+                ),
+                missing_invitees=[],
+            )
         if isinstance(request, functions.messages.EditChatPhotoRequest):
             self.photos.append((request.chat_id, request.photo.file[1]))
-            return None
+            return self._service_update(
+                types.PeerChat(request.chat_id),
+                types.MessageActionChatEditPhoto(photo=types.PhotoEmpty(id=self._next_service_id + 1)),
+            )
+        if isinstance(request, functions.channels.EditPhotoRequest):
+            cid = request.channel.channel_id
+            self.photos.append((cid, request.photo.file[1]))
+            return self._service_update(
+                types.PeerChannel(cid),
+                types.MessageActionChatEditPhoto(photo=types.PhotoEmpty(id=self._next_service_id + 1)),
+                channel=True,
+            )
         if isinstance(request, functions.messages.EditChatTitleRequest):
+            if self.edit_title_error is not None:
+                raise self.edit_title_error
             self.titles.append((request.chat_id, request.title))
-            return None
+            return self._service_update(
+                types.PeerChat(request.chat_id),
+                types.MessageActionChatEditTitle(title=request.title),
+            )
+        if isinstance(request, functions.channels.EditTitleRequest):
+            if self.edit_title_error is not None:
+                raise self.edit_title_error
+            cid = request.channel.channel_id
+            self.titles.append((cid, request.title))
+            return self._service_update(
+                types.PeerChannel(cid),
+                types.MessageActionChatEditTitle(title=request.title),
+                channel=True,
+            )
         if isinstance(request, functions.messages.AddChatUserRequest):
             self.invited.append(-request.chat_id)
             if self.on_invite:
@@ -1057,6 +1111,19 @@ class FakeForumBot(FakeBot):
         self.photo_edits: list[tuple[int, bytes]] = []
         self.deleted_topics: set[int] = set()
         self.next_topic = 10 ** 6  # far from Sent ids
+        self.service_msg_ids: list[int] = []
+        self._next_service_id: int = 900000
+
+    def _service_update(self, peer, action, *, channel: bool = False):
+        self._next_service_id += 1
+        sid = self._next_service_id
+        self.service_msg_ids.append(sid)
+        msg = types.MessageService(id=sid, peer_id=peer, date=None, action=action)
+        upd = (
+            types.UpdateNewChannelMessage(message=msg, pts=1, pts_count=1)
+            if channel else types.UpdateNewMessage(message=msg, pts=1, pts_count=1)
+        )
+        return types.Updates(updates=[upd], users=[], chats=[], date=None, seq=0)
 
     async def get_input_entity(self, chat):
         return types.InputPeerChannel(channel_id=abs(chat) - 10 ** 12, access_hash=0)
@@ -1080,26 +1147,42 @@ class FakeForumBot(FakeBot):
                 raise errors.BadRequestError(request=None, message="TOPIC_NOT_MODIFIED")
             self.topic_edits.append((request.topic_id, request.title))
             self.topics[request.topic_id] = (request.title, self.topics[request.topic_id][1])
-            return types.Updates(updates=[], users=[], chats=[], date=None, seq=0)
+            peer_id = types.PeerChannel(request.peer.channel_id) if isinstance(request.peer, types.InputPeerChannel) else None
+            return self._service_update(peer_id, types.MessageActionTopicEdit(title=request.title), channel=True)
         if isinstance(request, functions.messages.EditChatTitleRequest):
             if self.group_titles.get(request.chat_id) == request.title:
                 raise errors.ChatNotModifiedError(request=None)
             self.group_titles[request.chat_id] = request.title
             self.title_edits.append((request.chat_id, request.title))
-            return None
+            return self._service_update(
+                types.PeerChat(request.chat_id),
+                types.MessageActionChatEditTitle(title=request.title),
+            )
         if isinstance(request, functions.channels.EditTitleRequest):
             cid = request.channel.channel_id
             if self.group_titles.get(cid) == request.title:
                 raise errors.ChatNotModifiedError(request=None)
             self.group_titles[cid] = request.title
             self.title_edits.append((cid, request.title))
-            return None
+            return self._service_update(
+                types.PeerChannel(cid),
+                types.MessageActionChatEditTitle(title=request.title),
+                channel=True,
+            )
         if isinstance(request, functions.messages.EditChatPhotoRequest):
             self.photo_edits.append((request.chat_id, request.photo.file[1]))
-            return None
+            return self._service_update(
+                types.PeerChat(request.chat_id),
+                types.MessageActionChatEditPhoto(photo=types.PhotoEmpty(id=self._next_service_id + 1)),
+            )
         if isinstance(request, functions.channels.EditPhotoRequest):
-            self.photo_edits.append((request.channel.channel_id, request.photo.file[1]))
-            return None
+            cid = request.channel.channel_id
+            self.photo_edits.append((cid, request.photo.file[1]))
+            return self._service_update(
+                types.PeerChannel(cid),
+                types.MessageActionChatEditPhoto(photo=types.PhotoEmpty(id=self._next_service_id + 1)),
+                channel=True,
+            )
         return await super().__call__(request)
 
     async def send_message(self, chat, text, **kw):

@@ -74,10 +74,11 @@ class TopicModeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.b.store.chat_for_thread("wxid_bob"), None, "groups-mode bindings untouched")
         self.assertTrue(all(s.chat == FORUM for s in self.b.bot.sent))
         by_text = [(s.text, s.kwargs.get("reply_to")) for s in self.b.bot.sent]
-        self.assertIn("已连接微信联系人", by_text[0][0])
-        self.assertEqual(by_text[0][1], bob)
-        self.assertEqual(by_text[1:3], [("hello", bob), ("again", bob)])
-        self.assertEqual(by_text[-1], ("<b>Alice in group</b>：\nhey", team))
+        # No "已连接微信..." banner is posted; only actual bridged messages land in the topics,
+        # and immutable topic creation root messages are never deleted.
+        self.assertEqual(by_text, [("hello", bob), ("again", bob), ("<b>Alice in group</b>：\nhey", team)])
+        self.assertNotIn(bob, self.b.bot.deleted)
+        self.assertNotIn(team, self.b.bot.deleted)
         self.assertEqual(sorted(where for _, _, where in self.b._link_rows()),
                          sorted([f"{FORUM}#{bob}", f"{FORUM}#{team}"]))
 
@@ -126,11 +127,24 @@ class TopicModeTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.b.store.tg_for_wx("wxid_bob", "m1", None), "messages of the deleted topic forgotten")
 
         self.daemon.threads["wxid_bob"]["displayName"] = "Bobby"
+        self.b._cmd_notice_ttl = 0.01
         await self.b.on_forum_message(forum_event(FORUM, 9100, "/rename", topic=new))
         self.assertEqual(self.b.bot.topic_edits, [(new, "Bobby")])
-        self.assertIn("已更新话题标题", self.b.bot.sent[-1].text)
+        topic_svc = self.b.bot.service_msg_ids[-1]
+        self.assertIn(topic_svc, self.b.bot.deleted)
+        self.assertIn(9100, self.b.bot.deleted)
+        rename_reply = self.b.bot.sent[-1]
+        self.assertIn("已更新话题标题", rename_reply.text)
+        self.assertEqual(rename_reply.kwargs.get("reply_to"), new)
+        await asyncio.sleep(0.05)
+        self.assertIn(rename_reply.id, self.b.bot.deleted)
         await self.b.on_forum_message(forum_event(FORUM, 9101, "/rename", topic=new))
-        self.assertIn("话题标题已是最新", self.b.bot.sent[-1].text)
+        self.assertIn(9101, self.b.bot.deleted)
+        unchanged_reply = self.b.bot.sent[-1]
+        self.assertIn("话题标题已是最新", unchanged_reply.text)
+        self.assertEqual(unchanged_reply.kwargs.get("reply_to"), new)
+        await asyncio.sleep(0.05)
+        self.assertIn(unchanged_reply.id, self.b.bot.deleted)
 
         await self.b.on_forum_message(forum_event(FORUM, 9102, "/unlink", topic=new))
         self.assertIsNone(self.b.store.topic_for_thread("wxid_bob"))
@@ -294,26 +308,42 @@ class TopicModeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.b.store.topic_for_thread("wxid_bob"), (-602, 0))
 
         # /rename and /avatar work via self.bot (self.user is None in topics mode).
+        self.b._cmd_notice_ttl = 0.01
         self.daemon.threads["wxid_bob"]["displayName"] = "Bobby"
         await self.b.on_forum_message(forum_event(-602, 9401, "/rename", is_forum=False))
         self.assertEqual(self.b.bot.title_edits[-1], (602, "Bobby"))
         self.assertEqual(self.b._link_title("wxid_bob"), "Bobby")
-        self.assertIn("已更新群标题", self.b.bot.sent[-1].text)
+        self.assertIn(self.b.bot.service_msg_ids[-1], self.b.bot.deleted)
+        self.assertIn(9401, self.b.bot.deleted)
+        standalone_rename_reply = self.b.bot.sent[-1]
+        self.assertIn("已更新群标题", standalone_rename_reply.text)
+        await asyncio.sleep(0.05)
+        self.assertIn(standalone_rename_reply.id, self.b.bot.deleted)
         await self.b.on_forum_message(forum_event(-602, 9402, "/rename", is_forum=False))
-        self.assertIn("群标题已是最新", self.b.bot.sent[-1].text)
+        self.assertIn(9402, self.b.bot.deleted)
+        standalone_unchanged_reply = self.b.bot.sent[-1]
+        self.assertIn("群标题已是最新", standalone_unchanged_reply.text)
+        await asyncio.sleep(0.05)
+        self.assertIn(standalone_unchanged_reply.id, self.b.bot.deleted)
 
         await self.b.on_forum_message(forum_event(-602, 9403, "/avatar", is_forum=False))
         self.assertEqual(len(self.b.bot.photo_edits), 1)
         self.assertEqual(self.b.bot.photo_edits[-1][0], 602)
-        self.assertEqual(self.b.bot.sent[-1].text, "已更新群头像")
+        self.assertIn(self.b.bot.service_msg_ids[-1], self.b.bot.deleted)
+        self.assertIn(9403, self.b.bot.deleted)
+        standalone_avatar_reply = self.b.bot.sent[-1]
+        self.assertEqual(standalone_avatar_reply.text, "已更新群头像")
+        await asyncio.sleep(0.05)
+        self.assertIn(standalone_avatar_reply.id, self.b.bot.deleted)
 
-        # Auto-rename on contact change updates the standalone group title via bot.
+        # Auto-rename on contact change updates the standalone group title via bot and deletes service msg.
         self.daemon.add_contact("wxid_bob", "Bob Remark", remark="Bob Remark")
         await self.b.handle_event({
             "cursor": "2", "kind": "contact.updated",
             "data": {"contactId": "wxid_bob", "origin": "live", "source": "remote_sync"},
         })
         self.assertEqual(self.b.bot.title_edits[-1], (602, "Bob Remark"))
+        self.assertIn(self.b.bot.service_msg_ids[-1], self.b.bot.deleted)
 
         # Basic group -> supergroup migration updates topics table and msgmap.
         mig = types.UpdateNewMessage(
@@ -554,9 +584,9 @@ class OfficialAccountTopicsTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("newsapp", self.daemon.avatar_refreshed)
 
         oa_msgs = [(s.text, s.kwargs.get("reply_to")) for s in self.b.bot.sent if s.chat == OA_FORUM]
-        self.assertIn(("morning brief", news_dest[1]), oa_msgs)
-        self.assertIn(("breaking", app_dest[1]), oa_msgs)
-        self.assertTrue(any("已连接微信公众号/服务号" in t and rt == news_dest[1] for t, rt in oa_msgs))
+        self.assertEqual(oa_msgs, [("morning brief", news_dest[1]), ("breaking", app_dest[1])])
+        self.assertNotIn(news_dest[1], self.b.bot.deleted)
+        self.assertNotIn(app_dest[1], self.b.bot.deleted)
 
         # Both standalone groups and OA topics appear in _link_rows() and /status.
         rows = dict((wx, where) for wx, _, where in self.b._link_rows())
@@ -584,13 +614,26 @@ class OfficialAccountTopicsTests(unittest.IsolatedAsyncioTestCase):
         await self.b.on_forum_message(forum_event(OA_FORUM, 9501, "回复", topic=topic, reply_to=bridged))
         self.assertEqual(self.daemon.sends[-1][0]["quote"], {"messageId": "o1", "serverId": "501"})
 
-        # /avatar is refused for topics; /rename edits the topic (never the forum group).
+        # /avatar is refused for topics (stays visible); /rename edits the topic and auto-cleans cmd/reply/service msg.
+        self.b._cmd_notice_ttl = 0.01
         await self.b.on_forum_message(forum_event(OA_FORUM, 9502, "/avatar", topic=topic))
-        self.assertIn("话题不支持设置头像", self.b.bot.sent[-1].text)
+        refused_avatar = self.b.bot.sent[-1]
+        self.assertIn("话题不支持设置头像", refused_avatar.text)
+        self.assertNotIn(9502, self.b.user.deleted)
+        self.assertNotIn(9502, self.b.bot.deleted)
+        await asyncio.sleep(0.05)
+        self.assertNotIn(refused_avatar.id, self.b.bot.deleted)
+
         self.daemon.threads["gh_news"]["displayName"] = "Daily News Pro"
         await self.b.on_forum_message(forum_event(OA_FORUM, 9503, "/rename", topic=topic))
         self.assertEqual(self.b.bot.topic_edits, [(topic, "Daily News Pro")])
-        self.assertIn("已更新话题标题", self.b.bot.sent[-1].text)
+        self.assertIn(self.b.bot.service_msg_ids[-1], self.b.bot.deleted)
+        self.assertIn(9503, self.b.user.deleted)
+        oa_rename_reply = self.b.bot.sent[-1]
+        self.assertIn("已更新话题标题", oa_rename_reply.text)
+        self.assertEqual(oa_rename_reply.kwargs.get("reply_to"), topic)
+        await asyncio.sleep(0.05)
+        self.assertIn(oa_rename_reply.id, self.b.bot.deleted)
 
         # User-side unlinked command handler must ignore OA_FORUM so /link is not handled twice.
         before = len(self.b.bot.sent)
