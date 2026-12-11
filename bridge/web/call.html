@@ -1700,6 +1700,7 @@ border-top-color:#fff;animation:spin .8s linear infinite}
     const AC = window.AudioContext || window.webkitAudioContext;
     if (!AC || !curAudio.stream) return;
     curAudio.rebuilding = true;
+    stopRingback();
     try { if (IS_IOS_OR_SAFARI && navigator.audioSession) navigator.audioSession.type = 'play-and-record'; } catch (e) {}
     const stream = curAudio.stream, rate = curAudio.rate, frame = curAudio.frame;
     const preferScript = curAudio.engine === 'scriptProcessor';
@@ -2094,38 +2095,160 @@ border-top-color:#fff;animation:spin .8s linear infinite}
     }
   } catch (e) {}
 
+  // Synthesized looping outgoing dialing / ringback tone matching agent-wechat v4.5.0
+  // (`Soft Ripple`: gentle G4 lifting into a quiet D5 bell echo, 4.0 s seamless loop,
+  // calibrated to -22.0 dBFS 300 ms momentary RMS with -12.0 dBFS peak ceiling).
+  const DIAL_TONE_LOOP_SEC = 4.0;
+  const DIAL_TONE_TARGET_RMS = Math.pow(10, -22 / 20);
+  const DIAL_TONE_PEAK_CEILING = Math.pow(10, -12 / 20);
+  const DIAL_TONE_NOTES = [
+    {freq: 392.0, startSec: 0.0, durSec: 0.95, attackSec: 0.035, decayRate: 3.4, amp: 0.85},
+    {freq: 587.33, startSec: 0.28, durSec: 1.35, attackSec: 0.045, decayRate: 2.6, amp: 0.62},
+  ];
+  const TERMINAL_PARTICIPANT_STATUSES = {left: true, cancelled: true, busy: true, rejected: true, no_response: true};
+
+  function dialCosineRamp(x) {
+    const c = x < 0 ? 0 : (x > 1 ? 1 : x);
+    return 0.5 - 0.5 * Math.cos(Math.PI * c);
+  }
+
+  function renderSoftRippleDialSamples(sampleRate) {
+    const sr = Math.max(8000, Math.round(sampleRate || 48000));
+    const total = Math.round(sr * DIAL_TONE_LOOP_SEC);
+    const samples = new Float32Array(total);
+    const twoPi = Math.PI * 2;
+    for (let n = 0; n < DIAL_TONE_NOTES.length; n++) {
+      const note = DIAL_TONE_NOTES[n];
+      const startIdx = Math.floor(note.startSec * sr);
+      const endIdx = Math.min(total, startIdx + Math.floor(note.durSec * sr));
+      for (let i = startIdx; i < endIdx; i++) {
+        const t = (i - startIdx) / sr;
+        const attack = t < note.attackSec ? dialCosineRamp(t / note.attackSec) : 1;
+        const decay = Math.exp(-note.decayRate * Math.max(0, t - note.attackSec));
+        const rem = note.durSec - t;
+        const release = rem < 0.12 ? dialCosineRamp(rem / 0.12) : 1;
+        const env = attack * decay * release;
+        const wave = 0.9 * Math.sin(twoPi * note.freq * t)
+          + 0.09 * Math.sin(twoPi * note.freq * 2 * t) * Math.exp(-6.5 * t);
+        samples[i] += note.amp * env * wave;
+      }
+    }
+    const win = Math.min(total, Math.max(1, Math.round(sr * 0.3)));
+    const ring = new Float64Array(win);
+    let runSq = 0, maxRms = 0, peak = 0;
+    for (let i = 0; i < total; i++) {
+      const v = samples[i], av = v < 0 ? -v : v;
+      if (av > peak) peak = av;
+      const sq = v * v, idx = i % win;
+      runSq += sq - ring[idx];
+      ring[idx] = sq;
+      if (i + 1 >= win) {
+        const rms = Math.sqrt(Math.max(0, runSq) / win);
+        if (rms > maxRms) maxRms = rms;
+      }
+    }
+    let scale = maxRms > 0 ? DIAL_TONE_TARGET_RMS / maxRms : 1;
+    if (peak * scale > DIAL_TONE_PEAK_CEILING) scale = DIAL_TONE_PEAK_CEILING / peak;
+    for (let i = 0; i < total; i++) samples[i] *= scale;
+    return samples;
+  }
+
+  function getDialToneBuffer(ctx) {
+    if (ctx._dialToneBuf) return ctx._dialToneBuf;
+    const samples = renderSoftRippleDialSamples(ctx.sampleRate || 48000);
+    const buf = ctx.createBuffer(1, samples.length, ctx.sampleRate || 48000);
+    if (typeof buf.copyToChannel === 'function') buf.copyToChannel(samples, 0);
+    else buf.getChannelData(0).set(samples);
+    ctx._dialToneBuf = buf;
+    return buf;
+  }
+
+  function inspectConferenceDialState(participants) {
+    if (!Array.isArray(participants) || !participants.length) {
+      return {hasRemoteJoined: false, allRemotesTerminal: false};
+    }
+    const remotes = participants.filter((p) => p && !p.self);
+    if (!remotes.length) return {hasRemoteJoined: false, allRemotesTerminal: false};
+    const isJoined = (p) => !!(p.joined || p.membership === 'joined' || p.status === 'joined');
+    const isTerm = (p) => !isJoined(p) && (p.membership === 'left' || !!TERMINAL_PARTICIPANT_STATUSES[p.status]);
+    return {
+      hasRemoteJoined: remotes.some(isJoined),
+      allRemotesTerminal: remotes.every(isTerm),
+    };
+  }
+
+  function shouldPlayRingback() {
+    if (!wsOpen || ended || fatal || !audio || !audio.ctx || audio.ctx.state !== 'running') return false;
+    if (pending && (pending.action === 'hangup' || pending.action === 'reject')) return false;
+    if (pending && pending.action === 'dial' && st && st.phase === 'dial') return true;
+    if (!st || !st.mine) return false;
+    if (st.direction && st.direction !== 'outgoing') return false;
+    const preConnected = st.phase === 'calling' || (st.phase === 'connecting' && st.direction === 'outgoing');
+    if (!preConnected) return false;
+    if (st.group) {
+      const roster = inspectConferenceDialState(st.participants);
+      if (roster.hasRemoteJoined || roster.allRemotesTerminal) return false;
+    }
+    return true;
+  }
+
   let ringTimer = null, ringNode = null;
   function stopRingback() {
     if (ringTimer) { clearInterval(ringTimer); ringTimer = null; }
     if (ringNode) {
-      try { ringNode.osc.stop(); } catch (e) {}
-      try { ringNode.osc.disconnect(); ringNode.gain.disconnect(); } catch (e) {}
+      const cur = ringNode;
       ringNode = null;
+      try { cur.src && cur.src.stop(); } catch (e) {}
+      try { cur.src && cur.src.disconnect(); } catch (e) {}
+      try { cur.gain && cur.gain.disconnect(); } catch (e) {}
     }
   }
-  function pulseRingback() {
-    if (!audio || !audio.ctx || audio.ctx.state !== 'running' || !st || st.phase !== 'calling' || !st.mine) return;
+  function pulseFallbackRingback() {
+    if (!shouldPlayRingback()) { stopRingback(); return; }
     try {
-      const ctx = audio.ctx, now = ctx.currentTime;
+      const ctx = audio.ctx, now = ctx.currentTime || 0;
       const osc = ctx.createOscillator(), gain = ctx.createGain();
-      osc.type = 'sine'; osc.frequency.value = 450;
+      osc.type = 'sine'; osc.frequency.value = 392;
       gain.gain.setValueAtTime(0.0001, now);
-      gain.gain.linearRampToValueAtTime(0.035, now + 0.025);
-      gain.gain.setValueAtTime(0.035, now + 0.95);
-      gain.gain.linearRampToValueAtTime(0.0001, now + 1.0);
+      gain.gain.linearRampToValueAtTime(0.035, now + 0.035);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.95);
       osc.connect(gain); gain.connect(audio.out || ctx.destination);
-      osc.start(now); osc.stop(now + 1.02);
-      const cur = {osc: osc, gain: gain};
+      osc.start(now); osc.stop(now + 1.0);
+      const cur = {ctx: ctx, src: osc, gain: gain};
       ringNode = cur;
       osc.onended = () => { if (ringNode === cur) ringNode = null; };
     } catch (e) {}
   }
   function syncRingback() {
-    const want = !!(st && st.phase === 'calling' && st.mine && wsOpen && audio);
-    if (!want) { stopRingback(); return; }
-    if (!ringTimer) {
-      pulseRingback();
-      ringTimer = setInterval(pulseRingback, 4000);
+    if (!shouldPlayRingback()) { stopRingback(); return; }
+    const ctx = audio.ctx;
+    if (ringNode && ringNode.ctx === ctx) return;
+    stopRingback();
+    if (typeof ctx.createBuffer === 'function' && typeof ctx.createBufferSource === 'function' && typeof ctx.createGain === 'function') {
+      try {
+        const src = ctx.createBufferSource();
+        const gain = ctx.createGain();
+        src.buffer = getDialToneBuffer(ctx);
+        src.loop = true;
+        const now = ctx.currentTime || 0;
+        if (gain.gain && typeof gain.gain.setValueAtTime === 'function' && typeof gain.gain.linearRampToValueAtTime === 'function') {
+          gain.gain.setValueAtTime(0.0001, now);
+          gain.gain.linearRampToValueAtTime(1.0, now + 0.02);
+        } else if (gain.gain) {
+          gain.gain.value = 1.0;
+        }
+        src.connect(gain);
+        gain.connect(audio.out || ctx.destination);
+        src.start(now);
+        const cur = {ctx: ctx, src: src, gain: gain};
+        ringNode = cur;
+        src.onended = () => { if (ringNode === cur) ringNode = null; };
+        return;
+      } catch (e) { stopRingback(); }
+    }
+    if (typeof ctx.createOscillator === 'function' && typeof ctx.createGain === 'function') {
+      pulseFallbackRingback();
+      ringTimer = setInterval(pulseFallbackRingback, 4000);
     }
   }
 
@@ -2248,6 +2371,7 @@ border-top-color:#fff;animation:spin .8s linear infinite}
   function begin(action, extra) {
     if (pending || !st) return false;
     pending = Object.assign({action: action, phase: st.phase, at: Date.now()}, extra || {});
+    if (action === 'hangup' || action === 'reject') stopRingback();
     const mine = pending;
     setTimeout(() => { if (pending === mine) { pending = null; render(); } }, PENDING_MS);
     haptic(action === 'hangup' || action === 'reject' ? 'heavy' : 'medium');
@@ -2692,7 +2816,7 @@ border-top-color:#fff;animation:spin .8s linear infinite}
         forceKeyframe = true;
       } else if (m.type === 'fatal') {
         fatal = true; pending = null;
-        stopCamera(); clearRemoteVideo();
+        stopRingback(); stopCamera(); clearRemoteVideo(); stopAudio();
         $('name').textContent = ''; setStatus(m.message, 'err'); $('actions').innerHTML = '';
       }
     };
@@ -2708,6 +2832,10 @@ border-top-color:#fff;animation:spin .8s linear infinite}
       else setStatus('连接中断，正在重连…', 'wait');
       setTimeout(connect, Math.min(5000, 300 * Math.pow(2, retry++)));
     };
+  }
+  if (window.addEventListener) {
+    window.addEventListener('pagehide', stopRingback);
+    window.addEventListener('beforeunload', stopRingback);
   }
   connect();
 })();

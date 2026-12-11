@@ -108,8 +108,8 @@ flowchart LR
   </tr>
   <tr>
     <td valign="top">
-      • 仿微信封面与吸顶顶栏、九宫格原图灯箱与视频流播<br />
-      • 点赞、评论、回复、互动红点通知与好友相册浏览<br />
+      • 仿微信封面与吸顶顶栏、九宫格原图灯箱与视频/视频号 Range 流播<br />
+      • 点赞、评论、回复、互动红点通知（支持跨设备已读同步）与好友相册浏览<br />
       • <b>发表与删除动态</b>：支持文字、1–9 图拖拽排图、30 秒短视频、提醒谁看与标签可见范围
     </td>
     <td valign="top">
@@ -160,8 +160,8 @@ flowchart LR
       • 一键改群名、群备注与我的群昵称，实时生成群二维码、发布群公告与折叠/退群
     </td>
     <td valign="top">
-      • 仿微信灰底白卡布局，支持分类横条、全文搜索与空间用量展示<br />
-      • 支持新建文字/Markdown 笔记、<b>多选批量打标签/删除</b>，彩色文件扩展名与链接直开
+      • 仿微信灰底白卡布局，支持分类横条、全文搜索、空间用量与媒体缩略图预览<br />
+      • 支持原图灯箱、视频/视频号流播与原文件下载，新建/编辑图文富媒体笔记（最多 30 个附件）与<b>多选批量打标签/删除</b>
     </td>
   </tr>
 </table>
@@ -304,7 +304,7 @@ docker compose logs telegram-bridge | grep "PAIRING CODE"
 
 - **麦克风与摄像头**：首次接听/拨打需授权权限；若个别客户端内置 WebView 不支持采集，页面会提示「在浏览器中打开」；摄像头未授权时自动降级为仅语音。
 - **防回声与断线恢复**：建议佩戴耳机并保持页面在前台；若误关页面，**20 秒内**点消息卡片上的「🎧 通话界面」即可无缝恢复，超时则自动挂断。
-- **协议与时长**：支持 Calls Protocol v3 / v4 自动协商（视频需 `agent-wechat >= 3.0.0`，v4 需 `>= 3.8.0` 支持切镜头与拥塞清队）；单聊来电可接听 58 秒、群邀请 45 秒、主叫 60 秒无应答自动取消（`>= 4.0.0`）；受上游限制单次通话最长 20 分钟。
+- **协议与时长**：支持 Calls Protocol v3 / v4 自动协商（视频需 `agent-wechat >= 3.0.0`，v4 需 `>= 3.8.0` 支持切镜头与拥塞清队）；单聊与群发起呼叫时自动播放 Soft Ripple 去电回铃音（接通、首位成员入会或取消挂断即时静音）；单聊来电可接听 58 秒、群邀请 45 秒、主叫 60 秒无应答自动取消（`>= 4.0.0`）；受上游限制单次通话最长 20 分钟。
 - **群管理权限说明**：按仓库 `compose.yaml` 部署时自动使用 daemon owner 令牌，自带完整 `admin` 权限，无需额外配置。
 </details>
 
@@ -507,8 +507,13 @@ docker compose -f compose.yaml -f compose.build.yaml up -d --no-deps --build tel
 | 查看微信守护进程日志 | `docker compose logs -f --tail 100 agent-wechat` |
 | 停止全部服务（数据保留） | `docker compose down` |
 | 升级 `agent-wechat` | 修改 `.env` 中 `AGENT_WECHAT_VERSION` 后执行 `docker compose pull agent-wechat && docker compose up -d` |
+| 诊断数据目录与空间预览（`>= 4.5.0`） | `docker compose exec agent-wechat wx daemon doctor --server-config /etc/agent-wechat/server/config.toml` |
+| 离线清理并压缩 `control.sqlite`（`>= 4.5.0`） | `docker compose stop agent-wechat && docker compose run --rm --no-deps agent-wechat daemon doctor --fix --server-config /etc/agent-wechat/server/config.toml && docker compose start agent-wechat` |
 | 更换绑定的 Telegram 账号 | `docker compose down && rm -rf data/bridge-data/ && docker compose up -d` 后重新配对 |
 | 清理旧镜像 | `docker image prune -f` |
+
+> [!NOTE]
+> **关于 `wx daemon doctor --fix` 离线维护（`agent-wechat >= 4.5.0`）**：不带 `--fix` 的 `wx daemon doctor` 为纯只读诊断，停服状态下会预览各账号 `control.sqlite` 可回收的行数与磁盘空间；带 `--fix` 必须在 `agent-wechat` 停止时运行（镜像入口点已为 `wx`，因此 `docker compose run` 直接传 `daemon doctor --fix ...`），会一次性应用保留策略并执行 `VACUUM` 释放空间，同时清理残留死进程文件，**绝不会**删除 `.sqlite-recovery-*` 恢复备份、微信账号资料或损坏数据库。
 
 #### 持久化目录与备份建议
 

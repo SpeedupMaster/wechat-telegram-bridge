@@ -1530,7 +1530,7 @@ class CallsWebMixin:
     def _state(self, token: str, ws: web.WebSocketResponse | None) -> dict:
         kind, ref = self.tokens.get(token, ("", ""))
         st: dict = {
-            "type": "state", "phase": "ended", "title": "微信通话", "name": "", "status": "通话已结束或链接已失效",
+            "type": "state", "phase": "ended", "direction": "", "title": "微信通话", "name": "", "status": "通话已结束或链接已失效",
             "mine": False, "muted": False, "camera": False, "watching": False, "elapsed": None, "rate": 16000, "frame": 320,
             "answerable": False, "joinable": False, "dialable": False, "group": False,
             "videoCall": False, "videoEnabled": False, "videoSend": None, "videoTracks": [],
@@ -1546,6 +1546,7 @@ class CallsWebMixin:
                     else ("微信视频通话" if is_video else "微信语音通话")
                 )
                 st.update(title=title, name=req.get("name") or "", status=req.get("status_text") or "",
+                          direction="outgoing",
                           group=conf, videoCall=is_video, videoEnabled=self.can_video(conf))
                 if req.get("live"):
                     # The request's own status is the Telegram card's instruction; the page says it its own way.
@@ -1572,7 +1573,8 @@ class CallsWebMixin:
         if kind == "invite":
             inv = self.bridge._conf_invites.get(ref)
             if inv is not None:
-                st.update(phase="invite", title="微信群通话邀请" if self.can_video(True) else "微信群语音通话邀请",
+                st.update(phase="invite", direction="incoming",
+                          title="微信群通话邀请" if self.can_video(True) else "微信群语音通话邀请",
                           name=inv.get("group_name") or "", caller=inv.get("caller_name") or "",
                           status=inv.get("status_text") or "🔔 邀请中…",
                           joinable=self.can_join(), videoEnabled=self.can_video(True), group=True)
@@ -1590,6 +1592,7 @@ class CallsWebMixin:
             title = "微信视频来电" if is_video else "微信语音来电"
         st.update(
             title=title, name=entry.get("caller_name") or "", status=entry.get("status_text") or "",
+            direction=entry.get("direction") or "",
             group=conf, videoCall=is_video, videoEnabled=self.can_video(conf),
             remoteCamera=entry.get("remote_camera"), remoteMuted=entry.get("remote_muted"),
         )
@@ -1601,6 +1604,8 @@ class CallsWebMixin:
                     "contactId": p.get("contactId") or "",
                     "name": self._sync_participant_name(entry, p),
                     "joined": p.get("membership") == "joined",
+                    "membership": str(p.get("membership") or ""),
+                    "status": str((p.get("status") or {}).get("kind") or "") if isinstance(p.get("status"), dict) else "",
                     "muted": (not p["microphoneEnabled"]) if "microphoneEnabled" in p else None,
                     "camera": p.get("cameraEnabled"),
                     "self": bool(self_wxid and p.get("contactId") == self_wxid),

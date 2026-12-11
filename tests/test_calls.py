@@ -1743,6 +1743,45 @@ class CallWebTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("来电已结束", in_card.text)
         self.assertIsNone(in_card.kwargs["buttons"])
 
+    async def test_v45_state_exposes_direction_and_participant_status(self):
+        # 1) Direct dial token reports direction="outgoing"
+        chat = self._link_alice()
+        _, dial_tok = await self._call_card(chat)
+        st_dial = self.b.web_app._state(dial_tok, None)
+        self.assertEqual(st_dial["phase"], "dial")
+        self.assertEqual(st_dial["direction"], "outgoing")
+
+        # 2) Conference invite token reports direction="incoming"
+        self.daemon.add_thread("123@chatroom", "产品群", kind="group")
+        self.b.store.link("123@chatroom", -702, "👥 产品群")
+        await self.b.handle_call_event({"type": "conference.invitations", "invitations": [
+            {"invitationId": "inv-dir-1", "revision": 1, "groupId": "123@chatroom", "callerId": "wxid_alice"},
+        ]})
+        inv_tok = _button_urls(self.b.bot.sent[-1])[0].rsplit("/", 1)[1]
+        st_inv = self.b.web_app._state(inv_tok, None)
+        self.assertEqual(st_inv["phase"], "invite")
+        self.assertEqual(st_inv["direction"], "incoming")
+
+        # 3) Outgoing conference call exposes direction="outgoing" and participant status/membership
+        self.b._self_wxid = "wxid_me"
+        entry = self.b._new_call_entry(
+            "conf-dir-1", kind="conference", call_type="voice", caller_id="wxid_me",
+            caller_name="产品群", thread_id="123@chatroom", stage="ringing", revision=1,
+        )
+        entry["direction"] = "outgoing"
+        entry["participants"] = [
+            {"participantId": "1", "contactId": "wxid_me", "membership": "joined", "status": {"kind": "joined"}},
+            {"participantId": "2", "contactId": "wxid_alice", "membership": "invited", "status": {"kind": "acknowledged"}},
+            {"participantId": "3", "contactId": "wxid_bob", "membership": "left", "status": {"kind": "rejected"}},
+        ]
+        tok = self.b.web_app.token_for_call(entry)
+        st_conf = self.b.web_app._state(tok, None)
+        self.assertEqual(st_conf["direction"], "outgoing")
+        by_cid = {p["contactId"]: p for p in st_conf["participants"]}
+        self.assertEqual((by_cid["wxid_me"]["self"], by_cid["wxid_me"]["joined"]), (True, True))
+        self.assertEqual((by_cid["wxid_alice"]["membership"], by_cid["wxid_alice"]["status"]), ("invited", "acknowledged"))
+        self.assertEqual((by_cid["wxid_bob"]["membership"], by_cid["wxid_bob"]["status"]), ("left", "rejected"))
+
 
 class CallMediaSocketTests(unittest.IsolatedAsyncioTestCase):
     async def test_call_media_attach_and_audio_roundtrip(self):
@@ -2384,3 +2423,78 @@ class TxBacklogTrimTests(unittest.TestCase):
                 clock[0] += 0.02 / 1.005
         self.assertLessEqual(sess._tx_backlog * 1000 / 16000, TX_BACKLOG_HARD_MS)
         self.assertGreater(sess.tx_trimmed_samples, 0)
+
+
+class CallDialToneTests(unittest.TestCase):
+    def test_v45_call_html_soft_ripple_dial_tone_synthesis_and_policy(self):
+        import re
+        import shutil
+        import subprocess
+        from bridge.web import load_text
+
+        html = load_text("call.html")
+        for needle in (
+            "DIAL_TONE_LOOP_SEC",
+            "renderSoftRippleDialSamples",
+            "getDialToneBuffer",
+            "inspectConferenceDialState",
+            "shouldPlayRingback",
+            "pagehide",
+            "beforeunload",
+        ):
+            self.assertIn(needle, html)
+
+        scripts = re.findall(r"<script[^>]*>(.*?)</script>", html, re.S)
+        self.assertGreaterEqual(len(scripts), 2)
+        main_js = scripts[-1].replace("__CFG__", '{"base":""}').replace("__WORKLET__", '""')
+
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node not installed")
+
+        # 1) Syntax check full call.html script via stdin (avoids Windows argv length limits)
+        res = subprocess.run(
+            [node, "-e", "new Function(require('fs').readFileSync(0, 'utf8'));"],
+            input=main_js,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+
+        # 2) Verify Soft Ripple waveform bounds & conference roster policy
+        m_synth = re.search(
+            r"(const DIAL_TONE_LOOP_SEC = .*?function inspectConferenceDialState\(participants\) \{.*?\n  \})",
+            main_js,
+            re.S,
+        )
+        self.assertIsNotNone(m_synth)
+        harness = m_synth.group(1) + r"""
+const samples = renderSoftRippleDialSamples(48000);
+if (samples.length !== 192000) throw new Error("bad length " + samples.length);
+let peak = 0;
+for (let i = 0; i < samples.length; i++) {
+  if (!Number.isFinite(samples[i])) throw new Error("non-finite sample");
+  const a = Math.abs(samples[i]);
+  if (a > peak) peak = a;
+}
+if (!(peak > 0.03 && peak <= 0.255)) throw new Error("unexpected peak " + peak);
+const r1 = inspectConferenceDialState([
+  {self: true, joined: true, status: "joined"},
+  {self: false, joined: false, membership: "invited", status: "acknowledged"},
+]);
+if (r1.hasRemoteJoined || r1.allRemotesTerminal) throw new Error("r1 wrong");
+const r2 = inspectConferenceDialState([
+  {self: true, joined: true, status: "joined"},
+  {self: false, joined: true, membership: "joined", status: "joined"},
+]);
+if (!r2.hasRemoteJoined || r2.allRemotesTerminal) throw new Error("r2 wrong");
+const r3 = inspectConferenceDialState([
+  {self: true, joined: true, status: "joined"},
+  {self: false, joined: false, membership: "left", status: "rejected"},
+  {self: false, joined: false, membership: "invited", status: "no_response"},
+]);
+if (r3.hasRemoteJoined || !r3.allRemotesTerminal) throw new Error("r3 wrong");
+"""
+        res2 = subprocess.run([node, "-e", harness], capture_output=True, text=True)
+        self.assertEqual(res2.returncode, 0, res2.stderr)
