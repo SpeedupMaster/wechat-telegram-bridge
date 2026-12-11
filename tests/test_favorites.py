@@ -1,6 +1,7 @@
 """WeChat Favorites browsing, search, details, tag editing, and deletion (agent-wechat >= 4.1.0)."""
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import json
@@ -278,7 +279,7 @@ class FavDaemon(FakeDaemon):
                 created = self.add_fav(new_id, "text", title=f"来自消息 {body.get('messageId')}", description="")
             return httpx.Response(200, json={
                 "id": new_id,
-                "outcome": "applied",
+                "outcome": getattr(self, "add_outcome", "applied"),
                 "serviceCode": None,
                 "favorite": created,
                 "profileError": None,
@@ -1057,27 +1058,60 @@ class FavoritesMiniAppTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.daemon.calls[-1][:3], ("POST", "favorites", {"text": "明天上午十点开会"}))
         self.assertIn("在收藏夹中查看", kw["buttons"][0][0].text)
 
-        # 2) Bridged chat replying `/fav` to a mapped WeChat message
+        # 2) Bridged chat replying `/fav` to a mapped WeChat message auto-cleans cmd & reply on applied success
+        self.b._cmd_notice_ttl = 0.01
         self.b.store.link(BOB, -610, "小王")
         self.b.store.map_message(-610, "user", 301, BOB, "wx_msg_save_1", "9301")
         await self.b.on_tg_message(tg_event(-610, 302, "/fav", reply_to=301))
         self.assertEqual(self.daemon.calls[-1][:3], ("POST", "favorites", {"messageId": "wx_msg_save_1"}))
-        self.assertIn("收藏该消息", self.b.bot.sent[-1].text)
-        self.assertIn("在收藏夹中查看", self.b.bot.sent[-1].kwargs["buttons"][0][0].text)
+        fav_msg_reply = self.b.bot.sent[-1]
+        self.assertIn("收藏该消息", fav_msg_reply.text)
+        self.assertIn("在收藏夹中查看", fav_msg_reply.kwargs["buttons"][0][0].text)
+        self.assertIn(302, self.b.user.deleted)
 
-        # Unsupported message type error surfaces friendly Chinese message
+        # Unsupported message type error surfaces friendly Chinese message and stays visible
         self.daemon.http_error = (400, "unsupported_favorite_message_type")
         try:
             await self.b.on_tg_message(tg_event(-610, 303, "/fav", reply_to=301))
-            self.assertIn("暂不支持收藏该类型的消息", self.b.bot.sent[-1].text)
+            fav_err_reply = self.b.bot.sent[-1]
+            self.assertIn("暂不支持收藏该类型的消息", fav_err_reply.text)
+            self.assertNotIn(303, self.b.user.deleted)
         finally:
             self.daemon.http_error = None
 
-        # Bridged chat `/fav add <text>` and bare `/fav` usage hint
+        # Bridged chat `/fav add <text>`, `/fav note <text>`, and bare `/fav` usage hint
         await self.b.on_tg_message(tg_event(-610, 304, "/fav add 群里顺手记一条"))
         self.assertEqual(self.daemon.calls[-1][:3], ("POST", "favorites", {"text": "群里顺手记一条"}))
+        fav_add_reply = self.b.bot.sent[-1]
+        self.assertIn(304, self.b.user.deleted)
+
+        await self.b.on_tg_message(tg_event(-610, 306, "/fav note 群里顺手写笔记"))
+        fav_note_reply = self.b.bot.sent[-1]
+        self.assertIn("新建收藏笔记", fav_note_reply.text)
+        self.assertIn(306, self.b.user.deleted)
+
         await self.b.on_tg_message(tg_event(-610, 305, "/fav"))
-        self.assertIn("请回复一条消息", self.b.bot.sent[-1].text)
+        fav_usage_reply = self.b.bot.sent[-1]
+        self.assertIn("请回复一条消息", fav_usage_reply.text)
+        self.assertNotIn(305, self.b.user.deleted)
+
+        # `unconfirmed` outcome stays visible (not treated as confirmed applied)
+        self.daemon.add_outcome = "unconfirmed"
+        try:
+            await self.b.on_tg_message(tg_event(-610, 307, "/fav add 未确认收藏"))
+            fav_unconf_reply = self.b.bot.sent[-1]
+            self.assertIn("未收到明确回执", fav_unconf_reply.text)
+            self.assertNotIn(307, self.b.user.deleted)
+        finally:
+            self.daemon.add_outcome = "applied"
+
+        await asyncio.sleep(0.06)
+        self.assertIn(fav_msg_reply.id, self.b.bot.deleted)
+        self.assertIn(fav_add_reply.id, self.b.bot.deleted)
+        self.assertIn(fav_note_reply.id, self.b.bot.deleted)
+        self.assertNotIn(fav_err_reply.id, self.b.bot.deleted)
+        self.assertNotIn(fav_usage_reply.id, self.b.bot.deleted)
+        self.assertNotIn(fav_unconf_reply.id, self.b.bot.deleted)
 
         # 3) Favorites Mini App `add_text` RPC & HTML check
         good_init = _make_init_data(self.bot_token, 999)

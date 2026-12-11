@@ -103,9 +103,14 @@ class TopicModeTests(unittest.IsolatedAsyncioTestCase):
         await self.b.on_forum_message(forum_event(-1001234, 9004, "other group", topic=bob))
         self.assertEqual(len(self.daemon.sends), n)
 
+        self.b._panel_notice_ttl = 0.01
         await self.b.on_forum_message(forum_event(FORUM, 9005, "/wx", topic=bob))
-        self.assertIn("wxid_bob", self.b.bot.sent[-1].text)
-        self.assertEqual(self.b.bot.sent[-1].kwargs["reply_to"], 9005)
+        wx_reply = self.b.bot.sent[-1]
+        self.assertIn("wxid_bob", wx_reply.text)
+        self.assertEqual(wx_reply.kwargs["reply_to"], bob)
+        self.assertIn(9005, self.b.bot.deleted)
+        await asyncio.sleep(0.05)
+        self.assertIn(wx_reply.id, self.b.bot.deleted)
 
         # Echo of our own send is dropped, and WeChat quoting it maps back into the topic.
         n_sent = len(self.b.bot.sent)
@@ -150,10 +155,16 @@ class TopicModeTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.b.store.topic_for_thread("wxid_bob"))
 
     async def test_link_binds_a_topic_and_forum_command(self):
+        self.b._cmd_notice_ttl = 0.01
         self.daemon.add_thread("wxid_bob", "Bob")
         await self.b.on_forum_message(forum_event(FORUM, 9200, "/link wxid_bob", topic=555))
         self.assertEqual(self.b.store.topic_for_thread("wxid_bob"), (FORUM, 555))
-        self.assertIn("已将当前话题绑定", self.b.bot.sent[-1].text)
+        link_reply = self.b.bot.sent[-1]
+        self.assertIn("已将当前话题绑定", link_reply.text)
+        self.assertEqual(link_reply.kwargs.get("reply_to"), 555)
+        self.assertIn(9200, self.b.bot.deleted)
+        await asyncio.sleep(0.05)
+        self.assertIn(link_reply.id, self.b.bot.deleted)
         await self.b.on_forum_message(forum_event(FORUM, 9201, "/link", topic=None))
         self.assertIn("请打开要绑定的话题", self.b.bot.sent[-1].text)
 
@@ -275,9 +286,14 @@ class TopicModeTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(recall_notice.kwargs.get("reply_to"))
         await asyncio.sleep(0.05)
         self.assertIn(recall_notice.id, self.b.bot.deleted)
+        self.b._panel_notice_ttl = 0.01
         await self.b.on_forum_message(forum_event(-601, 9305, "/wx", is_forum=False))
-        self.assertIn("wxid_bob", self.b.bot.sent[-1].text)
-        self.assertEqual(self.b.bot.sent[-1].kwargs.get("reply_to"), 9305)
+        wx_standalone = self.b.bot.sent[-1]
+        self.assertIn("wxid_bob", wx_standalone.text)
+        self.assertIsNone(wx_standalone.kwargs.get("reply_to"))
+        self.assertIn(9305, self.b.bot.deleted)
+        await asyncio.sleep(0.05)
+        self.assertIn(wx_standalone.id, self.b.bot.deleted)
 
         # /status, /chats, /find, /open reflect standalone group accurately.
         replies = []

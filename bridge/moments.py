@@ -477,9 +477,18 @@ class MomentsMixin:
         tg_side: str = "user",
     ) -> None:
         """`/moments` (alias `/pyq`) inside a bridged chat: open friend's album or share a replied link/URL."""
+        cmd_msg_id = getattr(msg, "id", None)
+
         async def say(text: str, buttons=None) -> None:
             await self.bot.send_message(
                 chat_id, text, parse_mode="html", buttons=buttons, reply_to=reply_to, link_preview=False,
+            )
+
+        async def say_panel(text: str, buttons=None) -> None:
+            await self._reply_and_cleanup_cmd(
+                chat_id, wx_id, cmd_msg_id, text,
+                parse_mode="html", buttons=buttons, link_preview=False,
+                delay=self._panel_notice_ttl, label="/moments miniapp",
             )
 
         wa = getattr(self, "web_app", None)
@@ -497,7 +506,7 @@ class MomentsMixin:
                 await say("⚠️ 当前 agent-wechat 版本不支持分享链接到朋友圈（需要 >= 4.4.0）。")
                 return
             did = wa.create_moments_share_draft(url=direct_url, text=direct_caption, auto_resolve=True)
-            await say(
+            await say_panel(
                 f"点击下方按钮在朋友圈发布页中预览并发表：\n<code>{_esc(_short(direct_url, 80))}</code>",
                 [[Button.url("📸 分享链接到朋友圈", wa.moments_share_link(did))]],
             )
@@ -541,7 +550,7 @@ class MomentsMixin:
                 auto_resolve=not title or thumb_bytes is None,
             )
             preview = _fmt_wx_text(_short(title, 60)) if title else f"<code>{_esc(_short(share_url, 60))}</code>"
-            await say(
+            await say_panel(
                 f"已准备好分享卡片：{preview}\n点击下方按钮在朋友圈发布页中配文并发表：",
                 [[Button.url("📸 转发到朋友圈", wa.moments_share_link(did))]],
             )
@@ -558,7 +567,7 @@ class MomentsMixin:
         except WeChatError as e:
             await say(f"⚠️ 读取朋友圈失败：{_esc(_moment_api_error(e))}")
             return
-        await say(
+        await say_panel(
             _MOMENTS_OPEN_PROMPT,
             [[Button.url(f"{_short(name, 26)}的朋友圈", wa.moments_link(author=wx_id))]],
         )

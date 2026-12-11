@@ -1,6 +1,7 @@
 """WeChat contact labels display, editing on /contact, and /labels management (agent-wechat >= 4.1.0)."""
 from __future__ import annotations
 
+import asyncio
 import json
 import tempfile
 import unittest
@@ -307,6 +308,30 @@ class LabelTests(unittest.IsolatedAsyncioTestCase):
         cb_ref = await self.click(pick2.kwargs["buttons"], "刷新标签")
         self.assertEqual(self.daemon.calls[-2][:2], ("POST", "contact-labels/refresh"))
         self.assertIn("已从微信刷新标签列表", cb_ref.edits[-1][0])
+
+        # Direct /labels picker cancel deletes cmd + picker; save deletes cmd + auto-deletes concise reply.
+        self.b._cmd_notice_ttl = 0.01
+
+        def _bdata(buttons, label):
+            btn = next(b for row in buttons for b in row if label in b.text)
+            return btn.type.data if hasattr(btn, "type") else btn.data
+
+        pick_cancel = await self.send("/labels", -600)
+        cancel_cmd_id = self.msg_id
+        cb_cancel = _CallbackEvent(999, _bdata(pick_cancel.kwargs["buttons"], "取消"), chat_id=-600, msg_id=pick_cancel.id)
+        await self.b.on_bot_callback(cb_cancel)
+        self.assertIn(cancel_cmd_id, self.b.user.deleted)
+        self.assertIn(pick_cancel.id, self.b.bot.deleted)
+        self.assertEqual(cb_cancel.edits, [])
+
+        pick_save = await self.send("/labels", -600)
+        save_cmd_id = self.msg_id
+        cb_unch = _CallbackEvent(999, _bdata(pick_save.kwargs["buttons"], "保存标签"), chat_id=-600, msg_id=pick_save.id)
+        await self.b.on_bot_callback(cb_unch)
+        self.assertIn(save_cmd_id, self.b.user.deleted)
+        self.assertIn("好友标签没有变化", cb_unch.edits[-1][0])
+        await asyncio.sleep(0.05)
+        self.assertIn(pick_save.id, self.b.bot.deleted)
 
     async def test_private_labels_management_crud_and_detail_filtering(self):
         # List all labels

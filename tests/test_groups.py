@@ -1,6 +1,7 @@
 """Managing WeChat groups from Telegram: /group, /groupname, /myname, /invite, /kick, /mute, /leave, /newgroup."""
 from __future__ import annotations
 
+import asyncio
 import json
 import tempfile
 import unittest
@@ -720,6 +721,124 @@ class GroupTests(unittest.IsolatedAsyncioTestCase):
         await self.b.on_tg_message(tg_event(-607, 996, "/fold"))
         self.assertIn("只支持普通微信群", self.b.bot.sent[-1].text)
         self.assertEqual(len(self.daemon.mutations), mut_before)
+
+    async def test_group_setting_commands_auto_cleanup_on_success_and_keep_errors(self):
+        self.b._cmd_notice_ttl = 0.01
+        self.daemon.groups[ROOM]["ownerId"] = "wxid_me"
+
+        # 1) All toggle & mutation commands delete triggering cmd immediately and auto-delete silent reply after TTL.
+        for cmd_text in (
+            "/mute",
+            "/fold",
+            "/unfold",
+            "/unmute",
+            "/pin",
+            "/unpin",
+            "/groupname 新群名",
+            "/myname 群昵称",
+            "/myname -",
+            "/announce 重要通知",
+            "/announce -",
+            "/remark 私有群备注",
+            "/remark 私有群备注",
+            "/remark -",
+        ):
+            reply = await self.send(cmd_text)
+            cmd_id = self.msg_id
+            self.assertIn(cmd_id, self.b.user.deleted, f"command should be deleted for {cmd_text}")
+            self.assertTrue(reply.kwargs.get("silent"), f"reply should be silent for {cmd_text}")
+            await asyncio.sleep(0.05)
+            self.assertIn(reply.id, self.b.bot.deleted, f"reply should auto-delete for {cmd_text}")
+
+        # 2) Bare inspection commands (no args) must NOT delete command or reply.
+        for inspect_cmd in ("/groupname", "/myname", "/announce", "/remark"):
+            reply = await self.send(inspect_cmd)
+            cmd_id = self.msg_id
+            self.assertNotIn(cmd_id, self.b.user.deleted, f"inspect cmd should stay for {inspect_cmd}")
+            await asyncio.sleep(0.05)
+            self.assertNotIn(reply.id, self.b.bot.deleted, f"inspect reply should stay for {inspect_cmd}")
+
+        # 3) Failures / needs_review / permission refusals must keep BOTH command and reply visible.
+        self.daemon.op = {"state": "needs_review", "result": {"remoteOutcome": "unknown"}}
+        rev_reply = await self.send("/mute")
+        rev_cmd = self.msg_id
+        self.assertNotIn(rev_cmd, self.b.user.deleted)
+        await asyncio.sleep(0.05)
+        self.assertNotIn(rev_reply.id, self.b.bot.deleted)
+
+        self.daemon.op = {"state": "succeeded", "result": {"remoteOutcome": "accepted"}}
+        self.daemon.groups[ROOM]["ownerId"] = "wxid_owner"
+        denied_reply = await self.send("/announce 非管理员发公告")
+        denied_cmd = self.msg_id
+        self.assertNotIn(denied_cmd, self.b.user.deleted)
+        await asyncio.sleep(0.05)
+        self.assertNotIn(denied_reply.id, self.b.bot.deleted)
+
+    async def test_group_pickers_leave_and_qr_auto_cleanup(self):
+        self.b._cmd_notice_ttl = 0.01
+        self.b._panel_notice_ttl = 0.01
+        self.daemon.groups[ROOM]["ownerId"] = "wxid_me"
+
+        def _bdata(buttons, label):
+            btn = next(b for row in buttons for b in row if label in b.text)
+            return btn.type.data if hasattr(btn, "type") else btn.data
+
+        # 1) /invite cancel deletes BOTH command and picker card directly.
+        picker_c = await self.send("/invite carol")
+        cmd_c = self.msg_id
+        cb_c = _CallbackEvent(999, _bdata(picker_c.kwargs["buttons"], "取消"), chat_id=self.chat, msg_id=picker_c.id)
+        await self.b.on_bot_callback(cb_c)
+        self.assertIn(cmd_c, self.b.user.deleted)
+        self.assertIn(picker_c.id, self.b.bot.deleted)
+        self.assertEqual(cb_c.edits, [])
+
+        # 2) /invite clean confirm deletes command immediately and auto-deletes confirmation after TTL.
+        picker_ok = await self.send("/invite carol")
+        cmd_ok = self.msg_id
+        cb_ok = _CallbackEvent(999, _bdata(picker_ok.kwargs["buttons"], "邀请"), chat_id=self.chat, msg_id=picker_ok.id)
+        await self.b.on_bot_callback(cb_ok)
+        self.assertIn(cmd_ok, self.b.user.deleted)
+        self.assertIn("已邀请 Carol 进群", cb_ok.edits[-1][0])
+        await asyncio.sleep(0.05)
+        self.assertIn(picker_ok.id, self.b.bot.deleted)
+
+        # 3) /invite with partial member warning keeps warning visible (only cmd is deleted).
+        picker_warn = await self.send("/invite cara")
+        cmd_warn = self.msg_id
+        self.daemon.op = {
+            "state": "succeeded",
+            "result": {"remoteOutcome": "accepted", "members": [{"username": "wxid_cara", "status": 4}]},
+        }
+        cb_warn = _CallbackEvent(999, _bdata(picker_warn.kwargs["buttons"], "邀请"), chat_id=self.chat, msg_id=picker_warn.id)
+        await self.b.on_bot_callback(cb_warn)
+        self.daemon.op = {"state": "succeeded", "result": {"remoteOutcome": "accepted"}}
+        self.assertIn(cmd_warn, self.b.user.deleted)
+        await asyncio.sleep(0.05)
+        self.assertNotIn(picker_warn.id, self.b.bot.deleted)
+
+        # 4) /leave cancel deletes BOTH command and prompt card directly; confirm + unlink auto-cleans.
+        leave_p1 = await self.send("/leave")
+        leave_cmd1 = self.msg_id
+        cb_lc = _CallbackEvent(999, _bdata(leave_p1.kwargs["buttons"], "取消"), chat_id=self.chat, msg_id=leave_p1.id)
+        await self.b.on_bot_callback(cb_lc)
+        self.assertIn(leave_cmd1, self.b.user.deleted)
+        self.assertIn(leave_p1.id, self.b.bot.deleted)
+
+        leave_p2 = await self.send("/leave")
+        leave_cmd2 = self.msg_id
+        cb_lgo = _CallbackEvent(999, _bdata(leave_p2.kwargs["buttons"], "确认退出"), chat_id=self.chat, msg_id=leave_p2.id)
+        await self.b.on_bot_callback(cb_lgo)
+        self.assertIn(leave_cmd2, self.b.user.deleted)
+        await asyncio.sleep(0.05)
+        self.assertIn(leave_p2.id, self.b.bot.deleted)
+
+        # 5) Non-WebApp /groupqr deletes command immediately and auto-deletes QR photo after panel TTL.
+        self.b.store.link(ROOM, self.chat, "Book Club")
+        qr_msg = await self.send("/groupqr")
+        qr_cmd = self.msg_id
+        self.assertIn(qr_cmd, self.b.user.deleted)
+        await asyncio.sleep(0.05)
+        self.assertIn(qr_msg.id, self.b.bot.deleted)
 
 
 if __name__ == "__main__":

@@ -165,8 +165,9 @@ class CommandsMixin:
             else:
                 await self._handle_group_link(event, arg.strip())
         elif cmd_name == "/help":
-            await self._send_group_notice(
+            await self._reply_and_cleanup_group_notice(
                 event.chat_id, msg.id, format_help(TOPIC_GROUP_HELP, web_app=self.web_app is not None),
+                topic=topic, delay=self._panel_notice_ttl, label="/help reply",
             )
         elif cmd_name in ("/wx", "/unlink", "/members", "/at", "/recall", "/rename", "/title", "/avatar",
                           "/contact", "/info", "/card", "/sharecard",
@@ -267,7 +268,10 @@ class CommandsMixin:
             text += f"\n\n（原话题群 <code>{old}</code> 的绑定已保留，改回去即可恢复。）"
         await self._send_group_notice(chat_id, msg_id, text)
 
-    async def _send_members(self, chat_id: int, reply_to: int, thread_id: str, query: str) -> None:
+    async def _send_members(
+        self, chat_id: int, reply_to: int | None, thread_id: str, query: str,
+        *, cmd_msg_id: int | None = None,
+    ) -> None:
         if not is_group_id(thread_id):
             await self.bot.send_message(chat_id, "只有在微信群聊里才能查看群成员", reply_to=reply_to)
             return
@@ -305,9 +309,21 @@ class CommandsMixin:
             cur += line + "\n"
         if cur:
             pages.append(cur.rstrip())
+        deleted = await self._delete_cmd_msg(chat_id, cmd_msg_id)
         top = self._topic_for(chat_id, thread_id)
+        first_reply = top if deleted else (reply_to if reply_to is not None else top)
+        if top is not None and first_reply is not None and first_reply != top:
+            remember = getattr(self.bot, "_remember_msg_thread", None)
+            if callable(remember):
+                remember(chat_id, first_reply, top)
         for i, part in enumerate(pages):
-            await self.bot.send_message(chat_id, part, parse_mode="html", reply_to=reply_to if i == 0 else top)
+            target = first_reply if i == 0 else top
+            kw: dict = {"parse_mode": "html", "silent": True}
+            if target is not None:
+                kw["reply_to"] = target
+            sent = await self.bot.send_message(chat_id, part, **kw)
+            if sent is not None and getattr(sent, "id", None) is not None:
+                self._schedule_delete_notice(chat_id, sent.id, self._panel_notice_ttl, label="/members reply")
 
     def _make_ui_token(self, payload: dict) -> bytes:
         if len(self._ui_tokens) >= 400:
@@ -394,7 +410,8 @@ class CommandsMixin:
         return (unlinked + linked)[:limit]
 
     def _wx_picker_buttons(self, cands: list[dict], *, action: str, extra: dict | None = None,
-                           current: tuple[int, int | None] | None = None) -> list[list]:
+                           current: tuple[int, int | None] | None = None,
+                           cancel_extra: dict | None = None) -> list[list]:
         rows: list[list] = []
         for c in cands[:8]:
             icon = "👥" if c["kind"] == "group" else ("📰" if _is_official_account(c) else "👤")
@@ -407,7 +424,8 @@ class CommandsMixin:
                 suffix = ""
             payload = {"action": action, "wx_id": c["id"], "wx_name": c["name"], "kind": c["kind"], **(extra or {})}
             rows.append([Button.inline(f"{icon} {c['name'][:22]}{suffix}", self._make_ui_token(payload))])
-        rows.append([Button.inline("❌ 取消", self._make_ui_token({"action": "cancel"}))])
+        cancel_payload = {"action": "cancel", **(cancel_extra or {})}
+        rows.append([Button.inline("❌ 取消", self._make_ui_token(cancel_payload))])
         return rows
 
     def _tg_picker_buttons(self, groups: list[tuple[int, str, str | None]], *, action: str,
@@ -434,11 +452,15 @@ class CommandsMixin:
                 return None
         try:
             if chat_id < -1000000000000:
-                await self.user(functions.channels.InviteToChannelRequest(
+                res = await self.user(functions.channels.InviteToChannelRequest(
                     channel=await self.user.get_input_entity(chat_id), users=[self.bot_input]))
             else:
-                await self.user(functions.messages.AddChatUserRequest(
+                res = await self.user(functions.messages.AddChatUserRequest(
                     chat_id=utils.resolve_id(chat_id)[0], user_id=self.bot_input, fwd_limit=0))
+            await self._delete_edit_service_msgs(
+                self.user, chat_id, getattr(res, "updates", res),
+                (types.MessageActionChatAddUser,), label="chat invite",
+            )
         except Exception as inv_err:
             log.info("Could not invite bot to group %s: %s", chat_id, inv_err)
             return None
@@ -457,6 +479,38 @@ class CommandsMixin:
                     chat_id, f"⚠️ 请先把 @{self.bot_me.username} 拉进这个群，再发送 /link", reply_to=reply_to)
             except Exception as e:
                 log.info("Fallback user notice in %s failed: %s", chat_id, e)
+
+    async def _reply_and_cleanup_group_notice(
+        self,
+        chat_id: int,
+        cmd_msg_id: int | None,
+        text: str,
+        *,
+        topic: int | None = None,
+        delay: float | None = None,
+        label: str,
+    ) -> None:
+        """Delete the command, send a silent group notice (auto-inviting bot if needed), and auto-delete it."""
+        deleted = await self._delete_cmd_msg(chat_id, cmd_msg_id)
+        reply_to = None if deleted else await self._bot_reply_id(chat_id, cmd_msg_id)
+        if topic is not None and reply_to is not None and reply_to != topic:
+            remember = getattr(self.bot, "_remember_msg_thread", None)
+            if callable(remember):
+                remember(chat_id, reply_to, topic)
+        target = reply_to if reply_to is not None else topic
+        sent = await self._send_group_bot_message(chat_id, text, reply_to=target, silent=True)
+        if sent is None and not self.bot_only and not self._is_forum_chat(chat_id) and hasattr(self.user, "send_message"):
+            try:
+                await self.user.send_message(
+                    chat_id, f"⚠️ 请先把 @{self.bot_me.username} 拉进这个群，再发送 /link",
+                    **({"reply_to": None if deleted else cmd_msg_id} if (not deleted and cmd_msg_id) else {}),
+                )
+            except Exception as e:
+                log.info("Fallback user notice in %s failed: %s", chat_id, e)
+            return
+        if sent is not None and getattr(sent, "id", None) is not None:
+            ttl = self._cmd_notice_ttl if delay is None else delay
+            self._schedule_delete_notice(chat_id, sent.id, ttl, label=label)
 
     async def on_tg_unlinked_command(self, event) -> None:
         msg = event.message
@@ -521,9 +575,13 @@ class CommandsMixin:
                 wx_title, _ = await self._complete_link(exact["id"], chat_id, exact["name"], notify_group=False,
                                                         tg_topic=topic)
                 notes = await self._standalone_link_notes(chat_id, moved_from_topic) if (self.bot_only and not is_forum) else ""
-                await self._send_group_notice(
-                    chat_id, msg_id,
-                    f"✅ 已将当前{noun}绑定到微信会话：<b>{_esc(wx_title)}</b>\n<code>{_esc(exact['id'])}</code>{notes}")
+                text = f"✅ 已将当前{noun}绑定到微信会话：<b>{_esc(wx_title)}</b>\n<code>{_esc(exact['id'])}</code>{notes}"
+                if "⚠️" in notes:
+                    await self._send_group_notice(chat_id, msg_id, text)
+                else:
+                    await self._reply_and_cleanup_group_notice(
+                        chat_id, msg_id, text, topic=topic, label="/link reply",
+                    )
                 return
         if not cands:
             hint = (f"没有找到匹配「{_esc(arg)}」的微信联系人或群。" if arg
@@ -532,8 +590,9 @@ class CommandsMixin:
             return
         buttons = self._wx_picker_buttons(
             cands, action="link_bind",
-            extra={"tg_chat": chat_id, "tg_title": tg_title, "in_group": True, "tg_topic": topic},
-            current=(chat_id, topic))
+            extra={"tg_chat": chat_id, "tg_title": tg_title, "in_group": True, "tg_topic": topic, "cmd_msg": msg_id},
+            current=(chat_id, topic),
+            cancel_extra={"chat_id": chat_id, "cmd_msg": msg_id, "in_group": True})
         header = f"<b>搜索「{_esc(arg)}」的结果</b>" if arg else f"<b>选择要绑定到此{noun}的微信会话</b>"
         tip = "点下方按钮即可绑定（也可发 <code>/link 关键词</code> 缩小范围）："
         await self._send_group_notice(chat_id, msg_id, f"{header}\n{tip}", buttons=buttons)
@@ -650,7 +709,23 @@ class CommandsMixin:
             return
         if action == "cancel":
             self._link_wait = None
-            await self._edit_ui_msg(event, "已取消操作。")
+            cb_chat = payload.get("chat_id") or getattr(event, "chat_id", None)
+            cb_mid = _callback_msg_id(event)
+            in_group = bool(payload.get("in_group")) or (isinstance(cb_chat, int) and cb_chat < 0)
+            if in_group and isinstance(cb_chat, int):
+                if payload.get("cmd_msg") is not None:
+                    await self._delete_cmd_msg(cb_chat, payload["cmd_msg"])
+                deleted_ui = False
+                if cb_mid is not None:
+                    try:
+                        await self.bot.delete_messages(cb_chat, [cb_mid])
+                        deleted_ui = True
+                    except Exception as e:
+                        log.debug("Could not delete cancelled UI message %s in %s: %s", cb_mid, cb_chat, e)
+                if not deleted_ui:
+                    await self._edit_ui_msg(event, "已取消操作。")
+            else:
+                await self._edit_ui_msg(event, "已取消操作。")
             await event.answer("已取消")
             return
         if action == "pat_pick":
@@ -673,8 +748,20 @@ class CommandsMixin:
                 await event.answer("发送失败")
             return
         if action == "gn_cancel":
-            self._jielong_wait.pop((payload["chat_id"], payload.get("topic_id", 0)), None)
-            await self._edit_ui_msg(event, "已取消参与群接龙。")
+            chat_id = payload["chat_id"]
+            wait = self._jielong_wait.pop((chat_id, payload.get("topic_id", 0)), None)
+            if wait and wait.get("cmd_msg") is not None:
+                await self._delete_cmd_msg(chat_id, wait["cmd_msg"])
+            cb_mid = _callback_msg_id(event)
+            deleted_ui = False
+            if cb_mid is not None:
+                try:
+                    await self.bot.delete_messages(chat_id, [cb_mid])
+                    deleted_ui = True
+                except Exception as e:
+                    log.debug("Could not delete cancelled jielong prompt %s in %s: %s", cb_mid, chat_id, e)
+            if not deleted_ui:
+                await self._edit_ui_msg(event, "已取消参与群接龙。")
             await event.answer("已取消")
             return
         if action == "gn_join":
@@ -832,6 +919,8 @@ class CommandsMixin:
             notes = await self._standalone_link_notes(
                 tg_chat, moved_from_topic, check_perm=bot_ok) if (self.bot_only and not tg_topic) else ""
             if in_group:
+                if payload.get("cmd_msg") is not None:
+                    await self._delete_cmd_msg(tg_chat, payload["cmd_msg"])
                 text = (f"✅ 已将当前{'话题' if tg_topic else '群'}绑定到微信会话：<b>{_esc(wx_title)}</b>\n"
                         f"<code>{_esc(wx_id)}</code>{notes}")
             else:
@@ -840,6 +929,10 @@ class CommandsMixin:
                     text += f"\n\n⚠️ 机器人暂未进入该群，请把 @{_esc(self.bot_me.username)} 拉进「{_esc(tg_title)}」后再使用。"
             await self._edit_ui_msg(event, text)
             await event.answer("绑定成功")
+            if in_group and "⚠️" not in notes:
+                cb_mid = _callback_msg_id(event)
+                if cb_mid is not None:
+                    self._schedule_delete_notice(tg_chat, cb_mid, self._cmd_notice_ttl, label="/link reply")
             return
         await event.answer()
 
@@ -1304,7 +1397,9 @@ class CommandsMixin:
                     "cmd_msg": cmd_msg,
                 }),
             )])
-        rows.append([Button.inline("❌ 取消", self._make_ui_token({"action": "cancel"}))])
+        rows.append([Button.inline("❌ 取消", self._make_ui_token({
+            "action": "cancel", "chat_id": chat_id, "cmd_msg": cmd_msg, "in_group": True,
+        }))])
         return rows
 
     async def cmd_pat(
@@ -1574,15 +1669,24 @@ class CommandsMixin:
             return False
         if cmd_name == "/cancel":
             self._jielong_wait.pop(key, None)
+            await self._delete_cmd_msg(chat_id, msg.id)
+            if wait.get("cmd_msg") is not None:
+                await self._delete_cmd_msg(chat_id, wait["cmd_msg"])
             pid = wait.get("prompt_msg_id")
+            deleted_prompt = False
             if pid is not None:
                 try:
-                    await self.bot.edit_message(chat_id, pid, "已取消参与群接龙。", buttons=None)
-                except Exception:
-                    await self.bot.send_message(
-                        chat_id, "已取消参与群接龙。", reply_to=await self._bot_reply_id(chat_id, msg.id),
-                    )
-            else:
+                    await self.bot.delete_messages(chat_id, [pid])
+                    deleted_prompt = True
+                except Exception as e:
+                    log.debug("Could not delete cancelled jielong prompt %s in %s: %s", pid, chat_id, e)
+            if not deleted_prompt:
+                if pid is not None:
+                    try:
+                        await self.bot.edit_message(chat_id, pid, "已取消参与群接龙。", buttons=None)
+                        return True
+                    except Exception:
+                        pass
                 await self.bot.send_message(
                     chat_id, "已取消参与群接龙。", reply_to=await self._bot_reply_id(chat_id, msg.id),
                 )

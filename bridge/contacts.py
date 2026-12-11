@@ -357,10 +357,19 @@ class ContactsMixin:
         return None if title == self._link_title(wx_id) else title
 
     # --- remarks: /remark in a chat, /syncnames in private ----------------------------
-    async def cmd_remark(self, chat_id: int, reply_to: int | None, wx_id: str, arg: str) -> None:
+    async def cmd_remark(
+        self, chat_id: int, reply_to: int | None, wx_id: str, arg: str,
+        *, cmd_msg_id: int | None = None,
+    ) -> None:
         async def say(text: str, buttons=None) -> None:
             await self.bot.send_message(
                 chat_id, text, parse_mode="html", buttons=buttons, reply_to=reply_to, link_preview=False,
+            )
+
+        async def say_done(text: str) -> None:
+            await self._reply_and_cleanup_cmd(
+                chat_id, wx_id, cmd_msg_id, text,
+                parse_mode="html", link_preview=False, label="/remark reply",
             )
 
         if not self.wx_ready:
@@ -369,11 +378,21 @@ class ContactsMixin:
         if not arg and (wa := getattr(self, "web_app", None)) is not None:
             if is_group_id(wx_id):
                 wa.maybe_prewarm_group(wx_id)
-                return await say(_CONTACT_OPEN_PROMPT, [[Button.url("群聊管理", wa.group_link(wx_id))]])
+                await self._reply_and_cleanup_cmd(
+                    chat_id, wx_id, cmd_msg_id, _CONTACT_OPEN_PROMPT,
+                    parse_mode="html", buttons=[[Button.url("群聊管理", wa.group_link(wx_id))]],
+                    link_preview=False, delay=self._panel_notice_ttl, label="/remark miniapp",
+                )
+                return
             wa.maybe_prewarm_contact(wx_id)
-            return await say(_CONTACT_OPEN_PROMPT, [[Button.url("好友资料", wa.contact_link(wx_id))]])
+            await self._reply_and_cleanup_cmd(
+                chat_id, wx_id, cmd_msg_id, _CONTACT_OPEN_PROMPT,
+                parse_mode="html", buttons=[[Button.url("好友资料", wa.contact_link(wx_id))]],
+                link_preview=False, delay=self._panel_notice_ttl, label="/remark miniapp",
+            )
+            return
         if is_group_id(wx_id):
-            await self._cmd_group_remark(say, wx_id, arg)
+            await self._cmd_group_remark(say, wx_id, arg, say_done=say_done)
             return
         try:
             contact = await self.wx.contact(wx_id)
@@ -385,7 +404,7 @@ class ContactsMixin:
             return await say(f"{now}\n\n发送 <code>/remark 新备注</code> 修改，<code>/remark -</code> 清除。")
         remark = None if arg in ("-", "－") else arg
         if (remark or "") == current:
-            return await say("备注没有变化。")
+            return await say_done("备注没有变化。")
         key = f"ct-remark-{secrets.token_hex(8)}"
         for attempt in range(2):
             version = str(contact.get("privacyVersion") or "")
@@ -410,7 +429,7 @@ class ContactsMixin:
         noun = self._thread_noun(wx_id)
         done = f"已把备注改为 <b>{_esc(remark)}</b>" if remark else "已清除备注"
         follow = f"，{noun}标题会跟着更新" if self.cfg.bridge.auto_rename else ""
-        await say(f"✅ {done}。几秒后同步到手机微信{follow}。")
+        await say_done(f"✅ {done}。几秒后同步到手机微信{follow}。")
         # The daemon also reports the change as contact.updated (v4.4.0+; contacts.updated on older daemons);
         # following it here as well covers a missed event
         await self._await_remark(wx_id, remark)
@@ -756,7 +775,9 @@ class ContactsMixin:
         )
 
     # --- contact card (/contact in a bridged chat) -----------------------------------
-    async def cmd_contact(self, chat_id: int, reply_to: int | None, wx_id: str) -> None:
+    async def cmd_contact(
+        self, chat_id: int, reply_to: int | None, wx_id: str, *, cmd_msg_id: int | None = None,
+    ) -> None:
         """`/contact` (alias `/info`) inside a bridged chat: Mini App button when configured, else card."""
         async def say(text: str, buttons=None) -> None:
             await self.bot.send_message(
@@ -771,7 +792,11 @@ class ContactsMixin:
             return
         if (wa := getattr(self, "web_app", None)) is not None:
             wa.maybe_prewarm_contact(wx_id)
-            await say(_CONTACT_OPEN_PROMPT, [[Button.url("好友资料", wa.contact_link(wx_id))]])
+            await self._reply_and_cleanup_cmd(
+                chat_id, wx_id, cmd_msg_id, _CONTACT_OPEN_PROMPT,
+                parse_mode="html", buttons=[[Button.url("好友资料", wa.contact_link(wx_id))]],
+                link_preview=False, delay=self._panel_notice_ttl, label="/contact miniapp",
+            )
             return
         try:
             card, buttons = await self.contact_card(wx_id)

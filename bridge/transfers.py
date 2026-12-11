@@ -603,7 +603,10 @@ class TransfersMixin:
             return
         await event.reply(text, parse_mode="html", buttons=buttons, link_preview=False)
 
-    async def cmd_chat_transfers(self, chat_id: int, reply_to: int | None, thread_id: str, arg: str = "") -> None:
+    async def cmd_chat_transfers(
+        self, chat_id: int, reply_to: int | None, thread_id: str, arg: str = "",
+        *, cmd_msg_id: int | None = None,
+    ) -> None:
         """`/transfers [in|out|all]` inside a bridged group or topic."""
         async def say(text: str, buttons=None) -> None:
             await self.bot.send_message(
@@ -627,7 +630,11 @@ class TransfersMixin:
         except WeChatError as e:
             await say(f"⚠️ 获取待处理转账失败：{_esc(_transfer_api_error(e))}")
             return
-        await say(text, buttons)
+        await self._reply_and_cleanup_cmd(
+            chat_id, thread_id, cmd_msg_id, text,
+            parse_mode="html", buttons=buttons, link_preview=False,
+            delay=self._panel_notice_ttl, label="/transfers reply",
+        )
 
     # --- callback: persistent buttons on bridged transfer messages ------------------
     async def _on_transfer_msg_callback(self, event, action: str, raw_mid: str) -> None:

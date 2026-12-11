@@ -1,6 +1,7 @@
 """WeChat Group Info & Management Mini App tests."""
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import json
@@ -626,3 +627,17 @@ class GroupMiniAppTests(unittest.IsolatedAsyncioTestCase):
         for needle in ("折叠该群聊", "set_fold", "canFold", "clearDirCaches", "section-ft"):
             self.assertIn(needle, html_src)
         self.assertNotIn("backdrop-filter", html_src)
+
+    async def test_group_miniapp_entry_cards_auto_cleanup_after_60s(self):
+        self.assertEqual(self.b._panel_notice_ttl, 60.0)
+        self.b._panel_notice_ttl = 0.01
+        for i, cmd_text in enumerate(
+            ("/group", "/info", "/groupname", "/myname", "/announce", "/groupqr", "/invite", "/kick", "/remark"),
+            start=801,
+        ):
+            await self.b.on_tg_message(tg_event(-700, i, cmd_text))
+            card = self.b.bot.sent[-1]
+            self.assertIn(i, self.b.user.deleted, f"cmd should be deleted for {cmd_text}")
+            self.assertTrue(card.kwargs.get("silent"), f"entry card should be silent for {cmd_text}")
+            await asyncio.sleep(0.05)
+            self.assertIn(card.id, self.b.bot.deleted, f"entry card should auto-delete for {cmd_text}")

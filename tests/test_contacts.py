@@ -1,6 +1,7 @@
 """Friend requests, /add, /contact and relation-aware search."""
 from __future__ import annotations
 
+import asyncio
 import tempfile
 import unittest
 from pathlib import Path
@@ -315,6 +316,7 @@ class ContactsTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_remark_command_sets_and_clears_the_remark(self):
         self.b._remark_poll = 0
+        self.b._cmd_notice_ttl = 0.01
         self.daemon.add_thread("wxid_cat", "Cat Nick")
         self.daemon.add_contact("wxid_cat", "Cat Nick", nickname="Cat Nick", remark=None, relation="friend",
                                 privacyVersion="v1")
@@ -322,36 +324,58 @@ class ContactsTests(unittest.IsolatedAsyncioTestCase):
         await self.b._contact_names("wxid_cat")  # a cached name that must not outlive the change
 
         await self.b.on_tg_message(tg_event(-620, 10, "/remark"))
-        self.assertIn("当前没有备注", self.b.bot.sent[-1].text)
+        inspect_reply = self.b.bot.sent[-1]
+        self.assertIn("当前没有备注", inspect_reply.text)
         self.assertEqual(self.daemon.request_calls, [])
+        self.assertNotIn(10, self.b.user.deleted)
 
         await self.b.on_tg_message(tg_event(-620, 11, "/remark 小猫"))
         method, path, body, key = self.daemon.request_calls[-1]
         self.assertEqual((method, path, body), ("PATCH", "contacts/wxid_cat", {"expectedVersion": "v1", "remark": "小猫"}))
         self.assertTrue(key)
-        self.assertIn("已把备注改为 <b>小猫</b>", self.b.bot.sent[-1].text)
+        set_reply = self.b.bot.sent[-1]
+        self.assertIn("已把备注改为 <b>小猫</b>", set_reply.text)
+        self.assertIn(11, self.b.user.deleted)
         self.assertEqual(self.b.user.titles[-1][1], "小猫")  # the Telegram title follows
+        self.assertIn(self.b.user.service_msg_ids[-1], self.b.user.deleted)
         self.assertEqual(self.b._link_title("wxid_cat"), "小猫")
         self.assertEqual(await self.b._contact_names("wxid_cat"), ("小猫", "Cat Nick"))
 
         await self.b.on_tg_message(tg_event(-620, 12, "/remark 小猫"))
-        self.assertIn("备注没有变化", self.b.bot.sent[-1].text)
+        unchanged_reply = self.b.bot.sent[-1]
+        self.assertIn("备注没有变化", unchanged_reply.text)
+        self.assertIn(12, self.b.user.deleted)
 
         await self.b.on_tg_message(tg_event(-620, 13, "/remark -"))
         self.assertEqual(self.daemon.request_calls[-1][2], {"expectedVersion": "v1", "remark": None})
-        self.assertIn("已清除备注", self.b.bot.sent[-1].text)
+        clear_reply = self.b.bot.sent[-1]
+        self.assertIn("已清除备注", clear_reply.text)
+        self.assertIn(13, self.b.user.deleted)
         self.assertEqual(self.b._link_title("wxid_cat"), "Cat Nick")
+
+        await asyncio.sleep(0.05)
+        self.assertNotIn(inspect_reply.id, self.b.bot.deleted)
+        self.assertIn(set_reply.id, self.b.bot.deleted)
+        self.assertIn(unchanged_reply.id, self.b.bot.deleted)
+        self.assertIn(clear_reply.id, self.b.bot.deleted)
 
         # Missing privacyVersion on a contact fails cleanly; WeCom external groups are rejected without touching contacts API
         self.daemon.contacts["wxid_cat"].pop("privacyVersion")
         await self.b.on_tg_message(tg_event(-620, 14, "/remark 喵"))
-        self.assertIn("读不到资料版本", self.b.bot.sent[-1].text)
+        err_reply = self.b.bot.sent[-1]
+        self.assertIn("读不到资料版本", err_reply.text)
+        self.assertNotIn(14, self.b.user.deleted)
         self.daemon.add_thread("8@im.chatroom", "WeCom Team", kind="group")
         self.b.store.link("8@im.chatroom", -621, "👥 WeCom Team")
         calls_before = len(self.daemon.request_calls)
         await self.b.on_tg_message(tg_event(-621, 15, "/remark 喵"))
-        self.assertIn("只支持普通微信群", self.b.bot.sent[-1].text)
+        wecom_err = self.b.bot.sent[-1]
+        self.assertIn("只支持普通微信群", wecom_err.text)
         self.assertEqual(len(self.daemon.request_calls), calls_before)
+        self.assertNotIn(15, self.b.user.deleted)
+        await asyncio.sleep(0.05)
+        self.assertNotIn(err_reply.id, self.b.bot.deleted)
+        self.assertNotIn(wecom_err.id, self.b.bot.deleted)
 
     async def test_syncnames_pulls_the_catalog_without_renaming_chats(self):
         self.daemon.add_thread("wxid_dan", "Dan Nick")

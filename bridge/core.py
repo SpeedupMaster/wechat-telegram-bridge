@@ -365,6 +365,7 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
         self._next_chat_req_id: int = (int(time.time() * 1000) & 0x3FFFFFFF) or 1
         self._recall_notice_ttl: float = 5.0
         self._cmd_notice_ttl: float = 5.0
+        self._panel_notice_ttl: float = 60.0
         self._sent_card_echoes: dict[tuple[str, str], tuple[dict, float]] = {}
         self._sent_card_waiters: dict[tuple[str, str], list[asyncio.Event]] = {}
         self._contact_card_regions: OrderedDict[str, str] = OrderedDict()
@@ -3537,18 +3538,20 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
                     except Exception:
                         pass
                 head = f"对应微信会话：<b>{_esc(title)}</b>\n" if title else "对应微信会话："
-                await self.bot.send_message(chat_id, f"{head}<code>{_esc(thread_id)}</code>",
-                                            parse_mode="html", reply_to=await self._bot_reply_id(chat_id, msg.id))
+                await self._reply_and_cleanup_cmd(
+                    chat_id, thread_id, msg.id, f"{head}<code>{_esc(thread_id)}</code>",
+                    parse_mode="html", delay=self._panel_notice_ttl, label="/wx reply",
+                )
                 return
             if cmd_name == "/info":
                 reply_id = await self._bot_reply_id(chat_id, msg.id)
                 if self.web_app is not None and is_group_id(thread_id):
-                    await self.on_group_command(chat_id, reply_id, thread_id, "/group", "")
+                    await self.on_group_command(chat_id, reply_id, thread_id, "/group", "", cmd_msg_id=msg.id)
                 else:
-                    await self.cmd_contact(chat_id, reply_id, thread_id)
+                    await self.cmd_contact(chat_id, reply_id, thread_id, cmd_msg_id=msg.id)
                 return
             if cmd_name == "/contact":
-                await self.cmd_contact(chat_id, await self._bot_reply_id(chat_id, msg.id), thread_id)
+                await self.cmd_contact(chat_id, await self._bot_reply_id(chat_id, msg.id), thread_id, cmd_msg_id=msg.id)
                 return
             if cmd_name in ("/card", "/sharecard"):
                 await self.cmd_card(
@@ -3572,10 +3575,14 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
                 )
                 return
             if cmd_name == "/remark":
-                await self.cmd_remark(chat_id, await self._bot_reply_id(chat_id, msg.id), thread_id, arg)
+                await self.cmd_remark(
+                    chat_id, await self._bot_reply_id(chat_id, msg.id), thread_id, arg, cmd_msg_id=msg.id,
+                )
                 return
             if cmd_name == "/labels":
-                await self.cmd_chat_labels(chat_id, await self._bot_reply_id(chat_id, msg.id), thread_id)
+                await self.cmd_chat_labels(
+                    chat_id, await self._bot_reply_id(chat_id, msg.id), thread_id, cmd_msg_id=msg.id,
+                )
                 return
             if cmd_name in ("/moments", "/pyq"):
                 await self.cmd_chat_moments(
@@ -3584,7 +3591,9 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
                 )
                 return
             if cmd_name == "/transfers":
-                await self.cmd_chat_transfers(chat_id, await self._bot_reply_id(chat_id, msg.id), thread_id, arg.strip())
+                await self.cmd_chat_transfers(
+                    chat_id, await self._bot_reply_id(chat_id, msg.id), thread_id, arg.strip(), cmd_msg_id=msg.id,
+                )
                 return
             if cmd_name in ("/fav", "/favorite", "/collect"):
                 await self.cmd_chat_fav(
@@ -3637,15 +3646,21 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
                     TOPIC_GROUP_HELP if is_topic else GROUP_HELP,
                     web_app=self.web_app is not None,
                 )
-                await self.bot.send_message(chat_id, help_body, parse_mode="html",
-                                            reply_to=await self._bot_reply_id(chat_id, msg.id))
+                await self._reply_and_cleanup_cmd(
+                    chat_id, thread_id, msg.id, help_body,
+                    parse_mode="html", delay=self._panel_notice_ttl, label="/help reply",
+                )
                 return
             if cmd_name in GROUP_COMMANDS:
-                await self.on_group_command(chat_id, await self._bot_reply_id(chat_id, msg.id), thread_id,
-                                            cmd_name, arg.strip())
+                await self.on_group_command(
+                    chat_id, await self._bot_reply_id(chat_id, msg.id), thread_id,
+                    cmd_name, arg.strip(), cmd_msg_id=msg.id,
+                )
                 return
             if cmd_name in ("/members", "/at"):
-                await self._send_members(chat_id, await self._bot_reply_id(chat_id, msg.id), thread_id, arg.strip())
+                await self._send_members(
+                    chat_id, await self._bot_reply_id(chat_id, msg.id), thread_id, arg.strip(), cmd_msg_id=msg.id,
+                )
                 return
             if cmd_name == "/recall":
                 reply_id = _reply_target(msg)
@@ -4223,16 +4238,21 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
     async def _reply_and_cleanup_cmd(
         self,
         chat_id: int,
-        thread_id: str,
+        thread_id: str | None,
         cmd_msg_id: int | None,
         text: str,
         *,
         parse_mode: str | None = None,
+        buttons=None,
+        link_preview: bool = True,
+        delay: float | None = None,
+        topic: int | None = None,
         label: str,
-    ) -> None:
+    ):
         """Delete a succeeded command message, post a silent confirmation, and auto-delete that reply."""
         deleted = await self._delete_cmd_msg(chat_id, cmd_msg_id)
-        topic = self._topic_for(chat_id, thread_id)
+        if topic is None and thread_id:
+            topic = self._topic_for(chat_id, thread_id)
         reply_to = None if deleted else await self._bot_reply_id(chat_id, cmd_msg_id)
         if topic is not None and reply_to is not None and reply_to != topic:
             remember = getattr(self.bot, "_remember_msg_thread", None)
@@ -4242,11 +4262,17 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
         kw: dict = {"silent": True}
         if parse_mode is not None:
             kw["parse_mode"] = parse_mode
+        if buttons is not None:
+            kw["buttons"] = buttons
+        if link_preview is False:
+            kw["link_preview"] = False
         if target is not None:
             kw["reply_to"] = target
         notice = await self.bot.send_message(chat_id, text, **kw)
         if notice is not None and getattr(notice, "id", None) is not None:
-            self._schedule_delete_notice(chat_id, notice.id, self._cmd_notice_ttl, label=label)
+            ttl = self._cmd_notice_ttl if delay is None else delay
+            self._schedule_delete_notice(chat_id, notice.id, ttl, label=label)
+        return notice
 
     def _schedule_delete_notice(self, chat_id: int, msg_id: int, delay: float, *, label: str = "recall notice") -> None:
         async def _drop() -> None:

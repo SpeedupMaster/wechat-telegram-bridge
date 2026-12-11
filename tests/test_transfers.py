@@ -1,6 +1,7 @@
 """WeChat Pay transfer list (/transfers) and accept/refuse actions (agent-wechat >= 4.1.0)."""
 from __future__ import annotations
 
+import asyncio
 import tempfile
 import time
 import unittest
@@ -424,15 +425,29 @@ class TransferTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("所在群：读书群", card_txt)
         self.assertIn("💰 收款", self.labels(card_kw["buttons"]))
 
-        # `/transfers` inside BOB's chat is scoped to BOB -> empty with hint
+        # `/transfers` inside BOB's chat is scoped to BOB -> deletes cmd and auto-deletes after panel TTL
+        self.b._panel_notice_ttl = 0.01
         bob_empty = await self.send("/transfers", self.bob_chat)
+        empty_cmd = self.msg_id
         self.assertIn("当前会话没有待处理的微信转账", bob_empty.text)
         self.assertIn("/transfers all", bob_empty.text)
+        self.assertIn(empty_cmd, self.b.user.deleted)
 
-        # `/transfers all` inside BOB's chat expands to all chats -> finds ROOM's transfer
+        # `/transfers all` inside BOB's chat expands to all chats -> finds ROOM's transfer and auto-cleans
         bob_all = await self.send("/transfers all", self.bob_chat)
+        all_cmd = self.msg_id
         self.assertIn("￥18.88", bob_all.text)
         self.assertIn("读书群", bob_all.text)
+        self.assertIn(all_cmd, self.b.user.deleted)
+
+        # Invalid args usage hint stays visible
+        bad_reply = await self.send("/transfers invalid_arg", self.bob_chat)
+        bad_cmd = self.msg_id
+        self.assertNotIn(bad_cmd, self.b.user.deleted)
+        await asyncio.sleep(0.05)
+        self.assertIn(bob_empty.id, self.b.bot.deleted)
+        self.assertIn(bob_all.id, self.b.bot.deleted)
+        self.assertNotIn(bad_reply.id, self.b.bot.deleted)
 
     async def test_http_errors_and_expiry_formatter(self):
         self.daemon.list_error = (404, "not_found")

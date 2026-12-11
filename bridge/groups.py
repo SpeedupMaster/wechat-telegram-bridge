@@ -147,10 +147,26 @@ class GroupsMixin:
     """WeChat group management commands and their buttons. Mixed into Bridge."""
 
     # --- commands in a bridged chat -------------------------------------------------
-    async def on_group_command(self, chat_id: int, reply_to: int | None, thread_id: str, cmd: str, arg: str) -> None:
+    async def on_group_command(
+        self, chat_id: int, reply_to: int | None, thread_id: str, cmd: str, arg: str,
+        *, cmd_msg_id: int | None = None,
+    ) -> None:
         async def say(text: str, buttons=None) -> None:
             await self.bot.send_message(chat_id, text, parse_mode="html", buttons=buttons, reply_to=reply_to,
                                         link_preview=False)
+
+        async def say_done(text: str) -> None:
+            await self._reply_and_cleanup_cmd(
+                chat_id, thread_id, cmd_msg_id, text,
+                parse_mode="html", link_preview=False, label=f"{cmd} reply",
+            )
+
+        async def say_panel(text: str, buttons=None) -> None:
+            await self._reply_and_cleanup_cmd(
+                chat_id, thread_id, cmd_msg_id, text,
+                parse_mode="html", buttons=buttons, link_preview=False,
+                delay=self._panel_notice_ttl, label=f"{cmd} miniapp",
+            )
 
         if not self.wx_ready:
             await say("🔐 微信尚未登录，登录后再管理群聊。")
@@ -158,13 +174,13 @@ class GroupsMixin:
         is_group = is_group_id(thread_id)
         try:
             if cmd in ("/mute", "/unmute"):
-                await self._cmd_mute(say, thread_id, cmd == "/mute")
+                await self._cmd_mute(say, thread_id, cmd == "/mute", say_done=say_done)
                 return
             if cmd in ("/pin", "/unpin"):
-                await self._cmd_pin(say, thread_id, cmd == "/pin")
+                await self._cmd_pin(say, thread_id, cmd == "/pin", say_done=say_done)
                 return
             if cmd in ("/fold", "/unfold"):
-                await self._cmd_fold(say, thread_id, cmd == "/fold")
+                await self._cmd_fold(say, thread_id, cmd == "/fold", say_done=say_done)
                 return
             if not is_group:
                 if self.web_app is not None:
@@ -177,50 +193,50 @@ class GroupsMixin:
             if cmd in ("/group", "/groupinfo"):
                 if wa is not None:
                     wa.maybe_prewarm_group(thread_id)
-                    await say(_GROUP_OPEN_PROMPT, [[Button.url("群聊管理", wa.group_link(thread_id))]])
+                    await say_panel(_GROUP_OPEN_PROMPT, [[Button.url("群聊管理", wa.group_link(thread_id))]])
                 else:
                     text, buttons = await self.group_card(thread_id)
                     await say(text, buttons)
             elif cmd == "/groupname":
                 if not arg.strip() and wa is not None:
                     wa.maybe_prewarm_group(thread_id)
-                    await say(_GROUP_OPEN_PROMPT, [[Button.url("群聊管理", wa.group_link(thread_id))]])
+                    await say_panel(_GROUP_OPEN_PROMPT, [[Button.url("群聊管理", wa.group_link(thread_id))]])
                 else:
-                    await self._cmd_rename(say, thread_id, arg)
+                    await self._cmd_rename(say, thread_id, arg, say_done=say_done)
             elif cmd == "/myname":
                 if not arg.strip() and wa is not None:
                     wa.maybe_prewarm_group(thread_id)
-                    await say(_GROUP_OPEN_PROMPT, [[Button.url("群聊管理", wa.group_link(thread_id))]])
+                    await say_panel(_GROUP_OPEN_PROMPT, [[Button.url("群聊管理", wa.group_link(thread_id))]])
                 else:
-                    await self._cmd_my_name(say, thread_id, arg)
+                    await self._cmd_my_name(say, thread_id, arg, say_done=say_done)
             elif cmd == "/announce":
                 if not arg.strip() and wa is not None:
                     wa.maybe_prewarm_group(thread_id)
-                    await say(_GROUP_OPEN_PROMPT, [[Button.url("群公告", wa.group_link(thread_id, tab="announcement"))]])
+                    await say_panel(_GROUP_OPEN_PROMPT, [[Button.url("群公告", wa.group_link(thread_id, tab="announcement"))]])
                 else:
-                    await self._cmd_announce(say, thread_id, arg)
+                    await self._cmd_announce(say, thread_id, arg, say_done=say_done)
             elif cmd == "/groupqr":
                 if wa is not None:
                     wa.maybe_prewarm_group(thread_id)
-                    await say(_GROUP_OPEN_PROMPT, [[Button.url("群二维码", wa.group_link(thread_id, tab="qr"))]])
+                    await say_panel(_GROUP_OPEN_PROMPT, [[Button.url("群二维码", wa.group_link(thread_id, tab="qr"))]])
                 else:
-                    await self._send_group_qr(chat_id, reply_to, thread_id)
+                    await self._send_group_qr(chat_id, reply_to, thread_id, cmd_msg_id=cmd_msg_id)
             elif cmd == "/invite":
                 if not arg.strip() and wa is not None:
                     wa.maybe_prewarm_group(thread_id)
-                    await say(_GROUP_OPEN_PROMPT, [[Button.url("邀请成员", wa.group_link(thread_id, tab="invite"))]])
+                    await say_panel(_GROUP_OPEN_PROMPT, [[Button.url("邀请成员", wa.group_link(thread_id, tab="invite"))]])
                 else:
-                    text, buttons = await self._start_pick("invite", thread_id, arg)
+                    text, buttons = await self._start_pick("invite", thread_id, arg, chat_id=chat_id, cmd_msg=cmd_msg_id)
                     await say(text, buttons)
             elif cmd == "/kick":
                 if not arg.strip() and wa is not None:
                     wa.maybe_prewarm_group(thread_id)
-                    await say(_GROUP_OPEN_PROMPT, [[Button.url("移出成员", wa.group_link(thread_id, tab="kick"))]])
+                    await say_panel(_GROUP_OPEN_PROMPT, [[Button.url("移出成员", wa.group_link(thread_id, tab="kick"))]])
                 else:
-                    text, buttons = await self._start_pick("kick", thread_id, arg)
+                    text, buttons = await self._start_pick("kick", thread_id, arg, chat_id=chat_id, cmd_msg=cmd_msg_id)
                     await say(text, buttons)
             elif cmd == "/leave":
-                text, buttons = await self._leave_prompt(thread_id)
+                text, buttons = await self._leave_prompt(thread_id, chat_id=chat_id, cmd_msg=cmd_msg_id)
                 await say(text, buttons)
         except WeChatError as e:
             await say(f"⚠️ 操作失败：{_esc(_api_error(e))}")
@@ -356,7 +372,7 @@ class GroupsMixin:
         return "\n".join(lines), buttons
 
     # --- simple commands -------------------------------------------------------------------
-    async def _cmd_mute(self, say, thread_id: str, muted: bool) -> None:
+    async def _cmd_mute(self, say, thread_id: str, muted: bool, *, say_done=None) -> None:
         key = f"grp-mute-{secrets.token_hex(8)}"
         op = await self.wx.set_thread_muted(thread_id, muted, key)
         status, detail = op_outcome(op)
@@ -366,11 +382,11 @@ class GroupsMixin:
                     self.web_app.invalidate_group(thread_id)
                 else:
                     self.web_app.invalidate_contact(thread_id)
-            await say("🔕 已开启微信消息免打扰" if muted else "🔔 已关闭微信消息免打扰")
+            await (say_done or say)("🔕 已开启微信消息免打扰" if muted else "🔔 已关闭微信消息免打扰")
         else:
             await self._say_outcome(say, status, detail, str(op.get("id") or ""), "设置免打扰")
 
-    async def _cmd_pin(self, say, thread_id: str, pinned: bool) -> None:
+    async def _cmd_pin(self, say, thread_id: str, pinned: bool, *, say_done=None) -> None:
         key = f"grp-pin-{secrets.token_hex(8)}"
         op = await self.wx.set_thread_pinned(thread_id, pinned, key)
         status, detail = op_outcome(op)
@@ -380,11 +396,11 @@ class GroupsMixin:
                     self.web_app.invalidate_group(thread_id)
                 else:
                     self.web_app.invalidate_contact(thread_id)
-            await say("📌 已置顶该微信会话" if pinned else "📌 已取消置顶该微信会话")
+            await (say_done or say)("📌 已置顶该微信会话" if pinned else "📌 已取消置顶该微信会话")
         else:
             await self._say_outcome(say, status, detail, str(op.get("id") or ""), "置顶会话")
 
-    async def _cmd_fold(self, say, thread_id: str, folded: bool) -> None:
+    async def _cmd_fold(self, say, thread_id: str, folded: bool, *, say_done=None) -> None:
         what = "折叠会话" if folded else "取消折叠"
         if is_wecom_group_id(thread_id):
             await say(f"⚠️ {what}失败：{_esc(group_error('ordinary_group_required'))}")
@@ -397,7 +413,7 @@ class GroupsMixin:
                     self.web_app.invalidate_group(thread_id)
                 else:
                     self.web_app.invalidate_contact(thread_id)
-            await say("📂 已折叠该微信会话到「折叠的群聊」" if folded else "📂 已取消折叠该微信会话")
+            await (say_done or say)("📂 已折叠该微信会话到「折叠的群聊」" if folded else "📂 已取消折叠该微信会话")
         else:
             res = op.get("result") if isinstance(op.get("result"), dict) else {}
             if res.get("partial") and self.web_app is not None:
@@ -407,7 +423,7 @@ class GroupsMixin:
                     self.web_app.invalidate_contact(thread_id)
             await self._say_outcome(say, status, detail, str(op.get("id") or ""), what)
 
-    async def _cmd_rename(self, say, room: str, arg: str) -> None:
+    async def _cmd_rename(self, say, room: str, arg: str, *, say_done=None) -> None:
         name = " ".join(arg.split())
         if not name:
             try:
@@ -425,11 +441,11 @@ class GroupsMixin:
         op = await self.wx.rename_group(room, name, key)
         status, detail = op_outcome(op)
         if status == "ok":
-            await say(f"✅ 已把微信群名改为「{_esc(name)}」")
+            await (say_done or say)(f"✅ 已把微信群名改为「{_esc(name)}」")
         else:
             await self._say_outcome(say, status, detail, str(op.get("id") or ""), "修改群名")
 
-    async def _cmd_my_name(self, say, room: str, arg: str) -> None:
+    async def _cmd_my_name(self, say, room: str, arg: str, *, say_done=None) -> None:
         name = " ".join(arg.split())
         if not name:
             try:
@@ -450,11 +466,11 @@ class GroupsMixin:
         status, detail = op_outcome(op)
         if status == "ok":
             self._forget_names(room)
-            await say(f"✅ 已把我在本群的昵称改为「{_esc(target)}」" if target else "✅ 已清除我在本群的昵称")
+            await (say_done or say)(f"✅ 已把我在本群的昵称改为「{_esc(target)}」" if target else "✅ 已清除我在本群的昵称")
         else:
             await self._say_outcome(say, status, detail, str(op.get("id") or ""), what, forget_room=room)
 
-    async def _cmd_group_remark(self, say, room: str, arg: str) -> None:
+    async def _cmd_group_remark(self, say, room: str, arg: str, *, say_done=None) -> None:
         if is_wecom_group_id(room):
             await say(f"⚠️ {GROUP_ERRORS['ordinary_group_required']}")
             return
@@ -474,7 +490,7 @@ class GroupsMixin:
             await say(f"群备注太长了（最多 {GROUP_REMARK_MAX_BYTES} 字节）")
             return
         if target == current:
-            await say("群备注没有变化。")
+            await (say_done or say)("群备注没有变化。")
             return
         what = "修改群备注" if target else "清除群备注"
         try:
@@ -488,12 +504,12 @@ class GroupsMixin:
             noun = self._thread_noun(room)
             done = f"已把群备注改为 <b>{_esc(target)}</b>" if target else "已清除群备注"
             follow = f"，{noun}标题会跟着更新" if self.cfg.bridge.auto_rename else ""
-            await say(f"✅ {done}（仅自己可见）{follow}。")
+            await (say_done or say)(f"✅ {done}（仅自己可见）{follow}。")
             await self.on_wx_profile_changed(room, asked=True)
         else:
             await self._say_outcome(say, status, detail, str(op.get("id") or ""), what)
 
-    async def _cmd_announce(self, say, room: str, arg: str) -> None:
+    async def _cmd_announce(self, say, room: str, arg: str, *, say_done=None) -> None:
         text = arg.strip()
         if not text:
             try:
@@ -519,7 +535,7 @@ class GroupsMixin:
             op = await self.wx.clear_group_announcement(room, f"grp-clear-{secrets.token_hex(8)}")
             status, detail = op_outcome(op)
             if status == "ok":
-                await say("🧹 已清空群公告。")
+                await (say_done or say)("🧹 已清空群公告。")
             else:
                 await self._say_outcome(say, status, detail, str(op.get("id") or ""), "清空群公告")
             return
@@ -530,11 +546,14 @@ class GroupsMixin:
         op = await self.wx.set_group_announcement(room, text, key)
         status, detail = op_outcome(op)
         if status == "ok":
-            await say("📢 已发布群公告。")
+            await (say_done or say)("📢 已发布群公告。")
         else:
             await self._say_outcome(say, status, detail, str(op.get("id") or ""), "发布群公告")
 
-    async def _send_group_qr(self, chat_id: int, reply_to: int | None, room: str, title: str = "") -> None:
+    async def _send_group_qr(
+        self, chat_id: int, reply_to: int | None, room: str, title: str = "",
+        *, cmd_msg_id: int | None = None,
+    ) -> None:
         data, mime, _qr_url = await self.wx.group_qr_code(room)
         if not title:
             try:
@@ -548,7 +567,15 @@ class GroupsMixin:
         buf = io.BytesIO(data)
         buf.name = f"group-qr{ext}"
         caption = f"📱 <b>{_esc(title)}</b> 群邀请二维码\n\n有效期约 7 天，实时从微信获取，不会本地保存。"
-        await self.bot.send_file(chat_id, buf, caption=caption, parse_mode="html", reply_to=reply_to)
+        deleted = await self._delete_cmd_msg(chat_id, cmd_msg_id) if cmd_msg_id is not None else False
+        top = self._topic_for(chat_id, room)
+        target = top if deleted else (reply_to if reply_to is not None else top)
+        kw: dict = {"caption": caption, "parse_mode": "html", "silent": True}
+        if target is not None:
+            kw["reply_to"] = target
+        sent = await self.bot.send_file(chat_id, buf, **kw)
+        if sent is not None and getattr(sent, "id", None) is not None:
+            self._schedule_delete_notice(chat_id, sent.id, self._panel_notice_ttl, label="/groupqr reply")
 
     def _check_buttons(self, op_id: str, what: str, *, forget_room: str = "") -> list | None:
         if not op_id:
@@ -566,7 +593,9 @@ class GroupsMixin:
         )
         await say(f"⚠️ {what}：{_esc(detail)}" if status == "failed" else f"{what}：{_esc(detail)}", buttons)
 
-    async def _leave_prompt(self, room: str, title: str = "") -> tuple[str, list]:
+    async def _leave_prompt(
+        self, room: str, title: str = "", *, chat_id: int | None = None, cmd_msg: int | None = None,
+    ) -> tuple[str, list]:
         if not title:
             try:
                 g = await self.wx.group(room)
@@ -574,16 +603,27 @@ class GroupsMixin:
             except WeChatError:
                 title = room
         noun = self._thread_noun(room)
+        leave_payload: dict = {"action": "gp_leave", "room": room, "title": title, "key": f"grp-leave-{secrets.token_hex(8)}"}
+        cancel_payload: dict = {"action": "cancel"}
+        if chat_id is not None:
+            leave_payload["chat_id"] = chat_id
+            cancel_payload["chat_id"] = chat_id
+            cancel_payload["in_group"] = True
+        if cmd_msg is not None:
+            leave_payload["cmd_msg"] = cmd_msg
+            cancel_payload["cmd_msg"] = cmd_msg
         buttons = [[
-            Button.inline("🚪 确认退出", self._make_ui_token(
-                {"action": "gp_leave", "room": room, "title": title, "key": f"grp-leave-{secrets.token_hex(8)}"})),
-            Button.inline("↩️ 取消", self._make_ui_token({"action": "cancel"})),
+            Button.inline("🚪 确认退出", self._make_ui_token(leave_payload)),
+            Button.inline("↩️ 取消", self._make_ui_token(cancel_payload)),
         ]]
         return (f"确定要退出微信群 <b>{_esc(title)}</b> 吗？\n\n退出后聊天记录仍会保留，当前 Telegram {noun}的绑定也不变；"
                 "想再回来需要群成员重新邀请你。", buttons)
 
     # --- member picker (invite / kick / create) -------------------------------------------
-    async def _start_pick(self, kind: str, room: str, query: str, *, name: str = "") -> tuple[str, list | None]:
+    async def _start_pick(
+        self, kind: str, room: str, query: str, *, name: str = "",
+        chat_id: int | None = None, cmd_msg: int | None = None,
+    ) -> tuple[str, list | None]:
         group: dict = {}
         if kind == "kick":
             group = await self.wx.group(room)
@@ -615,7 +655,8 @@ class GroupsMixin:
         pid = secrets.token_hex(5)
         pick = {"id": pid, "kind": kind, "room": room, "name": name, "items": items[:200],
                 "selected": [i["id"] for i in items if i["id"] in preselect][:PICK_MAX], "page": 0,
-                "title": group.get("name") or group.get("displayName") or ""}
+                "title": group.get("name") or group.get("displayName") or "",
+                "chat_id": chat_id, "cmd_msg": cmd_msg}
         self._group_picks[pid] = pick
         return self._pick_view(pick)
 
@@ -862,8 +903,24 @@ class GroupsMixin:
         await self._edit_ui_msg(event, *self._pick_view(pick))
 
     async def _ui_pick_cancel(self, event, p: dict) -> None:
-        self._group_picks.pop(p.get("pick") or "", None)
+        pick = self._group_picks.pop(p.get("pick") or "", None)
         await event.answer("已取消")
+        cb_chat = (pick.get("chat_id") if pick else None) or getattr(event, "chat_id", None)
+        cb_mid = (
+            getattr(event, "message_id", None)
+            or getattr(event, "msg_id", None)
+            or getattr(getattr(event, "original_update", None), "msg_id", None)
+        )
+        in_group = (pick is not None and pick.get("kind") != "create") or (isinstance(cb_chat, int) and cb_chat < 0)
+        if in_group and isinstance(cb_chat, int):
+            if pick and pick.get("cmd_msg") is not None:
+                await self._delete_cmd_msg(cb_chat, pick["cmd_msg"])
+            if isinstance(cb_mid, int):
+                try:
+                    await self.bot.delete_messages(cb_chat, [cb_mid])
+                    return
+                except Exception as e:
+                    log.debug("Could not delete cancelled group picker %s in %s: %s", cb_mid, cb_chat, e)
         await self._edit_ui_msg(event, "已取消操作。")
 
     async def _ui_pick_go(self, event, p: dict) -> None:
@@ -922,7 +979,20 @@ class GroupsMixin:
             return
         text = (f"✅ 已邀请 {_esc(who)} 进群" if kind == "invite" else f"✅ 已把 {_esc(who)} 移出群聊")
         text += f"\n{detail}" if detail else ""
-        await self._edit_ui_msg(event, text, [self._back({"room": pick["room"]})])
+        cb_chat = pick.get("chat_id") or getattr(event, "chat_id", None)
+        cb_mid = (
+            getattr(event, "message_id", None)
+            or getattr(event, "msg_id", None)
+            or getattr(getattr(event, "original_update", None), "msg_id", None)
+        )
+        if pick.get("cmd_msg") is not None and isinstance(cb_chat, int):
+            await self._delete_cmd_msg(cb_chat, pick["cmd_msg"])
+        if pick.get("cmd_msg") is not None and not detail:
+            await self._edit_ui_msg(event, text)
+            if isinstance(cb_chat, int) and isinstance(cb_mid, int):
+                self._schedule_delete_notice(cb_chat, cb_mid, self._cmd_notice_ttl, label=f"/{kind} reply")
+        else:
+            await self._edit_ui_msg(event, text, [self._back({"room": pick["room"]})])
 
     async def _ui_clear_ask(self, event, p: dict) -> None:
         await event.answer()
@@ -959,12 +1029,24 @@ class GroupsMixin:
         status, detail = op_outcome(op)
         title = p.get("title") or p["room"]
         if status == "ok":
+            cb_chat = p.get("chat_id") or getattr(event, "chat_id", None)
+            cb_mid = (
+                getattr(event, "message_id", None)
+                or getattr(event, "msg_id", None)
+                or getattr(getattr(event, "original_update", None), "msg_id", None)
+            )
+            if p.get("cmd_msg") is not None and isinstance(cb_chat, int):
+                await self._delete_cmd_msg(cb_chat, p["cmd_msg"])
             noun = self._thread_noun(p["room"])
             buttons = None
             if self._dest_for_thread(p["room"]) is not None:
                 buttons = [[Button.inline(f"🔗 同时解除 Telegram {noun}绑定", self._make_ui_token(
-                    {"action": "gp_unlink", "room": p["room"], "title": title}))]]
+                    {"action": "gp_unlink", "room": p["room"], "title": title,
+                     **({"chat_id": cb_chat} if isinstance(cb_chat, int) else {})}))]]
             await self._edit_ui_msg(event, f"🚪 已退出微信群 <b>{_esc(title)}</b>，聊天记录保留。", buttons)
+            if p.get("cmd_msg") is not None and isinstance(cb_chat, int) and isinstance(cb_mid, int):
+                ttl = self._panel_notice_ttl if buttons else self._cmd_notice_ttl
+                self._schedule_delete_notice(cb_chat, cb_mid, ttl, label="/leave reply")
         elif status == "failed":
             await self._edit_ui_msg(event, f"⚠️ 退出失败：{_esc(detail)}")
         else:
@@ -976,6 +1058,14 @@ class GroupsMixin:
         noun = self._thread_noun(p["room"])
         self._unlink_thread(p["room"])
         await self._edit_ui_msg(event, f"🚪 已退出微信群 <b>{_esc(p.get('title'))}</b>，并解除了 Telegram {noun}绑定。")
+        cb_chat = p.get("chat_id") or getattr(event, "chat_id", None)
+        cb_mid = (
+            getattr(event, "message_id", None)
+            or getattr(event, "msg_id", None)
+            or getattr(getattr(event, "original_update", None), "msg_id", None)
+        )
+        if isinstance(cb_chat, int) and cb_chat < 0 and isinstance(cb_mid, int):
+            self._schedule_delete_notice(cb_chat, cb_mid, self._cmd_notice_ttl, label="/leave unlink reply")
 
     async def _ui_check(self, event, p: dict) -> None:
         await event.answer("正在查询…")

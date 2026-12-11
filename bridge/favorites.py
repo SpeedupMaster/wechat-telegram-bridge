@@ -1318,9 +1318,19 @@ class FavoritesMixin:
         self, chat_id: int, reply_to: int | None, msg, thread_id: str, arg: str = "", *, tg_side: str = "user",
     ) -> None:
         """`/fav` inside a bridged chat: reply to a message to save it, or `/fav add <text>` to add a text note."""
+        cmd_msg_id = getattr(msg, "id", None)
+
         async def say(text: str, buttons=None) -> None:
             await self.bot.send_message(
                 chat_id, text, parse_mode="html", buttons=buttons, reply_to=reply_to, link_preview=False,
+            )
+
+        async def say_done(text: str, buttons=None) -> None:
+            delay = self._cmd_notice_ttl * 2 if buttons else self._cmd_notice_ttl
+            await self._reply_and_cleanup_cmd(
+                chat_id, thread_id, cmd_msg_id, text,
+                parse_mode="html", buttons=buttons, link_preview=False,
+                delay=delay, label="/fav reply",
             )
 
         if not self.wx_ready:
@@ -1346,7 +1356,10 @@ class FavoritesMixin:
                     btns = None
                     if ok and fid is not None and (url := self._favorites_web_url(fav_id=int(fid))):
                         btns = [[Button.url("⭐ 在收藏夹中查看", url)]]
-                    await say(msg_txt, btns)
+                    if ok and str(res.get("outcome") or "").strip() == "applied":
+                        await say_done(msg_txt, btns)
+                    else:
+                        await say(msg_txt, btns)
                     return
                 if sub_l in ("add", "new", "新建", "添加"):
                     text_to_save = rest.strip()
@@ -1362,7 +1375,10 @@ class FavoritesMixin:
                     btns = None
                     if ok and fid is not None and (url := self._favorites_web_url(fav_id=int(fid))):
                         btns = [[Button.url("⭐ 在收藏夹中查看", url)]]
-                    await say(msg_txt, btns)
+                    if ok and str(res.get("outcome") or "").strip() == "applied":
+                        await say_done(msg_txt, btns)
+                    else:
+                        await say(msg_txt, btns)
                     return
 
             if not reply_id:
@@ -1382,7 +1398,10 @@ class FavoritesMixin:
             btns = None
             if ok and fid is not None and (url := self._favorites_web_url(fav_id=int(fid))):
                 btns = [[Button.url("⭐ 在收藏夹中查看", url)]]
-            await say(msg_txt, btns)
+            if ok and str(res.get("outcome") or "").strip() == "applied":
+                await say_done(msg_txt, btns)
+            else:
+                await say(msg_txt, btns)
         except WeChatError as e:
             await say(f"⚠️ 添加到微信收藏失败：{_esc(_fav_api_error(e))}")
 

@@ -1,6 +1,7 @@
 """WeChat Contact Profile & Label Editor Mini App tests."""
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import json
@@ -1297,3 +1298,14 @@ class ContactMiniAppTests(unittest.IsolatedAsyncioTestCase):
         for needle in ("折叠该聊天", "set_fold", "foldSyncing", "canFold"):
             self.assertIn(needle, html_src)
         self.assertNotIn("backdrop-filter", html_src)
+
+    async def test_contact_and_moments_miniapp_entry_cards_auto_cleanup_after_60s(self):
+        self.assertEqual(self.b._panel_notice_ttl, 60.0)
+        self.b._panel_notice_ttl = 0.01
+        for i, cmd_text in enumerate(("/info", "/contact", "/remark", "/labels", "/moments", "/pyq"), start=901):
+            await self.b.on_tg_message(tg_event(-600, i, cmd_text))
+            card = self.b.bot.sent[-1]
+            self.assertIn(i, self.b.user.deleted, f"cmd should be deleted for {cmd_text}")
+            self.assertTrue(card.kwargs.get("silent"), f"entry card should be silent for {cmd_text}")
+            await asyncio.sleep(0.05)
+            self.assertIn(card.id, self.b.bot.deleted, f"entry card should auto-delete for {cmd_text}")

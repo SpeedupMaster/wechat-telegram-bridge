@@ -582,20 +582,28 @@ class BotApiBridgeIntegrationTests(unittest.IsolatedAsyncioTestCase):
         picker_call = [p for m, p, _ in self.tg_server.calls if m == "sendMessage" and p["chat_id"] == -605][-1]
         cb_data = picker_call["reply_markup"]["inline_keyboard"][0][0]["callback_data"]
 
+        picker_msg_id = self.tg_server.next_msg_id
+        self.b._cmd_notice_ttl = 0.01
         await self.b.bot.process_update({
             "update_id": 11,
             "callback_query": {
                 "id": "cbq-1",
                 "from": {"id": OWNER},
-                "message": {"message_id": self.tg_server.next_msg_id, "chat": {"id": -605, "type": "group"}},
+                "message": {"message_id": picker_msg_id, "chat": {"id": -605, "type": "group"}},
                 "data": cb_data,
             },
         })
         await self._flush_handlers()
+        await asyncio.sleep(0.05)
         self.assertEqual(self.b.store.topic_for_thread("wxid_bob"), (-605, 0))
         edit_call = [p for m, p, _ in self.tg_server.calls if m == "editMessageText"][-1]
         self.assertIn("设为本群<b>管理员</b>", edit_call["text"])
         self.assertTrue(any(m == "answerCallbackQuery" for m, _, _ in self.tg_server.calls))
+        # Non-admin warning message must NOT be auto-deleted so the user sees the instruction.
+        warn_del_ids = {
+            p["message_id"] for m, p, _ in self.tg_server.calls if m == "deleteMessage" and p["chat_id"] == -605
+        }
+        self.assertNotIn(picker_msg_id, warn_del_ids)
 
         # /rename and /avatar in standalone group call setChatTitle and setChatPhoto and auto-clean cmd + reply.
         self.b._cmd_notice_ttl = 0.01

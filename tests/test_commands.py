@@ -844,25 +844,31 @@ class CommandAndPickerTests(BridgeTestMixin, unittest.IsolatedAsyncioTestCase):
         self.assertIn(23, self.b.user.deleted)
         self.assertIn(prompt_msg.id, self.b.bot.deleted)
 
-        # 3) Empty `gnjoin:` fallback resolves join_message_id via store.wx_entry_for_tg; /cancel clears wait
+        # 3) Empty `gnjoin:` fallback resolves join_message_id via store.wx_entry_for_tg; /cancel cleans prompt + cmd
         cb_empty = _CallbackEvent(999, b"gnjoin:", chat_id=chat, msg_id=incoming_msg.id)
         await self.b.on_bot_callback(cb_empty)
+        prompt_for_cancel = self.b.bot.sent[-1]
         self.assertIn((chat, 0), self.b._jielong_wait)
         await self.b.on_tg_message(tg_event(chat, 24, "/cancel"))
         self.assertNotIn((chat, 0), self.b._jielong_wait)
+        self.assertIn(24, self.b.user.deleted)
+        self.assertIn(prompt_for_cancel.id, self.b.bot.deleted)
 
         # Normal message after /cancel forwards as plain text
         await self.b.on_tg_message(tg_event(chat, 25, "普通消息"))
         self.assertEqual(self.daemon.sends[-1][0], {"threadId": room, "text": "普通消息"})
 
-        # 4) Cancel button on prompt also clears wait
-        cb3 = _CallbackEvent(999, self._btn_data(join_btn), chat_id=chat, msg_id=incoming_msg.id)
-        await self.b.on_bot_callback(cb3)
-        cancel_btn = self.b.bot.sent[-1].kwargs["buttons"][0][0]
-        cancel_cb = _CallbackEvent(999, self._btn_data(cancel_btn), chat_id=chat, msg_id=self.b.bot.sent[-1].id)
+        # 4) Cancel button on prompt clears wait and deletes prompt card directly (and original /jielong cmd)
+        await self.b.on_tg_message(tg_event(chat, 27, "/jielong", reply_to=incoming_msg.id))
+        prompt_from_cmd = self.b.bot.sent[-1]
+        cancel_btn = prompt_from_cmd.kwargs["buttons"][0][0]
+        cancel_cb = _CallbackEvent(999, self._btn_data(cancel_btn), chat_id=chat, msg_id=prompt_from_cmd.id)
         await self.b.on_bot_callback(cancel_cb)
         self.assertNotIn((chat, 0), self.b._jielong_wait)
         self.assertEqual(cancel_cb.answers[-1], ("已取消", False))
+        self.assertIn(27, self.b.user.deleted)
+        self.assertIn(prompt_from_cmd.id, self.b.bot.deleted)
+        self.assertEqual(cancel_cb.edits, [])
 
         # 5) Error translation for group_note_send_pending
         self.daemon.send_error = (409, "group_note_send_pending")
@@ -1066,3 +1072,94 @@ class CommandAndPickerTests(BridgeTestMixin, unittest.IsolatedAsyncioTestCase):
         self.assertIn(fb_reply.id, self.b.bot.deleted)
         self.b.user.delete_messages = orig_user_del
         self.b.bot.delete_messages = orig_bot_del
+
+    async def test_group_link_and_picker_cancel_auto_cleanup(self):
+        self.b.tg_ready.set()
+        self.b.owner_id = 999
+        self.b.wx_ready = True
+        self.b._cmd_notice_ttl = 0.01
+        self.daemon.add_thread("wxid_alice", "Alice")
+        self.daemon.add_thread("wxid_bob", "Bob")
+
+        # 1) Direct exact `/link wxid_alice` in group deletes cmd immediately and auto-deletes confirmation.
+        direct_ev = tg_event(-910, 401, "/link wxid_alice")
+        direct_ev.is_private = False
+        direct_ev.chat = SimpleNamespace(title="Direct Link Group")
+        await self.b.on_tg_unlinked_command(direct_ev)
+        self.assertEqual(self.b.store.thread_for_chat(-910), "wxid_alice")
+        self.assertIn(401, self.b.user.deleted)
+        direct_reply = self.b.bot.sent[-1]
+        self.assertIn("已将当前群绑定到微信会话", direct_reply.text)
+        self.assertTrue(direct_reply.kwargs.get("silent"))
+        await asyncio.sleep(0.05)
+        self.assertIn(direct_reply.id, self.b.bot.deleted)
+
+        # 2) Picker `/link Bob` in group deletes cmd immediately and auto-deletes confirmation after TTL.
+        await self.b.on_tg_message(tg_event(-910, 402, "/link Bob"))
+        picker = self.b.bot.sent[-1]
+        bob_btn = picker.kwargs["buttons"][0][0]
+        cb_bind = _CallbackEvent(999, self._btn_data(bob_btn), chat_id=-910, msg_id=picker.id)
+        await self.b.on_bot_callback(cb_bind)
+        self.assertEqual(self.b.store.thread_for_chat(-910), "wxid_bob")
+        self.assertIn(402, self.b.user.deleted)
+        self.assertIn("已将当前群绑定到微信会话", cb_bind.edits[-1][0])
+        await asyncio.sleep(0.05)
+        self.assertIn(picker.id, self.b.bot.deleted)
+
+        # 3) Clicking "❌ 取消" on in-group `/link` picker deletes BOTH command and picker immediately.
+        await self.b.on_tg_message(tg_event(-910, 403, "/link Alice"))
+        picker2 = self.b.bot.sent[-1]
+        cancel_btn = picker2.kwargs["buttons"][-1][0]
+        cb_cancel = _CallbackEvent(999, self._btn_data(cancel_btn), chat_id=-910, msg_id=picker2.id)
+        await self.b.on_bot_callback(cb_cancel)
+        self.assertIn(403, self.b.user.deleted)
+        self.assertIn(picker2.id, self.b.bot.deleted)
+        self.assertEqual(cb_cancel.edits, [])
+        self.assertEqual(cb_cancel.answers[-1], ("已取消", False))
+
+        # 4) Clicking "❌ 取消" on in-group `/pat` picker deletes BOTH command and picker immediately.
+        room = "demo_cancel_room@chatroom"
+        self.daemon.add_thread(room, "Cancel Room", kind="group")
+        self.daemon.group_members[room] = [
+            {"id": "wxid_alice", "displayName": "Alice"},
+            {"id": "wxid_bob", "displayName": "Bob"},
+        ]
+        self.b.store.link(room, -911, "Cancel Room")
+        await self.b.on_tg_message(tg_event(-911, 404, "/pat"))
+        pat_picker = self.b.bot.sent[-1]
+        pat_cancel_btn = pat_picker.kwargs["buttons"][-1][0]
+        cb_pat_cancel = _CallbackEvent(999, self._btn_data(pat_cancel_btn), chat_id=-911, msg_id=pat_picker.id)
+        await self.b.on_bot_callback(cb_pat_cancel)
+        self.assertIn(404, self.b.user.deleted)
+        self.assertIn(pat_picker.id, self.b.bot.deleted)
+        self.assertEqual(cb_pat_cancel.edits, [])
+
+    async def test_temporary_query_commands_auto_cleanup_after_60s_panel_ttl(self):
+        self.assertEqual(self.b._panel_notice_ttl, 60.0)
+        self.b._panel_notice_ttl = 0.01
+        self.b.wx_ready = True
+        room = "query_room@chatroom"
+        self.daemon.add_thread(room, "Query Room", kind="group")
+        self.daemon.group_members[room] = [
+            {"id": "wxid_alice", "displayName": "Alice"},
+            {"id": "wxid_bob", "displayName": "Bob"},
+        ]
+        self.b.store.link(room, -920, "Query Room")
+
+        for mid, cmd_text in ((501, "/wx"), (502, "/help"), (503, "/members"), (504, "/at bob")):
+            await self.b.on_tg_message(tg_event(-920, mid, cmd_text))
+            reply = self.b.bot.sent[-1]
+            self.assertIn(mid, self.b.user.deleted)
+            self.assertTrue(reply.kwargs.get("silent"))
+            await asyncio.sleep(0.05)
+            self.assertIn(reply.id, self.b.bot.deleted)
+
+        # Error from /members in a direct chat stays visible.
+        self.daemon.add_thread("wxid_alice", "Alice")
+        self.b.store.link("wxid_alice", -921, "Alice")
+        await self.b.on_tg_message(tg_event(-921, 505, "/members"))
+        err_reply = self.b.bot.sent[-1]
+        self.assertIn("只有在微信群聊里", err_reply.text)
+        self.assertNotIn(505, self.b.user.deleted)
+        await asyncio.sleep(0.05)
+        self.assertNotIn(err_reply.id, self.b.bot.deleted)
