@@ -1143,6 +1143,7 @@
 
   function openExternalUrl(u) {
     if (!u) return;
+    if (/^http:\/\/mp\.weixin\.qq\.com\//i.test(u)) u = 'https://' + u.slice(7);
     if (!(inTg && post('web_app_open_link', {url: u}))) window.open(u, '_blank', 'noopener');
   }
 

@@ -1184,6 +1184,9 @@ class FavoritesMiniAppTests(unittest.IsolatedAsyncioTestCase):
         from bridge.web import load_text
 
         oa_url = "https://mp.weixin.qq.com/s/fav_oa_article"
+        bili_url = "https://b23.tv/favVid1"
+        dy_url = "https://v.douyin.com/FavDy1/"
+        xhs_url = "https://www.xiaohongshu.com/explore/66112233445566778899aabb"
         md_url = "https://example.com/docs/guide"
         tg_url = "https://t.me/demo_chan/1"
         self.daemon.add_fav(
@@ -1192,49 +1195,71 @@ class FavoritesMiniAppTests(unittest.IsolatedAsyncioTestCase):
         )
         self.daemon.add_fav(
             121, "note", title="学习笔记",
-            description=f"推荐阅读 [指南]({md_url}) 和 [频道]({tg_url})",
+            description=f"推荐阅读 [指南]({md_url})、[B站]({bili_url})、[抖音]({dy_url})、[小红书]({xhs_url}) 和 [频道]({tg_url})",
+        )
+        self.daemon.add_fav(
+            122, "link", title="收藏的小红书笔记",
+            link={"url": xhs_url, "title": "收藏的小红书笔记", "description": "摘要"},
+        )
+        self.daemon.add_fav(
+            123, "link", title="收藏的 B 站视频",
+            link={"url": bili_url, "title": "收藏的 B 站视频", "description": "摘要"},
         )
         good_init = _make_init_data(self.bot_token, 999)
 
+        # OA & Bilibili links omit readerUrl so favorites.html uses web_app_open_link (keeps Favorites open)
         async with self.http.post(
             f"{self.base}/favorites/list/data",
             json={"action": "detail", "favId": 120, "initData": good_init},
         ) as r:
             self.assertEqual(r.status, 200)
             d_link = await r.json()
-        rurl = d_link["item"]["link"]["readerUrl"]
-        self.assertTrue(rurl.startswith("/wxcall/read/") and rurl.endswith("?back=1"), rurl)
-
-        async with self.http.get(f"http://127.0.0.1:{self.b.web_app.bound_port}{rurl}") as r:
-            self.assertEqual(r.status, 200)
-            self.assertIn(oa_url, await r.text())
+        self.assertEqual(d_link["item"]["link"]["readerUrl"], "")
 
         async with self.http.post(
             f"{self.base}/favorites/list/data",
-            json={"action": "detail", "favId": 121, "ticket": d_link["ticket"]},
+            json={"action": "detail", "favId": 123, "ticket": d_link["ticket"]},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            d_bili = await r.json()
+        self.assertEqual(d_bili["item"]["link"]["readerUrl"], "")
+
+        # Same-origin Xiaohongshu link keeps /read/{aid}?back=1
+        async with self.http.post(
+            f"{self.base}/favorites/list/data",
+            json={"action": "detail", "favId": 122, "ticket": d_bili["ticket"]},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            d_xhs = await r.json()
+        xhs_rurl = d_xhs["item"]["link"]["readerUrl"]
+        self.assertTrue(xhs_rurl.startswith("/wxcall/read/") and xhs_rurl.endswith("?back=1"), xhs_rurl)
+
+        async with self.http.post(
+            f"{self.base}/favorites/list/data",
+            json={"action": "detail", "favId": 121, "ticket": d_xhs["ticket"]},
         ) as r:
             self.assertEqual(r.status, 200)
             d_note = await r.json()
         rlinks = d_note["item"]["readerLinks"]
-        self.assertIn(md_url, rlinks)
-        self.assertTrue(rlinks[md_url].startswith("/wxcall/read/") and rlinks[md_url].endswith("?back=1"))
-        self.assertNotIn(tg_url, rlinks)
+        self.assertEqual(list(rlinks.keys()), [xhs_url])
+        self.assertTrue(rlinks[xhs_url].startswith("/wxcall/read/") and rlinks[xhs_url].endswith("?back=1"))
 
-        self.b.cfg.bridge.links_in_app = False
+        self.b.cfg.bridge.xhs_reader = False
         try:
             async with self.http.post(
                 f"{self.base}/favorites/list/data",
-                json={"action": "detail", "favId": 120, "ticket": d_note["ticket"]},
+                json={"action": "detail", "favId": 122, "ticket": d_note["ticket"]},
             ) as r:
                 self.assertEqual(r.status, 200)
                 d_off = await r.json()
             self.assertEqual(d_off["item"]["link"]["readerUrl"], "")
         finally:
-            self.b.cfg.bridge.links_in_app = True
+            self.b.cfg.bridge.xhs_reader = True
 
         html_src = load_text("favorites.html")
         self.assertIn("openShareUrl(fav.link.url, fav.link.readerUrl || '')", html_src)
         self.assertIn("openShareUrl(href, readerLinks && readerLinks[href])", html_src)
+        self.assertIn("mp\\.weixin\\.qq\\.com", html_src)
 
     async def test_v44_favorites_profile_busy_auto_retry_and_friendly_errors(self):
         from bridge.favorites import _fav_api_error

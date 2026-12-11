@@ -83,15 +83,33 @@ class ReaderWebMixin:
             self._prefetch(key)
         return f"https://t.me/{me.username}/{quote(self.app_name)}?startapp={READER_PREFIX}{aid}"
 
+    def supports_same_origin_reader(self, url: str | None) -> bool:
+        """Whether `/read/{aid}` renders on our own origin (keeping Telegram's BackButton working).
+
+        Xiaohongshu notes render inside same-origin `reader.html`; Official Account articles,
+        plain web pages (`redirect.html`), and Douyin/Bilibili embed players (`player.html`) all
+        replace the page with an external origin where our script and BackButton cannot survive.
+        """
+        cfg = self.bridge.cfg.bridge
+        return bool(cfg.xhs_reader and xhs.is_note_url(url))
+
     def reader_page_url(self, url: str | None, *, back: bool = False) -> str:
         """Same-origin `/read/{aid}` URL for opening a link in place inside an already-open Mini App.
 
-        Follows the exact same `reader_kind` eligibility as chat link cards without triggering eager background
-        prefetching in list views. Returns `""` when the link should open outside the Mini App.
+        When `back=True` (Moments, Favorites, History), only URLs rendered on our own origin
+        (currently Xiaohongshu notes) return a `/read/{aid}?back=1` path so Telegram's native
+        BackButton returns cleanly to the caller page. Cross-origin redirecting links (Official
+        Account articles, ordinary web pages, Douyin/Bilibili embed players) return `""` so the
+        caller opens them via `web_app_open_link` without leaving the Mini App or losing scroll state.
         """
-        kind = self.reader_kind(url)
-        if kind is None:
-            return ""
+        if back:
+            if not self.supports_same_origin_reader(url):
+                return ""
+            kind = "fetch"
+        else:
+            kind = self.reader_kind(url)
+            if kind is None:
+                return ""
         key = articles.normalize_url(url) if kind == "fetch" else url.strip()
         aid = self.bridge.store.article_id(key)
         return f"{self.prefix}/read/{aid}?back=1" if back else f"{self.prefix}/read/{aid}"
@@ -138,13 +156,13 @@ class ReaderWebMixin:
                 page = douyin.render_player(result, nonce=nonce) or bilibili.render_player(result, nonce=nonce)
                 if page is None:
                     page = articles.render_page(result, nonce=nonce, retry_url=retry_url)
-            elif result.fallback_original:
+            elif result.fallback_original and not back:
                 page = articles.render_redirect_page(url, reason=str(result), retry_url=retry_url, nonce=nonce)
                 status = 200
             else:
                 page = articles.render_page(None, error=str(result), source_url=url,
                                             nonce=nonce, retry_url=retry_url)
-                status = 502
+                status = 200 if result.fallback_original else 502
         return web.Response(
             text=page, status=status, content_type="text/html", charset="utf-8",
             headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff",

@@ -135,55 +135,90 @@ class MiniAppWebTests(unittest.IsolatedAsyncioTestCase):
         from bridge.webapp.reader import extract_inline_urls, extract_markdown_urls
 
         oa_url = "http://mp.weixin.qq.com/s?__biz=MzA1&mid=100&idx=1&sn=abc"
+        plain_url = "https://example.com/article/1"
         bili_url = "https://b23.tv/vid1"
+        dy_url = "https://v.douyin.com/AbCd123/"
+        xhs_url = "https://www.xiaohongshu.com/explore/66112233445566778899aabb"
         tg_url = "https://t.me/mychannel/42"
 
-        # 1) reader_page_url emits same-origin /read/{aid}?back=1 without prefetching fetchable sites
+        # 1) With back=True (Moments / Favorites / History), only same-origin reader URLs (Xiaohongshu)
+        #    emit `/read/{aid}?back=1` (without eager prefetch); cross-origin redirect links (OA, plain web,
+        #    Bilibili, Douyin) return "" so the caller opens them via web_app_open_link and preserves Back UX.
         with mock.patch.object(A, "fetch_article", side_effect=AssertionError("must not eagerly prefetch")):
-            oa_path = self.web.reader_page_url(oa_url, back=True)
-            bili_path = self.web.reader_page_url(bili_url, back=True)
-            tg_path = self.web.reader_page_url(tg_url, back=True)
+            self.assertEqual(self.web.reader_page_url(oa_url, back=True), "")
+            self.assertEqual(self.web.reader_page_url(plain_url, back=True), "")
+            self.assertEqual(self.web.reader_page_url(bili_url, back=True), "")
+            self.assertEqual(self.web.reader_page_url(dy_url, back=True), "")
+            self.assertEqual(self.web.reader_page_url(tg_url, back=True), "")
+            xhs_path = self.web.reader_page_url(xhs_url, back=True)
+            # Non-back reader_page_url & chat article_link keep all redirect/player targets unchanged
+            oa_direct = self.web.reader_page_url(oa_url, back=False)
+            bili_direct = self.web.reader_page_url(bili_url, back=False)
+            self.assertIsNotNone(self.web.article_link(oa_url))
             await asyncio.sleep(0.05)
 
-        self.assertTrue(re.fullmatch(r"/wxcall/read/[A-Za-z0-9]{16}\?back=1", oa_path), oa_path)
-        self.assertTrue(re.fullmatch(r"/wxcall/read/[A-Za-z0-9]{16}\?back=1", bili_path), bili_path)
-        self.assertEqual(tg_path, "")
+        self.assertTrue(re.fullmatch(r"/wxcall/read/[A-Za-z0-9]{16}\?back=1", xhs_path), xhs_path)
+        self.assertTrue(re.fullmatch(r"/wxcall/read/[A-Za-z0-9]{16}", oa_direct), oa_direct)
+        self.assertTrue(re.fullmatch(r"/wxcall/read/[A-Za-z0-9]{16}", bili_direct), bili_direct)
 
-        # 2) Opening OA ?back=1 serves redirect.html that upgrades mp.weixin.qq.com to https and clears BackButton
-        async with self.http.get(f"http://127.0.0.1:{self.web.bound_port}{oa_path}") as r:
+        # 2) Direct OA /read/{aid} still serves redirect.html (chat cards unaffected)
+        async with self.http.get(f"http://127.0.0.1:{self.web.bound_port}{oa_direct}") as r:
             self.assertEqual(r.status, 200)
             oa_page = await r.text()
         self.assertIn("location.replace", oa_page)
         self.assertIn("mp\\.weixin\\.qq\\.com", oa_page)
-        self.assertIn("web_app_setup_back_button", oa_page)
-        self.assertIn("wxMiniAppBackStack", oa_page)
 
-        # 3) Opening Bilibili ?back=1 serves player.html and clears BackButton before navigating in place
+        # 3) Direct Bilibili /read/{aid} still serves player.html (chat cards unaffected)
         with mock.patch.object(A, "fetch_article", side_effect=mock.AsyncMock(return_value=bilibili.article_for(BV))):
-            async with self.http.get(f"http://127.0.0.1:{self.web.bound_port}{bili_path}") as r:
+            async with self.http.get(f"http://127.0.0.1:{self.web.bound_port}{bili_direct}") as r:
                 self.assertEqual(r.status, 200)
                 player_page = await r.text()
         self.assertIn(f"https://player.bilibili.com/player.html?bvid={BV}", player_page)
-        self.assertIn("web_app_setup_back_button", player_page)
 
-        # 4) Opening Xiaohongshu ?back=1 preserves &back=1 in retry_url and binds native BackButton on error/reader
-        xhs_url = "https://www.xiaohongshu.com/explore/66112233445566778899aabb"
-        xhs_path = self.web.reader_page_url(xhs_url, back=True)
-        err = A.ArticleError("暂时无法加载", code="network", fallback_original=False)
-        with mock.patch.object(A, "fetch_article", side_effect=mock.AsyncMock(return_value=err)):
+        # 4) Opening Xiaohongshu ?back=1 preserves &back=1 in retry_url, binds native BackButton,
+        #    and keeps fallback_original on same-origin reader.html (opening original via web_app_open_link)
+        #    instead of hijacking the Mini App cross-origin.
+        err_hard = A.ArticleError("暂时无法加载", code="network", fallback_original=False)
+        with mock.patch.object(A, "fetch_article", side_effect=mock.AsyncMock(return_value=err_hard)):
             async with self.http.get(f"http://127.0.0.1:{self.web.bound_port}{xhs_path}") as r:
                 self.assertEqual(r.status, 502)
                 err_page = await r.text()
         self.assertIn("?retry=1&amp;back=1", err_page)
         self.assertIn("back_button_pressed", err_page)
+        self.assertIn("web_app_open_link", err_page)
 
-        # 5) Respects links_in_app=False (plain links stay out; enabled site readers stay in)
+        xhs_fb_url = "https://www.xiaohongshu.com/explore/77112233445566778899aabb"
+        xhs_fb_path = self.web.reader_page_url(xhs_fb_url, back=True)
+        err_fallback = A.ArticleError("需登录查看原文", code="xhs_blocked", fallback_original=True)
+        with mock.patch.object(A, "fetch_article", side_effect=mock.AsyncMock(return_value=err_fallback)):
+            async with self.http.get(f"http://127.0.0.1:{self.web.bound_port}{xhs_fb_path}") as r:
+                self.assertEqual(r.status, 200)
+                fb_back_page = await r.text()
+            self.assertIn("back_button_pressed", fb_back_page)
+            self.assertNotIn("window.location.replace", fb_back_page)
+            # Without ?back=1 (chat card), fallback_original still redirects in place
+            xhs_direct = xhs_fb_path.split("?", 1)[0]
+            async with self.http.get(f"http://127.0.0.1:{self.web.bound_port}{xhs_direct}") as r:
+                self.assertEqual(r.status, 200)
+                fb_direct_page = await r.text()
+            self.assertIn("window.location.replace", fb_direct_page)
+
+        # 5) Respects xhs_reader=False for back=True and links_in_app=False for direct back=False
+        self.b.cfg.bridge.xhs_reader = False
+        try:
+            self.assertEqual(self.web.reader_page_url(xhs_url, back=True), "")
+        finally:
+            self.b.cfg.bridge.xhs_reader = True
+
         self.b.cfg.bridge.links_in_app = False
-        self.assertEqual(self.web.reader_page_url(oa_url, back=True), "")
-        self.assertTrue(self.web.reader_page_url(bili_url, back=True).startswith("/wxcall/read/"))
-        self.b.cfg.bridge.links_in_app = True
+        try:
+            self.assertEqual(self.web.reader_page_url(oa_url, back=False), "")
+            self.assertTrue(self.web.reader_page_url(bili_url, back=False).startswith("/wxcall/read/"))
+            self.assertTrue(self.web.reader_page_url(xhs_url, back=True).startswith("/wxcall/read/"))
+        finally:
+            self.b.cfg.bridge.links_in_app = True
 
-        # 6) Inline & Markdown URL extractors match frontend boundary rules
+        # 6) Inline & Markdown URL extractors match frontend boundary rules; back=True maps only same-origin readers
         self.assertEqual(
             extract_inline_urls("看这篇 https://mp.weixin.qq.com/s/abc123，还有 (https://example.com/x)."),
             ["https://mp.weixin.qq.com/s/abc123", "https://example.com/x"],
@@ -193,10 +228,10 @@ class MiniAppWebTests(unittest.IsolatedAsyncioTestCase):
             ["https://mp.weixin.qq.com/s/md1", "https://t.me/demo"],
         )
         mapped = self.web.reader_links_for_urls(
-            ["https://mp.weixin.qq.com/s/md1", "https://t.me/demo"], back=True,
+            [oa_url, bili_url, dy_url, xhs_url, tg_url], back=True,
         )
-        self.assertIn("https://mp.weixin.qq.com/s/md1", mapped)
-        self.assertNotIn("https://t.me/demo", mapped)
+        self.assertEqual(list(mapped.keys()), [xhs_url])
+        self.assertTrue(mapped[xhs_url].endswith("?back=1"))
 
 
 if __name__ == "__main__":

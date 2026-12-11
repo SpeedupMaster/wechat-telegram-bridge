@@ -257,13 +257,18 @@ __HEAD__
         return;
       }
       if (inTg && backToPrev) {
-        post('web_app_setup_back_button', {is_visible: false});
-        popCrossPageBack();
+        e.preventDefault();
+        var origUrl = a.href;
+        if (/^http:\/\/mp\.weixin\.qq\.com\//i.test(origUrl)) origUrl = 'https://' + origUrl.slice(7);
+        if (!post('web_app_open_link', {url: origUrl})) window.open(origUrl, '_blank', 'noopener');
+        return;
       }
       return;
     }
     e.preventDefault();
-    if (!(inTg && post('web_app_open_link', {url: a.href}))) window.open(a.href, '_blank', 'noopener');
+    var extUrl = a.href;
+    if (/^http:\/\/mp\.weixin\.qq\.com\//i.test(extUrl)) extUrl = 'https://' + extUrl.slice(7);
+    if (!(inTg && post('web_app_open_link', {url: extUrl}))) window.open(extUrl, '_blank', 'noopener');
   });
 })();
 </script>

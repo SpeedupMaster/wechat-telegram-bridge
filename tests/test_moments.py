@@ -1343,6 +1343,9 @@ class MomentsMiniAppTests(unittest.IsolatedAsyncioTestCase):
         from bridge.web import load_text
 
         oa_url = "http://mp.weixin.qq.com/s?__biz=MzA1&mid=200&idx=1&sn=xyz"
+        bili_url = "https://b23.tv/vid1"
+        dy_url = "https://v.douyin.com/AbCd123/"
+        xhs_url = "https://www.xiaohongshu.com/explore/66112233445566778899aabb"
         tg_url = "https://t.me/somechannel/9"
         self.daemon.add_post(
             "10000000000088", BOB, text="转发一篇公众号文章", kind="share",
@@ -1352,38 +1355,53 @@ class MomentsMiniAppTests(unittest.IsolatedAsyncioTestCase):
             "10000000000089", BOB, text="Telegram 频道", kind="share",
             share={"kind": "link", "title": "TG 频道", "url": tg_url},
         )
+        self.daemon.add_post(
+            "10000000000090", BOB, text="B 站视频", kind="share",
+            share={"kind": "link", "title": "B 站分享", "url": bili_url},
+        )
+        self.daemon.add_post(
+            "10000000000095", BOB, text="抖音视频", kind="share",
+            share={"kind": "link", "title": "抖音分享", "url": dy_url},
+        )
+        self.daemon.add_post(
+            "10000000000096", BOB, text="小红书笔记", kind="share",
+            share={"kind": "link", "title": "小红书种草", "url": xhs_url},
+        )
         owner_init = _make_init_data(self.bot_token, 999)
         async with self.http.post(f"{self.base}/moments/feed/data", json={"initData": owner_init}) as r:
             self.assertEqual(r.status, 200)
             data = await r.json()
-        p_oa = next(p for p in data["items"] if p["id"] == "10000000000088")
-        p_tg = next(p for p in data["items"] if p["id"] == "10000000000089")
+        by_id = {p["id"]: p for p in data["items"]}
 
-        reader_url = p_oa["share"]["readerUrl"]
-        self.assertTrue(reader_url.startswith("/wxcall/read/") and reader_url.endswith("?back=1"), reader_url)
-        self.assertEqual(p_tg["share"]["readerUrl"], "")
+        # Cross-origin redirecting targets (OA, Bilibili, Douyin) and t.me omit readerUrl
+        # so moments.html opens them via web_app_open_link / web_app_open_tg_link without leaving Moments.
+        self.assertEqual(by_id["10000000000088"]["share"]["readerUrl"], "")
+        self.assertEqual(by_id["10000000000089"]["share"]["readerUrl"], "")
+        self.assertEqual(by_id["10000000000090"]["share"]["readerUrl"], "")
+        self.assertEqual(by_id["10000000000095"]["share"]["readerUrl"], "")
 
-        # Fetching the emitted readerUrl returns the in-place redirect page for the OA article
-        async with self.http.get(f"http://127.0.0.1:{self.b.web_app.bound_port}{reader_url}") as r:
-            self.assertEqual(r.status, 200)
-            page = await r.text()
-        self.assertIn("location.replace", page)
-        self.assertIn(oa_url, page)
+        # Same-origin Xiaohongshu reader still emits /read/{aid}?back=1 (native BackButton returns to Moments)
+        xhs_reader_url = by_id["10000000000096"]["share"]["readerUrl"]
+        self.assertTrue(
+            xhs_reader_url.startswith("/wxcall/read/") and xhs_reader_url.endswith("?back=1"),
+            xhs_reader_url,
+        )
 
-        # Disabling links_in_app stops emitting readerUrl for plain/OA share cards
-        self.b.cfg.bridge.links_in_app = False
+        # Disabling xhs_reader stops emitting readerUrl for Xiaohongshu cards too
+        self.b.cfg.bridge.xhs_reader = False
         try:
             async with self.http.post(f"{self.base}/moments/feed/data", json={"ticket": data["ticket"]}) as r:
                 self.assertEqual(r.status, 200)
                 data_off = await r.json()
-            p_oa_off = next(p for p in data_off["items"] if p["id"] == "10000000000088")
-            self.assertEqual(p_oa_off["share"]["readerUrl"], "")
+            p_xhs_off = next(p for p in data_off["items"] if p["id"] == "10000000000096")
+            self.assertEqual(p_xhs_off["share"]["readerUrl"], "")
         finally:
-            self.b.cfg.bridge.links_in_app = True
+            self.b.cfg.bridge.xhs_reader = True
 
         html_src = load_text("moments.html")
         self.assertIn("openShareUrl(openTarget, share.readerUrl || '')", html_src)
         self.assertIn("window.addEventListener('pageshow'", html_src)
+        self.assertIn("mp\\.weixin\\.qq\\.com", html_src)
 
     async def test_v44_moments_share_card_thumbnail_only_media_and_errors(self):
         from bridge.web import load_text
