@@ -2264,7 +2264,7 @@ class MomentsMiniAppTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.b.store.get_moment_notice("9901")["deleted"])
 
         # Wait past TTL -> bot deletes the notification and records deleted=True while keeping dedup row
-        await asyncio.sleep(0.08)
+        await asyncio.wait_for(asyncio.gather(*list(self.b._notice_tasks)), timeout=2.0)
         self.assertIn(sent_msg.id, self.b.bot.deleted)
         rec = self.b.store.get_moment_notice("9901")
         self.assertIsNotNone(rec)
@@ -2302,7 +2302,7 @@ class MomentsMiniAppTests(unittest.IsolatedAsyncioTestCase):
 
         self.b.bot.deleted.clear()
         self.b._resume_moment_notice_cleanups()
-        await asyncio.sleep(0.05)
+        await asyncio.wait_for(asyncio.gather(*list(self.b._notice_tasks)), timeout=2.0)
         self.assertIn(88002, self.b.bot.deleted)
         self.assertNotIn(88003, self.b.bot.deleted)
         self.assertTrue(self.b.store.get_moment_notice("9902")["deleted"])

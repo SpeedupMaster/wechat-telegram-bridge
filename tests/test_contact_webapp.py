@@ -1307,5 +1307,5 @@ class ContactMiniAppTests(unittest.IsolatedAsyncioTestCase):
             card = self.b.bot.sent[-1]
             self.assertIn(i, self.b.user.deleted, f"cmd should be deleted for {cmd_text}")
             self.assertTrue(card.kwargs.get("silent"), f"entry card should be silent for {cmd_text}")
-            await asyncio.sleep(0.05)
+            await asyncio.wait_for(asyncio.gather(*list(self.b._notice_tasks)), timeout=2.0)
             self.assertIn(card.id, self.b.bot.deleted, f"entry card should auto-delete for {cmd_text}")
