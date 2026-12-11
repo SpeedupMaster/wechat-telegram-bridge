@@ -805,8 +805,8 @@ class BridgeTests(BridgeTestMixin, unittest.IsolatedAsyncioTestCase):
         from bridge import cards as cards_mod
 
         ch1_sent, ch2_sent, lk1_sent, q1_sent = self.b.bot.sent[-4:]
-        self.assertEqual(ch1_sent.text, "🎬 <b>视频号 · 示例搞笑动画</b>\n视频文案 &lt;tag&gt;")
-        self.assertEqual(ch2_sent.text, "🎬 <b>视频号</b>\n仅正文")
+        self.assertEqual(ch1_sent.text, "🎬 <b>视频号 · 示例搞笑动画</b>\n<blockquote>视频文案 &lt;tag&gt;</blockquote>")
+        self.assertEqual(ch2_sent.text, "🎬 <b>视频号</b>\n<blockquote>仅正文</blockquote>")
         if cards_mod._font_paths()[3]:
             self.assertEqual(lk1_sent.file.name, "link-card.png")
             self.assertIs(lk1_sent.kwargs.get("force_document"), False)
@@ -860,10 +860,62 @@ class BridgeTests(BridgeTestMixin, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sent_vid.kwargs["attributes"], [
             types.DocumentAttributeVideo(duration=96.0, w=720, h=1280, supports_streaming=True),
         ])
-        self.assertEqual((sent_vid.kwargs["thumb"].name, sent_vid.kwargs["thumb"].read()), ("thumb.jpg", thumb_jpeg))
-        self.assertEqual(sent_vid.kwargs["caption"], "🎬 <b>视频号 · 央视新闻</b> (1:36)\n晚间新闻 &lt;热点&gt;")
+        # Official Channels cover is preferred over ffmpeg frame for both thumb and HD cover
+        sent_thumb_bytes = sent_vid.kwargs["thumb"].read()
+        sent_cover_bytes = sent_vid.kwargs["cover"].read()
+        self.assertEqual(sent_vid.kwargs["thumb"].name, "thumb.jpg")
+        self.assertEqual(sent_vid.kwargs["cover"].name, "cover.jpg")
+        self.assertTrue(sent_thumb_bytes.startswith(b"\xff\xd8\xff"))
+        self.assertTrue(sent_cover_bytes.startswith(b"\xff\xd8\xff"))
+        self.assertNotEqual(sent_thumb_bytes, thumb_jpeg)
+        # Video sent inline -> omits duplicate (1:36) duration in header and wraps description in <blockquote>
+        self.assertEqual(
+            sent_vid.kwargs["caption"],
+            "🎬 <b>视频号 · 央视新闻</b>\n<blockquote>晚间新闻 &lt;热点&gt;</blockquote>",
+        )
 
-        # 2) Channels v2.4.2 card when video transfer fails -> falls back to cover photo + caption + Chinese reason
+        # 1b) Channels video without official cover falls back to ffmpeg thumb; when ffmpeg fails, official cover supplies size/duration
+        self.daemon.add_message(
+            "ch_vid_nocov", "wxid_bob",
+            "[Channels video] 无封面号: 仅视频 (0:20)",
+            type_=49, appMessageType=51,
+            link={"title": None, "url": None, "sourceName": "无封面号", "description": "仅视频", "durationSeconds": 20},
+        )
+        self.daemon.media["ch_vid_nocov"] = [
+            {"id": "ch_nocov_mp4", "kind": "video", "variant": "normal", "actualVariant": None,
+             "state": "pending", "contentType": None, "filename": "channels-video.mp4"},
+        ]
+        self.daemon.media_bytes["ch_nocov_mp4"] = (mp4_bytes, "video/mp4")
+        with patch("bridge.stickers.extract_video_meta_and_thumb", return_value=(720, 1280, 20.0, thumb_jpeg)):
+            await self.event("ch_vid_nocov", "wxid_bob")
+        sent_nocov = self.b.bot.sent[-1]
+        self.assertEqual((sent_nocov.kwargs["thumb"].name, sent_nocov.kwargs["thumb"].read()), ("thumb.jpg", thumb_jpeg))
+        self.assertNotIn("cover", sent_nocov.kwargs)
+
+        self.daemon.add_message(
+            "ch_vid_noffmpeg", "wxid_bob",
+            "[Channels video] 央视新闻: 无 ffmpeg 回退 (1:36)",
+            type_=49, appMessageType=51,
+            link={"title": None, "url": None, "sourceName": "央视新闻", "description": "无 ffmpeg 回退", "durationSeconds": 96},
+        )
+        self.daemon.media["ch_vid_noffmpeg"] = [
+            {"id": "ch_nf_cov", "kind": "image", "variant": "thumbnail", "actualVariant": "thumbnail",
+             "state": "available", "contentType": "image/png", "byteLength": len(cover_png), "filename": "link-preview"},
+            {"id": "ch_nf_mp4", "kind": "video", "variant": "normal", "actualVariant": None,
+             "state": "pending", "contentType": None, "filename": "channels-video.mp4"},
+        ]
+        self.daemon.media_bytes["ch_nf_cov"] = (cover_png, "image/png")
+        self.daemon.media_bytes["ch_nf_mp4"] = (mp4_bytes, "video/mp4")
+        with patch("bridge.stickers.extract_video_meta_and_thumb", return_value=None):
+            await self.event("ch_vid_noffmpeg", "wxid_bob")
+        sent_noffmpeg = self.b.bot.sent[-1]
+        self.assertEqual(sent_noffmpeg.kwargs["attributes"], [
+            types.DocumentAttributeVideo(duration=96.0, w=320, h=180, supports_streaming=True),
+        ])
+        self.assertTrue(sent_noffmpeg.kwargs["thumb"].read().startswith(b"\xff\xd8\xff"))
+        self.assertTrue(sent_noffmpeg.kwargs["cover"].read().startswith(b"\xff\xd8\xff"))
+
+        # 2) Channels v2.4.2 card when video transfer fails -> falls back to cover photo + duration + caption + Chinese reason
         self.daemon.add_message(
             "ch_fail", "wxid_bob",
             "[Channels video] 作者A: 已删除视频 (0:45)",
@@ -886,7 +938,7 @@ class BridgeTests(BridgeTestMixin, unittest.IsolatedAsyncioTestCase):
         self.assertEqual((sent_fail.file.name, sent_fail.file.read()), ("channels-cover.png", cover_png))
         self.assertFalse(sent_fail.kwargs["force_document"])
         self.assertFalse(sent_fail.kwargs["supports_streaming"])
-        self.assertIn("🎬 <b>视频号 · 作者A</b> (0:45)\n已删除视频", sent_fail.kwargs["caption"])
+        self.assertIn("🎬 <b>视频号 · 作者A</b> (0:45)\n<blockquote>已删除视频</blockquote>", sent_fail.kwargs["caption"])
         self.assertIn("该视频号内容已删除、过期或设为私密", sent_fail.kwargs["caption"])
 
         # 3) Channels v2.4.2 non-video card (cover only, no video asset) -> sends cover photo without video transfer/error
@@ -906,7 +958,7 @@ class BridgeTests(BridgeTestMixin, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.daemon.media_transfers), transfers_before)
         sent_pic = self.b.bot.sent[-1]
         self.assertEqual((sent_pic.file.name, sent_pic.file.read()), ("channels-cover.png", cover_png))
-        self.assertEqual(sent_pic.kwargs["caption"], "🎬 <b>视频号 · 图文号</b>\n图文动态")
+        self.assertEqual(sent_pic.kwargs["caption"], "🎬 <b>视频号 · 图文号</b>\n<blockquote>图文动态</blockquote>")
 
         # 4) Quoted Channels v2.4.2 cards (both embeddedText and title=None embeddedLink) + media_integrity_failed
         self.daemon.add_message(
@@ -1110,8 +1162,41 @@ class BridgeTests(BridgeTestMixin, unittest.IsolatedAsyncioTestCase):
         await self.event("m1", "wxid_alice")
         sent = self.b.bot.sent[-1].text
         self.assertIn("🎬 <b>视频号 · 示例搞笑动画</b>", sent)
-        self.assertIn("#日常 内容过于真实🤦🤦", sent)
+        self.assertIn("<blockquote>#\u2060日常 内容过于真实🤦🤦</blockquote>", sent)
         self.assertNotIn("#日常#", sent)
+
+        # Long Channels caption uses expandable blockquote, neutralizes #tags, splits trailing tags, and preserves URL fragments
+        from bridge import tghtml
+        from bridge.formatting import _channels_body
+
+        long_html = _channels_body(
+            {
+                "sourceName": "羊城晚报",
+                "durationSeconds": 13,
+                "description": (
+                    "#媒体原创 广佛地铁一乘客眼镜被车门夹住，目击者：夹了两三分钟，眼镜断了，"
+                    "网友：更惨的是要模糊地上一天班。详见 https://example.com/#sec1 #小羊拍客 #小羊拍客2026"
+                ),
+            },
+            has_video=True,
+        )
+        self.assertTrue(long_html.startswith("🎬 <b>视频号 · 羊城晚报</b>\n<blockquote expandable>"))
+        self.assertNotIn("(0:13)", long_html)
+        self.assertIn("#\u2060媒体原创 ", long_html)
+        self.assertIn("https://example.com/#sec1", long_html)
+        self.assertIn("\n<i>#\u2060小羊拍客 #\u2060小羊拍客2026</i></blockquote>", long_html)
+        _plain, ents = tghtml.HTML.parse(long_html)
+        bq_ents = [e for e in ents if isinstance(e, types.MessageEntityBlockquote)]
+        self.assertEqual(len(bq_ents), 1)
+        self.assertTrue(bq_ents[0].collapsed)
+
+        # Pending group card flattens Channels blockquote cleanly without nested <blockquote>
+        pending_html, _ = await self.b._render_pending_group_card(
+            {"id": "wxid_alice", "kind": "direct", "displayName": "Alice"},
+            [self.daemon.messages["m1"]],
+        )
+        self.assertEqual(pending_html.count("<blockquote>"), 1)
+        self.assertEqual(pending_html.count("</blockquote>"), 1)
 
         self.daemon.add_message("m2", "wxid_alice", "看看#日常##搞笑#还挺好[破涕为笑] https://a.b/#x#1 <tag>")
         await self.event("m2", "wxid_alice")

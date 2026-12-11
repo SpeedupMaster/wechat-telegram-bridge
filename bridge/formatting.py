@@ -795,11 +795,50 @@ def extract_channels_meta(msg: dict | None) -> dict:
     return out
 
 
-def _channels_body(link: dict | None, body: str = "") -> str:
-    """Render WeChat Channels (type 49/51) without WeChat's legacy upgrade placeholder."""
+_CHANNELS_HASH_RE = re.compile(r"(?<![A-Za-z0-9_/:.?&=])#(?=[A-Za-z0-9_\u4e00-\u9fff])")
+_CHANNELS_TRAILING_TAGS_RE = re.compile(
+    r"(?:[ \t\r\n]+)(#[A-Za-z0-9_\u4e00-\u9fff][^\s#]{0,30}(?:[ \t]+#[A-Za-z0-9_\u4e00-\u9fff][^\s#]{0,30})*)\s*$"
+)
+_CHANNELS_MULTI_NL_RE = re.compile(r"\n{3,}")
+_CHANNELS_EXPAND_CHARS = 70
+_CHANNELS_EXPAND_LINES = 2
+
+
+def _neutralize_channels_hashtags(text: str) -> str:
+    """Insert a Word Joiner after `#` so WeChat Channels tags don't turn into clickable Telegram hashtags."""
+    if not text or "#" not in text:
+        return text
+    return _CHANNELS_HASH_RE.sub("#\u2060", text)
+
+
+def _split_channels_trailing_tags(text: str) -> tuple[str, str]:
+    """Separate a pure trailing `#tag1 #tag2` cluster onto its own subtle footer line when body text precedes it."""
+    if not text or "#" not in text:
+        return text, ""
+    m = _CHANNELS_TRAILING_TAGS_RE.search(text)
+    if not m:
+        return text, ""
+    head = text[:m.start()].rstrip()
+    if not head:
+        return text, ""
+    tags = re.sub(r"[ \t]+", " ", m.group(1).strip())
+    return head, tags
+
+
+def _wrap_channels_quote(html_lines: list[str], plain_lines: list[str]) -> str:
+    if not html_lines:
+        return ""
+    plain = "\n".join(plain_lines)
+    expandable = len(plain) > _CHANNELS_EXPAND_CHARS or plain.count("\n") >= _CHANNELS_EXPAND_LINES
+    tag = "<blockquote expandable>" if expandable else "<blockquote>"
+    return f"{tag}" + "\n".join(html_lines) + "</blockquote>"
+
+
+def _channels_body(link: dict | None, body: str = "", *, has_video: bool = False) -> str:
+    """Render WeChat Channels (type 49/51) with clean hierarchy, expandable long captions, and safe `#` tags."""
     if link:
         source = (link.get("sourceName") or "").strip()
-        dur = _format_duration(link.get("durationSeconds"))
+        dur = "" if has_video else _format_duration(link.get("durationSeconds"))
         header = f"🎬 <b>视频号 · {_esc(source)}</b>" if source else "🎬 <b>视频号</b>"
         if dur:
             header += f" ({dur})"
@@ -808,9 +847,29 @@ def _channels_body(link: dict | None, body: str = "") -> str:
         url = (link.get("url") or "").strip()
         if _is_channels_placeholder(title) or title == desc:
             title = ""
+        if _is_channels_placeholder(desc):
+            desc = ""
         if _CHANNELS_PLACEHOLDER_URL in url:
             url = ""
-        return "\n".join(p for p in (header, _fmt_wx_text(title), _fmt_wx_text(desc), _esc(url)) if p)
+
+        quote_html: list[str] = []
+        quote_plain: list[str] = []
+        if title:
+            norm_title = _CHANNELS_MULTI_NL_RE.sub("\n\n", _normalize_wx_text(title).strip())
+            if norm_title:
+                quote_plain.append(norm_title)
+                quote_html.append(f"<b>{_esc(_neutralize_channels_hashtags(norm_title))}</b>")
+        if desc:
+            norm_desc = _CHANNELS_MULTI_NL_RE.sub("\n\n", _normalize_wx_text(desc).strip())
+            if norm_desc:
+                main_desc, trailing_tags = _split_channels_trailing_tags(norm_desc)
+                quote_plain.append(main_desc)
+                quote_html.append(_esc(_neutralize_channels_hashtags(main_desc)))
+                if trailing_tags:
+                    quote_plain.append(trailing_tags)
+                    quote_html.append(f"<i>{_esc(_neutralize_channels_hashtags(trailing_tags))}</i>")
+        quote_block = _wrap_channels_quote(quote_html, quote_plain)
+        return "\n".join(p for p in (header, quote_block, _esc(url)) if p)
     lines = []
     for raw_ln in (body or "").splitlines():
         ln = raw_ln.strip()
@@ -822,7 +881,16 @@ def _channels_body(link: dict | None, body: str = "") -> str:
                 break
         if ln:
             lines.append(ln)
-    return "\n".join(["🎬 <b>视频号</b>", *(_fmt_wx_text(ln) for ln in lines)])
+    if not lines:
+        return "🎬 <b>视频号</b>"
+    norm_body = _CHANNELS_MULTI_NL_RE.sub("\n\n", _normalize_wx_text("\n".join(lines)).strip())
+    main_body, trailing_tags = _split_channels_trailing_tags(norm_body)
+    quote_plain = [main_body]
+    quote_html = [_esc(_neutralize_channels_hashtags(main_body))]
+    if trailing_tags:
+        quote_plain.append(trailing_tags)
+        quote_html.append(f"<i>{_esc(_neutralize_channels_hashtags(trailing_tags))}</i>")
+    return "\n".join(("🎬 <b>视频号</b>", _wrap_channels_quote(quote_html, quote_plain)))
 
 
 def _guess_image_media(data: bytes, stem: str) -> Media:
@@ -2651,7 +2719,7 @@ def format_summary_quote(summary: object, *, direction: str | None = None) -> st
     return ""
 
 
-def format_wx_body(msg: dict, *, resolve_name=None) -> str:
+def format_wx_body(msg: dict, *, resolve_name=None, has_video: bool = False) -> str:
     t, body = msg.get("type"), msg.get("body") or ""
     if t == TEXT:
         if link := cards.extract_text_link(body):
@@ -2675,7 +2743,7 @@ def format_wx_body(msg: dict, *, resolve_name=None) -> str:
         return "[表情]"
     sub = msg.get("appMessageType")
     if t == APP and sub == APP_CHANNELS:
-        return _channels_body(msg.get("link"), body)
+        return _channels_body(msg.get("link"), body, has_video=has_video)
     if (
         t == APP
         and sub not in (APP_CHANNELS_CARD, APP_GROUP_NOTE, APP_PAT, APP_SHARED_STICKER)

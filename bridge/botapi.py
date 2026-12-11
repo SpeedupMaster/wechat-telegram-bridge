@@ -1270,6 +1270,7 @@ class BotApiClient:
         mime_type: str | None = None,
         attributes: list | None = None,
         thumb: Any = None,
+        cover: Any = None,
         buttons: Any = None,
         **_: Any,
     ) -> BotSentMessage:
@@ -1340,6 +1341,7 @@ class BotApiClient:
         )
 
         thumb_fp = None
+        cover_fp = None
         fp = None
         try:
             ftuple, fp = _open_upload_tuple(file, name, mime)
@@ -1371,17 +1373,56 @@ class BotApiClient:
                     tname, tmime, _ = _inspect_upload_source(thumb, "image/jpeg")
                     ttuple, thumb_fp = _open_upload_tuple(thumb, tname, tmime)
                     files["thumbnail"] = ttuple
+                if cover is not None:
+                    cname, cmime, _ = _inspect_upload_source(cover, "image/jpeg")
+                    ctuple, cover_fp = _open_upload_tuple(cover, cname, cmime)
+                    data["cover"] = "attach://cover"
+                    files["cover"] = ctuple
             else:
                 method, field = "sendDocument", "document"
                 files = {field: ftuple}
 
-            res = await self._api(method, data=data, files=files, timeout=httpx.Timeout(600.0, connect=15.0))
+            try:
+                res = await self._api(method, data=data, files=files, timeout=httpx.Timeout(600.0, connect=15.0))
+            except errors.BadRequestError as e:
+                if not (is_video and cover is not None and "cover" in str(e).lower()):
+                    raise
+                log.info("Bot API server rejected video cover (%s); retrying without cover", e)
+                if fp is not None:
+                    fp.close()
+                    fp = None
+                if thumb_fp is not None:
+                    thumb_fp.close()
+                    thumb_fp = None
+                if cover_fp is not None:
+                    cover_fp.close()
+                    cover_fp = None
+                if hasattr(file, "seek"):
+                    try:
+                        file.seek(0)
+                    except OSError:
+                        pass
+                if thumb is not None and hasattr(thumb, "seek"):
+                    try:
+                        thumb.seek(0)
+                    except OSError:
+                        pass
+                data.pop("cover", None)
+                ftuple, fp = _open_upload_tuple(file, name, mime)
+                files = {field: ftuple}
+                if thumb is not None:
+                    tname, tmime, _ = _inspect_upload_source(thumb, "image/jpeg")
+                    ttuple, thumb_fp = _open_upload_tuple(thumb, tname, tmime)
+                    files["thumbnail"] = ttuple
+                res = await self._api(method, data=data, files=files, timeout=httpx.Timeout(600.0, connect=15.0))
             return self._note_sent_raw(res)
         finally:
             if fp is not None:
                 fp.close()
             if thumb_fp is not None:
                 thumb_fp.close()
+            if cover_fp is not None:
+                cover_fp.close()
 
     async def download_file_by_id(self, file_id: str, *, file: Any = bytes) -> bytes | str | None:
         info = await self._api("getFile", json_body={"file_id": file_id})

@@ -1070,6 +1070,77 @@ class BotApiBridgeIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 {"text": "💬 打开聊天", "url": "https://t.me/+botapi_702"},
             )
 
+    async def test_send_video_with_official_cover_and_legacy_server_fallback(self):
+        import io
+        from telethon import errors
+        from telethon.tl import types
+
+        video_bytes = b"\x00\x00\x00\x18ftypmp42VIDEO_DATA"
+        thumb_bytes = b"\xff\xd8\xff\xe0THUMB_DATA\xff\xd9"
+        cover_bytes = b"\xff\xd8\xff\xe0COVER_DATA\xff\xd9"
+
+        # 1) Bot API sendVideo uploads both `thumbnail` and `cover` (`attach://cover`)
+        vf = io.BytesIO(video_bytes)
+        vf.name = "channels-video.mp4"
+        tf = io.BytesIO(thumb_bytes)
+        tf.name = "thumb.jpg"
+        cf = io.BytesIO(cover_bytes)
+        cf.name = "cover.jpg"
+        await self.b.bot.send_file(
+            FORUM, vf,
+            caption="🎬 <b>视频号 · 测试</b>\n<blockquote expandable>长文案内容</blockquote>",
+            parse_mode="html",
+            supports_streaming=True,
+            mime_type="video/mp4",
+            attributes=[types.DocumentAttributeVideo(duration=13.0, w=720, h=1280, supports_streaming=True)],
+            thumb=tf,
+            cover=cf,
+        )
+        vid_call = [p for m, p, _ in self.tg_server.calls if m == "sendVideo"][-1]
+        self.assertEqual(vid_call.get("cover"), "attach://cover")
+        self.assertEqual(vid_call.get("parse_mode"), "HTML")
+        self.assertIn("<blockquote expandable>", vid_call.get("caption", ""))
+        recent_files = {f: b for m, f, b in self.tg_server.uploaded_files[-3:] if m == "sendVideo"}
+        self.assertEqual(recent_files["video"], video_bytes)
+        self.assertEqual(recent_files["thumbnail"], thumb_bytes)
+        self.assertEqual(recent_files["cover"], cover_bytes)
+
+        # 2) Legacy Bot API server rejecting `cover` with 400 retries cleanly with video + thumbnail intact
+        orig_api = self.b.bot._api
+        cover_calls = 0
+
+        async def flaky_cover_api(method, *, data=None, files=None, **kw):
+            nonlocal cover_calls
+            if method == "sendVideo" and data and "cover" in data:
+                cover_calls += 1
+                raise errors.BadRequestError(request=None, message="Bad Request: unsupported cover parameter")
+            return await orig_api(method, data=data, files=files, **kw)
+
+        vf2 = io.BytesIO(video_bytes)
+        vf2.name = "channels-video.mp4"
+        tf2 = io.BytesIO(thumb_bytes)
+        tf2.name = "thumb.jpg"
+        cf2 = io.BytesIO(cover_bytes)
+        cf2.name = "cover.jpg"
+        self.b.bot._api = flaky_cover_api
+        try:
+            await self.b.bot.send_file(
+                FORUM, vf2,
+                supports_streaming=True,
+                mime_type="video/mp4",
+                thumb=tf2,
+                cover=cf2,
+            )
+        finally:
+            self.b.bot._api = orig_api
+
+        self.assertEqual(cover_calls, 1)
+        retry_call = [p for m, p, _ in self.tg_server.calls if m == "sendVideo"][-1]
+        self.assertNotIn("cover", retry_call)
+        retry_files = {f: b for m, f, b in self.tg_server.uploaded_files[-2:] if m == "sendVideo"}
+        self.assertEqual(retry_files["video"], video_bytes)
+        self.assertEqual(retry_files["thumbnail"], thumb_bytes)
+
 
 if __name__ == "__main__":
     unittest.main()

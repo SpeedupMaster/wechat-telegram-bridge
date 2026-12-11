@@ -1808,3 +1808,48 @@ def extract_video_meta_and_thumb(data: bytes, filename: str = "video.mp4", *,
     except Exception as e:
         log.info("Could not extract video metadata/thumbnail: %s", e)
         return None
+
+
+def prepare_video_cover_and_thumb(data: bytes) -> tuple[int, int, bytes, bytes] | None:
+    """Convert an official cover image (JPEG/PNG/WebP/wxgf) into Telegram-ready `(w, h, thumb_jpg, cover_jpg)`.
+
+    `thumb_jpg` fits within 320x320 and <= 200 KiB for universal Telegram thumbnail display;
+    `cover_jpg` fits within 1280x1280 for HD video covers (Bot API `cover` / MTProto `video_cover`).
+    """
+    if not data:
+        return None
+    try:
+        _ensure_pil()
+        if data.startswith(b"wxgf"):
+            ffmpeg = find_ffmpeg()
+            if not ffmpeg:
+                return None
+            im = wxgf_to_image(data, ffmpeg)
+            rgb = on_white(im)
+        else:
+            with Image.open(io.BytesIO(data)) as im:
+                im.load()
+                rgb = on_white(im)
+        orig_w, orig_h = rgb.size
+        if orig_w <= 0 or orig_h <= 0:
+            return None
+
+        thumb_im = rgb.copy()
+        thumb_im.thumbnail((320, 320), Image.LANCZOS)
+        thumb_bytes = b""
+        for quality in (85, 70, 55):
+            tbuf = io.BytesIO()
+            thumb_im.save(tbuf, "JPEG", quality=quality)
+            thumb_bytes = tbuf.getvalue()
+            if len(thumb_bytes) <= 190 * 1024:
+                break
+
+        cover_im = rgb.copy()
+        cover_im.thumbnail((1280, 1280), Image.LANCZOS)
+        cbuf = io.BytesIO()
+        cover_im.save(cbuf, "JPEG", quality=88)
+        cover_bytes = cbuf.getvalue()
+        return orig_w, orig_h, thumb_bytes, cover_bytes
+    except Exception as e:
+        log.info("Could not prepare official video cover/thumbnail: %s", e)
+        return None

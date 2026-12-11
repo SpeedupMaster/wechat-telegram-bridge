@@ -92,6 +92,7 @@ from .formatting import (
     _unsupported_label,  # noqa: F401
     contact_card_caption_tail,
     enrich_history_items_from_sources,
+    extract_channels_meta,
     format_chat_history_chunks,
     format_chat_history_compact,
     format_help,
@@ -1057,7 +1058,8 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
             sender_prefix = ""
             if thread.get("kind") == "group" and m.get("senderId") and not self._is_user_outgoing(m):
                 sender_prefix = f"{_esc(await self._sender_name(m))}："
-            snippet = _clip_text(self._body(m).replace("\n", " "), 80)
+            plain_body, _ = tghtml.HTML.parse(self._body(m))
+            snippet = _esc(_clip_text(plain_body.replace("\n", " "), 80))
             previews.append(f"{sender_prefix}{snippet}")
         quote_block = "\n<blockquote>" + "\n".join(previews) + "</blockquote>" if previews else ""
         card_text = (
@@ -1781,9 +1783,11 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
                 if isinstance(uid, str) and uid.strip() and uid.strip() != self._self_wxid:
                     await self._sender_name({"threadId": tid, "senderId": uid.strip()})
 
-    def _body(self, msg: dict) -> str:
+    def _body(self, msg: dict, *, has_video: bool = False) -> str:
         tid = msg.get("threadId") or ""
-        return format_wx_body(msg, resolve_name=lambda uid: self._cached_display_name(tid, uid))
+        return format_wx_body(
+            msg, resolve_name=lambda uid: self._cached_display_name(tid, uid), has_video=has_video,
+        )
 
     @staticmethod
     def _quote_inline_text(q: dict) -> str:
@@ -2021,6 +2025,7 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
         voice_meta: tuple[int, bytes] | None = None
         voice_failed_reason = ""
         channels_video_err = ""
+        channels_cover: bytes | None = None
         wx_dl_s = 0.0
         t = msg.get("type")
         is_sticker = is_sticker_message(msg)
@@ -2062,8 +2067,10 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
                 channels_video_err = self._format_dl_too_big(media, dl_cap)
                 log.info("Could not download Channels video of WeChat message %s: %s", msg["id"], channels_video_err)
                 media = None
-            if media is None and (cover := await self.wx.download_link_thumbnail(msg)):
-                media = _guess_image_media(cover, "channels-cover")
+            channels_cover = await self.wx.download_link_thumbnail(msg)
+            if media is None and channels_cover:
+                media = _guess_image_media(channels_cover, "channels-cover")
+                channels_cover = None
         elif (link_info := _msg_link(msg))[0] and self.cfg.bridge.link_card_images:
             link, link_app_type, is_native_link = link_info
             music = link.get("music") if isinstance(link.get("music"), dict) else None
@@ -2167,6 +2174,7 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
             sent = await self._send_tg(
                 chat, thread, header, prefix, msg, media, reply_to, silent,
                 channels_video_err=channels_video_err,
+                channels_cover=channels_cover,
                 voice_meta=voice_meta,
             )
         finally:
@@ -2334,8 +2342,61 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
             self._bot_pair_events.pop(key, None)
         return self._user_to_bot_msg.get(key)
 
+    async def _build_mtproto_video_media(
+        self,
+        chat_id: int,
+        file_obj,
+        *,
+        filename: str,
+        mime_type: str,
+        video_attrs: list,
+        thumb_bytes: bytes | None,
+        cover_bytes: bytes,
+    ) -> types.InputMediaUploadedDocument | None:
+        """Build an MTProto video document with HD `video_cover` (`InputPhoto`) for real `TelegramClient`."""
+        if not isinstance(self.bot, TelegramClient):
+            return None
+        try:
+            peer = await self.bot.get_input_entity(chat_id)
+            cov_up = await self.bot.upload_file(cover_bytes, file_name="cover.jpg")
+            up_res = await self.bot(
+                functions.messages.UploadMediaRequest(
+                    peer=peer,
+                    media=types.InputMediaUploadedPhoto(file=cov_up),
+                )
+            )
+            photo = getattr(up_res, "photo", None)
+            if not isinstance(photo, types.Photo):
+                return None
+            input_cover = types.InputPhoto(
+                id=photo.id, access_hash=photo.access_hash, file_reference=photo.file_reference,
+            )
+            if isinstance(file_obj, (types.InputFile, types.InputFileBig)):
+                vid_up = file_obj
+            else:
+                vid_up = await self.bot.upload_file(file_obj, file_name=filename)
+            thumb_up = (
+                await self.bot.upload_file(thumb_bytes, file_name="thumb.jpg")
+                if thumb_bytes else None
+            )
+            attrs = list(video_attrs)
+            if not any(isinstance(a, types.DocumentAttributeFilename) for a in attrs):
+                attrs.append(types.DocumentAttributeFilename(file_name=filename or "video.mp4"))
+            return types.InputMediaUploadedDocument(
+                file=vid_up,
+                mime_type=mime_type or "video/mp4",
+                attributes=attrs,
+                thumb=thumb_up,
+                nosound_video=True,
+                video_cover=input_cover,
+            )
+        except Exception as e:
+            log.info("Could not attach MTProto video_cover (%s); falling back to standard video thumb", e)
+            return None
+
     async def _send_tg(self, chat, thread, header, prefix, msg, media, reply_to, silent,
                        *, channels_video_err: str = "",
+                       channels_cover: bytes | None = None,
                        voice_meta: tuple[int, bytes] | None = None) -> list:
         async def go(chat_id: int) -> list:
             out = []
@@ -2492,9 +2553,10 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
                     if is_contact_card and isinstance(send_media, str):
                         send_media = None
                 if isinstance(send_media, Media):
+                    is_video = t == VIDEO or (is_channels and send_media.mime.startswith("video/"))
                     caption = (
                         header + prefix
-                        + (self._body(msg)
+                        + (self._body(msg, has_video=is_video)
                            if (t == APP and msg.get("appMessageType") not in (*APP_FILE_TYPES, APP_SHARED_STICKER)) or is_contact_card else "")
                         + channels_err_note
                     )
@@ -2573,6 +2635,8 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
                         kwargs["attributes"] = [
                             types.DocumentAttributeAudio(duration=vdur, voice=True, waveform=vwave)
                         ]
+                    video_thumb_bytes: bytes | None = None
+                    video_cover_bytes: bytes | None = None
                     if is_video:
                         if send_media.mime.startswith("video/"):
                             kwargs["mime_type"] = send_media.mime
@@ -2582,6 +2646,12 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
                                 send_media.data, send_media.filename, path=send_media.path,
                             )
                         )
+                        cmeta = (
+                            await stickers.run_in_media_executor(
+                                lambda raw=channels_cover: stickers.prepare_video_cover_and_thumb(raw)
+                            )
+                            if (is_channels and channels_cover) else None
+                        )
                         if vmeta is not None:
                             vw, vh, vdur, vthumb = vmeta
                             kwargs["attributes"] = [
@@ -2589,9 +2659,27 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
                                     duration=round(vdur, 2), w=vw, h=vh, supports_streaming=True
                                 )
                             ]
-                            tf = io.BytesIO(vthumb)
+                            video_thumb_bytes = vthumb
+                        elif cmeta is not None:
+                            cw, ch, _, _ = cmeta
+                            link_dur = extract_channels_meta(msg).get("durationSeconds") or 0
+                            kwargs["attributes"] = [
+                                types.DocumentAttributeVideo(
+                                    duration=float(link_dur), w=cw, h=ch, supports_streaming=True
+                                )
+                            ]
+                        if cmeta is not None:
+                            _, _, official_thumb, official_cover = cmeta
+                            video_thumb_bytes = official_thumb
+                            video_cover_bytes = official_cover
+                        if video_thumb_bytes:
+                            tf = io.BytesIO(video_thumb_bytes)
                             tf.name = "thumb.jpg"
                             kwargs["thumb"] = tf
+                        if video_cover_bytes and not isinstance(self.bot, TelegramClient):
+                            cf = io.BytesIO(video_cover_bytes)
+                            cf.name = "cover.jpg"
+                            kwargs["cover"] = cf
                     uploaded_handle = None
                     upload_workers = 0
                     t_up0 = time.monotonic()
@@ -2608,9 +2696,32 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
                             f = uploaded_handle
                             if send_media.mime and send_media.mime != "application/octet-stream":
                                 kwargs.setdefault("mime_type", send_media.mime)
+                    send_file_obj = f
+                    send_kwargs = kwargs
+                    used_mtproto_cover = False
+                    if is_video and video_cover_bytes and isinstance(self.bot, TelegramClient):
+                        mt_media = await self._build_mtproto_video_media(
+                            chat_id,
+                            f,
+                            filename=send_media.filename,
+                            mime_type=kwargs.get("mime_type") or send_media.mime or "video/mp4",
+                            video_attrs=kwargs.get("attributes") or [],
+                            thumb_bytes=video_thumb_bytes,
+                            cover_bytes=video_cover_bytes,
+                        )
+                        if mt_media is not None:
+                            send_file_obj = mt_media
+                            send_kwargs = {
+                                k: v for k, v in kwargs.items()
+                                if k not in ("attributes", "thumb", "mime_type", "nosound_video", "supports_streaming", "force_document")
+                            }
+                            used_mtproto_cover = True
+                        elif uploaded_handle is None:
+                            f = send_media.tg_file()
+                            send_file_obj = f
                     first_media = None
                     try:
-                        first_media = await self.bot.send_file(chat_id, f, **kwargs)
+                        first_media = await self.bot.send_file(chat_id, send_file_obj, **send_kwargs)
                     except BotApiFileTooBigError:
                         if is_contact_card:
                             send_media = None
@@ -2622,7 +2733,22 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
                     except errors.RPCError as e:
                         if _dead_chat(e) or _topic_gone(e) or kwargs["force_document"]:
                             raise
-                        if is_contact_card:
+                        if used_mtproto_cover:
+                            log.info("Telegram refused MTProto video_cover (%s); retrying with standard thumb", e)
+                            f_plain = uploaded_handle if uploaded_handle is not None else send_media.tg_file()
+                            if video_thumb_bytes:
+                                tf_retry = io.BytesIO(video_thumb_bytes)
+                                tf_retry.name = "thumb.jpg"
+                                kwargs["thumb"] = tf_retry
+                            try:
+                                first_media = await self.bot.send_file(chat_id, f_plain, **kwargs)
+                            except errors.RPCError as e_plain:
+                                if _dead_chat(e_plain) or _topic_gone(e_plain):
+                                    raise
+                                e = e_plain
+                        if first_media is not None:
+                            pass
+                        elif is_contact_card:
                             log.info("Telegram refused contact card avatar (%s); falling back to text card", e)
                             send_media = None
                         else:
@@ -2634,6 +2760,7 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
                             )
                             kwargs.pop("attributes", None)
                             kwargs.pop("thumb", None)
+                            kwargs.pop("cover", None)
                             try:
                                 first_media = await self.bot.send_file(chat_id, f, **kwargs)
                             except BotApiFileTooBigError:
