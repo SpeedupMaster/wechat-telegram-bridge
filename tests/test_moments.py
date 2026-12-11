@@ -2049,6 +2049,90 @@ class MomentsMiniAppTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("backdrop-filter", html_src)
         self.assertNotIn(".src !== ", html_src)
 
+    def test_moments_lightbox_double_tap_and_pinch_zoom_math_and_syntax(self):
+        import re
+        import shutil
+        import subprocess
+        from bridge.web import load_text
+
+        html_src = load_text("moments.html")
+        for needle in (
+            "toggleLbDoubleTapZoom",
+            "zoomLbAroundPoint",
+            "clampLbPan",
+            "rubberBandLbScale",
+            "resetLbZoom",
+            "lb-zoomed",
+            "lb-anim",
+            "gesturestart",
+            "touch-action: none",
+        ):
+            self.assertIn(needle, html_src)
+        self.assertNotIn("backdrop-filter", html_src)
+        self.assertNotIn(".src !== ", html_src)
+
+        m_js = re.search(r"<script[^>]*>(.*)</script>", html_src, re.S)
+        self.assertIsNotNone(m_js)
+        full_js = m_js.group(1).replace("__CFG__", "{}")
+
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node not installed")
+
+        # 1) Full moments.html JS syntax check via stdin
+        syn = subprocess.run(
+            [node, "-e", "new Function(require('fs').readFileSync(0, 'utf8'));"],
+            input=full_js,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
+        self.assertEqual(syn.returncode, 0, syn.stderr)
+
+        # 2) Exercise zoom/pan math: double-tap zoom & restore, focal-point anchoring, pan clamping, rubber-band bounds
+        m_zoom = re.search(
+            r"(var LB_MIN_SCALE = 1;.*?function isLbControlTarget\(target\) \{.*?\n  \})",
+            full_js,
+            re.S,
+        )
+        self.assertIsNotNone(m_zoom)
+        harness = (
+            """
+            var lb = {
+              clientWidth: 400, clientHeight: 800,
+              classList: { _s: new Set(), toggle(c, on) { if (on) this._s.add(c); else this._s.delete(c); }, remove(c) { this._s.delete(c); }, has(c) { return this._s.has(c); } }
+            };
+            var lbImg = {
+              offsetWidth: 400, offsetHeight: 300, style: { transform: '' },
+              classList: { _s: new Set(), toggle(c, on) { if (on) this._s.add(c); else this._s.delete(c); } }
+            };
+            var window = { innerWidth: 400, innerHeight: 800 };
+            """
+            + m_zoom.group(1)
+            + """
+            // Double-tap zooms in around tap point and clamps to viewport
+            toggleLbDoubleTapZoom(350, 400);
+            if (!(lbScale >= 2.5 && lbScale <= 3.2)) throw new Error('bad double tap scale: ' + lbScale);
+            if (!(lbTx < 0)) throw new Error('expected negative tx when tapping right side: ' + lbTx);
+            if (lbTy !== 0) throw new Error('expected ty=0 on landscape photo fitting vertically: ' + lbTy);
+            if (!lb.classList.has('lb-zoomed')) throw new Error('missing lb-zoomed class');
+
+            // Double-tap again restores smoothly to 1x
+            toggleLbDoubleTapZoom(350, 400);
+            if (lbScale !== 1 || lbTx !== 0 || lbTy !== 0) throw new Error('failed restore to 1x');
+            if (lb.classList.has('lb-zoomed')) throw new Error('lb-zoomed not cleared');
+
+            // Pan clamping keeps edges tight inside viewport
+            var c = clampLbPan(3, 9999, 9999);
+            if (Math.abs(c.tx - 400) > 0.1 || Math.abs(c.ty - 50) > 0.1) throw new Error('bad clamp ' + JSON.stringify(c));
+
+            // Rubber-band scale limits stay within [0.65, 5.0]
+            if (rubberBandLbScale(0.1) < 0.65 || rubberBandLbScale(99) > 5.0) throw new Error('bad rubber band');
+            """
+        )
+        res = subprocess.run([node, "-e", harness], capture_output=True, text=True, encoding="utf-8")
+        self.assertEqual(res.returncode, 0, res.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
