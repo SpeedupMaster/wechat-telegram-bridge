@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/assets/favicon.svg" width="64" height="64" alt="wechat-telegram-bridge logo" />
+<img src="docs/assets/favicon.png" width="64" height="64" alt="wechat-telegram-bridge logo" />
 
 # wechat-telegram-bridge
 

@@ -13,7 +13,8 @@
 | `card-contact.png` | 微信个人名片卡片（`/card`） | 同上 |
 | `hist-photo.png` | Mini App 聊天记录详情页内的分享图片缩略图 | 可替换为任意打码后的 `4:3` 实拍图 |
 | `og-cover.png` | 社交链接分享预览封面（`1200×630`） | 保持 `1200×630` 尺寸 |
-| `favicon.svg` | 浏览器标签页图标 | SVG 矢量图标 |
+| `favicon.png` | README 顶部图标、GitHub Pages 导航栏与浏览器标签页图标（`256×256` 圆角透明 PNG） | 保持 `1:1` 圆角透明 PNG |
+| `bot-avatar.png` | Telegram 机器人头像（`@BotFather` `/setuserpic`，`1024×1024` 满铺 PNG，兼作 `apple-touch-icon`） | 保持 `1:1` 满铺无边框，适配 Telegram 圆形裁切 |
 
 ## Telegram Mini App 真实渲染图（由仓库 `bridge/web/*.html` 直接渲染）
 
