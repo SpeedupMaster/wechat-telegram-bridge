@@ -1467,6 +1467,327 @@
     color: var(--muted);
     text-align: center;
   }
+
+  /* v4.5.0: Real media thumbnails, inline players, lightbox, and rich note attachments */
+  .media-tile, .fav-thumb {
+    position: relative;
+    overflow: hidden;
+  }
+  .thumb-img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+  }
+  .thumb-play-badge {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    transform: translate(-50%, -50%);
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+    background: rgba(0, 0, 0, 0.56);
+    color: #ffffff;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    pointer-events: none;
+  }
+  .live-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 11px;
+    font-weight: 500;
+    padding: 1px 7px;
+    border-radius: 10px;
+    flex: 0 0 auto;
+  }
+  .live-pill.live {
+    background: rgba(250, 81, 81, 0.14);
+    color: var(--danger);
+  }
+  .live-pill.ended {
+    background: var(--tile-bg);
+    color: var(--muted);
+  }
+  .fav-media-figure {
+    margin-top: 12px;
+    border-radius: 8px;
+    overflow: hidden;
+    background: var(--bg);
+    border: 0.5px solid var(--divider);
+  }
+  .fav-media-img {
+    display: block;
+    width: 100%;
+    max-height: 440px;
+    object-fit: contain;
+    background: #000000;
+    cursor: zoom-in;
+  }
+  .fav-media-video {
+    display: block;
+    width: 100%;
+    max-height: 440px;
+    background: #000000;
+  }
+  .fav-media-bar {
+    padding: 8px 10px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 12.5px;
+    color: var(--sub);
+  }
+  .fav-media-cap {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .fav-media-dl {
+    flex: 0 0 auto;
+    border: 0.5px solid var(--divider);
+    background: var(--card);
+    color: var(--wx-blue);
+    font-size: 12px;
+    font-weight: 500;
+    padding: 4px 10px;
+    border-radius: 14px;
+    cursor: pointer;
+    text-decoration: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .fav-media-dl:active { opacity: 0.72; }
+  .fav-media-err {
+    padding: 20px 12px;
+    text-align: center;
+    font-size: 13px;
+    color: var(--muted);
+  }
+  .fav-channels-meta {
+    padding: 10px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+  .fav-channels-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 13px;
+    color: var(--sub);
+  }
+  .fav-channels-author {
+    font-weight: 600;
+    color: var(--fg);
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .fav-channels-desc {
+    font-size: 14.5px;
+    line-height: 1.5;
+    color: var(--fg);
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+  .note-rich-body {
+    margin-top: 10px;
+    font-size: 15.5px;
+    line-height: 1.66;
+    color: var(--fg);
+    word-break: break-word;
+  }
+  .note-rich-body p, .note-rich-body div { margin: 0 0 8px; }
+  .note-rich-body h1 { font-size: 20px; font-weight: 600; margin: 14px 0 8px; }
+  .note-rich-body h2 { font-size: 17.5px; font-weight: 600; margin: 12px 0 6px; }
+  .note-rich-body h3, .note-rich-body h4, .note-rich-body h5, .note-rich-body h6 {
+    font-size: 16px; font-weight: 600; margin: 10px 0 5px;
+  }
+  .note-rich-body ul, .note-rich-body ol { margin: 4px 0 10px; padding-left: 20px; }
+  .note-rich-body blockquote {
+    margin: 8px 0;
+    padding: 4px 12px;
+    border-left: 3px solid var(--wx-blue);
+    color: var(--sub);
+    background: var(--code-bg);
+    border-radius: 0 6px 6px 0;
+  }
+  .note-rich-body pre {
+    margin: 8px 0 10px;
+    padding: 10px 12px;
+    background: var(--code-bg);
+    border-radius: 8px;
+    overflow-x: auto;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 13px;
+  }
+  .note-rich-body code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 13.5px;
+    background: var(--code-bg);
+    padding: 1px 5px;
+    border-radius: 4px;
+  }
+  .note-rich-body hr { border: 0; border-top: 1px dashed var(--divider); margin: 14px 0; }
+  .note-rich-body a { color: var(--wx-blue); text-decoration: underline; }
+  .note-rich-body .fav-media-figure, .note-rich-body .attach-row { margin: 10px 0; }
+
+  /* Lightbox viewer (no blur filter for webview compatibility) */
+  .lightbox-mask {
+    position: fixed;
+    inset: 0;
+    z-index: 150;
+    background: rgba(0, 0, 0, 0.94);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: calc(16px + var(--safe-top)) 14px calc(18px + var(--safe-bottom));
+  }
+  .lightbox-mask[hidden] { display: none; }
+  .lightbox-img {
+    max-width: 100%;
+    max-height: calc(100vh - 110px);
+    object-fit: contain;
+    border-radius: 4px;
+  }
+  .lightbox-bar {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    padding: 10px 16px calc(14px + var(--safe-bottom));
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    background: rgba(0, 0, 0, 0.72);
+    color: #ffffff;
+  }
+  .lightbox-cap {
+    flex: 1 1 auto;
+    min-width: 0;
+    font-size: 13px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    opacity: 0.9;
+  }
+  .lightbox-btn {
+    border: 1px solid rgba(255, 255, 255, 0.28);
+    background: rgba(255, 255, 255, 0.14);
+    color: #ffffff;
+    font-size: 13px;
+    padding: 6px 12px;
+    border-radius: 16px;
+    cursor: pointer;
+    text-decoration: none;
+    flex: 0 0 auto;
+  }
+  .lightbox-btn:active { opacity: 0.72; }
+
+  /* Rich note editor attachment composer */
+  .note-attach-section {
+    margin-top: 12px;
+    padding-top: 12px;
+    border-top: 0.5px solid var(--divider);
+  }
+  .note-attach-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-bottom: 8px;
+  }
+  .note-attach-title {
+    font-size: 12.5px;
+    font-weight: 500;
+    color: var(--sub);
+  }
+  .note-attach-btns {
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .note-attach-add {
+    border: 0.5px solid var(--divider);
+    background: var(--card);
+    color: var(--fg);
+    font-size: 12px;
+    padding: 4px 10px;
+    border-radius: 14px;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .note-attach-add:active { opacity: 0.72; }
+  .note-attach-add:disabled { opacity: 0.45; cursor: default; }
+  .note-attach-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .note-attach-item {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 10px;
+    border-radius: 8px;
+    background: var(--bg);
+    border: 0.5px solid var(--divider);
+  }
+  .note-attach-thumb {
+    width: 42px;
+    height: 42px;
+    border-radius: 6px;
+    flex: 0 0 42px;
+    overflow: hidden;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: #ffffff;
+    font-size: 11px;
+    font-weight: 700;
+    background: var(--wx-blue);
+  }
+  .note-attach-thumb img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+  }
+  .note-attach-ops {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex: 0 0 auto;
+  }
+  .note-attach-op {
+    border: 0;
+    background: var(--card);
+    color: var(--sub);
+    width: 26px;
+    height: 26px;
+    border-radius: 6px;
+    cursor: pointer;
+    font-size: 13px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .note-attach-op.del { color: var(--danger); }
+  .note-attach-op:disabled { opacity: 0.35; cursor: default; }
 </style>
 </head>
 <body>
@@ -1565,6 +1886,17 @@
 <div class="modal-mask" id="modalMask" hidden>
   <div class="modal-sheet" id="modalSheet"></div>
 </div>
+<div class="lightbox-mask" id="lightboxMask" hidden>
+  <img class="lightbox-img" id="lightboxImg" alt="">
+  <div class="lightbox-bar">
+    <span class="lightbox-cap" id="lightboxCap"></span>
+    <a class="lightbox-btn" id="lightboxDl" download hidden>下载原图</a>
+    <button class="lightbox-btn" id="lightboxClose" type="button">关闭</button>
+  </div>
+</div>
+<input type="file" id="noteImgInput" accept="image/*" multiple hidden>
+<input type="file" id="noteVidInput" accept="video/*" multiple hidden>
+<input type="file" id="noteFileInput" multiple hidden>
 <div class="toast" id="toast" hidden></div>
 
 <script nonce="__NONCE__">
@@ -1781,6 +2113,14 @@
   var footerEl = document.getElementById('footer');
   var modalMask = document.getElementById('modalMask');
   var modalSheet = document.getElementById('modalSheet');
+  var lightboxMask = document.getElementById('lightboxMask');
+  var lightboxImg = document.getElementById('lightboxImg');
+  var lightboxCap = document.getElementById('lightboxCap');
+  var lightboxDl = document.getElementById('lightboxDl');
+  var lightboxClose = document.getElementById('lightboxClose');
+  var noteImgInput = document.getElementById('noteImgInput');
+  var noteVidInput = document.getElementById('noteVidInput');
+  var noteFileInput = document.getElementById('noteFileInput');
   var toastEl = document.getElementById('toast');
 
   var ticket = '';
@@ -1791,6 +2131,7 @@
   var searchTimer = null;
   var noteUndoTimer = null;
   var suppressClickUntil = 0;
+  var attachSeq = 1;
 
   var state = {
     view: CFG.initialFavId ? 'detail' : 'list', // 'list' | 'detail' | 'tag_mgr' | 'note_editor' | 'tag_editor'
@@ -1811,11 +2152,17 @@
     selectedFavIds: {},
     tagEd: null,
     noteSupported: false,
+    mediaSupported: false,
+    richNoteSupported: false,
     noteEditId: null,
     noteEditInitial: '',
     noteEditTruncated: false,
     noteReturnView: 'list',
     noteDraft: '',
+    noteAttachments: [],
+    noteInitialAttachSig: '',
+    noteHadInitialAttachments: false,
+    noteUploadStatus: '',
     notePreview: false,
     noteUndo: [],
     noteRedo: [],
@@ -1828,6 +2175,50 @@
     toastEl.hidden = false;
     if (toastTimer) clearTimeout(toastTimer);
     toastTimer = setTimeout(function () { toastEl.hidden = true; }, 2200);
+  }
+
+  function openLightbox(imgUrl, downloadUrl, caption) {
+    if (!imgUrl) return;
+    lightboxImg.src = imgUrl;
+    lightboxCap.textContent = caption || '';
+    if (downloadUrl) {
+      lightboxDl.href = downloadUrl;
+      lightboxDl.hidden = false;
+    } else {
+      lightboxDl.removeAttribute('href');
+      lightboxDl.hidden = true;
+    }
+    lightboxMask.hidden = false;
+  }
+  function closeLightbox() {
+    lightboxMask.hidden = true;
+    lightboxImg.removeAttribute('src');
+    lightboxCap.textContent = '';
+  }
+  lightboxClose.addEventListener('click', closeLightbox);
+  lightboxMask.addEventListener('click', function (e) {
+    if (e.target === lightboxMask) closeLightbox();
+  });
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && !lightboxMask.hidden) closeLightbox();
+  });
+
+  function formatDurationSec(sec) {
+    var n = parseInt(sec, 10);
+    if (!isFinite(n) || n <= 0) return '';
+    var h = Math.floor(n / 3600);
+    var m = Math.floor((n % 3600) / 60);
+    var s = n % 60;
+    var pad = function (x) { return x < 10 ? ('0' + x) : String(x); };
+    return h > 0 ? (h + ':' + pad(m) + ':' + pad(s)) : (m + ':' + pad(s));
+  }
+
+  function formatBytesJs(n) {
+    if (typeof n !== 'number' || !isFinite(n) || n < 0) return '';
+    if (n < 1024) return n + ' B';
+    if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
+    if (n < 1024 * 1024 * 1024) return (n / (1024 * 1024)).toFixed(1) + ' MB';
+    return (n / (1024 * 1024 * 1024)).toFixed(2) + ' GB';
   }
 
   function closeModal() {
@@ -2118,6 +2509,27 @@
     if (data.ticket) ticket = data.ticket;
     if (Array.isArray(data.tags)) state.tags = data.tags;
     if (typeof data.noteSupported === 'boolean') state.noteSupported = data.noteSupported;
+    if (typeof data.mediaSupported === 'boolean') state.mediaSupported = data.mediaSupported;
+    if (typeof data.richNoteSupported === 'boolean') state.richNoteSupported = data.richNoteSupported;
+    return data;
+  }
+
+  async function uploadNoteFile(file, kind) {
+    var fname = (file && file.name) ? file.name : (kind === 'image' ? 'photo.jpg' : (kind === 'video' ? 'video.mp4' : 'attachment.bin'));
+    var url = base + '/favorites/' + encodeURIComponent(eid) + '/upload?kind=' + encodeURIComponent(kind) + '&filename=' + encodeURIComponent(fname);
+    var headers = {
+      'Content-Type': (file && file.type) ? file.type : 'application/octet-stream'
+    };
+    if (initData) headers['X-Favorites-Init-Data'] = initData;
+    if (ticket) headers['X-Favorites-Ticket'] = ticket;
+    if (sig) headers['X-Favorites-Sig'] = sig;
+    var resp = await fetch(url, {method: 'POST', headers: headers, body: file});
+    var data = null;
+    try { data = await resp.json(); } catch (e) {}
+    if (!resp.ok || !data || data.error) {
+      throw new Error((data && data.error) || ('上传附件失败（HTTP ' + resp.status + '）'));
+    }
+    if (data.ticket) ticket = data.ticket;
     return data;
   }
 
@@ -2262,15 +2674,40 @@
     var isBareMedia = isMedia && !hasCustomTitle && !item.description;
     var isNoteLike = false;
 
+    function attachThumbPreview(container, thumbUrl, isPlayable, fallbackBuilder) {
+      if (!thumbUrl) {
+        fallbackBuilder(container);
+        return;
+      }
+      var img = document.createElement('img');
+      img.className = 'thumb-img';
+      img.loading = 'lazy';
+      img.alt = '';
+      img.src = thumbUrl;
+      img.addEventListener('error', function () {
+        container.innerHTML = '';
+        fallbackBuilder(container);
+      });
+      container.appendChild(img);
+      if (isPlayable) {
+        var pb = document.createElement('span');
+        pb.className = 'thumb-play-badge';
+        pb.appendChild(makeIconSpan('play2', 16));
+        container.appendChild(pb);
+      }
+    }
+
     if (isBareMedia) {
       // Official WeChat image/video card: left-anchored compact preview tile
       var mTile = document.createElement('div');
       mTile.className = 'media-tile ' + typeTintClass(ftype);
-      mTile.appendChild(makeIconSpan(typeIconName(ftype), 26));
-      var mlbl = document.createElement('span');
-      mlbl.className = 'media-tile-lbl';
-      mlbl.textContent = item.typeLabel || (ftype === 'image' ? '图片' : '视频');
-      mTile.appendChild(mlbl);
+      attachThumbPreview(mTile, item.thumbUrl || '', ftype === 'video' || ftype === 'sight', function (el) {
+        el.appendChild(makeIconSpan(typeIconName(ftype), 26));
+        var mlbl = document.createElement('span');
+        mlbl.className = 'media-tile-lbl';
+        mlbl.textContent = item.typeLabel || (ftype === 'image' ? '图片' : '视频');
+        el.appendChild(mlbl);
+      });
       card.appendChild(mTile);
     } else if (ftype === 'mini_program') {
       // Official WeChat Mini Program card: clean title on left, vector tile on right; brand in footer
@@ -2336,6 +2773,11 @@
         var ext = (item.fileExt || 'FILE').toUpperCase().slice(0, 4);
         thumb.style.background = extColor(ext);
         thumb.textContent = ext;
+      } else if (item.thumbUrl) {
+        var playOverlay = ftype === 'video' || ftype === 'sight' || (ftype === 'channels' && item.channels && item.channels.playable);
+        attachThumbPreview(thumb, item.thumbUrl, playOverlay, function (el) {
+          el.appendChild(makeIconSpan(typeIconName(ftype), 24));
+        });
       } else {
         thumb.appendChild(makeIconSpan(typeIconName(ftype), 24));
       }
@@ -2373,6 +2815,13 @@
         nb.className = 'fav-foot-badge';
         nb.textContent = '笔记';
         fleft.appendChild(nb);
+      }
+      if (ftype === 'channels' && item.channels && item.channels.kind === 'live') {
+        var lp = document.createElement('span');
+        var isLiveNow = item.channels.liveStatus === 'live';
+        lp.className = 'live-pill ' + (isLiveNow ? 'live' : 'ended');
+        lp.textContent = isLiveNow ? '直播中' : (item.channels.liveStatus === 'ended' ? '直播已结束' : '视频号直播');
+        fleft.appendChild(lp);
       }
       var footLabel = item.sourceName || (!isBareMedia && ftype !== 'text' ? (item.typeLabel || '') : '');
       if (footLabel) {
@@ -2680,6 +3129,161 @@
     renderFooter('');
   }
 
+  var SAFE_NOTE_TAGS = {
+    p: 1, div: 1, span: 1, strong: 1, b: 1, em: 1, i: 1, u: 1, s: 1, del: 1,
+    h1: 1, h2: 1, h3: 1, h4: 1, h5: 1, h6: 1, ul: 1, ol: 1, li: 1,
+    blockquote: 1, pre: 1, code: 1, a: 1, br: 1, hr: 1
+  };
+
+  function buildMediaItemElement(d) {
+    var dt = d.type || 'other';
+    if (dt === 'image' && (d.mediaUrl || d.thumbUrl)) {
+      var fig = document.createElement('div');
+      fig.className = 'fav-media-figure';
+      var img = document.createElement('img');
+      img.className = 'fav-media-img';
+      img.loading = 'lazy';
+      img.alt = d.title || '图片';
+      var showUrl = d.mediaUrl || d.thumbUrl;
+      img.src = d.thumbUrl || d.mediaUrl;
+      img.addEventListener('click', function () {
+        openLightbox(showUrl, d.downloadUrl || showUrl, d.title || d.sizeText || '图片');
+      });
+      img.addEventListener('error', function () {
+        fig.innerHTML = '';
+        var err = document.createElement('div');
+        err.className = 'fav-media-err';
+        err.textContent = '图片加载失败或已过期';
+        fig.appendChild(err);
+      });
+      fig.appendChild(img);
+      var bar = document.createElement('div');
+      bar.className = 'fav-media-bar';
+      var cap = document.createElement('span');
+      cap.className = 'fav-media-cap';
+      cap.textContent = [d.title || '图片', d.sizeText].filter(Boolean).join(' · ');
+      bar.appendChild(cap);
+      if (d.downloadUrl) {
+        var dl = document.createElement('a');
+        dl.className = 'fav-media-dl';
+        dl.href = d.downloadUrl;
+        dl.setAttribute('download', d.title || '');
+        dl.textContent = '下载原图';
+        bar.appendChild(dl);
+      }
+      fig.appendChild(bar);
+      return fig;
+    }
+
+    if ((dt === 'video' || dt === 'sight') && d.mediaUrl) {
+      var vfig = document.createElement('div');
+      vfig.className = 'fav-media-figure';
+      var vid = document.createElement('video');
+      vid.className = 'fav-media-video';
+      vid.controls = true;
+      vid.playsInline = true;
+      vid.setAttribute('playsinline', '');
+      vid.setAttribute('webkit-playsinline', '');
+      vid.preload = 'metadata';
+      if (d.thumbUrl) vid.poster = d.thumbUrl;
+      vid.src = d.mediaUrl;
+      vfig.appendChild(vid);
+      var vbar = document.createElement('div');
+      vbar.className = 'fav-media-bar';
+      var vcap = document.createElement('span');
+      vcap.className = 'fav-media-cap';
+      vcap.textContent = [d.title || d.typeLabel || '视频', d.sizeText].filter(Boolean).join(' · ');
+      vbar.appendChild(vcap);
+      if (d.downloadUrl) {
+        var vdl = document.createElement('a');
+        vdl.className = 'fav-media-dl';
+        vdl.href = d.downloadUrl;
+        vdl.setAttribute('download', d.title || '');
+        vdl.textContent = '下载视频';
+        vbar.appendChild(vdl);
+      }
+      vfig.appendChild(vbar);
+      return vfig;
+    }
+
+    var arow = document.createElement('div');
+    arow.className = 'attach-row';
+    var badge = document.createElement('div');
+    badge.className = 'attach-badge';
+    var ext = (d.format || d.typeLabel || 'ITEM').toUpperCase().slice(0, 4);
+    badge.style.background = extColor(d.format || '');
+    badge.textContent = ext;
+    arow.appendChild(badge);
+    var ainfo = document.createElement('div');
+    ainfo.className = 'attach-info';
+    var aname = document.createElement('div');
+    aname.className = 'attach-name';
+    aname.textContent = d.title || d.description || d.typeLabel || '附件';
+    ainfo.appendChild(aname);
+    var ameta = document.createElement('div');
+    ameta.className = 'attach-meta';
+    ameta.textContent = [d.typeLabel, d.format ? d.format.toUpperCase() : '', d.sizeText].filter(Boolean).join(' · ');
+    ainfo.appendChild(ameta);
+    arow.appendChild(ainfo);
+    if (d.downloadUrl) {
+      var fdl = document.createElement('a');
+      fdl.className = 'fav-media-dl';
+      fdl.href = d.downloadUrl;
+      fdl.setAttribute('download', d.title || '');
+      fdl.textContent = '下载';
+      arow.appendChild(fdl);
+    }
+    return arow;
+  }
+
+  function buildSafeNoteHtmlFragment(nodes, dataItemsById, readerLinks, renderedIds) {
+    var frag = document.createDocumentFragment();
+    function appendNodes(parent, list) {
+      if (!Array.isArray(list)) return;
+      list.forEach(function (n) {
+        if (!n || typeof n !== 'object') return;
+        if (n.type === 'text') {
+          if (n.text) parent.appendChild(document.createTextNode(String(n.text)));
+          return;
+        }
+        if (n.type === 'attachment') {
+          var did = String(n.dataId || '');
+          var att = did ? dataItemsById[did] : null;
+          if (att) {
+            renderedIds[did] = true;
+            parent.appendChild(buildMediaItemElement(att));
+          }
+          return;
+        }
+        if (n.type === 'el') {
+          var tag = String(n.tag || '').toLowerCase();
+          if (!SAFE_NOTE_TAGS[tag]) {
+            appendNodes(parent, n.children);
+            return;
+          }
+          var el = document.createElement(tag);
+          if (tag === 'a') {
+            var href = String(n.href || '').trim();
+            if (/^https?:\/\//i.test(href)) {
+              el.href = href;
+              el.rel = 'noopener noreferrer';
+              (function (u) {
+                el.addEventListener('click', function (ev) {
+                  ev.preventDefault();
+                  openShareUrl(u, readerLinks && readerLinks[u]);
+                });
+              })(href);
+            }
+          }
+          appendNodes(el, n.children);
+          parent.appendChild(el);
+        }
+      });
+    }
+    appendNodes(frag, nodes);
+    return frag;
+  }
+
   function renderDetailView() {
     renderHeader();
     footerEl.innerHTML = '';
@@ -2713,6 +3317,13 @@
     head.appendChild(rightH);
     card.appendChild(head);
 
+    var items = Array.isArray(fav.dataItems) ? fav.dataItems : [];
+    var dataItemsById = {};
+    items.forEach(function (d) {
+      if (d && d.dataId) dataItemsById[d.dataId] = d;
+    });
+    var renderedAttachIds = {};
+
     var isTextLike = fav.type === 'text' || fav.type === 'note';
     var combinedText = '';
     var separateNoteTitle = '';
@@ -2725,8 +3336,10 @@
       combinedText = fav.description || fav.title || '';
     }
     var isMd = isTextLike && hasMarkdownSyntax(combinedText);
+    var hasRichHtml = !!(fav.type === 'note' && fav.noteHtmlTree && fav.noteHtmlTree.hasVisibleContent);
+    var useRichTree = hasRichHtml && !state.detailRawMode && (!isMd || items.length > 0);
 
-    if (isTextLike && (combinedText || fav.canEditNote)) {
+    if (isTextLike && (combinedText || fav.canEditNote || hasRichHtml)) {
       var tools = document.createElement('div');
       tools.className = 'detail-tools';
       if (fav.canEditNote) {
@@ -2758,7 +3371,7 @@
         cpBtn.addEventListener('click', function () { copyTextToClipboard(combinedText); });
         tools.appendChild(cpBtn);
       }
-      card.appendChild(tools);
+      if (tools.childNodes.length) card.appendChild(tools);
 
       if (separateNoteTitle) {
         var nTitle = document.createElement('div');
@@ -2766,7 +3379,20 @@
         nTitle.textContent = separateNoteTitle;
         card.appendChild(nTitle);
       }
-      if (combinedText) {
+      if (useRichTree) {
+        var richWrap = document.createElement('div');
+        richWrap.className = 'note-rich-body';
+        richWrap.appendChild(buildSafeNoteHtmlFragment(
+          fav.noteHtmlTree.nodes, dataItemsById, fav.readerLinks || null, renderedAttachIds
+        ));
+        (fav.noteHtmlTree.trailingDataIds || []).forEach(function (tdid) {
+          if (tdid && !renderedAttachIds[tdid] && dataItemsById[tdid]) {
+            renderedAttachIds[tdid] = true;
+            richWrap.appendChild(buildMediaItemElement(dataItemsById[tdid]));
+          }
+        });
+        card.appendChild(richWrap);
+      } else if (combinedText) {
         if (isMd && !state.detailRawMode) {
           var mdWrap = document.createElement('div');
           mdWrap.className = 'md-body';
@@ -2785,7 +3411,7 @@
         truncBanner.textContent = '注：微信接口仅返回前 800 字摘要，完整正文请在微信客户端查看。';
         card.appendChild(truncBanner);
       }
-    } else {
+    } else if (fav.type !== 'channels' || !fav.channels) {
       if (fav.title) {
         var dt = document.createElement('div');
         dt.className = 'detail-title';
@@ -2798,6 +3424,81 @@
         db.textContent = fav.description;
         card.appendChild(db);
       }
+    }
+
+    if (fav.channels) {
+      var chInfo = fav.channels;
+      var chCard = document.createElement('div');
+      chCard.className = 'fav-media-figure';
+      if (chInfo.playable && chInfo.videoUrl) {
+        var cvid = document.createElement('video');
+        cvid.className = 'fav-media-video';
+        cvid.controls = true;
+        cvid.playsInline = true;
+        cvid.setAttribute('playsinline', '');
+        cvid.setAttribute('webkit-playsinline', '');
+        cvid.preload = 'metadata';
+        if (chInfo.coverUrl) cvid.poster = chInfo.coverUrl;
+        cvid.src = chInfo.videoUrl;
+        chCard.appendChild(cvid);
+      } else if (chInfo.coverUrl) {
+        var cimg = document.createElement('img');
+        cimg.className = 'fav-media-img';
+        cimg.alt = chInfo.description || chInfo.author || '视频号封面';
+        cimg.src = chInfo.coverUrl;
+        cimg.addEventListener('click', function () {
+          openLightbox(chInfo.coverUrl, chInfo.coverUrl, chInfo.description || chInfo.author || '视频号封面');
+        });
+        chCard.appendChild(cimg);
+      }
+      var cmeta = document.createElement('div');
+      cmeta.className = 'fav-channels-meta';
+      var chead = document.createElement('div');
+      chead.className = 'fav-channels-head';
+      var cauth = document.createElement('span');
+      cauth.className = 'fav-channels-author';
+      cauth.textContent = chInfo.author || '视频号';
+      chead.appendChild(cauth);
+      if (chInfo.kind === 'live') {
+        var clp = document.createElement('span');
+        var isLiveNow = chInfo.liveStatus === 'live';
+        clp.className = 'live-pill ' + (isLiveNow ? 'live' : 'ended');
+        clp.textContent = isLiveNow ? '直播中' : (chInfo.liveStatus === 'ended' ? '直播已结束' : '视频号直播');
+        chead.appendChild(clp);
+      } else if (chInfo.durationSeconds) {
+        var cdur = document.createElement('span');
+        cdur.textContent = formatDurationSec(chInfo.durationSeconds);
+        chead.appendChild(cdur);
+      }
+      cmeta.appendChild(chead);
+      var cdescTxt = chInfo.description || fav.title || '';
+      if (cdescTxt) {
+        var cdesc = document.createElement('div');
+        cdesc.className = 'fav-channels-desc';
+        cdesc.textContent = cdescTxt;
+        cmeta.appendChild(cdesc);
+      }
+      if (chInfo.downloadUrl) {
+        var cbar = document.createElement('div');
+        cbar.style.display = 'flex';
+        cbar.style.justifyContent = 'flex-end';
+        cbar.style.marginTop = '4px';
+        var cdl = document.createElement('a');
+        cdl.className = 'fav-media-dl';
+        cdl.href = chInfo.downloadUrl;
+        cdl.setAttribute('download', '');
+        cdl.textContent = '下载视频';
+        cbar.appendChild(cdl);
+        cmeta.appendChild(cbar);
+      } else if (chInfo.kind === 'live') {
+        var lhint = document.createElement('div');
+        lhint.style.fontSize = '12px';
+        lhint.style.color = 'var(--muted)';
+        lhint.textContent = '视频号直播暂不支持直接播放，请在微信客户端观看。';
+        cmeta.appendChild(lhint);
+      }
+      chCard.appendChild(cmeta);
+      card.appendChild(chCard);
     }
 
     if (fav.link && (fav.link.url || fav.link.title)) {
@@ -2911,37 +3612,28 @@
       card.appendChild(chBox);
     }
 
-    var items = Array.isArray(fav.dataItems) ? fav.dataItems : [];
-    if (items.length && !ch.length) {
-      var aTitle = document.createElement('div');
-      aTitle.className = 'detail-section-title';
-      aTitle.textContent = '附件与条目（' + items.length + ' 项）';
-      card.appendChild(aTitle);
+    var remainingItems = items.filter(function (d) {
+      return d && !(d.dataId && renderedAttachIds[d.dataId]);
+    });
+    if (remainingItems.length && !ch.length) {
+      var isSingleDirectMedia = remainingItems.length === 1 && (
+        fav.type === remainingItems[0].type ||
+        (fav.type === 'sight' && remainingItems[0].type === 'video')
+      );
+      if (!isSingleDirectMedia) {
+        var aTitle = document.createElement('div');
+        aTitle.className = 'detail-section-title';
+        aTitle.textContent = '附件与条目（' + remainingItems.length + ' 项）';
+        card.appendChild(aTitle);
+      }
       var hasNonText = false;
-      items.forEach(function (d) {
+      var hasPlayableOrDownload = false;
+      remainingItems.forEach(function (d) {
         if (d.type !== 'text') hasNonText = true;
-        var arow = document.createElement('div');
-        arow.className = 'attach-row';
-        var badge = document.createElement('div');
-        badge.className = 'attach-badge';
-        var ext = (d.format || d.typeLabel || 'ITEM').toUpperCase().slice(0, 4);
-        badge.style.background = extColor(d.format || '');
-        badge.textContent = ext;
-        arow.appendChild(badge);
-        var ainfo = document.createElement('div');
-        ainfo.className = 'attach-info';
-        var aname = document.createElement('div');
-        aname.className = 'attach-name';
-        aname.textContent = d.title || d.description || d.typeLabel || '附件';
-        ainfo.appendChild(aname);
-        var ameta = document.createElement('div');
-        ameta.className = 'attach-meta';
-        ameta.textContent = [d.typeLabel, d.format ? d.format.toUpperCase() : '', d.sizeText].filter(Boolean).join(' · ');
-        ainfo.appendChild(ameta);
-        arow.appendChild(ainfo);
-        card.appendChild(arow);
+        if (d.mediaUrl || d.downloadUrl) hasPlayableOrDownload = true;
+        card.appendChild(buildMediaItemElement(d));
       });
-      if (hasNonText) {
+      if (hasNonText && !fav.mediaSupported && !hasPlayableOrDownload) {
         var note = document.createElement('div');
         note.style.marginTop = '8px';
         note.style.fontSize = '12px';
@@ -3047,14 +3739,102 @@
     mainEl.appendChild(card);
   }
 
-  // --- Full-screen WeChat Markdown Note Editor ---
+  // --- Full-screen WeChat Markdown & Rich Media Note Editor ---
   var NOTE_MAX_CHARS = 100000;
   var NOTE_MAX_LINE_CHARS = 10000;
+  var NOTE_MEDIA_LIMIT = 30;
+  var NOTE_IMAGE_MAX_BYTES = 25 * 1024 * 1024;
+  var NOTE_FILE_MAX_BYTES = 200 * 1024 * 1024;
 
-  function validateNoteDraft(raw, isNativeNote) {
+  function computeAttachSig(list) {
+    return (list || []).map(function (a) {
+      return a.kind === 'existing' ? ('e:' + a.dataId) : ('n:' + a.id);
+    }).join('|');
+  }
+
+  function revokeNoteAttachUrls(list) {
+    (list || []).forEach(function (a) {
+      if (a && a.previewUrl && a.previewUrl.indexOf('blob:') === 0) {
+        try { URL.revokeObjectURL(a.previewUrl); } catch (e) {}
+      }
+    });
+  }
+
+  function classifyPickedFile(file, forcedKind) {
+    if (forcedKind === 'image' || forcedKind === 'video' || forcedKind === 'file') return forcedKind;
+    var mime = String((file && file.type) || '').toLowerCase();
+    var name = String((file && file.name) || '').toLowerCase();
+    if (mime.indexOf('image/') === 0 || /\.(jpe?g|png|gif|webp|bmp|heic|heif)$/i.test(name)) return 'image';
+    if (mime.indexOf('video/') === 0 || /\.(mp4|mov|m4v|webm|mkv|avi)$/i.test(name)) return 'video';
+    return 'file';
+  }
+
+  function handlePickedNoteFiles(fileList, forcedKind) {
+    var files = Array.prototype.slice.call(fileList || []);
+    if (!files.length) return;
+    var remaining = Math.max(0, NOTE_MEDIA_LIMIT - state.noteAttachments.length);
+    var errMsg = '';
+    files.forEach(function (file) {
+      if (!file) return;
+      var label = file.name || '附件';
+      if (!file.size || file.size <= 0) {
+        if (!errMsg) errMsg = '文件「' + label + '」为空，无法添加';
+        return;
+      }
+      var mkind = classifyPickedFile(file, forcedKind);
+      var maxB = mkind === 'image' ? NOTE_IMAGE_MAX_BYTES : NOTE_FILE_MAX_BYTES;
+      if (file.size > maxB) {
+        if (!errMsg) errMsg = mkind === 'image' ? '图片超过 25 MB 大小限制' : '文件超过 200 MB 大小限制';
+        return;
+      }
+      if (remaining <= 0) {
+        if (!errMsg) errMsg = '单篇收藏笔记最多支持 ' + NOTE_MEDIA_LIMIT + ' 个附件';
+        return;
+      }
+      remaining -= 1;
+      var previewUrl = '';
+      if (mkind === 'image' && window.URL && URL.createObjectURL) {
+        try { previewUrl = URL.createObjectURL(file); } catch (e) {}
+      }
+      var ext = (label.indexOf('.') >= 0) ? label.split('.').pop().slice(0, 6) : '';
+      state.noteAttachments.push({
+        id: 'att_' + (attachSeq++),
+        kind: 'new',
+        mediaKind: mkind,
+        file: file,
+        sourceId: '',
+        name: label,
+        size: file.size,
+        sizeText: formatBytesJs(file.size),
+        format: ext,
+        thumbUrl: previewUrl,
+        previewUrl: previewUrl
+      });
+    });
+    if (errMsg) showToast(errMsg);
+    renderNoteEditorView(false);
+    updateNoteHeaderState();
+  }
+
+  noteImgInput.addEventListener('change', function () {
+    handlePickedNoteFiles(noteImgInput.files, 'image');
+    noteImgInput.value = '';
+  });
+  noteVidInput.addEventListener('change', function () {
+    handlePickedNoteFiles(noteVidInput.files, 'video');
+    noteVidInput.value = '';
+  });
+  noteFileInput.addEventListener('change', function () {
+    handlePickedNoteFiles(noteFileInput.files, 'file');
+    noteFileInput.value = '';
+  });
+
+  function validateNoteDraft(raw, isNativeNote, attachCount) {
     var norm = String(raw || '').replace(/\r\n?/g, '\n');
+    var ac = typeof attachCount === 'number' ? attachCount : (state.noteAttachments ? state.noteAttachments.length : 0);
+    if (ac > NOTE_MEDIA_LIMIT) return '附件数量超出 ' + NOTE_MEDIA_LIMIT + ' 个上限';
     if (norm.indexOf('\0') >= 0) return '不能包含空字符';
-    if (!norm.trim()) return 'empty';
+    if (!norm.trim() && ac === 0) return 'empty';
     if (isNativeNote) {
       if (norm.length > NOTE_MAX_CHARS) return '超出 ' + NOTE_MAX_CHARS.toLocaleString() + ' 字上限';
       var lines = norm.split('\n');
@@ -3071,24 +3851,26 @@
     var cnt = document.getElementById('noteCharCount');
     if (!cnt) return;
     var isNative = state.noteEditId != null || state.noteSupported;
-    var err = validateNoteDraft(state.noteDraft, isNative);
+    var ac = state.noteAttachments.length;
+    var err = validateNoteDraft(state.noteDraft, isNative, ac);
     var n = state.noteDraft.length;
+    var suffix = ac > 0 ? (' · ' + ac + ' 个附件') : '';
     if (err && err !== 'empty') {
       cnt.className = 'note-count-over';
-      cnt.textContent = err + '（' + n + ' 字）';
+      cnt.textContent = err + '（' + n + ' 字' + suffix + '）';
     } else {
       cnt.className = '';
-      cnt.textContent = n ? (n + ' 字') : '';
+      cnt.textContent = (n ? (n + ' 字') : '') + (ac > 0 ? ((n ? ' · ' : '') + ac + ' 个附件') : '');
     }
   }
 
   function updateNoteHeaderState() {
     var isNative = state.noteEditId != null || state.noteSupported;
-    var vErr = validateNoteDraft(state.noteDraft, isNative);
+    var vErr = validateNoteDraft(state.noteDraft, isNative, state.noteAttachments.length);
     noteUndoBtn.disabled = state.noteUndo.length === 0;
     noteRedoBtn.disabled = state.noteRedo.length === 0;
     noteSaveBtn.disabled = state.noteSaving || !!vErr;
-    noteSaveBtn.textContent = state.noteSaving ? '保存中…' : '完成';
+    noteSaveBtn.textContent = state.noteSaving ? (state.noteUploadStatus || '保存中…') : '完成';
     notePreviewBtn.classList.toggle('active', state.notePreview);
     notePreviewBtn.setAttribute('aria-label', state.notePreview ? '返回编辑' : '预览 Markdown');
     notePreviewBtn.innerHTML = '<svg width="19" height="19" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">' +
@@ -3108,15 +3890,37 @@
   function openNoteEditor(editFav) {
     var isEdit = !!(editFav && typeof editFav === 'object' && editFav.id != null);
     if (!isEdit) state.savedScroll = window.scrollY;
+    revokeNoteAttachUrls(state.noteAttachments);
     state.view = 'note_editor';
     state.noteEditId = isEdit ? editFav.id : null;
     state.noteReturnView = isEdit ? 'detail' : 'list';
     var initialText = isEdit
-      ? (editFav.editableNoteText || editFav.noteText || editFav.description || editFav.title || '')
+      ? (editFav.editableNoteText != null ? editFav.editableNoteText : (editFav.noteText || editFav.description || editFav.title || ''))
       : '';
+    var initAtts = [];
+    if (isEdit && Array.isArray(editFav.editableAttachments)) {
+      editFav.editableAttachments.forEach(function (a) {
+        if (!a || !a.dataId) return;
+        initAtts.push({
+          id: 'ex_' + a.dataId,
+          kind: 'existing',
+          mediaKind: a.type || 'file',
+          dataId: a.dataId,
+          name: a.title || a.typeLabel || '附件',
+          sizeText: a.sizeText || '',
+          format: a.format || '',
+          thumbUrl: a.thumbUrl || '',
+          previewUrl: ''
+        });
+      });
+    }
     state.noteDraft = initialText;
     state.noteEditInitial = initialText;
     state.noteEditTruncated = isEdit && !!editFav.noteAbstractTruncated;
+    state.noteAttachments = initAtts;
+    state.noteHadInitialAttachments = initAtts.length > 0;
+    state.noteInitialAttachSig = computeAttachSig(initAtts);
+    state.noteUploadStatus = '';
     state.notePreview = false;
     state.noteUndo = [];
     state.noteRedo = [];
@@ -3127,11 +3931,16 @@
 
   function exitNoteEditor() {
     var ret = state.noteReturnView;
+    revokeNoteAttachUrls(state.noteAttachments);
     state.noteEditId = null;
     state.noteEditInitial = '';
     state.noteEditTruncated = false;
     state.noteReturnView = 'list';
     state.noteDraft = '';
+    state.noteAttachments = [];
+    state.noteHadInitialAttachments = false;
+    state.noteInitialAttachSig = '';
+    state.noteUploadStatus = '';
     state.notePreview = false;
     state.noteUndo = [];
     state.noteRedo = [];
@@ -3148,6 +3957,124 @@
         window.scrollTo(0, state.savedScroll || 0);
       }
     }
+  }
+
+  function buildNoteAttachComposer(readOnly) {
+    var sec = document.createElement('div');
+    sec.className = 'note-attach-section';
+    var head = document.createElement('div');
+    head.className = 'note-attach-head';
+    var ttl = document.createElement('span');
+    ttl.className = 'note-attach-title';
+    ttl.textContent = '附件（' + state.noteAttachments.length + ' / ' + NOTE_MEDIA_LIMIT + '）';
+    head.appendChild(ttl);
+
+    if (!readOnly && state.richNoteSupported) {
+      var btns = document.createElement('div');
+      btns.className = 'note-attach-btns';
+      var atMax = state.noteAttachments.length >= NOTE_MEDIA_LIMIT || state.noteSaving;
+      [
+        {lbl: '+ 图片', input: noteImgInput},
+        {lbl: '+ 视频', input: noteVidInput},
+        {lbl: '+ 文件', input: noteFileInput}
+      ].forEach(function (cfg) {
+        var b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'note-attach-add';
+        b.textContent = cfg.lbl;
+        b.disabled = atMax;
+        b.addEventListener('click', function () { cfg.input.click(); });
+        btns.appendChild(b);
+      });
+      head.appendChild(btns);
+    }
+    sec.appendChild(head);
+
+    if (state.noteAttachments.length) {
+      var list = document.createElement('div');
+      list.className = 'note-attach-list';
+      state.noteAttachments.forEach(function (att, idx) {
+        var row = document.createElement('div');
+        row.className = 'note-attach-item';
+        var th = document.createElement('div');
+        th.className = 'note-attach-thumb';
+        if (att.thumbUrl) {
+          var timg = document.createElement('img');
+          timg.src = att.thumbUrl;
+          timg.alt = '';
+          th.appendChild(timg);
+        } else {
+          var badgeTxt = att.mediaKind === 'video' ? 'VID' : (att.mediaKind === 'image' ? 'IMG' : ((att.format || 'FILE').toUpperCase().slice(0, 4)));
+          th.style.background = extColor(att.format || (att.mediaKind === 'video' ? 'MP4' : ''));
+          th.textContent = badgeTxt;
+        }
+        row.appendChild(th);
+
+        var info = document.createElement('div');
+        info.className = 'attach-info';
+        var nm = document.createElement('div');
+        nm.className = 'attach-name';
+        nm.textContent = att.name || '附件';
+        info.appendChild(nm);
+        var mt = document.createElement('div');
+        mt.className = 'attach-meta';
+        var kindLbl = att.mediaKind === 'image' ? '图片' : (att.mediaKind === 'video' ? '视频' : '文件');
+        var stLbl = att.kind === 'existing' ? '已有附件' : (att.sourceId ? '已上传' : '待上传');
+        mt.textContent = [kindLbl, att.sizeText, stLbl].filter(Boolean).join(' · ');
+        info.appendChild(mt);
+        row.appendChild(info);
+
+        if (!readOnly) {
+          var ops = document.createElement('div');
+          ops.className = 'note-attach-ops';
+          var upBtn = document.createElement('button');
+          upBtn.type = 'button';
+          upBtn.className = 'note-attach-op';
+          upBtn.textContent = '↑';
+          upBtn.setAttribute('aria-label', '上移');
+          upBtn.disabled = idx === 0 || state.noteSaving;
+          upBtn.addEventListener('click', function () {
+            var tmp = state.noteAttachments[idx - 1];
+            state.noteAttachments[idx - 1] = state.noteAttachments[idx];
+            state.noteAttachments[idx] = tmp;
+            renderNoteEditorView(false);
+            updateNoteHeaderState();
+          });
+          var dnBtn = document.createElement('button');
+          dnBtn.type = 'button';
+          dnBtn.className = 'note-attach-op';
+          dnBtn.textContent = '↓';
+          dnBtn.setAttribute('aria-label', '下移');
+          dnBtn.disabled = idx === state.noteAttachments.length - 1 || state.noteSaving;
+          dnBtn.addEventListener('click', function () {
+            var tmp = state.noteAttachments[idx + 1];
+            state.noteAttachments[idx + 1] = state.noteAttachments[idx];
+            state.noteAttachments[idx] = tmp;
+            renderNoteEditorView(false);
+            updateNoteHeaderState();
+          });
+          var rmBtn = document.createElement('button');
+          rmBtn.type = 'button';
+          rmBtn.className = 'note-attach-op del';
+          rmBtn.textContent = '×';
+          rmBtn.setAttribute('aria-label', '移除');
+          rmBtn.disabled = state.noteSaving;
+          rmBtn.addEventListener('click', function () {
+            var removed = state.noteAttachments.splice(idx, 1);
+            revokeNoteAttachUrls(removed);
+            renderNoteEditorView(false);
+            updateNoteHeaderState();
+          });
+          ops.appendChild(upBtn);
+          ops.appendChild(dnBtn);
+          ops.appendChild(rmBtn);
+          row.appendChild(ops);
+        }
+        list.appendChild(row);
+      });
+      sec.appendChild(list);
+    }
+    return sec;
   }
 
   function renderNoteEditorView(autoFocus) {
@@ -3173,16 +4100,22 @@
         md.className = 'md-body';
         md.appendChild(renderMarkdownToFragment(state.noteDraft));
         wrap.appendChild(md);
-      } else {
+      } else if (!state.noteAttachments.length) {
         var empty = document.createElement('div');
         empty.className = 'note-preview-empty';
         empty.textContent = '还没有输入内容，点右上角图标返回继续编写';
         wrap.appendChild(empty);
       }
+      if (state.noteAttachments.length) {
+        wrap.appendChild(buildNoteAttachComposer(true));
+      }
     } else {
       var ta = document.createElement('textarea');
       ta.id = 'noteTextarea';
       ta.className = 'note-textarea';
+      if (state.richNoteSupported || state.noteAttachments.length) {
+        ta.style.minHeight = '36vh';
+      }
       ta.placeholder = state.noteEditId != null ? '编辑微信笔记正文…' : '记录文字或 Markdown 笔记…';
       ta.value = state.noteDraft;
 
@@ -3190,7 +4123,9 @@
       metaBar.className = 'note-meta-bar';
       var hint = document.createElement('span');
       if (state.noteEditId != null) {
-        hint.textContent = '编辑微信原生笔记 · 保存将替换正文';
+        hint.textContent = state.richNoteSupported ? '编辑微信原生笔记 · 支持文字与附件' : '编辑微信原生笔记 · 保存将替换正文';
+      } else if (state.richNoteSupported) {
+        hint.textContent = '支持文字、图片、视频与文件 · 保存为微信笔记';
       } else if (state.noteSupported) {
         hint.textContent = '支持 Markdown 语法 · 保存为微信原生笔记';
       } else {
@@ -3244,11 +4179,13 @@
           ta.selectionStart = ta.selectionEnd = pos + ins.length;
         }
         state.noteDraft = ta.value;
-        cnt.textContent = state.noteDraft.length ? (state.noteDraft.length + ' 字') : '';
         updateNoteHeaderState();
       });
 
       wrap.appendChild(ta);
+      if (state.richNoteSupported || state.noteAttachments.length) {
+        wrap.appendChild(buildNoteAttachComposer(false));
+      }
       wrap.appendChild(metaBar);
       if (autoFocus) {
         setTimeout(function () { try { ta.focus(); } catch (e) {} }, 40);
@@ -3456,7 +4393,8 @@
     var rawVal = String(state.noteDraft || '').replace(/\r\n?/g, '\n');
     var isEdit = state.noteEditId != null;
     var isNative = isEdit || state.noteSupported;
-    var vErr = validateNoteDraft(rawVal, isNative);
+    var atts = state.noteAttachments || [];
+    var vErr = validateNoteDraft(rawVal, isNative, atts.length);
     if (vErr || state.noteSaving) {
       if (vErr && vErr !== 'empty') showToast(vErr);
       return;
@@ -3466,11 +4404,40 @@
       return;
     }
     state.noteSaving = true;
+    state.noteUploadStatus = '';
     updateNoteHeaderState();
     try {
+      var useBlocks = state.noteHadInitialAttachments || atts.length > 0;
+      var blocks = null;
+      if (useBlocks) {
+        var toUpload = atts.filter(function (a) { return a.kind === 'new' && !a.sourceId; });
+        for (var ui = 0; ui < toUpload.length; ui++) {
+          state.noteUploadStatus = '上传 ' + (ui + 1) + '/' + toUpload.length + '…';
+          updateNoteHeaderState();
+          var up = await uploadNoteFile(toUpload[ui].file, toUpload[ui].mediaKind);
+          toUpload[ui].sourceId = up.sourceId;
+        }
+        state.noteUploadStatus = '保存中…';
+        updateNoteHeaderState();
+        blocks = [];
+        if (rawVal.trim() || atts.length === 0) {
+          blocks.push({kind: 'text', text: rawVal});
+        }
+        atts.forEach(function (a) {
+          if (a.kind === 'existing') {
+            blocks.push({kind: 'existing', dataId: a.dataId});
+          } else {
+            blocks.push({kind: a.mediaKind, sourceId: a.sourceId});
+          }
+        });
+      }
+
       if (isEdit) {
         var editId = state.noteEditId;
-        var eres = await apiCall({action: 'edit_note', favId: editId, text: rawVal});
+        var editReq = useBlocks
+          ? {action: 'edit_note', favId: editId, blocks: blocks}
+          : {action: 'edit_note', favId: editId, text: rawVal};
+        var eres = await apiCall(editReq);
         if (eres.item) {
           state.detail = eres.item;
           if (eres.outcome === 'applied') {
@@ -3494,11 +4461,18 @@
         return;
       }
 
-      var act = state.noteSupported ? 'add_note' : 'add_text';
-      var sendText = act === 'add_note' ? rawVal : rawVal.trim();
-      var res = await apiCall({action: act, text: sendText});
+      var act = (useBlocks || state.noteSupported) ? 'add_note' : 'add_text';
+      var addReq = useBlocks
+        ? {action: 'add_note', blocks: blocks}
+        : {action: act, text: act === 'add_note' ? rawVal : rawVal.trim()};
+      var res = await apiCall(addReq);
+      revokeNoteAttachUrls(state.noteAttachments);
       state.noteSaving = false;
+      state.noteUploadStatus = '';
       state.noteDraft = '';
+      state.noteAttachments = [];
+      state.noteHadInitialAttachments = false;
+      state.noteInitialAttachSig = '';
       state.noteEditId = null;
       state.noteEditInitial = '';
       state.noteEditTruncated = false;
@@ -3520,6 +4494,7 @@
       }
     } catch (e) {
       state.noteSaving = false;
+      state.noteUploadStatus = '';
       updateNoteHeaderState();
       showToast((e && e.message) || '保存失败');
     }
@@ -4192,6 +5167,10 @@
 
   // --- Controls ---
   function handleFavBack() {
+    if (!lightboxMask.hidden) {
+      closeLightbox();
+      return;
+    }
     if (!popoverMask.hidden) {
       closePopover();
       return;
@@ -4209,9 +5188,10 @@
       return;
     }
     if (state.view === 'note_editor') {
+      var attChanged = computeAttachSig(state.noteAttachments) !== state.noteInitialAttachSig;
       var noteDirty = state.noteEditId != null
-        ? (state.noteDraft !== state.noteEditInitial)
-        : !!state.noteDraft.trim();
+        ? (state.noteDraft !== state.noteEditInitial || attChanged)
+        : (!!state.noteDraft.trim() || state.noteAttachments.length > 0);
       if (noteDirty) {
         openDiscardNoteModal();
         return;

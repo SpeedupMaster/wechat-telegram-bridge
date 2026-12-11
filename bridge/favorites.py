@@ -4,6 +4,8 @@ from __future__ import annotations
 import logging
 import secrets
 from datetime import datetime
+from html.parser import HTMLParser
+from typing import Any
 
 from telethon import Button
 
@@ -19,6 +21,9 @@ FAV_TEXT_MAX_BYTES = 512 * 1024
 FAV_NOTE_MAX_CHARS = 100_000
 FAV_NOTE_MAX_LINE_CHARS = 10_000
 FAV_NOTE_ABSTRACT_LIMIT = 800
+FAV_NOTE_MEDIA_LIMIT = 30
+FAV_NOTE_FILE_MAX_BYTES = 200 * 1024 * 1024
+FAV_NOTE_IMAGE_MAX_BYTES = 25 * 1024 * 1024
 _FAV_OPEN_PROMPT = "点击下方按钮在 Mini App 中打开"
 
 FAV_TYPES: dict[str, tuple[str, str]] = {
@@ -219,7 +224,17 @@ def extract_fav_note_info(item: dict) -> dict:
     visible_data_items = other_items if (ftype == "note" and body_items) else raw_items
     body_data_id = str(body_items[0].get("dataId") or "").strip() if len(body_items) == 1 else ""
     has_supported_media_only = bool(other_items) and all(
-        str(d.get("type") or "") in ("image", "video", "file") for d in other_items
+        str(d.get("type") or "") in ("image", "video", "file") and bool(str(d.get("dataId") or "").strip())
+        for d in other_items
+    )
+    is_rich_editable = bool(
+        ftype == "note"
+        and status != "pending"
+        and not raw_title
+        and not raw_desc
+        and len(body_items) == 1
+        and len(text_items) <= 1
+        and (len(other_items) == 0 or has_supported_media_only)
     )
     return {
         "note_text": note_text,
@@ -228,8 +243,301 @@ def extract_fav_note_info(item: dict) -> dict:
         "has_body_file": bool(body_items),
         "has_supported_media_only": has_supported_media_only,
         "is_plain_editable": is_plain_editable,
+        "is_rich_editable": is_rich_editable,
         "abstract_truncated": abstract_truncated,
         "visible_data_items": visible_data_items,
+    }
+
+
+def validate_fav_note_blocks(
+    raw_blocks: object, *, allow_existing: bool = False,
+) -> tuple[list[dict[str, Any]], str, str | None]:
+    """Validate v4.5.0 rich note `blocks` payload against WeChat / agent-wechat limits.
+
+    Returns `(clean_blocks, combined_text, error_or_None)`.
+    """
+    if not isinstance(raw_blocks, list) or not raw_blocks:
+        return [], "", "笔记内容或附件不能为空。"
+    clean_blocks: list[dict[str, Any]] = []
+    text_parts: list[str] = []
+    total_text_chars = 0
+    has_non_blank_text = False
+    media_count = 0
+
+    for item in raw_blocks:
+        if not isinstance(item, dict):
+            return [], "", "收藏笔记内容块格式无效。"
+        kind = str(item.get("kind") or "").strip().lower()
+        if kind == "text":
+            txt = str(item.get("text") or "").replace("\r\n", "\n").replace("\r", "\n")
+            if "\x00" in txt:
+                return [], "", "笔记内容不能包含空字符（NUL）。"
+            lines = txt.split("\n")
+            if any(len(line) > FAV_NOTE_MAX_LINE_CHARS for line in lines):
+                return [], "", f"笔记单行过长（每行最多 {FAV_NOTE_MAX_LINE_CHARS:,} 个字符）。"
+            total_text_chars += len(txt)
+            if total_text_chars > FAV_NOTE_MAX_CHARS:
+                return [], "", f"笔记内容过长（最多 {FAV_NOTE_MAX_CHARS:,} 个字符）。"
+            if any(line.strip() for line in lines):
+                has_non_blank_text = True
+            if txt:
+                text_parts.append(txt)
+                clean_blocks.append({"kind": "text", "text": txt})
+        elif kind in ("image", "video", "file"):
+            sid = str(item.get("sourceId") or "").strip()
+            if not sid or len(sid) > 256 or any(ord(c) < 32 for c in sid):
+                return [], "", "附件上传 ID 无效。"
+            media_count += 1
+            clean_blocks.append({"kind": kind, "sourceId": sid})
+        elif kind == "existing":
+            if not allow_existing:
+                return [], "", "新建笔记不能引用已有附件。"
+            did = str(item.get("dataId") or "").strip()
+            if not did or len(did) > 256 or any(ord(c) < 32 for c in did):
+                return [], "", "保留的笔记附件 ID 无效。"
+            media_count += 1
+            clean_blocks.append({"kind": "existing", "dataId": did})
+        elif kind == "message":
+            mid = str(item.get("messageId") or "").strip()
+            if not mid or len(mid) > 256 or any(ord(c) < 32 for c in mid):
+                return [], "", "引用的消息 ID 无效。"
+            media_count += 1
+            clean_blocks.append({"kind": "message", "messageId": mid})
+        else:
+            return [], "", "收藏笔记包含不支持的内容块类型。"
+
+    if media_count > FAV_NOTE_MEDIA_LIMIT:
+        return [], "", f"单篇收藏笔记最多支持 {FAV_NOTE_MEDIA_LIMIT} 个图片、视频或文件附件。"
+    if not has_non_blank_text and media_count == 0:
+        return [], "", "请输入笔记内容或添加至少一个附件。"
+    return clean_blocks, "\n".join(text_parts), None
+
+
+_NOTE_HTML_SKIP_SUBTREE_TAGS = frozenset({
+    "script", "style", "iframe", "svg", "math", "noscript", "template", "head",
+    "title", "meta", "link", "form", "input", "button", "textarea", "select",
+    "option", "embed", "applet", "audio", "video", "source", "canvas", "img",
+    "object", "wx-object",
+})
+_NOTE_HTML_VOID_TAGS = frozenset({
+    "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta",
+    "param", "source", "track", "wbr",
+})
+_NOTE_HTML_ALLOWED_TAGS = frozenset({
+    "p", "div", "span", "strong", "b", "em", "i", "u", "s", "del",
+    "h1", "h2", "h3", "h4", "h5", "h6", "ul", "ol", "li", "blockquote",
+    "pre", "code", "a", "br", "hr",
+})
+_NOTE_HTML_BLOCK_TAGS = frozenset({
+    "p", "div", "h1", "h2", "h3", "h4", "h5", "h6", "ul", "ol", "li", "blockquote", "pre",
+})
+
+
+class _FavNoteHtmlParser(HTMLParser):
+    """Strict allowlist HTML parser for WeChat `WeNoteHtmlFile` bodies (never outputs raw HTML)."""
+
+    def __init__(self, by_html_id: dict[str, str]):
+        super().__init__(convert_charrefs=True)
+        self.by_html_id = by_html_id
+        self.root_children: list[dict[str, Any]] = []
+        self.referenced_ids: list[str] = []
+        self._referenced_set: set[str] = set()
+        self.links: list[str] = []
+        # Each stack entry: (tag_name, node_or_None)
+        self._stack: list[tuple[str, dict[str, Any] | None]] = []
+        self._skip_depth: int = 0
+
+    def _current_children(self) -> list[dict[str, Any]]:
+        for _, node in reversed(self._stack):
+            if node is not None:
+                return node["children"]
+        return self.root_children
+
+    def _match_placeholder(self, tag: str, attr_map: dict[str, str]) -> str | None:
+        id_val = (attr_map.get("id") or "").strip()
+        if id_val and id_val in self.by_html_id:
+            return self.by_html_id[id_val]
+        if tag in ("object", "wx-object"):
+            name_val = (attr_map.get("name") or "").strip()
+            if name_val and name_val in self.by_html_id:
+                return self.by_html_id[name_val]
+        return None
+
+    def _open_tag(self, tag: str, attrs: list[tuple[str, str | None]], *, self_closing: bool) -> None:
+        t = (tag or "").strip().lower()
+        if not t:
+            return
+        is_void = self_closing or (t in _NOTE_HTML_VOID_TAGS)
+        if self._skip_depth > 0:
+            if not is_void:
+                self._skip_depth += 1
+            return
+
+        attr_map = {(k or "").strip().lower(): (v or "") for k, v in attrs if k}
+        matched_did = self._match_placeholder(t, attr_map)
+        if matched_did is not None:
+            if matched_did not in self._referenced_set:
+                self._referenced_set.add(matched_did)
+                self.referenced_ids.append(matched_did)
+                self._current_children().append({"type": "attachment", "dataId": matched_did})
+            if not is_void:
+                self._skip_depth = 1
+            return
+
+        if t in _NOTE_HTML_SKIP_SUBTREE_TAGS:
+            if not is_void:
+                self._skip_depth = 1
+            return
+
+        if t == "br" or t == "hr":
+            self._current_children().append({"type": "el", "tag": t, "children": []})
+            return
+
+        if t == "a":
+            href = (attr_map.get("href") or "").strip()
+            if href.lower().startswith(("http://", "https://")):
+                node: dict[str, Any] = {"type": "el", "tag": "a", "href": href, "children": []}
+                if href not in self.links:
+                    self.links.append(href)
+                self._current_children().append(node)
+                if not is_void:
+                    self._stack.append((t, node))
+            elif not is_void:
+                self._stack.append((t, None))
+            return
+
+        if t in _NOTE_HTML_ALLOWED_TAGS:
+            node = {"type": "el", "tag": t, "children": []}
+            self._current_children().append(node)
+            if not is_void:
+                self._stack.append((t, node))
+            return
+
+        # Unknown non-dangerous wrapper tags (html, body, section, font, etc.): unwrap children.
+        if not is_void:
+            self._stack.append((t, None))
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self._open_tag(tag, attrs, self_closing=False)
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self._open_tag(tag, attrs, self_closing=True)
+
+    def handle_endtag(self, tag: str) -> None:
+        t = (tag or "").strip().lower()
+        if not t or t in _NOTE_HTML_VOID_TAGS:
+            return
+        if self._skip_depth > 0:
+            self._skip_depth -= 1
+            return
+        for idx in range(len(self._stack) - 1, -1, -1):
+            if self._stack[idx][0] == t:
+                del self._stack[idx:]
+                break
+
+    def handle_data(self, data: str) -> None:
+        if self._skip_depth > 0 or not data:
+            return
+        cleaned = data.replace("\ufffc", "")
+        if not cleaned:
+            return
+        children = self._current_children()
+        if children and children[-1].get("type") == "text":
+            children[-1]["text"] += cleaned
+        else:
+            children.append({"type": "text", "text": cleaned})
+
+
+def _extract_plain_text_from_note_nodes(nodes: list[dict[str, Any]]) -> str:
+    """Recover lossless plain text from sanitized WeChat note AST nodes."""
+    lines: list[str] = []
+    inline_buf: list[str] = []
+
+    def flush_inline() -> None:
+        if inline_buf:
+            chunk = "".join(inline_buf).replace("\r\n", "\n").replace("\r", "\n")
+            lines.extend(chunk.split("\n"))
+            inline_buf.clear()
+
+    def walk(items: list[dict[str, Any]]) -> None:
+        for n in items:
+            ntype = n.get("type")
+            if ntype == "attachment":
+                continue
+            if ntype == "text":
+                txt = str(n.get("text") or "").replace("\ufffc", "")
+                if txt:
+                    inline_buf.append(txt)
+                continue
+            if ntype != "el":
+                continue
+            tag = str(n.get("tag") or "")
+            if tag == "br":
+                if inline_buf:
+                    flush_inline()
+                else:
+                    lines.append("")
+                continue
+            if tag == "hr":
+                flush_inline()
+                continue
+            if tag in _NOTE_HTML_BLOCK_TAGS:
+                flush_inline()
+                walk(n.get("children") or [])
+                flush_inline()
+            else:
+                walk(n.get("children") or [])
+
+    walk(nodes)
+    flush_inline()
+    return "\n".join(lines)
+
+
+def _nodes_have_visible_content(nodes: list[dict[str, Any]]) -> bool:
+    for n in nodes:
+        ntype = n.get("type")
+        if ntype == "attachment":
+            return True
+        if ntype == "text" and str(n.get("text") or "").strip():
+            return True
+        if ntype == "el":
+            if n.get("tag") == "hr":
+                return True
+            if _nodes_have_visible_content(n.get("children") or []):
+                return True
+    return False
+
+
+def parse_fav_note_html(raw_html: str, visible_data_items: list[dict[str, Any]]) -> dict[str, Any]:
+    """Sanitize a WeChat `WeNoteHtmlFile` HTML document into a safe render AST + lossless plain text."""
+    by_html_id: dict[str, str] = {}
+    ordered_visible_ids: list[str] = []
+    for d in visible_data_items:
+        if not isinstance(d, dict):
+            continue
+        did = str(d.get("dataId") or "").strip()
+        hid = str(d.get("htmlId") or "").strip()
+        if did:
+            if did not in ordered_visible_ids:
+                ordered_visible_ids.append(did)
+            if hid:
+                by_html_id.setdefault(hid, did)
+            by_html_id.setdefault(did, did)
+
+    parser = _FavNoteHtmlParser(by_html_id)
+    parser.feed(str(raw_html or ""))
+    parser.close()
+
+    referenced_set = set(parser.referenced_ids)
+    trailing_ids = [did for did in ordered_visible_ids if did not in referenced_set]
+    plain_text = _extract_plain_text_from_note_nodes(parser.root_children)
+    return {
+        "nodes": parser.root_children,
+        "referencedDataIds": parser.referenced_ids,
+        "trailingDataIds": trailing_ids,
+        "plainText": plain_text,
+        "hasVisibleContent": _nodes_have_visible_content(parser.root_children),
+        "links": parser.links,
     }
 
 

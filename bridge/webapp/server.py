@@ -105,8 +105,17 @@ class WebApp(
         self._moments_notices_read_supported_cache: tuple[bool, float] | None = None
         self._moments_share_drafts: OrderedDict[str, dict] = OrderedDict()
         self._favorites_note_supported_cache: tuple[bool, float] | None = None
+        self._favorites_v45_supported_cache: tuple[bool, float] | None = None
         self._fav_note_summary_cache: OrderedDict[tuple[int, int], str] = OrderedDict()
         self._fav_note_full_text: OrderedDict[int, tuple[int, str]] = OrderedDict()
+        self._fav_allowed_items: OrderedDict[str, dict[tuple[int, str], dict]] = OrderedDict()
+        self._fav_allowed_channels: OrderedDict[str, set[int]] = OrderedDict()
+        self._fav_allowed_uploads: OrderedDict[str, dict[str, dict]] = OrderedDict()
+        self._fav_preview_cache: OrderedDict[tuple[int, int], dict] = OrderedDict()
+        self._fav_note_html_cache: OrderedDict[tuple[int, int], dict] = OrderedDict()
+        self._fav_media_cache: OrderedDict[tuple[int, str, str], tuple[bytes, str, str, float]] = OrderedDict()
+        self._fav_media_cache_bytes: int = 0
+        self._fav_item_locks: dict[tuple[int, str, str], asyncio.Lock] = {}
         self._contact_entries: OrderedDict[str, tuple[str, str]] = OrderedDict()
         self._group_entries: OrderedDict[str, tuple[str, str]] = OrderedDict()
         self._group_allowed_avatars: OrderedDict[str, set[str]] = OrderedDict()
@@ -145,6 +154,9 @@ class WebApp(
         app.router.add_get(p + "/moments/{eid}/draft-cover/{did}", self._moments_draft_cover)
         app.router.add_get(p + "/favorites/{eid}", self._favorites_page)
         app.router.add_post(p + "/favorites/{eid}/data", self._favorites_data)
+        app.router.add_post(p + "/favorites/{eid}/upload", self._favorites_upload)
+        app.router.add_get(p + "/favorites/{eid}/item/{fid}/{data_id}/media", self._favorites_item_media)
+        app.router.add_get(p + "/favorites/{eid}/channels/{fid}/content", self._favorites_channels_media)
         app.router.add_get(p + "/contact/{eid}", self._contact_page)
         app.router.add_post(p + "/contact/{eid}/data", self._contact_data)
         app.router.add_get(p + "/contact/{eid}/avatar/{uid}", self._contact_avatar)
@@ -262,8 +274,13 @@ class WebApp(
         self._moments_share_post_supported_cache = None
         self._moments_notices_read_supported_cache = None
         self._favorites_note_supported_cache = None
+        self._favorites_v45_supported_cache = None
         self._fav_note_summary_cache.clear()
         self._fav_note_full_text.clear()
+        self._fav_preview_cache.clear()
+        self._fav_note_html_cache.clear()
+        self._fav_media_cache.clear()
+        self._fav_media_cache_bytes = 0
 
     async def _health(self, request: web.Request) -> web.Response:
         return web.Response(text="ok")

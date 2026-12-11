@@ -21,6 +21,8 @@ from bridge.favorites import (
     extract_fav_note_info,
     fav_note_abstract,
     fav_note_html_byte_len,
+    parse_fav_note_html,
+    validate_fav_note_blocks,
     validate_fav_note_text,
     validate_fav_tag_name,
 )
@@ -42,6 +44,13 @@ class FavDaemon(FakeDaemon):
         self.note_edit_override: dict | None = None
         self.http_error: tuple[int, str] | None = None
         self._next_tag_id: int = 50
+        self.fav_item_assets: dict[tuple[int, str], list[dict]] = {}
+        self.fav_media_blobs: dict[str, tuple[bytes, str, bytes | None, str | None]] = {}
+        self.fav_channels_blobs: dict[tuple[int, str], tuple[bytes, str]] = {}
+        self.fav_uploads: dict[str, dict] = {}
+        self._next_upload_id: int = 1
+        self._next_job_id: int = 1
+        self.fav_media_jobs: dict[str, dict] = {}
 
     def add_fav_tag(self, tid: int, name: str, count: int = 1) -> dict:
         t = {"id": tid, "name": name, "itemCount": count}
@@ -64,6 +73,7 @@ class FavDaemon(FakeDaemon):
         location: dict | None = None,
         data_items: list[dict] | None = None,
         chat_history: list[dict] | None = None,
+        channels: dict | None = None,
     ) -> dict:
         item = {
             "id": fid,
@@ -80,6 +90,7 @@ class FavDaemon(FakeDaemon):
             "location": location,
             "dataItems": data_items or [],
             "chatHistory": chat_history,
+            "channels": channels,
         }
         self.fav_items.append(item)
         self.fav_by_id[fid] = item
@@ -135,8 +146,76 @@ class FavDaemon(FakeDaemon):
         if not rest:
             return super().handler(request)
         m = request.method
-        body = json.loads(request.content) if request.content else None
+        ct_hdr = (request.headers.get("content-type") or "").lower()
+        body = json.loads(request.content) if (request.content and "json" in ct_hdr) else None
         params = dict(request.url.params)
+
+        if rest == ["uploads"] and m == "POST":
+            self.calls.append((m, "uploads", None, params))
+            if self.http_error:
+                st, code = self.http_error
+                return httpx.Response(st, json={"error": {"code": code}})
+            uid = f"up_{self._next_upload_id}"
+            self._next_upload_id += 1
+            self.fav_uploads[uid] = {"id": uid, "bytes": bytes(request.content)}
+            return httpx.Response(201, json={"id": uid})
+
+        if len(rest) == 5 and rest[0] == "favorites" and rest[2] == "items" and rest[4] == "media" and m == "GET":
+            fid = int(rest[1])
+            did = rest[3]
+            self.calls.append((m, f"favorites/{fid}/items/{did}/media", None, params))
+            if self.http_error:
+                st, code = self.http_error
+                return httpx.Response(st, json={"error": {"code": code}})
+            items = self.fav_item_assets.get((fid, did), [])
+            return httpx.Response(200, json={"items": items})
+
+        if len(rest) == 5 and rest[0] == "favorites" and rest[2] == "items" and rest[4] == "media-transfers" and m == "POST":
+            fid = int(rest[1])
+            did = rest[3]
+            self.calls.append((m, f"favorites/{fid}/items/{did}/media-transfers", body, params))
+            if self.http_error:
+                st, code = self.http_error
+                return httpx.Response(st, json={"error": {"code": code}})
+            assets = self.fav_item_assets.get((fid, did), [])
+            aid = (body or {}).get("assetId")
+            qual = (body or {}).get("quality")
+            for a in assets:
+                if (aid and a.get("id") == aid) or (not aid and (qual in (None, "best") or a.get("variant") == qual)):
+                    if a.get("state") == "pending":
+                        a["state"] = "available"
+                        a["actualVariant"] = a.get("variant")
+            jid = f"fjob_{self._next_job_id}"
+            self._next_job_id += 1
+            job = {"id": jid, "state": "available", "reason": None, "retryable": False}
+            self.fav_media_jobs[jid] = job
+            return httpx.Response(202, json=job)
+
+        if len(rest) == 2 and rest[0] == "media-jobs" and m == "GET":
+            job = self.fav_media_jobs.get(rest[1])
+            if job is not None:
+                return httpx.Response(200, json=job)
+
+        if len(rest) == 3 and rest[0] == "media" and rest[2] == "content" and m == "GET":
+            aid = rest[1]
+            blob = self.fav_media_blobs.get(aid)
+            if blob is not None:
+                raw_b, mime, prev_b, prev_mime = blob
+                if params.get("representation") == "preview" and prev_b is not None:
+                    data_b, ct = prev_b, prev_mime or "image/jpeg"
+                else:
+                    data_b, ct = raw_b, mime
+                return self._serve_range_bytes(request, data_b, ct, etag=f'"asset-{aid}"')
+
+        if len(rest) == 4 and rest[0] == "favorites" and rest[2] == "channels" and rest[3] == "content" and m == "GET":
+            fid = int(rest[1])
+            variant = params.get("variant") or "full"
+            self.calls.append((m, f"favorites/{fid}/channels/content", None, params))
+            blob = self.fav_channels_blobs.get((fid, variant))
+            if blob is None:
+                return httpx.Response(404, json={"error": {"code": "channels_post_unavailable"}})
+            data_b, ct = blob
+            return self._serve_range_bytes(request, data_b, ct, etag=f'"ch-{fid}-{variant}"')
 
         if rest == ["favorites"] and m == "GET":
             self.calls.append((m, "favorites", body, params))
@@ -168,11 +247,31 @@ class FavDaemon(FakeDaemon):
                 return httpx.Response(200, json={"id": None, "favorite": None, **self.change_override})
             new_id = max((it["id"] for it in self.fav_items), default=200) + 1
             if body and isinstance(body.get("note"), dict):
-                note_raw = str(body["note"].get("text") or "")
-                _, nerr = validate_fav_note_text(note_raw)
-                if nerr:
-                    return httpx.Response(400, json={"error": {"code": "invalid_favorite_text"}})
-                created = self.add_native_note(new_id, note_raw)
+                note_obj = body["note"]
+                if "blocks" in note_obj:
+                    clean_blks, combined_txt, berr = validate_fav_note_blocks(note_obj["blocks"], allow_existing=False)
+                    if berr:
+                        return httpx.Response(400, json={"error": {"code": "invalid_favorite_note"}})
+                    extra_items = []
+                    for idx, blk in enumerate(clean_blks, 1):
+                        if blk["kind"] in ("image", "video", "file"):
+                            extra_items.append({
+                                "type": blk["kind"],
+                                "dataId": f"new_{new_id}_{idx}",
+                                "htmlId": f"WeNote_{idx}",
+                                "title": f"att_{idx}",
+                                "format": "jpg" if blk["kind"] == "image" else ("mp4" if blk["kind"] == "video" else "pdf"),
+                                "size": 1024,
+                            })
+                    created = self.add_native_note(new_id, combined_txt or " ", extra_data_items=extra_items)
+                    created["dataItems"][0]["dataId"] = f"body_{new_id}"
+                    created["dataItems"][0]["htmlId"] = "WeNoteHtmlFile"
+                else:
+                    note_raw = str(note_obj.get("text") or "")
+                    _, nerr = validate_fav_note_text(note_raw)
+                    if nerr:
+                        return httpx.Response(400, json={"error": {"code": "invalid_favorite_text"}})
+                    created = self.add_native_note(new_id, note_raw)
             elif body and body.get("text"):
                 created = self.add_fav(new_id, "text", title=body["text"], description="")
             else:
@@ -191,10 +290,6 @@ class FavDaemon(FakeDaemon):
             if self.http_error:
                 st, code = self.http_error
                 return httpx.Response(st, json={"error": {"code": code}})
-            new_text = str((body or {}).get("text") or "")
-            _, nerr = validate_fav_note_text(new_text)
-            if nerr:
-                return httpx.Response(400, json={"error": {"code": "invalid_favorite_text"}})
             item = self.fav_by_id.get(fid)
             if item is None:
                 return httpx.Response(404, json={"error": {"code": "favorite_not_found"}})
@@ -202,30 +297,64 @@ class FavDaemon(FakeDaemon):
                 return httpx.Response(400, json={"error": {"code": "favorite_not_a_note"}})
             if item.get("status") == "pending":
                 return httpx.Response(409, json={"error": {"code": "favorite_details_incomplete"}})
-            if not extract_fav_note_info(item)["is_plain_editable"]:
-                return httpx.Response(400, json={"error": {"code": "unsupported_favorite_note"}})
+            has_blocks = isinstance(body, dict) and "blocks" in body
+            if has_blocks:
+                clean_blks, new_text, berr = validate_fav_note_blocks(body["blocks"], allow_existing=True)
+                if berr:
+                    return httpx.Response(400, json={"error": {"code": "invalid_favorite_note"}})
+                if not extract_fav_note_info(item)["is_rich_editable"]:
+                    return httpx.Response(400, json={"error": {"code": "unsupported_favorite_note"}})
+            else:
+                new_text = str((body or {}).get("text") or "")
+                _, nerr = validate_fav_note_text(new_text)
+                if nerr:
+                    return httpx.Response(400, json={"error": {"code": "invalid_favorite_text"}})
+                if not extract_fav_note_info(item)["is_plain_editable"]:
+                    return httpx.Response(400, json={"error": {"code": "unsupported_favorite_note"}})
+                clean_blks = []
             if self.note_edit_override is not None:
                 return httpx.Response(200, json={"id": fid, **self.note_edit_override})
             html_size = fav_note_html_byte_len(new_text)
             abstract = fav_note_abstract(new_text)
-            item["dataItems"] = [
+            new_items = [
                 {
                     "type": "file",
                     "typeCode": 8,
+                    "dataId": f"body_{fid}",
+                    "htmlId": "WeNoteHtmlFile",
                     "title": f"{fid:032x}.htm",
                     "description": f"{html_size}B",
                     "format": ".htm",
                     "size": html_size,
                 },
-                {
+            ]
+            if abstract:
+                new_items.append({
                     "type": "text",
                     "typeCode": 1,
                     "title": None,
                     "description": abstract,
                     "format": None,
                     "size": None,
-                },
-            ]
+                })
+            if has_blocks:
+                old_by_id = {str(d.get("dataId") or ""): d for d in (item.get("dataItems") or []) if isinstance(d, dict)}
+                for idx, blk in enumerate(clean_blks, 1):
+                    if blk["kind"] == "existing":
+                        prev_d = old_by_id.get(blk["dataId"])
+                        if prev_d is None:
+                            return httpx.Response(404, json={"error": {"code": "favorite_note_item_not_found"}})
+                        new_items.append(dict(prev_d))
+                    elif blk["kind"] in ("image", "video", "file"):
+                        new_items.append({
+                            "type": blk["kind"],
+                            "dataId": f"ed_{fid}_{idx}",
+                            "htmlId": f"WeNote_{idx}",
+                            "title": f"uploaded_{idx}",
+                            "format": "mp4" if blk["kind"] == "video" else ("jpg" if blk["kind"] == "image" else "bin"),
+                            "size": 2048,
+                        })
+            item["dataItems"] = new_items
             item["updatedAt"] = int(item.get("updatedAt") or 0) + 60
             self.fav_items = [item] + [it for it in self.fav_items if it["id"] != fid]
             return httpx.Response(200, json={
@@ -322,6 +451,43 @@ class FavDaemon(FakeDaemon):
             return httpx.Response(200, json={"id": tid, "outcome": "applied", "serviceCode": None, "profileError": None})
 
         return super().handler(request)
+
+    @staticmethod
+    def _serve_range_bytes(request: httpx.Request, data_b: bytes, ct: str, *, etag: str) -> httpx.Response:
+        if request.headers.get("if-none-match") == etag:
+            return httpx.Response(304, headers={"ETag": etag})
+        rng = request.headers.get("range")
+        total = len(data_b)
+        if rng and rng.startswith("bytes="):
+            spec = rng[6:].split(",", 1)[0].strip()
+            s_part, _, e_part = spec.partition("-")
+            start = int(s_part) if s_part else 0
+            end = int(e_part) if e_part else total - 1
+            if start >= total or end < start:
+                return httpx.Response(416, headers={"Content-Range": f"bytes */{total}", "ETag": etag})
+            end = min(end, total - 1)
+            chunk = data_b[start:end + 1]
+            return httpx.Response(
+                206,
+                content=chunk,
+                headers={
+                    "Content-Type": ct,
+                    "Content-Range": f"bytes {start}-{end}/{total}",
+                    "Content-Length": str(len(chunk)),
+                    "Accept-Ranges": "bytes",
+                    "ETag": etag,
+                },
+            )
+        return httpx.Response(
+            200,
+            content=data_b,
+            headers={
+                "Content-Type": ct,
+                "Content-Length": str(total),
+                "Accept-Ranges": "bytes",
+                "ETag": etag,
+            },
+        )
 
 
 class FavoritesTests(unittest.IsolatedAsyncioTestCase):
@@ -1469,6 +1635,379 @@ class FavoritesMiniAppTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(detail["item"]["dataItems"]), 1)
         self.assertEqual(detail["item"]["dataItems"][0]["dataId"], "img_310")
         self.assertEqual(detail["item"]["dataItems"][0]["htmlId"], "WeNote_1")
+
+    def test_v45_parse_fav_note_html_sanitization_and_blocks_validation(self):
+        # 1) Strict sanitization strips scripts/iframes/svg/img/javascript: links & resolves inline/trailing placeholders
+        raw_html = (
+            '<html><head><title>x</title><script>alert(1)</script></head><body>'
+            '<p>第一行<b>加粗</b></p>'
+            '<br/>'
+            '<p><a href="javascript:alert(2)">危险链接</a> <a href="https://example.com/ok">安全链接</a></p>'
+            '<iframe src="https://evil.test">nope</iframe>'
+            '<img src="https://evil.test/track.png" onerror="alert(3)">'
+            '<wx-object name="WeNote_1"/>'
+            '<div id="WeNote_2"><span>内部占位符</span></div>'
+            '<p>结尾段</p>'
+            '</body></html>'
+        )
+        visible = [
+            {"dataId": "d_img", "htmlId": "WeNote_1", "type": "image"},
+            {"dataId": "d_vid", "htmlId": "WeNote_2", "type": "video"},
+            {"dataId": "d_trail", "htmlId": "WeNote_3", "type": "file"},
+        ]
+        parsed = parse_fav_note_html(raw_html, visible)
+        self.assertTrue(parsed["hasVisibleContent"])
+        self.assertEqual(parsed["referencedDataIds"], ["d_img", "d_vid"])
+        self.assertEqual(parsed["trailingDataIds"], ["d_trail"])
+        self.assertEqual(parsed["links"], ["https://example.com/ok"])
+        dumped = json.dumps(parsed["nodes"], ensure_ascii=False)
+        self.assertNotIn("alert(1)", dumped)
+        self.assertNotIn("javascript:", dumped)
+        self.assertNotIn("evil.test", dumped)
+        self.assertNotIn("内部占位符", dumped)
+        self.assertIn('"type": "attachment"', dumped)
+        self.assertEqual(parsed["plainText"], "第一行加粗\n\n危险链接 安全链接\n结尾段")
+
+        # 2) Lossless blank-line recovery matches both `<p>a</p><br/><p>b</p>` and `<p>a</p><p><br/></p><p>b</p>`
+        self.assertEqual(parse_fav_note_html("<p>a</p><br/><p>b</p>", [])["plainText"], "a\n\nb")
+        self.assertEqual(parse_fav_note_html("<p>a</p><p><br/></p><p>b</p>", [])["plainText"], "a\n\nb")
+
+        # 3) Rich blocks validation enforces media-only support, existing restriction, and 30-item limit
+        blks, txt, err = validate_fav_note_blocks([{"kind": "image", "sourceId": "up_1"}], allow_existing=False)
+        self.assertIsNone(err)
+        self.assertEqual(blks, [{"kind": "image", "sourceId": "up_1"}])
+        self.assertEqual(txt, "")
+        self.assertIsNotNone(validate_fav_note_blocks([{"kind": "existing", "dataId": "d1"}], allow_existing=False)[2])
+        self.assertIsNone(validate_fav_note_blocks([{"kind": "existing", "dataId": "d1"}], allow_existing=True)[2])
+        self.assertIsNotNone(
+            validate_fav_note_blocks([{"kind": "file", "sourceId": f"u{i}"} for i in range(31)], allow_existing=False)[2]
+        )
+        self.assertIsNotNone(validate_fav_note_blocks([{"kind": "text", "text": "  \n "}], allow_existing=False)[2])
+
+    async def test_v45_favorites_media_proxy_channels_and_full_note_html(self):
+        self.daemon.daemon_version = "4.5.0"
+        self.b.wx._daemon_version = None
+        self.b.web_app.invalidate_all_caches()
+
+        # CSP includes media-src for inline video playback
+        async with self.http.get(f"{self.base}/?tgWebAppStartParam=f_list") as r:
+            self.assertEqual(r.status, 200)
+            self.assertIn("media-src 'self' blob:", r.headers.get("Content-Security-Policy", ""))
+
+        # Setup v4.5.0 favorites: image (WXGF with JPEG preview), video (Range), file (download), Channels video & live, and >800-char rich note
+        jpeg_bytes = b"\xff\xd8\xff\xe0" + b"\x00" * 32
+        video_bytes = b"0123456789ABCDEF" * 4
+        pdf_bytes = b"%PDF-1.7 sample file content"
+        self.daemon.add_fav(
+            401, "image", title="风景.jpg",
+            data_items=[{"type": "image", "dataId": "img_401", "title": "风景.jpg", "format": "jpg", "size": len(jpeg_bytes)}],
+        )
+        self.daemon.fav_item_assets[(401, "img_401")] = [
+            {"id": "a_401_t", "variant": "thumbnail", "actualVariant": "thumbnail", "state": "pending", "retryable": True,
+             "contentType": "image/x-wxgf", "preview": {"contentType": "image/jpeg"}, "byteLength": len(jpeg_bytes)},
+            {"id": "a_401_o", "variant": "original", "actualVariant": "original", "state": "available",
+             "contentType": "image/jpeg", "byteLength": len(jpeg_bytes), "filename": "风景.jpg"},
+        ]
+        self.daemon.fav_media_blobs["a_401_t"] = (b"wxgf_raw", "image/x-wxgf", jpeg_bytes, "image/jpeg")
+        self.daemon.fav_media_blobs["a_401_o"] = (jpeg_bytes, "image/jpeg", None, None)
+
+        self.daemon.add_fav(
+            402, "video", title="短片.mp4",
+            data_items=[{"type": "video", "dataId": "vid_402", "title": "短片.mp4", "format": "mp4", "size": len(video_bytes)}],
+        )
+        self.daemon.fav_item_assets[(402, "vid_402")] = [
+            {"id": "a_402_t", "variant": "thumbnail", "actualVariant": "thumbnail", "state": "available",
+             "contentType": "image/jpeg", "byteLength": len(jpeg_bytes)},
+            {"id": "a_402_o", "variant": "original", "actualVariant": "original", "state": "available",
+             "contentType": "video/mp4", "byteLength": len(video_bytes), "filename": "短片.mp4"},
+        ]
+        self.daemon.fav_media_blobs["a_402_t"] = (jpeg_bytes, "image/jpeg", None, None)
+        self.daemon.fav_media_blobs["a_402_o"] = (video_bytes, "video/mp4", None, None)
+
+        self.daemon.add_fav(
+            403, "file", title="报告.pdf",
+            data_items=[{"type": "file", "dataId": "doc_403", "title": "报告.pdf", "format": "pdf", "size": len(pdf_bytes)}],
+        )
+        self.daemon.fav_item_assets[(403, "doc_403")] = [
+            {"id": "a_403_o", "variant": "original", "actualVariant": "original", "state": "available",
+             "contentType": "application/pdf", "byteLength": len(pdf_bytes), "filename": "报告.pdf"},
+        ]
+        self.daemon.fav_media_blobs["a_403_o"] = (pdf_bytes, "application/pdf", None, None)
+
+        self.daemon.add_fav(
+            404, "channels", title="海边日落",
+            channels={"kind": "video", "author": "摄影师", "description": "海边日落延时", "durationSeconds": 42,
+                      "hasCover": True, "playable": True, "liveStatus": None},
+        )
+        self.daemon.fav_channels_blobs[(404, "thumb")] = (jpeg_bytes, "image/jpeg")
+        self.daemon.fav_channels_blobs[(404, "full")] = (video_bytes, "video/mp4")
+
+        self.daemon.add_fav(
+            405, "channels", title="晚间直播",
+            channels={"kind": "live", "author": "主播A", "description": "技术分享直播", "durationSeconds": None,
+                      "hasCover": True, "playable": False, "liveStatus": "live"},
+        )
+        self.daemon.fav_channels_blobs[(405, "thumb")] = (jpeg_bytes, "image/jpeg")
+
+        long_full_text = "超长完整段落：" + ("测试文字" * 240)
+        self.assertGreater(len(long_full_text), 900)
+        note_html = f"<p>{long_full_text}</p><wx-object name=\"WeNote_1\"/><p>收尾[呲牙]</p>"
+        self.daemon.add_fav(
+            406, "note",
+            data_items=[
+                {"type": "file", "dataId": "body_406", "htmlId": "WeNoteHtmlFile", "title": "note.htm", "format": ".htm",
+                 "size": len(note_html.encode())},
+                {"type": "text", "dataId": "txt_406", "description": long_full_text[:800]},
+                {"type": "image", "dataId": "img_406", "htmlId": "WeNote_1", "title": "图1.jpg", "format": "jpg", "size": 512},
+                {"type": "file", "dataId": "doc_406", "htmlId": "WeNote_2", "title": "附件.pdf", "format": "pdf", "size": 2048},
+            ],
+        )
+        self.daemon.fav_item_assets[(406, "body_406")] = [
+            {"id": "a_406_html", "variant": "original", "actualVariant": "original", "state": "available",
+             "contentType": "text/html", "byteLength": len(note_html.encode())},
+        ]
+        self.daemon.fav_media_blobs["a_406_html"] = (note_html.encode("utf-8"), "text/html", None, None)
+
+        # 1) List exposes mediaSupported/richNoteSupported and hydrated thumbnails
+        good_init = _make_init_data(self.bot_token, 999)
+        async with self.http.post(
+            f"{self.base}/favorites/list/data",
+            json={"action": "list", "limit": 50, "initData": good_init},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            ldata = await r.json()
+        ticket = ldata["ticket"]
+        self.assertTrue(ldata["mediaSupported"])
+        self.assertTrue(ldata["richNoteSupported"])
+        by_id = {x["id"]: x for x in ldata["items"]}
+        self.assertIn("/favorites/list/item/401/img_401/media?variant=thumb", by_id[401]["thumbUrl"])
+        self.assertIn("/favorites/list/channels/404/content?variant=thumb", by_id[404]["thumbUrl"])
+        self.assertEqual(by_id[405]["channels"]["liveStatus"], "live")
+
+        # 2) Image thumbnail triggers transfer job & serves JPEG preview for WXGF
+        async with self.http.get(f"http://127.0.0.1:{self.b.web_app.bound_port}{by_id[401]['thumbUrl']}") as r:
+            self.assertEqual(r.status, 200)
+            self.assertEqual(r.headers.get("Content-Type"), "image/jpeg")
+            self.assertEqual(await r.read(), jpeg_bytes)
+
+        # 3) Video detail + Range 206 streaming + 416 handling + allowlist 403
+        async with self.http.post(
+            f"{self.base}/favorites/list/data",
+            json={"action": "detail", "favId": 402, "ticket": ticket},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            d402 = await r.json()
+        vid_url = d402["item"]["dataItems"][0]["mediaUrl"]
+        async with self.http.get(
+            f"http://127.0.0.1:{self.b.web_app.bound_port}{vid_url}",
+            headers={"Range": "bytes=0-7"},
+        ) as r:
+            self.assertEqual(r.status, 206)
+            self.assertEqual(r.headers.get("Content-Range"), f"bytes 0-7/{len(video_bytes)}")
+            self.assertEqual(await r.read(), video_bytes[:8])
+        async with self.http.get(
+            f"http://127.0.0.1:{self.b.web_app.bound_port}{vid_url}",
+            headers={"Range": "bytes=9999-10000"},
+        ) as r:
+            self.assertEqual(r.status, 416)
+        async with self.http.get(
+            f"{self.base}/favorites/list/item/402/unlisted_id/media?ticket={ticket}",
+        ) as r:
+            self.assertEqual(r.status, 403)
+
+        # 4) File download sets Content-Disposition attachment
+        async with self.http.post(
+            f"{self.base}/favorites/list/data",
+            json={"action": "detail", "favId": 403, "ticket": ticket},
+        ) as r:
+            d403 = await r.json()
+        dl_url = d403["item"]["dataItems"][0]["downloadUrl"]
+        async with self.http.get(f"http://127.0.0.1:{self.b.web_app.bound_port}{dl_url}") as r:
+            self.assertEqual(r.status, 200)
+            self.assertIn("attachment", r.headers.get("Content-Disposition", ""))
+            self.assertEqual(await r.read(), pdf_bytes)
+
+        # 5) Channels video detail + Range 206 stream + unauthorized 403
+        async with self.http.post(
+            f"{self.base}/favorites/list/data",
+            json={"action": "detail", "favId": 404, "ticket": ticket},
+        ) as r:
+            d404 = await r.json()
+        ch_vid_url = d404["item"]["channels"]["videoUrl"]
+        async with self.http.get(
+            f"http://127.0.0.1:{self.b.web_app.bound_port}{ch_vid_url}",
+            headers={"Range": "bytes=4-11"},
+        ) as r:
+            self.assertEqual(r.status, 206)
+            self.assertEqual(await r.read(), video_bytes[4:12])
+        async with self.http.get(f"{self.base}/favorites/list/channels/9999/content?ticket={ticket}") as r:
+            self.assertEqual(r.status, 403)
+
+        # 6) Rich note detail downloads WeNoteHtmlFile, clears noteAbstractTruncated, exposes editableAttachments
+        async with self.http.post(
+            f"{self.base}/favorites/list/data",
+            json={"action": "detail", "favId": 406, "ticket": ticket},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            d406 = await r.json()
+        it406 = d406["item"]
+        self.assertTrue(it406["canEditNote"])
+        self.assertTrue(it406["canEditRichNote"])
+        self.assertFalse(it406["noteAbstractTruncated"])
+        self.assertIn(long_full_text, it406["editableNoteText"])
+        self.assertIn("收尾[呲牙]", it406["editableNoteText"])
+        self.assertIn("😁", it406["noteText"])
+        self.assertEqual(it406["noteHtmlTree"]["trailingDataIds"], ["doc_406"])
+        self.assertEqual([a["dataId"] for a in it406["editableAttachments"]], ["img_406", "doc_406"])
+
+        # 7) Expired item media maps to HTTP 410
+        self.daemon.fav_item_assets[(403, "doc_403")] = [
+            {"id": "a_403_exp", "variant": "original", "state": "expired", "reason": "media_expired", "retryable": False},
+        ]
+        async with self.http.get(f"http://127.0.0.1:{self.b.web_app.bound_port}{dl_url}") as r:
+            self.assertEqual(r.status, 410)
+            self.assertIn("已过期", (await r.json())["error"])
+
+    async def test_v45_favorites_upload_and_rich_note_blocks_create_and_edit(self):
+        from bridge.web import load_text
+
+        self.daemon.daemon_version = "4.5.0"
+        self.b.wx._daemon_version = None
+        self.b.web_app.invalidate_all_caches()
+
+        # WeChatClient validation rejects specifying both text and blocks
+        with self.assertRaises(ValueError):
+            await self.b.wx.add_favorite(note_text="a", note_blocks=[{"kind": "text", "text": "b"}])
+        with self.assertRaises(ValueError):
+            await self.b.wx.edit_favorite_note(1, "a", blocks=[{"kind": "text", "text": "b"}])
+
+        good_init = _make_init_data(self.bot_token, 999)
+        async with self.http.post(
+            f"{self.base}/favorites/list/data",
+            json={"action": "list", "initData": good_init},
+        ) as r:
+            ticket = (await r.json())["ticket"]
+
+        # 1) Upload validation: unauthorized, empty, oversize image (413), valid image & video
+        async with self.http.post(f"{self.base}/favorites/list/upload?kind=image&filename=a.jpg", data=b"abc") as r:
+            self.assertEqual(r.status, 403)
+        async with self.http.post(
+            f"{self.base}/favorites/list/upload?kind=image&filename=empty.jpg",
+            headers={"X-Favorites-Ticket": ticket, "Content-Type": "image/jpeg"},
+            data=b"",
+        ) as r:
+            self.assertEqual(r.status, 400)
+        async with self.http.post(
+            f"{self.base}/favorites/list/upload?kind=image&filename=huge.jpg",
+            headers={
+                "X-Favorites-Ticket": ticket,
+                "Content-Type": "image/jpeg",
+                "Content-Length": str(30 * 1024 * 1024),
+                "Connection": "close",
+            },
+            data=b"",
+        ) as r:
+            self.assertEqual(r.status, 413)
+            self.assertIn("25 MB", (await r.json())["error"])
+
+        async with self.http.post(
+            f"{self.base}/favorites/list/upload?kind=image&filename=pic.jpg",
+            headers={"X-Favorites-Ticket": ticket, "Content-Type": "image/jpeg"},
+            data=b"\xff\xd8\xff\xe0hello_img",
+        ) as r:
+            self.assertEqual(r.status, 200)
+            up_img = await r.json()
+        self.assertTrue(up_img["ok"])
+        src_img = up_img["sourceId"]
+
+        # 2) Creating rich note rejects unowned sourceId with 403
+        async with self.http.post(
+            f"{self.base}/favorites/list/data",
+            json={"action": "add_note", "blocks": [{"kind": "image", "sourceId": "forged_src"}], "ticket": ticket},
+        ) as r:
+            self.assertEqual(r.status, 403)
+
+        # 3) Creating rich note with text + uploaded image forwards `note.blocks`
+        async with self.http.post(
+            f"{self.base}/favorites/list/data",
+            json={
+                "action": "add_note",
+                "blocks": [{"kind": "text", "text": "图文笔记"}, {"kind": "image", "sourceId": src_img}],
+                "ticket": ticket,
+            },
+        ) as r:
+            self.assertEqual(r.status, 200)
+            created = await r.json()
+        self.assertTrue(created["ok"])
+        new_fid = created["id"]
+        self.assertEqual(
+            self.daemon.calls[-1][:3],
+            ("POST", "favorites", {"note": {"blocks": [{"kind": "text", "text": "图文笔记"}, {"kind": "image", "sourceId": src_img}]}}),
+        )
+
+        # 4) Editing rich note preserves existing attachment + appends a newly uploaded video
+        async with self.http.post(
+            f"{self.base}/favorites/list/upload?kind=video&filename=clip.mp4",
+            headers={"X-Favorites-Ticket": ticket, "Content-Type": "video/mp4"},
+            data=b"\x00\x00\x00\x18ftypmp42video_body",
+        ) as r:
+            self.assertEqual(r.status, 200)
+            src_vid = (await r.json())["sourceId"]
+        existing_did = self.daemon.fav_by_id[new_fid]["dataItems"][-1]["dataId"]
+
+        async with self.http.post(
+            f"{self.base}/favorites/list/data",
+            json={
+                "action": "edit_note",
+                "favId": new_fid,
+                "blocks": [
+                    {"kind": "text", "text": "更新图文笔记"},
+                    {"kind": "existing", "dataId": existing_did},
+                    {"kind": "video", "sourceId": src_vid},
+                ],
+                "ticket": ticket,
+            },
+        ) as r:
+            self.assertEqual(r.status, 200)
+            edited = await r.json()
+        self.assertTrue(edited["ok"])
+        self.assertEqual(edited["outcome"], "applied")
+        self.assertEqual(len(edited["item"]["editableAttachments"]), 2)
+        self.assertEqual(
+            [c for c in self.daemon.calls if c[0] == "PUT"][-1][:3],
+            (
+                "PUT",
+                f"favorites/{new_fid}/note",
+                {"blocks": [
+                    {"kind": "text", "text": "更新图文笔记"},
+                    {"kind": "existing", "dataId": existing_did},
+                    {"kind": "video", "sourceId": src_vid},
+                ]},
+            ),
+        )
+
+        # 5) Daemon 409 `favorite_note_changed` surfaces friendly message
+        self.daemon.http_error = (409, "favorite_note_changed")
+        try:
+            async with self.http.post(
+                f"{self.base}/favorites/list/data",
+                json={"action": "edit_note", "favId": new_fid, "blocks": [{"kind": "existing", "dataId": existing_did}], "ticket": ticket},
+            ) as r:
+                self.assertEqual(r.status, 409)
+                self.assertIn("刷新后重试", (await r.json())["error"])
+        finally:
+            self.daemon.http_error = None
+
+        # 6) Template hooks & invariants
+        html_src = load_text("favorites.html")
+        self.assertIn("buildSafeNoteHtmlFragment", html_src)
+        self.assertIn("lightboxMask", html_src)
+        self.assertIn("uploadNoteFile", html_src)
+        self.assertIn("noteAttachments", html_src)
+        self.assertIn("richNoteSupported", html_src)
+        self.assertNotIn("backdrop-filter", html_src)
+        self.assertNotIn("🧩", html_src)
+        self.assertEqual(html_src.count("addFavBtn.addEventListener"), 1)
 
 
 if __name__ == "__main__":

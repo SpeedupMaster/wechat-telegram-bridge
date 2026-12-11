@@ -1104,33 +1104,323 @@ class WeChatClient:
         message_id: str | None = None,
         text: str | None = None,
         note_text: str | None = None,
+        note_blocks: list[dict[str, Any]] | None = None,
     ) -> dict:
-        """Add a chat message (text/link/location/image/video), standalone text, or plain-text note
-        (agent-wechat >= 4.4.0) to WeChat Favorites (`admin` scope). Exactly one of `message_id`,
-        `text`, or `note_text` must be provided."""
-        provided = sum(x is not None for x in (message_id, text, note_text))
+        """Add a chat message (text/link/location/image/video), standalone text, plain-text note
+        (agent-wechat >= 4.4.0), or rich media note (`note_blocks`, >= 4.5.0) to WeChat Favorites
+        (`admin` scope). Exactly one of `message_id`, `text`, `note_text`, or `note_blocks` must be provided."""
+        provided = sum(x is not None for x in (message_id, text, note_text, note_blocks))
         if provided != 1:
-            raise ValueError("Specify exactly one of message_id, text, or note_text")
+            raise ValueError("Specify exactly one of message_id, text, note_text, or note_blocks")
+        timeout = _SEND_TIMEOUT
         if message_id is not None:
             body: dict[str, Any] = {"messageId": str(message_id)}
         elif text is not None:
             body = {"text": str(text)}
-        else:
+        elif note_text is not None:
             body = {"note": {"text": str(note_text)}}
+        else:
+            body = {"note": {"blocks": list(note_blocks or [])}}
+            timeout = httpx.Timeout(600.0, connect=10.0)
         res = await self._req(
-            "POST", self._a("favorites"), json=body, timeout=_SEND_TIMEOUT,
+            "POST", self._a("favorites"), json=body, timeout=timeout,
         )
         return res if isinstance(res, dict) else {}
 
-    async def edit_favorite_note(self, fav_id: int | str, text: str) -> dict:
-        """Replace the text of an untitled plain-text Favorites note (`admin` scope, agent-wechat >= 4.4.0)."""
+    async def edit_favorite_note(
+        self,
+        fav_id: int | str,
+        text: str | None = None,
+        *,
+        blocks: list[dict[str, Any]] | None = None,
+    ) -> dict:
+        """Replace the text or rich media blocks of a Favorites note (`admin` scope, >= 4.4.0 / >= 4.5.0)."""
+        if (text is None) == (blocks is None):
+            raise ValueError("Specify exactly one of text or blocks")
+        if blocks is not None:
+            body: dict[str, Any] = {"blocks": list(blocks)}
+            timeout = httpx.Timeout(600.0, connect=10.0)
+        else:
+            body = {"text": str(text)}
+            timeout = _SEND_TIMEOUT
         res = await self._req(
             "PUT",
             self._a(f"favorites/{_id(str(fav_id))}/note"),
-            json={"text": str(text)},
-            timeout=_SEND_TIMEOUT,
+            json=body,
+            timeout=timeout,
         )
         return res if isinstance(res, dict) else {}
+
+    async def favorite_item_media(self, fav_id: int | str, data_id: str) -> list[dict]:
+        """List downloadable attachment copies for one item inside a favorite (`media` scope, >= 4.5.0)."""
+        data = await self._req(
+            "GET", self._a(f"favorites/{_id(str(fav_id))}/items/{_id(str(data_id))}/media"),
+        )
+        return [a for a in (data.get("items") or []) if isinstance(a, dict)] if isinstance(data, dict) else []
+
+    async def _start_favorite_item_media_transfer(
+        self, fav_id: int | str, data_id: str, payload: dict[str, Any],
+    ) -> dict:
+        """Start a favorite-item media transfer job, retrying transient 503 media_queue_full responses."""
+        delays = self._read_retry_delays
+        path = self._a(f"favorites/{_id(str(fav_id))}/items/{_id(str(data_id))}/media-transfers")
+        for attempt in range(len(delays) + 1):
+            try:
+                return await self._req("POST", path, json=payload)
+            except WeChatError as e:
+                if attempt >= len(delays) or not (e.status == 503 and e.code == "media_queue_full"):
+                    raise
+                delay = delays[attempt]
+                log.warning(
+                    "WeChat favorite item media transfer for %s/%s hit 503 media_queue_full; retrying in %.1fs (%d/%d)",
+                    fav_id, data_id, delay, attempt + 1, len(delays),
+                )
+                if delay > 0:
+                    await asyncio.sleep(delay)
+        raise AssertionError("unreachable")
+
+    async def ensure_favorite_item_asset(
+        self,
+        fav_id: int | str,
+        data_id: str,
+        item_kind: str,
+        max_bytes: int,
+        *,
+        thumbnail: bool = False,
+    ) -> dict | str:
+        """Ensure a favorite item's requested attachment copy is cached on the daemon (`>= 4.5.0`).
+
+        Returns the ready `MediaAsset` descriptor dict (streamable via `open_media_content_stream`)
+        or a machine-readable / Chinese failure reason string.
+        """
+        kind = (item_kind or "").strip().lower()
+        if kind == "sight":
+            kind = "video"
+
+        def eligible(a: dict) -> bool:
+            variant = a.get("actualVariant") or a.get("variant")
+            ct = (a.get("contentType") or "").split(";")[0].strip().lower()
+            if thumbnail:
+                if kind == "video":
+                    return variant == "thumbnail"
+                if kind == "image":
+                    return variant in ("thumbnail", "standard", "original", None)
+                return False
+            if kind == "video":
+                return variant != "thumbnail" and not ct.startswith("image/")
+            return True
+
+        async def assets() -> list[dict]:
+            return await self.favorite_item_media(fav_id, data_id)
+
+        async def transfer_and_refresh(payload: dict[str, Any], match_fn) -> tuple[dict, list[dict]]:
+            job = await self._start_favorite_item_media_transfer(fav_id, data_id, payload)
+            job = await self._wait(job, lambda j: f"media-jobs/{_id(j['id'])}", JOB_DONE, 300)
+            refreshed = await assets()
+            if any(a.get("state") == "available" and match_fn(a) for a in refreshed):
+                return job, refreshed
+            reason = job.get("reason")
+            transient = job.get("state") == "failed" and (
+                reason in _TRANSIENT_MEDIA_JOB_REASONS or job.get("retryable") is True
+            )
+            renewable = job.get("retryable") is True or any(
+                match_fn(a) and a.get("state") == "failed" and a.get("retryable") is True
+                for a in refreshed
+            )
+            if transient and renewable and self._read_retry_delays:
+                delay = self._read_retry_delays[0]
+                log.warning(
+                    "WeChat favorite item media job %s for %s/%s failed transiently (%s); retrying once in %.1fs",
+                    job.get("id"), fav_id, data_id, reason or "failed", delay,
+                )
+                if delay > 0:
+                    await asyncio.sleep(delay)
+                job = await self._start_favorite_item_media_transfer(fav_id, data_id, payload)
+                job = await self._wait(job, lambda j: f"media-jobs/{_id(j['id'])}", JOB_DONE, 300)
+                refreshed = await assets()
+            return job, refreshed
+
+        items = await assets()
+        eligible_items = [a for a in items if eligible(a)]
+        if not eligible_items:
+            return "unsupported_media"
+
+        variant_order = (
+            ("thumbnail", "standard", "original") if (thumbnail and kind == "image")
+            else ("thumbnail",) if thumbnail
+            else ("original", "standard", "thumbnail") if kind == "image"
+            else ("original", "normal") if kind == "video"
+            else ("original",)
+        )
+        asset: dict | None = None
+        last_job: dict = {}
+        for variant in variant_order:
+            cands = [
+                a for a in items
+                if eligible(a) and (a.get("actualVariant") or a.get("variant")) == variant
+            ]
+            if not cands:
+                continue
+            avail = [
+                a for a in cands
+                if a.get("state") == "available"
+                and (a.get("actualVariant") in (None, a.get("variant"), variant))
+                and (a.get("byteLength") or 0) <= max_bytes
+            ]
+            if avail:
+                asset = avail[0]
+                break
+            fetchable = [
+                a for a in cands
+                if _asset_can_fetch(a) and (a.get("advertisedByteLength") or 0) <= max_bytes
+            ]
+            if not fetchable:
+                continue
+            cand = fetchable[0]
+            cand_id = cand.get("id")
+            last_job, items = await transfer_and_refresh(
+                {"assetId": cand_id, "quality": variant},
+                lambda a, cid=cand_id, v=variant: eligible(a) and (
+                    a.get("id") == cid or (a.get("actualVariant") or a.get("variant")) == v
+                ),
+            )
+            avail = [
+                a for a in items
+                if eligible(a)
+                and (a.get("id") == cand_id or (a.get("actualVariant") or a.get("variant")) == variant)
+                and a.get("state") == "available"
+                and (a.get("byteLength") or 0) <= max_bytes
+            ]
+            if avail:
+                asset = avail[0]
+                break
+            _log_media_download_failure(f"fav:{fav_id}/{data_id}", last_job)
+
+        if not asset:
+            pool = [
+                a for a in items
+                if eligible(a) and a.get("state") == "available" and (a.get("byteLength") or 0) <= max_bytes
+            ]
+            if pool:
+                asset = pool[0]
+        if not asset:
+            eligible_items = [a for a in items if eligible(a)]
+            states = {a.get("state") for a in eligible_items}
+            if eligible_items and not any(_asset_can_fetch(a) for a in eligible_items):
+                reasons = [a["reason"] for a in eligible_items if a.get("reason")]
+                if reasons:
+                    return reasons[0]
+                if "cancelled" in states:
+                    return "media_cancelled"
+                if "expired" in states:
+                    return "media_expired"
+                return "下载失败" if "failed" in states else "unsupported_media"
+            big = [
+                a for a in eligible_items
+                if (a.get("advertisedByteLength") or 0) > max_bytes or (a.get("byteLength") or 0) > max_bytes
+            ]
+            if eligible_items and len(big) == len(eligible_items):
+                return "文件太大"
+            if last_job:
+                reason = last_job.get("reason") or last_job.get("state")
+                return reason if reason and reason != "available" else "下载失败"
+            quality = "thumbnail" if thumbnail else "best"
+            job, items = await transfer_and_refresh({"assetId": None, "quality": quality}, eligible)
+            pool = [
+                a for a in items
+                if eligible(a) and a.get("state") == "available" and (a.get("byteLength") or 0) <= max_bytes
+            ]
+            if not pool:
+                _log_media_download_failure(f"fav:{fav_id}/{data_id}", job)
+                reason = job.get("reason") or job.get("state")
+                return reason if reason and reason != "available" else "下载失败"
+            asset = pool[0]
+
+        if (asset.get("byteLength") or 0) > max_bytes:
+            return "文件太大"
+        return asset
+
+    async def download_favorite_note_html(
+        self, fav_id: int | str, data_id: str, max_bytes: int = 2 * 1024 * 1024,
+    ) -> str | None:
+        """Download and decode a note favorite's `WeNoteHtmlFile` HTML body (`>= 4.5.0`)."""
+        asset = await self.ensure_favorite_item_asset(
+            fav_id, data_id, "note_html", max_bytes, thumbnail=False,
+        )
+        if not isinstance(asset, dict) or not asset.get("id"):
+            return None
+        try:
+            sink, _headers = await self._stream_content(
+                self._a(f"media/{_id(str(asset['id']))}/content"),
+                {},
+                max_bytes,
+                max_bytes + 1,
+            )
+        except _MediaTooLarge:
+            return None
+        media = sink.finish("text/html", "WeNoteHtmlFile.htm")
+        try:
+            return media.read().decode("utf-8", errors="replace")
+        finally:
+            media.close()
+
+    @asynccontextmanager
+    async def open_media_content_stream(
+        self,
+        asset_id: str,
+        *,
+        representation: str | None = None,
+        range_header: str | None = None,
+        if_range: str | None = None,
+        if_none_match: str | None = None,
+        download: bool = False,
+        filename: str | None = None,
+    ) -> AsyncIterator[httpx.Response]:
+        """Stream a verified daemon media asset (`GET /media/{id}/content`) with Range pass-through."""
+        params: dict[str, Any] = {}
+        if representation in ("original", "preview"):
+            params["representation"] = representation
+        if download:
+            params["download"] = "1"
+            if filename:
+                params["filename"] = filename
+        async with self._open_content_stream(
+            self._a(f"media/{_id(str(asset_id))}/content"),
+            params=params or None,
+            range_header=range_header,
+            if_range=if_range,
+            if_none_match=if_none_match,
+        ) as resp:
+            yield resp
+
+    @asynccontextmanager
+    async def open_favorite_channels_stream(
+        self,
+        fav_id: int | str,
+        *,
+        variant: str = "full",
+        range_header: str | None = None,
+        if_range: str | None = None,
+        if_none_match: str | None = None,
+        download: bool = False,
+        filename: str | None = None,
+    ) -> AsyncIterator[httpx.Response]:
+        """Stream a Channels favorite's cover or video (`GET /favorites/{id}/channels/content`, >= 4.5.0)."""
+        params: dict[str, Any] = {}
+        if variant in ("full", "thumb"):
+            params["variant"] = variant
+        if download:
+            params["download"] = "1"
+            if filename:
+                params["filename"] = filename
+        async with self._open_content_stream(
+            self._a(f"favorites/{_id(str(fav_id))}/channels/content"),
+            params=params or None,
+            range_header=range_header,
+            if_range=if_range,
+            if_none_match=if_none_match,
+        ) as resp:
+            yield resp
 
     async def update_favorite_tags(
         self,
@@ -1209,26 +1499,16 @@ class WeChatClient:
         return data if isinstance(data, dict) else {}
 
     @asynccontextmanager
-    async def open_moment_media_stream(
+    async def _open_content_stream(
         self,
-        moment_id: str,
-        index: int,
+        path: str,
         *,
-        variant: str = "full",
+        params: dict[str, Any] | None = None,
         range_header: str | None = None,
         if_range: str | None = None,
         if_none_match: str | None = None,
-        download: bool = False,
-        filename: str | None = None,
     ) -> AsyncIterator[httpx.Response]:
-        """Stream one Moments media item (photo, video, Channels video or cover) with HTTP Range pass-through."""
-        params: dict[str, Any] = {}
-        if variant in ("full", "thumb"):
-            params["variant"] = variant
-        if download:
-            params["download"] = "1"
-            if filename:
-                params["filename"] = filename
+        """Stream a media content endpoint from the daemon with Range/If-Range/If-None-Match pass-through."""
         req_headers: dict[str, str] = {"Accept-Encoding": "identity"}
         if range_header:
             req_headers["Range"] = range_header
@@ -1236,7 +1516,6 @@ class WeChatClient:
             req_headers["If-Range"] = if_range
         if if_none_match:
             req_headers["If-None-Match"] = if_none_match
-        path = self._a(f"moments/{_id(str(moment_id))}/media/{int(index)}/content")
         timeout = httpx.Timeout(600.0, connect=10.0, read=60.0)
         delays = self._read_retry_delays
         stream_ctx = None
@@ -1286,6 +1565,36 @@ class WeChatClient:
             yield resp
         finally:
             await stream_ctx.__aexit__(None, None, None)
+
+    @asynccontextmanager
+    async def open_moment_media_stream(
+        self,
+        moment_id: str,
+        index: int,
+        *,
+        variant: str = "full",
+        range_header: str | None = None,
+        if_range: str | None = None,
+        if_none_match: str | None = None,
+        download: bool = False,
+        filename: str | None = None,
+    ) -> AsyncIterator[httpx.Response]:
+        """Stream one Moments media item (photo, video, Channels video or cover) with HTTP Range pass-through."""
+        params: dict[str, Any] = {}
+        if variant in ("full", "thumb"):
+            params["variant"] = variant
+        if download:
+            params["download"] = "1"
+            if filename:
+                params["filename"] = filename
+        async with self._open_content_stream(
+            self._a(f"moments/{_id(str(moment_id))}/media/{int(index)}/content"),
+            params=params or None,
+            range_header=range_header,
+            if_range=if_range,
+            if_none_match=if_none_match,
+        ) as resp:
+            yield resp
 
     async def moment_media(self, moment_id: str, index: int, *, variant: str = "full") -> tuple[bytes, str]:
         """Download one photo, video or thumbnail from a Moments post (`media` scope)."""
@@ -1608,6 +1917,16 @@ class WeChatClient:
     async def upload_media(self, media: Media) -> dict:
         """Upload a local media file or byte buffer to the daemon (`POST /uploads`, `send` scope)."""
         return await self._upload_media(media)
+
+    async def release_upload(self, upload_id: str) -> None:
+        """Best-effort release of an unused staged upload (`DELETE /uploads/{id}`)."""
+        uid = str(upload_id or "").strip()
+        if not uid:
+            return
+        try:
+            await self._req("DELETE", self._a(f"uploads/{_id(uid)}"))
+        except Exception:
+            pass
 
     async def _upload_media(self, media: Media) -> dict:
         if media.path is not None:
