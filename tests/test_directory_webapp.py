@@ -932,6 +932,97 @@ class DirectoryMiniAppTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn(needle, dir_html)
         self.assertNotIn("backdrop-filter", dir_html)
 
+    async def test_signed_keyboard_webapp_auth_and_subpage_jumps_with_app_name_set(self):
+        from urllib.parse import parse_qs, urlsplit
+
+        # Keep app_name configured (Simulating Telegram Keyboard Button SimpleWebView with empty initData)
+        self.assertEqual(self.b.web_app.app_name, "app")
+        dir_url = self.b.web_app.directory_link(tab="main", signed=True)
+        self.assertTrue(dir_url.startswith("https://example.com/wxcall/directory/main?sig="))
+        dir_sig = parse_qs(urlsplit(dir_url).query)["sig"][0]
+
+        # 1) HTML shell includes tgWebAppVersion persistence so sub-pages stay inTg=true without initData
+        async with self.http.get(f"{self.base}/directory/main?sig={dir_sig}") as r:
+            self.assertEqual(r.status, 200)
+            html_page = await r.text()
+            self.assertIn("tgWebAppVersion", html_page)
+            self.assertIn(f'"sig": "{dir_sig}"', html_page)
+
+        # 2) Valid sig works with empty initData AND with expired/invalid cached initData,
+        #    while non-owner valid initData is still rejected and bad sig is rejected.
+        async with self.http.post(f"{self.base}/directory/main/data", json={"sig": "wrong_sig"}) as r:
+            self.assertEqual(r.status, 403)
+        async with self.http.post(
+            f"{self.base}/directory/main/data",
+            json={"initData": _make_init_data(self.bot_token, 12345), "sig": dir_sig},
+        ) as r:
+            self.assertEqual(r.status, 403)
+            self.assertIn("只有桥接账号本人", (await r.json())["error"])
+        async with self.http.post(
+            f"{self.base}/directory/main/data",
+            json={"initData": "stale_invalid_init_data", "sig": dir_sig},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            dir_data = await r.json()
+        dir_ticket = dir_data["ticket"]
+        self.assertTrue(dir_ticket)
+
+        # 3) Directory -> Contact -> Moments jump chain preserves HMAC sig when initData is empty
+        async with self.http.post(
+            f"{self.base}/directory/main/data",
+            json={"sig": dir_sig, "ticket": dir_ticket, "action": "open_contact", "uid": FRIEND_L},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            contact_jump = (await r.json())["pageUrl"]
+        self.assertTrue(contact_jump.startswith(f"/wxcall/contact/u_{FRIEND_L}?sig="))
+        self.assertTrue(contact_jump.endswith("&back=1"))
+        contact_sig = parse_qs(urlsplit(contact_jump).query)["sig"][0]
+
+        async with self.http.post(f"{self.base}/contact/u_{FRIEND_L}/data", json={"sig": contact_sig}) as r:
+            self.assertEqual(r.status, 200)
+            contact_data = await r.json()
+        moments_jump = contact_data["contact"]["momentsPageUrl"]
+        self.assertTrue(moments_jump.startswith(f"/wxcall/moments/a_{FRIEND_L}?sig="))
+        self.assertTrue(moments_jump.endswith("&back=1"))
+        moments_sig = parse_qs(urlsplit(moments_jump).query)["sig"][0]
+        orig_moments = self.b.wx.moments
+
+        async def _fake_moments(**_kw):
+            return {"items": [], "hasMore": False}
+
+        self.b.wx.moments = _fake_moments
+        try:
+            async with self.http.post(f"{self.base}/moments/a_{FRIEND_L}/data", json={"sig": moments_sig}) as r:
+                self.assertEqual(r.status, 200)
+        finally:
+            self.b.wx.moments = orig_moments
+
+        # 4) Directory -> Group -> Member Contact jump chain also preserves HMAC sig
+        self.daemon.group_members[ROOM_SAVED] = [
+            {"id": SELF_ID, "displayName": "我"},
+            {"id": FRIEND_L, "displayName": "林梅"},
+        ]
+        async with self.http.post(
+            f"{self.base}/directory/main/data",
+            json={"sig": dir_sig, "ticket": dir_ticket, "action": "open_group", "room": ROOM_SAVED},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            group_jump = (await r.json())["pageUrl"]
+        self.assertTrue(group_jump.startswith("/wxcall/group/r_101?sig="))
+        self.assertTrue(group_jump.endswith("&back=1"))
+        group_sig = parse_qs(urlsplit(group_jump).query)["sig"][0]
+        async with self.http.post(f"{self.base}/group/r_101/data", json={"sig": group_sig}) as r:
+            self.assertEqual(r.status, 200)
+            group_ticket = (await r.json())["ticket"]
+        async with self.http.post(
+            f"{self.base}/group/r_101/data",
+            json={"sig": group_sig, "ticket": group_ticket, "action": "open_contact", "uid": FRIEND_L},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            member_jump = (await r.json())["pageUrl"]
+        self.assertTrue(member_jump.startswith(f"/wxcall/contact/u_{FRIEND_L}?sig="))
+        self.assertTrue(member_jump.endswith("&back=1"))
+
 
 if __name__ == "__main__":
     unittest.main()

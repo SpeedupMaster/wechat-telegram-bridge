@@ -2364,7 +2364,13 @@
     else initData = sessionStorage.getItem('tgWebAppData') || '';
   } catch (e) {}
 
-  var inTg = !!(initData || hp.tgWebAppVersion);
+  var tgVer = hp.tgWebAppVersion || '';
+  try {
+    if (tgVer) sessionStorage.setItem('tgWebAppVersion', tgVer);
+    else tgVer = sessionStorage.getItem('tgWebAppVersion') || '';
+  } catch (e) {}
+
+  var inTg = !!(initData || tgVer);
   var theme = null;
   try {
     var rawTheme = hp.tgWebAppThemeParams || sessionStorage.getItem('tgWebAppThemeParams');

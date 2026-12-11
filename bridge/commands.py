@@ -946,23 +946,26 @@ class CommandsMixin:
         try:
             if cmd in ("/start", "/help"):
                 help_body = format_help(TOPIC_HELP if self.topics else HELP, web_app=self.web_app is not None)
-                await event.reply(help_body, parse_mode="html")
+                await event.reply(help_body, parse_mode="html", buttons=self._private_keyboard())
             elif cmd in ("/card", "/sharecard"):
                 await event.reply(
                     f"🪪 请在要发送名片的微信会话（对应 Telegram {noun}）内发送 <code>/card [关键词 | me]</code>。",
                     parse_mode="html",
+                    buttons=self._private_keyboard(),
                 )
             elif cmd == "/pat":
                 await event.reply(
                     f"👋 请在要拍一拍的微信会话（对应 Telegram {noun}）内发送 <code>/pat</code>"
                     "（群聊可回复对方消息或加成员关键词）。",
                     parse_mode="html",
+                    buttons=self._private_keyboard(),
                 )
             elif cmd == "/jielong":
                 await event.reply(
                     f"📋 请在微信群对应的 Telegram {noun}内发送 <code>/jielong 标题 | 第一条</code> 发起群接龙，"
                     "或回复接龙消息发 <code>/jielong 内容</code> / 点消息下方的「➕ 参与接龙」按钮参与。",
                     parse_mode="html",
+                    buttons=self._private_keyboard(),
                 )
             elif cmd == "/status":
                 up = int(time.time() - self.started)
@@ -1000,20 +1003,23 @@ class CommandsMixin:
                 await event.reply(f"运行 {up // 3600}h{up % 3600 // 60}m，已转发 {self.forwarded} 条，"
                                   f"已连接 {len(self._link_rows())} 个会话。\n"
                                   f"微信：{state}，账号 <code>{_esc(self.wx.account or '-')}</code>{mode}",
-                                  parse_mode="html")
+                                  parse_mode="html", buttons=self._private_keyboard())
             elif cmd in ("/chats", "/list"):
                 rows = self._link_rows()
                 kw = arg.lower()
                 if kw:
                     rows = [r for r in rows if kw in r[0].lower() or kw in r[1].lower() or kw in r[2]]
                 if not rows:
-                    return await event.reply("没有找到匹配的已连接会话" if kw else "还没有任何已连接的会话")
+                    return await event.reply(
+                        "没有找到匹配的已连接会话" if kw else "还没有任何已连接的会话",
+                        buttons=self._private_keyboard(),
+                    )
                 lines = [
                     f"• {_esc(title or wx_id)} — <code>{_esc(wx_id)}</code> ↔ <code>{_esc(where)}</code>"
                     for wx_id, title, where in rows[:40]
                 ]
                 suffix = f"\n\n共 {len(rows)} 个会话（仅显示前 40 个）" if len(rows) > 40 else f"\n\n共 {len(rows)} 个会话"
-                await event.reply("\n".join(lines) + suffix, parse_mode="html")
+                await event.reply("\n".join(lines) + suffix, parse_mode="html", buttons=self._private_keyboard())
             elif cmd == "/link" and self.topics:
                 parts = arg.split()
                 if len(parts) == 2:

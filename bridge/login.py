@@ -925,7 +925,7 @@ class LoginMixin:
                     current_force_qr, busy_timeout
                 )
                 if already_signed_in:
-                    await self.notify("✅ 微信已恢复在线。")
+                    await self.notify("✅ 微信已恢复在线。", buttons=self._private_keyboard())
                     return True
                 assert op is not None
                 if start_notice and not notice_sent and op.get("state") != "succeeded":
@@ -940,7 +940,10 @@ class LoginMixin:
                         if state == "succeeded":
                             info = await self.wx.account_info()
                             await self._finish_authenticated(info)
-                            await self.notify("✅ 微信已登录！之后收到的消息会自动建群并转发到这里。")
+                            await self.notify(
+                                "✅ 微信已登录！之后收到的消息会自动建群并转发到这里。",
+                                buttons=self._private_keyboard(),
+                            )
                             return True
                         if state in LOGIN_DONE_STATES:
                             if self._wx_force_qr_restart:

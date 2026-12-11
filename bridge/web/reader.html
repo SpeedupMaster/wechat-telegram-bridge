@@ -103,7 +103,12 @@ __HEAD__
       if (i > 0) hp[decodeURIComponent(kv.slice(0, i))] = decodeURIComponent(kv.slice(i + 1));
     });
   } catch (e) {}
-  var inTg = !!(hp.tgWebAppData || hp.tgWebAppVersion);
+  var tgVer = hp.tgWebAppVersion || '';
+  try {
+    if (tgVer) sessionStorage.setItem('tgWebAppVersion', tgVer);
+    else tgVer = sessionStorage.getItem('tgWebAppVersion') || '';
+  } catch (e) {}
+  var inTg = !!(hp.tgWebAppData || tgVer);
   try { if (!inTg) inTg = !!sessionStorage.getItem('tgWebAppData'); } catch (e) {}
   var theme = null;
   try {

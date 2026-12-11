@@ -22,6 +22,7 @@ from .auth import (
     DIRECTORY_PREFIX,
     make_directory_sig,
     make_handoff_ticket,
+    should_sign_inapp_nav,
     verify_directory_sig,
     verify_handoff_ticket,
     verify_init_data,
@@ -253,11 +254,11 @@ def _extract_label_ids(raw: dict) -> list[int]:
 class DirectoryWebMixin:
     """WeChat Address Book (通讯录) Mini App routes mixed into `WebApp`."""
 
-    def directory_link(self, *, tab: str = "main") -> str:
-        """Mini App link (`?startapp=d_<tab>`) or signed browser URL for WeChat Address Book."""
+    def directory_link(self, *, tab: str = "main", signed: bool = False) -> str:
+        """Mini App link (`?startapp=d_<tab>`) or signed HTTPS URL for WeChat Address Book."""
         eid = tab if tab in _DIR_TABS else "main"
         me = getattr(self.bridge, "bot_me", None)
-        if self.app_name and me and me.username:
+        if not signed and self.app_name and me and me.username:
             return f"https://t.me/{me.username}/{quote(self.app_name)}?startapp={DIRECTORY_PREFIX}{eid}"
         sig = make_directory_sig(eid, self.bridge.cfg.telegram.bot_token)
         return f"{self.base_url}/directory/{quote(eid)}?sig={sig}"
@@ -311,14 +312,18 @@ class DirectoryWebMixin:
         bot_token = self.bridge.cfg.telegram.bot_token
         if init_data:
             uid = verify_init_data(init_data, bot_token)
-            if uid is None:
+            if uid is not None:
+                if self.bridge.owner_id and uid != self.bridge.owner_id:
+                    return "只有桥接账号本人可以查看或管理通讯录"
+                return ""
+            if not (ticket and verify_handoff_ticket(ticket, f"d:{eid}", bot_token)) and not (
+                sig and verify_directory_sig(sig, eid, bot_token)
+            ):
                 return "Telegram 身份校验失败，请从机器人消息重新打开"
-            if self.bridge.owner_id and uid != self.bridge.owner_id:
-                return "只有桥接账号本人可以查看或管理通讯录"
             return ""
         if ticket and verify_handoff_ticket(ticket, f"d:{eid}", bot_token):
             return ""
-        if not self.app_name and sig and verify_directory_sig(sig, eid, bot_token):
+        if sig and verify_directory_sig(sig, eid, bot_token):
             return ""
         return "请从 Telegram 机器人消息中的按钮打开通讯录"
 
@@ -340,8 +345,8 @@ class DirectoryWebMixin:
     def _directory_avatar_url(self, eid: str, uid: str, ticket: str) -> str:
         return f"{self.prefix}/directory/{quote(eid)}/avatar/{quote(uid, safe='')}?ticket={quote(ticket, safe='')}"
 
-    def _build_group_inapp_url(self, room: str) -> str:
-        url = self.group_link(room)
+    def _build_group_inapp_url(self, room: str, *, signed: bool = False) -> str:
+        url = self.group_link(room, signed=signed)
         if "?startapp=" in url:
             start_param = url.split("?startapp=", 1)[1]
             return f"{self.prefix}/?tgWebAppStartParam={start_param}&back=1"
@@ -919,6 +924,7 @@ class DirectoryWebMixin:
             return web.json_response({"error": "微信尚未登录，请先在机器人私聊完成登录"}, status=503)
 
         ticket = make_handoff_ticket(f"d:{eid}", self.bridge.cfg.telegram.bot_token)
+        use_signed = should_sign_inapp_nav(init_data, sig_in, self.bridge.cfg.telegram.bot_token)
         action = str(body.get("action") or "get").strip()
 
         try:
@@ -1103,7 +1109,7 @@ class DirectoryWebMixin:
                 new_room = str(res_obj.get("roomId") or res_obj.get("groupId") or res_obj.get("id") or "").strip()
                 self.invalidate_directory()
                 state = await self._build_directory_state(eid, ticket, force=True)
-                group_url = self._build_group_inapp_url(new_room) if is_group_id(new_room) else ""
+                group_url = self._build_group_inapp_url(new_room, signed=use_signed) if is_group_id(new_room) else ""
                 return web.json_response({
                     "ticket": ticket,
                     **state,
@@ -1254,7 +1260,7 @@ class DirectoryWebMixin:
                     return web.json_response({"error": "不能查看自己的好友资料页"}, status=400)
                 if uid not in allowed:
                     return web.json_response({"error": "无权打开该联系人"}, status=403)
-                page_url = self._build_contact_inapp_url(uid)
+                page_url = self._build_contact_inapp_url(uid, signed=use_signed)
                 if not page_url:
                     return web.json_response({"error": "暂时无法生成好友资料链接"}, status=500)
                 self._spawn(self.prewarm_contact(uid, with_avatar=True))
@@ -1267,7 +1273,7 @@ class DirectoryWebMixin:
                     return web.json_response({"error": "群聊 ID 无效"}, status=400)
                 if room not in allowed:
                     return web.json_response({"error": "无权打开该群聊"}, status=403)
-                page_url = self._build_group_inapp_url(room)
+                page_url = self._build_group_inapp_url(room, signed=use_signed)
                 if not page_url:
                     return web.json_response({"error": "暂时无法生成群聊管理链接"}, status=500)
                 self._spawn(self.prewarm_group(room))

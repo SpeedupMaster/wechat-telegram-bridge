@@ -35,6 +35,7 @@ from .auth import (
     CONTACT_PREFIX,
     make_contact_sig,
     make_handoff_ticket,
+    should_sign_inapp_nav,
     verify_contact_sig,
     verify_handoff_ticket,
     verify_init_data,
@@ -83,8 +84,8 @@ def _clean_gender(contact: dict) -> str:
 class ContactsWebMixin:
     """Single-contact profile & label editor Mini App routes mixed into `WebApp`."""
 
-    def contact_link(self, wx_id: str, *, tab: str = "") -> str:
-        """Mini App link (`?startapp=c_<eid>`) or signed browser URL for a WeChat contact."""
+    def contact_link(self, wx_id: str, *, tab: str = "", signed: bool = False) -> str:
+        """Mini App link (`?startapp=c_<eid>`) or signed HTTPS URL for a WeChat contact."""
         uid = str(wx_id or "").strip()
         tab_norm = "labels" if tab == "labels" else ""
         if uid and _CONTACT_ID_SAFE_RE.fullmatch(uid):
@@ -95,7 +96,7 @@ class ContactsWebMixin:
                 self._contact_entries.popitem(last=False)
             self._contact_entries[eid] = (uid, tab_norm)
         me = getattr(self.bridge, "bot_me", None)
-        if self.app_name and me and me.username:
+        if not signed and self.app_name and me and me.username:
             return f"https://t.me/{me.username}/{quote(self.app_name)}?startapp={CONTACT_PREFIX}{eid}"
         sig = make_contact_sig(eid, self.bridge.cfg.telegram.bot_token)
         return f"{self.base_url}/contact/{quote(eid)}?sig={sig}"
@@ -161,25 +162,30 @@ class ContactsWebMixin:
         bot_token = self.bridge.cfg.telegram.bot_token
         if init_data:
             uid = verify_init_data(init_data, bot_token)
-            if uid is None:
+            if uid is not None:
+                if self.bridge.owner_id and uid != self.bridge.owner_id:
+                    return "只有桥接账号本人可以查看或管理好友资料"
+                return ""
+            if not (ticket and verify_handoff_ticket(ticket, f"c:{eid}", bot_token)) and not (
+                sig and verify_contact_sig(sig, eid, bot_token)
+            ):
                 return "Telegram 身份校验失败，请从机器人消息重新打开"
-            if self.bridge.owner_id and uid != self.bridge.owner_id:
-                return "只有桥接账号本人可以查看或管理好友资料"
             return ""
         if ticket and verify_handoff_ticket(ticket, f"c:{eid}", bot_token):
             return ""
-        if not self.app_name and sig and verify_contact_sig(sig, eid, bot_token):
+        if sig and verify_contact_sig(sig, eid, bot_token):
             return ""
         return "请从 Telegram 机器人消息中的按钮打开好友资料"
 
-    def _build_moments_urls(self, wx_id: str) -> tuple[str, str]:
+    def _build_moments_urls(self, wx_id: str, *, signed: bool = False) -> tuple[str, str]:
         """Return `(moments_link_url, same_origin_page_url)` for opening a contact's Moments album."""
         url = self.moments_link(author=wx_id)
-        if "?startapp=" in url:
-            start_param = url.split("?startapp=", 1)[1]
+        page_src = self.moments_link(author=wx_id, signed=signed) if signed else url
+        if "?startapp=" in page_src:
+            start_param = page_src.split("?startapp=", 1)[1]
             return url, f"{self.prefix}/?tgWebAppStartParam={start_param}&back=1"
-        if url.startswith(self.base_url):
-            rel = url[len(self.base_url):]
+        if page_src.startswith(self.base_url):
+            rel = page_src[len(self.base_url):]
             sep = "&" if "?" in rel else "?"
             return url, f"{self.prefix}{rel}{sep}back=1"
         return url, ""
@@ -353,6 +359,7 @@ class ContactsWebMixin:
         pinned_override: tuple[bool, bool] = (False, False),
         force_contact: bool = False,
         force_labels: bool = False,
+        signed: bool = False,
     ) -> dict:
         if contact is None:
             contact, labels_tuple = await asyncio.gather(
@@ -416,7 +423,7 @@ class ContactsWebMixin:
         moments_url = ""
         moments_page_url = ""
         if relation != "non_contact":
-            moments_url, moments_page_url = self._build_moments_urls(wx_id)
+            moments_url, moments_page_url = self._build_moments_urls(wx_id, signed=signed)
 
         self_id = str(getattr(self.bridge, "_self_wxid", "") or "").strip()
         is_self = bool(self_id and wx_id == self_id)
@@ -588,11 +595,14 @@ class ContactsWebMixin:
             payload = {}
         if not isinstance(payload, dict):
             payload = {}
+        init_data = str(payload.get("initData") or "")
+        ticket_in = str(payload.get("ticket") or "")
+        sig_in = str(payload.get("sig") or "")
         err = self._authorize_contact(
             eid,
-            init_data=str(payload.get("initData") or ""),
-            ticket=str(payload.get("ticket") or ""),
-            sig=str(payload.get("sig") or ""),
+            init_data=init_data,
+            ticket=ticket_in,
+            sig=sig_in,
         )
         if err:
             return web.json_response(
@@ -611,7 +621,11 @@ class ContactsWebMixin:
         assert resolved is not None
         wx_id, _ = resolved
         ticket = make_handoff_ticket(f"c:{eid}", self.bridge.cfg.telegram.bot_token)
+        use_signed = should_sign_inapp_nav(init_data, sig_in, self.bridge.cfg.telegram.bot_token)
         action = str(payload.get("action") or "get").strip()
+
+        async def _contact_state(*args, **kwargs):
+            return await self._build_contact_state(*args, signed=use_signed, **kwargs)
 
         try:
             if action == "set_remark":
@@ -621,7 +635,7 @@ class ContactsWebMixin:
                 current = str(contact.get("remark") or "")
                 if (remark or "") == current:
                     self._seed_contact_cache(wx_id, contact)
-                    state = await self._build_contact_state(wx_id, eid, ticket)
+                    state = await _contact_state(wx_id, eid, ticket)
                     return web.json_response(
                         {"ticket": ticket, "ok": True, "message": "备注没有变化", **state},
                         headers={"Cache-Control": "no-store"},
@@ -660,7 +674,7 @@ class ContactsWebMixin:
                 self.bridge._forget_names(wx_id)
                 self.invalidate_contact(wx_id)
                 self._spawn(self._follow_remark_rename(wx_id, remark))
-                state = await self._build_contact_state(
+                state = await _contact_state(
                     wx_id, eid, ticket, remark_override=(True, remark), force_contact=True,
                 )
                 msg = "已保存备注" if remark else "已清除备注"
@@ -687,7 +701,7 @@ class ContactsWebMixin:
                         headers={"Cache-Control": "no-store"},
                     )
                 self.invalidate_contact(wx_id)
-                state = await self._build_contact_state(wx_id, eid, ticket, force_contact=True)
+                state = await _contact_state(wx_id, eid, ticket, force_contact=True)
                 if muted:
                     msg = "已开启消息免打扰"
                 elif was_folded and state["contact"].get("folded") is False:
@@ -715,7 +729,7 @@ class ContactsWebMixin:
                         headers={"Cache-Control": "no-store"},
                     )
                 self.invalidate_contact(wx_id)
-                state = await self._build_contact_state(wx_id, eid, ticket, force_contact=True)
+                state = await _contact_state(wx_id, eid, ticket, force_contact=True)
                 msg = "已置顶该聊天" if pinned else "已取消置顶"
                 return web.json_response(
                     {"ticket": ticket, "ok": True, "message": msg, **state},
@@ -747,7 +761,7 @@ class ContactsWebMixin:
                     ov_kw["folded_override"] = (True, folded)
                     if folded and was_pinned:
                         ov_kw["pinned_override"] = (True, False)
-                state = await self._build_contact_state(wx_id, eid, ticket, force_contact=True, **ov_kw)
+                state = await _contact_state(wx_id, eid, ticket, force_contact=True, **ov_kw)
                 if state["contact"].get("foldSyncing"):
                     msg = "已提交折叠设置，等待企业微信同步" if folded else "已提交取消折叠，等待企业微信同步"
                 elif folded:
@@ -775,7 +789,7 @@ class ContactsWebMixin:
                     )
                 if isinstance(contact.get(field), bool) and contact.get(field) is wanted:
                     self._seed_contact_cache(wx_id, contact)
-                    state = await self._build_contact_state(wx_id, eid, ticket)
+                    state = await _contact_state(wx_id, eid, ticket)
                     if is_star:
                         msg = "已是星标朋友" if wanted else "未设为星标朋友"
                     else:
@@ -825,7 +839,7 @@ class ContactsWebMixin:
                 ov_kw = (
                     {"starred_override": (True, wanted)} if is_star else {"blocked_override": (True, wanted)}
                 ) if _is_openim(wx_id) else {}
-                state = await self._build_contact_state(wx_id, eid, ticket, force_contact=True, **ov_kw)
+                state = await _contact_state(wx_id, eid, ticket, force_contact=True, **ov_kw)
                 if state["contact"].get("marksSyncing"):
                     if is_star:
                         msg = "已提交星标设置，等待企业微信同步" if wanted else "已提交取消星标，等待企业微信同步"
@@ -896,7 +910,7 @@ class ContactsWebMixin:
                         headers={"Cache-Control": "no-store"},
                     )
                 self.invalidate_contact(wx_id)
-                state = await self._build_contact_state(wx_id, eid, ticket, force_contact=True)
+                state = await _contact_state(wx_id, eid, ticket, force_contact=True)
                 return web.json_response(
                     {"ticket": ticket, "ok": True, "message": "已更新朋友权限", **state},
                     headers={"Cache-Control": "no-store"},
@@ -966,7 +980,7 @@ class ContactsWebMixin:
                 all_labels, _, _, _ = await self._fetch_all_contact_labels()
                 by_id = {lb["id"]: lb["name"] for lb in all_labels}
                 saved_labels = [{"id": lid, "name": by_id.get(lid, f"#{lid}")} for lid in label_ids]
-                state = await self._build_contact_state(
+                state = await _contact_state(
                     wx_id, eid, ticket, labels_override=saved_labels, force_contact=True,
                 )
                 msg = "已更新好友标签" if saved_labels else "已清空好友标签"
@@ -981,7 +995,7 @@ class ContactsWebMixin:
                 if op.get("state") not in OP_OK:
                     notice = f"刷新未完成：{op_error(op)}"
                 self.invalidate_labels()
-                state = await self._build_contact_state(wx_id, eid, ticket, force_labels=True)
+                state = await _contact_state(wx_id, eid, ticket, force_labels=True)
                 return web.json_response(
                     {
                         "ticket": ticket,
@@ -1008,7 +1022,7 @@ class ContactsWebMixin:
                 created_name = str(res.get("name") or name)
                 reused = bool(res.get("reused"))
                 self.invalidate_labels()
-                state = await self._build_contact_state(wx_id, eid, ticket, force_labels=True)
+                state = await _contact_state(wx_id, eid, ticket, force_labels=True)
                 if created_id is None:
                     hit = next((lb for lb in state["allLabels"] if lb["name"] == created_name), None)
                     created_id = hit["id"] if hit else None
@@ -1043,7 +1057,7 @@ class ContactsWebMixin:
                     )
                 self.invalidate_labels()
                 self.invalidate_contact(None)
-                state = await self._build_contact_state(wx_id, eid, ticket, force_contact=True, force_labels=True)
+                state = await _contact_state(wx_id, eid, ticket, force_contact=True, force_labels=True)
                 return web.json_response(
                     {"ticket": ticket, "ok": True, "message": f"已重命名为「{new_name}」", **state},
                     headers={"Cache-Control": "no-store"},
@@ -1062,7 +1076,7 @@ class ContactsWebMixin:
                     )
                 self.invalidate_labels()
                 self.invalidate_contact(None)
-                state = await self._build_contact_state(wx_id, eid, ticket, force_contact=True, force_labels=True)
+                state = await _contact_state(wx_id, eid, ticket, force_contact=True, force_labels=True)
                 return web.json_response(
                     {"ticket": ticket, "ok": True, "message": "已删除标签", **state},
                     headers={"Cache-Control": "no-store"},
@@ -1226,7 +1240,7 @@ class ContactsWebMixin:
                             headers={"Cache-Control": "no-store"},
                         )
                     if contact.get("relation") == "friend":
-                        state = await self._build_contact_state(wx_id, eid, ticket, contact=contact)
+                        state = await _contact_state(wx_id, eid, ticket, contact=contact)
                         return web.json_response(
                             {
                                 "ticket": ticket,
@@ -1390,7 +1404,7 @@ class ContactsWebMixin:
                 resp_disc: dict = {"ticket": ticket, "discovery": disc_out}
                 if cid and (not manual_query or cid == wx_id):
                     self.invalidate_contact(wx_id)
-                    state = await self._build_contact_state(wx_id, eid, ticket, force_contact=True)
+                    state = await _contact_state(wx_id, eid, ticket, force_contact=True)
                     resp_disc.update({
                         "alreadyFriend": True,
                         "message": "对方已经是你的好友了",
@@ -1443,7 +1457,7 @@ class ContactsWebMixin:
                 if wecom_outcome == "added":
                     self.bridge._forget_names(wx_id)
                     self.invalidate_contact(wx_id)
-                    state = await self._build_contact_state(wx_id, eid, ticket, force_contact=True)
+                    state = await _contact_state(wx_id, eid, ticket, force_contact=True)
                     return web.json_response(
                         {
                             "ticket": ticket,
@@ -1478,7 +1492,7 @@ class ContactsWebMixin:
                 if not req.get("actionable") or req.get("state") == "contact":
                     self.invalidate_contact(wx_id)
                     self.invalidate_directory()
-                    state = await self._build_contact_state(wx_id, eid, ticket, force_contact=True)
+                    state = await _contact_state(wx_id, eid, ticket, force_contact=True)
                     return web.json_response(
                         {
                             "ticket": ticket,
@@ -1510,7 +1524,7 @@ class ContactsWebMixin:
                 self.bridge._forget_names(wx_id)
                 self.invalidate_contact(wx_id)
                 self.invalidate_directory()
-                state = await self._build_contact_state(wx_id, eid, ticket, force_contact=True)
+                state = await _contact_state(wx_id, eid, ticket, force_contact=True)
                 return web.json_response(
                     {
                         "ticket": ticket,
@@ -1532,7 +1546,7 @@ class ContactsWebMixin:
                     )
                 self.bridge._forget_names(wx_id)
                 self.invalidate_contact(wx_id)
-                state = await self._build_contact_state(wx_id, eid, ticket, force_contact=True)
+                state = await _contact_state(wx_id, eid, ticket, force_contact=True)
                 return web.json_response(
                     {"ticket": ticket, "ok": True, "message": "已删除微信好友", **state},
                     headers={"Cache-Control": "no-store"},
@@ -1562,9 +1576,9 @@ class ContactsWebMixin:
                         contact_obj = await self._get_contact_cached(wx_id, force=True)
                     except WeChatError:
                         pass
-                state = await self._build_contact_state(wx_id, eid, ticket, contact=contact_obj)
+                state = await _contact_state(wx_id, eid, ticket, contact=contact_obj)
             else:
-                state = await self._build_contact_state(
+                state = await _contact_state(
                     wx_id, eid, ticket, force_contact=want_refresh, force_labels=want_refresh,
                 )
             resp: dict = {"ticket": ticket, **state}

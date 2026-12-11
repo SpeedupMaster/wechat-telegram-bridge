@@ -149,3 +149,8 @@ def verify_directory_sig(sig: str, eid: str, bot_token: str) -> bool:
     if not sig or not eid or not bot_token:
         return False
     return hmac.compare_digest(make_directory_sig(eid, bot_token), sig)
+
+
+def should_sign_inapp_nav(init_data: str, sig: str, bot_token: str) -> bool:
+    """True when a Mini App session authenticated via HMAC `sig` (no valid Telegram `initData`, e.g. keyboard button)."""
+    return bool(sig) and not (init_data and verify_init_data(init_data, bot_token) is not None)

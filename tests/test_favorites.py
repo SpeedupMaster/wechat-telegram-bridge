@@ -2088,6 +2088,47 @@ class FavoritesMiniAppTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("🧩", html_src)
         self.assertEqual(html_src.count("addFavBtn.addEventListener"), 1)
 
+    async def test_signed_keyboard_favorites_and_share_to_moments_with_app_name_set(self):
+        self.assertEqual(self.b.web_app.app_name, "app")
+        self.daemon.daemon_version = "4.4.0"
+        self.b.web_app.invalidate_all_caches()
+        self.daemon.add_fav(
+            501, "link", title="深度好文",
+            link={"url": "https://example.com/a1", "title": "深度好文", "description": "摘要"},
+        )
+
+        fav_url = self.b.web_app.favorites_link(signed=True)
+        self.assertTrue(fav_url.startswith("https://example.com/wxcall/favorites/list?sig="))
+        fav_sig = parse_qs(urlsplit(fav_url).query)["sig"][0]
+
+        async with self.http.post(
+            f"{self.base}/favorites/list/data",
+            json={"action": "list", "sig": fav_sig},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            listed = await r.json()
+        self.assertTrue(any(it["id"] == 501 for it in listed["items"]))
+        ticket = listed["ticket"]
+
+        async with self.http.post(
+            f"{self.base}/favorites/list/data",
+            json={"action": "share_to_moments", "favId": 501, "sig": fav_sig, "ticket": ticket},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            shared = await r.json()
+        page_url = shared["pageUrl"]
+        self.assertTrue(page_url.startswith("/wxcall/moments/s_"))
+        self.assertIn("?sig=", page_url)
+        self.assertTrue(page_url.endswith("&back=1"))
+        draft_sig = parse_qs(urlsplit(page_url).query)["sig"][0]
+        draft_eid = urlsplit(page_url).path.rsplit("/", 1)[1]
+        async with self.http.get(
+            f"{self.base}/moments/{draft_eid}?sig={draft_sig}&back=1",
+        ) as r:
+            self.assertEqual(r.status, 200)
+            self.assertIn(f'"sig": "{draft_sig}"', await r.text())
+        self.assertEqual(self.b.web_app._authorize_moments(draft_eid, sig=draft_sig), "")
+
 
 if __name__ == "__main__":
     unittest.main()

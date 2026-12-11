@@ -364,8 +364,8 @@ def _format_wx_moment_rel_time(ts: object, *, now: float | None = None) -> str:
 class MomentsWebMixin:
     """WeChat Moments Mini App routes mixed into `WebApp`."""
 
-    def moments_link(self, *, author: str = "", moment_id: str = "") -> str:
-        """Mini App link (`?startapp=m_<eid>`) or signed browser URL for WeChat Moments browsing."""
+    def moments_link(self, *, author: str = "", moment_id: str = "", signed: bool = False) -> str:
+        """Mini App link (`?startapp=m_<eid>`) or signed HTTPS URL for WeChat Moments browsing."""
         mid_s = str(moment_id or "").strip()
         auth_s = str(author or "").strip()
         if mid_s and _MOMENT_ID_RE.fullmatch(mid_s):
@@ -381,7 +381,7 @@ class MomentsWebMixin:
         else:
             eid = "feed"
         me = getattr(self.bridge, "bot_me", None)
-        if self.app_name and me and me.username:
+        if not signed and self.app_name and me and me.username:
             return f"https://t.me/{me.username}/{quote(self.app_name)}?startapp={MOMENTS_PREFIX}{eid}"
         sig = make_moments_sig(eid, self.bridge.cfg.telegram.bot_token)
         return f"{self.base_url}/moments/{quote(eid)}?sig={sig}"
@@ -453,11 +453,11 @@ class MomentsWebMixin:
         sig = make_moments_sig(eid, self.bridge.cfg.telegram.bot_token)
         return f"{self.base_url}/moments/{quote(eid)}?sig={sig}"
 
-    def moments_share_page_url(self, draft_id: str, *, back: bool = True) -> str:
+    def moments_share_page_url(self, draft_id: str, *, back: bool = True, signed: bool = False) -> str:
         """In-place cross-Mini-App navigation path to open a Moments share draft composer."""
         eid = f"s_{draft_id}"
         suffix = "&back=1" if back else ""
-        if self.app_name:
+        if not signed and self.app_name:
             return f"{self.prefix}/?tgWebAppStartParam={MOMENTS_PREFIX}{quote(eid)}{suffix}"
         sig = make_moments_sig(eid, self.bridge.cfg.telegram.bot_token)
         return f"{self.prefix}/moments/{quote(eid)}?sig={sig}{suffix}"
@@ -634,14 +634,18 @@ class MomentsWebMixin:
         bot_token = self.bridge.cfg.telegram.bot_token
         if init_data:
             uid = verify_init_data(init_data, bot_token)
-            if uid is None:
+            if uid is not None:
+                if self.bridge.owner_id and uid != self.bridge.owner_id:
+                    return "只有桥接账号本人可以浏览朋友圈"
+                return ""
+            if not (ticket and verify_handoff_ticket(ticket, f"m:{eid}", bot_token)) and not (
+                sig and verify_moments_sig(sig, eid, bot_token)
+            ):
                 return "Telegram 身份校验失败，请从机器人消息重新打开"
-            if self.bridge.owner_id and uid != self.bridge.owner_id:
-                return "只有桥接账号本人可以浏览朋友圈"
             return ""
         if ticket and verify_handoff_ticket(ticket, f"m:{eid}", bot_token):
             return ""
-        if not self.app_name and sig and verify_moments_sig(sig, eid, bot_token):
+        if sig and verify_moments_sig(sig, eid, bot_token):
             return ""
         return "请从 Telegram 机器人消息中的按钮打开朋友圈"
 

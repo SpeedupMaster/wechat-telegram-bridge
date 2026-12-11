@@ -179,6 +179,13 @@ TOPIC_COLOR_DIRECT = 0x6FB9F0
 TOPIC_COLOR_GROUP = 0x8EEE98
 TOPIC_COLOR_OFFICIAL = 0xFFD67E
 
+# Persistent bottom reply-keyboard buttons in the bot's private chat console.
+_PRIVATE_NAV_ITEMS: tuple[tuple[str, str], ...] = (
+    ("朋友圈", "moments"),
+    ("通讯录", "directory"),
+    ("收藏夹", "favorites"),
+)
+
 
 def _proxy(url: str):
     if not url:
@@ -513,8 +520,32 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
                 "选定群组后会自动修改群名、同步微信头像并补发暂存消息。"
             )
         text += "\n\n接下来会自动发起微信登录（支持手机确认或扫码）。"
-        await event.reply(text, parse_mode="html")
+        await event.reply(text, parse_mode="html", buttons=self._private_keyboard())
         self.tg_ready.set()
+
+    def _private_keyboard(self) -> types.ReplyKeyboardMarkup:
+        """Persistent bottom keyboard for the bot's private chat: 朋友圈 / 通讯录 / 收藏夹."""
+        wa = getattr(self, "web_app", None)
+        use_webapp = bool(
+            wa is not None and str(getattr(wa, "base_url", "") or "").lower().startswith("https://")
+        )
+        btns: list[types.KeyboardButton] = []
+        for label, kind in _PRIVATE_NAV_ITEMS:
+            if use_webapp:
+                if kind == "moments":
+                    url = wa.moments_link(signed=True)
+                elif kind == "directory":
+                    url = wa.directory_link(tab="main", signed=True)
+                else:
+                    url = wa.favorites_link(signed=True)
+                btns.append(types.KeyboardButton(text=label, type=types.ButtonTypeSimpleWebView(url=url)))
+            else:
+                btns.append(types.KeyboardButton(text=label, type=types.ButtonTypeDefault()))
+        return types.ReplyKeyboardMarkup(
+            rows=[types.KeyboardButtonRow(buttons=btns)],
+            resize=True,
+            persistent=True,
+        )
 
     def _reader_link(self, link: dict | None) -> str | None:
         """t.me Mini App link that opens a link card in the Mini App (None = plain URL)."""
@@ -601,15 +632,34 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
             await self._on_bot_chat_shared(event, chat_shared)
             return
         raw = event.raw_text or ""
-        if raw.strip() == "❌ 取消选群":
-            await self.bot.send_message(event.chat_id, "已取消选群。", buttons=Button.clear())
+        raw_s = raw.strip()
+        if raw_s == "❌ 取消选群":
+            await self.bot.send_message(event.chat_id, "已取消选群。", buttons=self._private_keyboard())
+            return
+        if raw_s == "朋友圈":
+            self._link_wait = None
+            await self.cmd_moments(event, "")
+            return
+        if raw_s == "通讯录":
+            self._link_wait = None
+            await self.cmd_contacts(event, "")
+            return
+        if raw_s == "收藏夹":
+            self._link_wait = None
+            if not self.wx_ready:
+                await event.reply(
+                    "🔐 微信尚未登录，请先在手机微信上确认登录或扫码登录，也可以点击下方按钮重新发起登录。",
+                    buttons=self._wx_login_buttons(),
+                )
+                return
+            await self.cmd_favorites(event, "")
             return
         if raw.startswith("/"):
             self._link_wait = None
             await self.on_bot_command(event)
             return
-        if self._link_wait and raw.strip():
-            await self._on_link_search_input(event, raw.strip())
+        if self._link_wait and raw_s:
+            await self._on_link_search_input(event, raw_s)
 
     async def on_bot_callback(self, event) -> None:
         if not self.tg_ready.is_set():
@@ -1280,15 +1330,16 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
     async def _on_bot_chat_shared(self, event, chat_shared) -> None:
         info = self._chat_share_reqs.pop(chat_shared.request_id, None)
         chat_id = int(chat_shared.chat_id)
+        kb = self._private_keyboard()
         if not info:
-            await self.bot.send_message(event.chat_id, "这个选群请求已过期，请重新操作。", buttons=Button.clear())
+            await self.bot.send_message(event.chat_id, "这个选群请求已过期，请重新操作。", buttons=kb)
             return
         if self._is_forum_chat(chat_id):
             await self.bot.send_message(
                 event.chat_id,
                 f"⚠️ <code>{chat_id}</code> 是当前话题群，请选择或新建一个未开启话题的普通群。",
                 parse_mode="html",
-                buttons=Button.clear(),
+                buttons=kb,
             )
             return
         get_entity = getattr(self.bot, "get_entity", None)
@@ -1302,7 +1353,7 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
                     event.chat_id,
                     f"⚠️ 群组 <code>{chat_id}</code> 开启了「话题」，群组模式请选择未开启话题的普通群。",
                     parse_mode="html",
-                    buttons=Button.clear(),
+                    buttons=kb,
                 )
                 return
         tid = info["wx_id"]
@@ -1315,7 +1366,7 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
             event.chat_id,
             f"✅ 已绑定群组：<b>{_esc(title)}</b>\n<code>{_esc(tid)}</code> ↔ <code>{chat_id}</code>{extra}",
             parse_mode="html",
-            buttons=Button.clear(),
+            buttons=kb,
         )
 
     def _thread_noun(self, tid: str, thread: dict | str | None = None) -> str:

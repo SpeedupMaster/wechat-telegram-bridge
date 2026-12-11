@@ -45,6 +45,7 @@ from .auth import (
     FAVORITES_PREFIX,
     make_favorites_sig,
     make_handoff_ticket,
+    should_sign_inapp_nav,
     verify_favorites_sig,
     verify_handoff_ticket,
     verify_init_data,
@@ -137,8 +138,10 @@ def _format_fav_cn_date(ts: object, *, include_time: bool = False) -> str:
 class FavoritesWebMixin:
     """WeChat Favorites Mini App routes mixed into `WebApp`."""
 
-    def favorites_link(self, *, fav_id: int | None = None, tag: int | None = None, fav_type: str = "") -> str:
-        """Mini App link (`?startapp=f_<eid>`) or signed browser URL for WeChat Favorites."""
+    def favorites_link(
+        self, *, fav_id: int | None = None, tag: int | None = None, fav_type: str = "", signed: bool = False,
+    ) -> str:
+        """Mini App link (`?startapp=f_<eid>`) or signed HTTPS URL for WeChat Favorites."""
         if fav_id is not None:
             eid = f"i_{int(fav_id)}"
         elif tag is not None:
@@ -148,7 +151,7 @@ class FavoritesWebMixin:
         else:
             eid = "list"
         me = getattr(self.bridge, "bot_me", None)
-        if self.app_name and me and me.username:
+        if not signed and self.app_name and me and me.username:
             return f"https://t.me/{me.username}/{quote(self.app_name)}?startapp={FAVORITES_PREFIX}{eid}"
         sig = make_favorites_sig(eid, self.bridge.cfg.telegram.bot_token)
         return f"{self.base_url}/favorites/{quote(eid)}?sig={sig}"
@@ -216,14 +219,18 @@ class FavoritesWebMixin:
         bot_token = self.bridge.cfg.telegram.bot_token
         if init_data:
             uid = verify_init_data(init_data, bot_token)
-            if uid is None:
+            if uid is not None:
+                if self.bridge.owner_id and uid != self.bridge.owner_id:
+                    return "只有桥接账号本人可以浏览收藏夹"
+                return ""
+            if not (ticket and verify_handoff_ticket(ticket, f"f:{eid}", bot_token)) and not (
+                sig and verify_favorites_sig(sig, eid, bot_token)
+            ):
                 return "Telegram 身份校验失败，请从机器人消息重新打开"
-            if self.bridge.owner_id and uid != self.bridge.owner_id:
-                return "只有桥接账号本人可以浏览收藏夹"
             return ""
         if ticket and verify_handoff_ticket(ticket, f"f:{eid}", bot_token):
             return ""
-        if not self.app_name and sig and verify_favorites_sig(sig, eid, bot_token):
+        if sig and verify_favorites_sig(sig, eid, bot_token):
             return ""
         return "请从 Telegram 机器人消息中的按钮打开收藏夹"
 
@@ -816,11 +823,14 @@ class FavoritesWebMixin:
             payload = {}
         if not isinstance(payload, dict):
             payload = {}
+        init_data = str(payload.get("initData") or "")
+        ticket_in = str(payload.get("ticket") or "")
+        sig_in = str(payload.get("sig") or "")
         err = self._authorize_favorites(
             eid,
-            init_data=str(payload.get("initData") or ""),
-            ticket=str(payload.get("ticket") or ""),
-            sig=str(payload.get("sig") or ""),
+            init_data=init_data,
+            ticket=ticket_in,
+            sig=sig_in,
         )
         if err:
             return web.json_response(
@@ -907,7 +917,11 @@ class FavoritesWebMixin:
                         "ticket": ticket,
                         "ok": True,
                         "draftId": did,
-                        "pageUrl": self.moments_share_page_url(did, back=True),
+                        "pageUrl": self.moments_share_page_url(
+                            did,
+                            back=True,
+                            signed=should_sign_inapp_nav(init_data, sig_in, self.bridge.cfg.telegram.bot_token),
+                        ),
                     },
                     headers={"Cache-Control": "no-store"},
                 )
@@ -1782,7 +1796,7 @@ class FavoritesWebMixin:
         if ticket and verify_handoff_ticket(ticket, f"f:{eid}", bot_token):
             return True
         sig = request.query.get("sig", "")
-        return bool(not self.app_name and sig and verify_favorites_sig(sig, eid, bot_token))
+        return bool(sig and verify_favorites_sig(sig, eid, bot_token))
 
     async def _favorites_item_media(self, request: web.Request) -> web.StreamResponse:
         """Serve a v4.5.0 favorite item attachment (image, video, sight, or file) with Range & download support."""

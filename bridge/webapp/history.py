@@ -268,14 +268,18 @@ class HistoryWebMixin:
         bot_token = self.bridge.cfg.telegram.bot_token
         if init_data:
             uid = verify_init_data(init_data, bot_token)
-            if uid is None:
+            if uid is not None:
+                if self.bridge.owner_id and uid != self.bridge.owner_id:
+                    return None, "只有桥接账号本人可以查看聊天记录"
+                return row, ""
+            if not (ticket and verify_handoff_ticket(ticket, f"h:{hid}", bot_token)) and not (
+                sig and verify_history_sig(sig, hid, bot_token)
+            ):
                 return None, "Telegram 身份校验失败，请从机器人消息重新打开"
-            if self.bridge.owner_id and uid != self.bridge.owner_id:
-                return None, "只有桥接账号本人可以查看聊天记录"
             return row, ""
         if ticket and verify_handoff_ticket(ticket, f"h:{hid}", bot_token):
             return row, ""
-        if not self.app_name and sig and verify_history_sig(sig, hid, bot_token):
+        if sig and verify_history_sig(sig, hid, bot_token):
             return row, ""
         return None, "请从 Telegram 机器人消息中的按钮打开聊天记录"
 

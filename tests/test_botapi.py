@@ -1218,6 +1218,77 @@ class BotApiBridgeIntegrationTests(unittest.IsolatedAsyncioTestCase):
         mg_files = {f: b for m, f, b in self.tg_server.uploaded_files[-3:] if m == "sendMediaGroup"}
         self.assertEqual([mg_files["photo_0"], mg_files["photo_1"], mg_files["photo_2"]], raw_pics)
 
+    async def test_persistent_private_webapp_keyboard_serialization_and_restore(self):
+        from telethon.tl import types as tl_types
+
+        from bridge.botapi import serialize_buttons
+        from bridge.webapp import WebApp
+
+        # 1) Plain text fallback when web_app is unset
+        kb_plain = self.b._private_keyboard()
+        rm_plain = serialize_buttons(kb_plain)
+        self.assertEqual(
+            rm_plain,
+            {
+                "keyboard": [[{"text": "朋友圈"}, {"text": "通讯录"}, {"text": "收藏夹"}]],
+                "resize_keyboard": True,
+                "is_persistent": True,
+            },
+        )
+
+        # 2) HTTPS WebApp mode produces SimpleWebView reply keyboard buttons (never inline)
+        wa = WebApp(self.b, "https://example.com/wxcall", "127.0.0.1:0", "app")
+        self.b.web_app = wa
+        try:
+            kb_wa = self.b._private_keyboard()
+            rm_wa = serialize_buttons(kb_wa)
+            self.assertTrue(rm_wa["resize_keyboard"])
+            self.assertTrue(rm_wa["is_persistent"])
+            row = rm_wa["keyboard"][0]
+            self.assertEqual([b["text"] for b in row], ["朋友圈", "通讯录", "收藏夹"])
+            self.assertTrue(row[0]["web_app"]["url"].startswith("https://example.com/wxcall/moments/feed?sig="))
+            self.assertTrue(row[1]["web_app"]["url"].startswith("https://example.com/wxcall/directory/main?sig="))
+            self.assertTrue(row[2]["web_app"]["url"].startswith("https://example.com/wxcall/favorites/list?sig="))
+
+            # List-of-lists with ButtonTypeSimpleWebView also serializes to reply keyboard (not inline_keyboard)
+            rm_list = serialize_buttons([[
+                tl_types.KeyboardButton(text="朋友圈", type=tl_types.ButtonTypeSimpleWebView(url="https://example.com/m")),
+            ]])
+            self.assertIn("keyboard", rm_list)
+            self.assertEqual(rm_list["keyboard"][0][0]["web_app"]["url"], "https://example.com/m")
+
+            # 3) Private /status sends persistent WebApp keyboard; cancelling group selection restores it
+            self.b.owner_id = OWNER
+            self.b.tg_ready.set()
+            await self.b.bot.process_update({
+                "update_id": 901,
+                "message": {
+                    "message_id": 910,
+                    "from": {"id": OWNER},
+                    "chat": {"id": OWNER, "type": "private"},
+                    "text": "/status",
+                },
+            })
+            await self._flush_handlers()
+            status_call = [p for m, p, _ in self.tg_server.calls if m == "sendMessage" and p["chat_id"] == OWNER][-1]
+            self.assertEqual(status_call["reply_markup"], rm_wa)
+
+            await self.b.bot.process_update({
+                "update_id": 902,
+                "message": {
+                    "message_id": 911,
+                    "from": {"id": OWNER},
+                    "chat": {"id": OWNER, "type": "private"},
+                    "text": "❌ 取消选群",
+                },
+            })
+            await self._flush_handlers()
+            cancel_call = [p for m, p, _ in self.tg_server.calls if m == "sendMessage" and p["chat_id"] == OWNER][-1]
+            self.assertIn("已取消选群", cancel_call["text"])
+            self.assertEqual(cancel_call["reply_markup"], rm_wa)
+        finally:
+            self.b.web_app = None
+
 
 if __name__ == "__main__":
     unittest.main()

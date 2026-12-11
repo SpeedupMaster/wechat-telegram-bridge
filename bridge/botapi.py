@@ -209,8 +209,29 @@ def _decode_cb_data(data: Any) -> str:
     return str(data or "")
 
 
+def _serialize_reply_button(btn: Any) -> dict[str, Any]:
+    """Serialize a Telethon reply-keyboard button into a Bot API `KeyboardButton` dict."""
+    inner = getattr(btn, "button", None)
+    obj = inner if (inner is not None and not callable(inner)) else btn
+    raw_text = getattr(obj, "text", None)
+    entry: dict[str, Any] = {"text": raw_text if isinstance(raw_text, str) else ""}
+    btype = getattr(obj, "type", None)
+    cls_names = {type(obj).__name__, type(btype).__name__}
+    if cls_names & {"ButtonTypeSimpleWebView", "KeyboardButtonSimpleWebView"}:
+        raw_url = getattr(btype, "url", None) if btype is not None else None
+        if not isinstance(raw_url, str):
+            raw_url = getattr(obj, "url", None)
+        if isinstance(raw_url, str) and raw_url:
+            entry["web_app"] = {"url": raw_url}
+    elif cls_names & {"KeyboardButtonRequestPhone", "ButtonTypeRequestPhone"}:
+        entry["request_contact"] = True
+    elif cls_names & {"KeyboardButtonRequestGeoLocation", "ButtonTypeRequestGeoLocation"}:
+        entry["request_location"] = True
+    return entry
+
+
 def serialize_buttons(buttons: Any) -> dict[str, Any] | None:
-    """Convert Telethon `Button.*` layouts into a Telegram Bot API `reply_markup` dict."""
+    """Convert Telethon `Button.*` layouts or `ReplyKeyboardMarkup` into a Telegram Bot API `reply_markup` dict."""
     if buttons is None:
         return None
     if isinstance(buttons, types.ReplyKeyboardHide):
@@ -222,6 +243,24 @@ def serialize_buttons(buttons: Any) -> dict[str, Any] | None:
         if ph := getattr(buttons, "placeholder", None):
             out_fr["input_field_placeholder"] = str(ph)
         return out_fr
+    if isinstance(buttons, types.ReplyKeyboardMarkup):
+        kb_rows: list[list[dict[str, Any]]] = []
+        for row in getattr(buttons, "rows", None) or ():
+            cur_row = [_serialize_reply_button(b) for b in (getattr(row, "buttons", None) or ())]
+            if cur_row:
+                kb_rows.append(cur_row)
+        out_kb: dict[str, Any] = {"keyboard": kb_rows}
+        if getattr(buttons, "resize", False):
+            out_kb["resize_keyboard"] = True
+        if getattr(buttons, "single_use", False):
+            out_kb["one_time_keyboard"] = True
+        if getattr(buttons, "selective", False):
+            out_kb["selective"] = True
+        if getattr(buttons, "persistent", False):
+            out_kb["is_persistent"] = True
+        if ph := getattr(buttons, "placeholder", None):
+            out_kb["input_field_placeholder"] = str(ph)
+        return out_kb
     if not isinstance(buttons, (list, tuple)):
         buttons = [[buttons]]
     elif buttons and not isinstance(buttons[0], (list, tuple)):
@@ -231,6 +270,7 @@ def serialize_buttons(buttons: Any) -> dict[str, Any] | None:
     reply_rows: list[list[dict[str, Any]]] = []
     resize = False
     single_use = False
+    persistent = False
 
     for row in buttons:
         cur_inline: list[dict[str, Any]] = []
@@ -257,17 +297,16 @@ def serialize_buttons(buttons: Any) -> dict[str, Any] | None:
                     resize = True
                 if getattr(btn, "single_use", False):
                     single_use = True
-                inner_text = getattr(inner, "text", None)
-                entry: dict[str, Any] = {"text": inner_text if isinstance(inner_text, str) else ""}
-                inner_type = getattr(inner, "type", None)
-                cls_names = {type(inner).__name__, type(inner_type).__name__}
-                if cls_names & {"KeyboardButtonRequestPhone", "ButtonTypeRequestPhone"}:
-                    entry["request_contact"] = True
-                elif cls_names & {"KeyboardButtonRequestGeoLocation", "ButtonTypeRequestGeoLocation"}:
-                    entry["request_location"] = True
-                cur_reply.append(entry)
+                if getattr(btn, "persistent", False):
+                    persistent = True
+                cur_reply.append(_serialize_reply_button(btn))
                 continue
             btype = getattr(btn, "type", None)
+            if {type(btn).__name__, type(btype).__name__} & {
+                "ButtonTypeSimpleWebView", "KeyboardButtonSimpleWebView",
+            }:
+                cur_reply.append(_serialize_reply_button(btn))
+                continue
             raw_text = getattr(btn, "text", None)
             text = raw_text if isinstance(raw_text, str) else ""
             raw_url = getattr(btype, "url", None) if btype is not None else None
@@ -300,6 +339,8 @@ def serialize_buttons(buttons: Any) -> dict[str, Any] | None:
             out["resize_keyboard"] = True
         if single_use:
             out["one_time_keyboard"] = True
+        if persistent:
+            out["is_persistent"] = True
         return out
     return {"inline_keyboard": []}
 

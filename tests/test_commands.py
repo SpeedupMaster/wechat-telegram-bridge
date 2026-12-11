@@ -1163,3 +1163,94 @@ class CommandAndPickerTests(BridgeTestMixin, unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(505, self.b.user.deleted)
         await asyncio.sleep(0.05)
         self.assertNotIn(err_reply.id, self.b.bot.deleted)
+
+    async def test_private_persistent_bottom_keyboard_and_text_fallback(self):
+        from telethon.tl import types as tl_types
+
+        from bridge.webapp import WebApp
+
+        self.b.owner_id = 999
+        self.b.tg_ready.set()
+        self.b.wx_ready = True
+
+        # 1) Without WebApp (or non-HTTPS WebApp), keyboard uses plain text buttons
+        kb_plain = self.b._private_keyboard()
+        self.assertIsInstance(kb_plain, tl_types.ReplyKeyboardMarkup)
+        self.assertTrue(kb_plain.resize)
+        self.assertTrue(kb_plain.persistent)
+        self.assertEqual([b.text for b in kb_plain.rows[0].buttons], ["朋友圈", "通讯录", "收藏夹"])
+        self.assertTrue(all(isinstance(b.type, tl_types.ButtonTypeDefault) for b in kb_plain.rows[0].buttons))
+        self.assertGreater(len(bytes(kb_plain)), 0)
+
+        self.b.web_app = WebApp(self.b, "http://127.0.0.1:8780", "127.0.0.1:0", "app")
+        try:
+            kb_http = self.b._private_keyboard()
+            self.assertTrue(all(isinstance(b.type, tl_types.ButtonTypeDefault) for b in kb_http.rows[0].buttons))
+        finally:
+            self.b.web_app = None
+
+        # 2) With HTTPS WebApp, keyboard uses ButtonTypeSimpleWebView with HMAC-signed URLs
+        self.b.web_app = WebApp(self.b, "https://example.com/wxcall", "127.0.0.1:0", "app")
+        try:
+            kb_wa = self.b._private_keyboard()
+            self.assertTrue(kb_wa.resize)
+            self.assertTrue(kb_wa.persistent)
+            btns = kb_wa.rows[0].buttons
+            self.assertEqual([b.text for b in btns], ["朋友圈", "通讯录", "收藏夹"])
+            self.assertTrue(all(isinstance(b.type, tl_types.ButtonTypeSimpleWebView) for b in btns))
+            self.assertTrue(btns[0].type.url.startswith("https://example.com/wxcall/moments/feed?sig="))
+            self.assertTrue(btns[1].type.url.startswith("https://example.com/wxcall/directory/main?sig="))
+            self.assertTrue(btns[2].type.url.startswith("https://example.com/wxcall/favorites/list?sig="))
+            self.assertGreater(len(bytes(kb_wa)), 0)
+
+            # /start, /help, /status in private chat attach the persistent bottom keyboard
+            replies: list[tuple[str, dict]] = []
+
+            async def fake_reply(text, **kw):
+                replies.append((text, kw))
+
+            for cmd_text in ("/start", "/help", "/status"):
+                await self.b.on_bot_command(SimpleNamespace(raw_text=cmd_text, reply=fake_reply))
+                self.assertIsInstance(replies[-1][1].get("buttons"), tl_types.ReplyKeyboardMarkup)
+        finally:
+            self.b.web_app = None
+
+        # 3) Text-button fallback in on_bot_private dispatches 朋友圈 / 通讯录 / 收藏夹 cleanly
+        called: list[str] = []
+
+        async def rec_moments(ev, arg=""):
+            called.append("moments")
+
+        async def rec_contacts(ev, arg=""):
+            called.append("contacts")
+
+        async def rec_favorites(ev, arg=""):
+            called.append("favorites")
+
+        orig_m, orig_c, orig_f = self.b.cmd_moments, self.b.cmd_contacts, self.b.cmd_favorites
+        self.b.cmd_moments = rec_moments
+        self.b.cmd_contacts = rec_contacts
+        self.b.cmd_favorites = rec_favorites
+        try:
+            priv_replies: list[tuple[str, dict]] = []
+
+            async def p_reply(text, **kw):
+                priv_replies.append((text, kw))
+
+            for txt in ("朋友圈", "通讯录", "收藏夹"):
+                ev = SimpleNamespace(
+                    sender_id=999, chat_id=999, raw_text=txt, message=SimpleNamespace(), reply=p_reply,
+                )
+                await self.b.on_bot_private(ev)
+            self.assertEqual(called, ["moments", "contacts", "favorites"])
+
+            # When wx_ready is False, tapping 收藏夹 prompts WeChat login instead of hitting daemon
+            self.b.wx_ready = False
+            ev_fav = SimpleNamespace(
+                sender_id=999, chat_id=999, raw_text="收藏夹", message=SimpleNamespace(), reply=p_reply,
+            )
+            await self.b.on_bot_private(ev_fav)
+            self.assertEqual(called, ["moments", "contacts", "favorites"])
+            self.assertIn("微信尚未登录", priv_replies[-1][0])
+        finally:
+            self.b.cmd_moments, self.b.cmd_contacts, self.b.cmd_favorites = orig_m, orig_c, orig_f

@@ -32,6 +32,7 @@ from .auth import (
     GROUP_PREFIX,
     make_group_sig,
     make_handoff_ticket,
+    should_sign_inapp_nav,
     verify_group_sig,
     verify_handoff_ticket,
     verify_init_data,
@@ -69,8 +70,8 @@ def _plain_outcome_notes(op: dict, names: dict[str, str] | None = None) -> tuple
 class GroupsWebMixin:
     """WeChat Group Management Mini App routes mixed into `WebApp`."""
 
-    def group_link(self, room: str, *, tab: str = "") -> str:
-        """Mini App link (`?startapp=g_<eid>`) or signed browser URL for a WeChat group."""
+    def group_link(self, room: str, *, tab: str = "", signed: bool = False) -> str:
+        """Mini App link (`?startapp=g_<eid>`) or signed HTTPS URL for a WeChat group."""
         rid = str(room or "").strip()
         tab_norm = tab if tab in ("members", "qr", "announcement", "invite", "kick") else ""
         if not tab_norm and rid.endswith("@im.chatroom"):
@@ -87,7 +88,7 @@ class GroupsWebMixin:
                 self._group_entries.popitem(last=False)
             self._group_entries[eid] = (rid, tab_norm)
         me = getattr(self.bridge, "bot_me", None)
-        if self.app_name and me and me.username:
+        if not signed and self.app_name and me and me.username:
             return f"https://t.me/{me.username}/{quote(self.app_name)}?startapp={GROUP_PREFIX}{eid}"
         sig = make_group_sig(eid, self.bridge.cfg.telegram.bot_token)
         return f"{self.base_url}/group/{quote(eid)}?sig={sig}"
@@ -151,14 +152,18 @@ class GroupsWebMixin:
         bot_token = self.bridge.cfg.telegram.bot_token
         if init_data:
             uid = verify_init_data(init_data, bot_token)
-            if uid is None:
+            if uid is not None:
+                if self.bridge.owner_id and uid != self.bridge.owner_id:
+                    return "只有桥接账号本人可以查看或管理群聊"
+                return ""
+            if not (ticket and verify_handoff_ticket(ticket, f"g:{eid}", bot_token)) and not (
+                sig and verify_group_sig(sig, eid, bot_token)
+            ):
                 return "Telegram 身份校验失败，请从机器人消息重新打开"
-            if self.bridge.owner_id and uid != self.bridge.owner_id:
-                return "只有桥接账号本人可以查看或管理群聊"
             return ""
         if ticket and verify_handoff_ticket(ticket, f"g:{eid}", bot_token):
             return ""
-        if not self.app_name and sig and verify_group_sig(sig, eid, bot_token):
+        if sig and verify_group_sig(sig, eid, bot_token):
             return ""
         return "请从 Telegram 机器人消息中的按钮打开群聊管理"
 
@@ -179,9 +184,9 @@ class GroupsWebMixin:
         if len(av) > 3000:
             self._group_allowed_avatars[eid] = set(list(av)[-1500:])
 
-    def _build_contact_inapp_url(self, uid: str) -> str:
+    def _build_contact_inapp_url(self, uid: str, *, signed: bool = False) -> str:
         """Build a same-origin URL to open a member's Contact Profile Mini App with `?back=1`."""
-        url = self.contact_link(uid)
+        url = self.contact_link(uid, signed=signed)
         if "?startapp=" in url:
             start_param = url.split("?startapp=", 1)[1]
             return f"{self.prefix}/?tgWebAppStartParam={start_param}&back=1"
@@ -406,11 +411,14 @@ class GroupsWebMixin:
             payload = {}
         if not isinstance(payload, dict):
             payload = {}
+        init_data = str(payload.get("initData") or "")
+        ticket_in = str(payload.get("ticket") or "")
+        sig_in = str(payload.get("sig") or "")
         err = self._authorize_group(
             eid,
-            init_data=str(payload.get("initData") or ""),
-            ticket=str(payload.get("ticket") or ""),
-            sig=str(payload.get("sig") or ""),
+            init_data=init_data,
+            ticket=ticket_in,
+            sig=sig_in,
         )
         if err:
             return web.json_response(
@@ -830,7 +838,10 @@ class GroupsWebMixin:
                 self._remember_member_room(uid, room)
                 if uid.endswith("@openim"):
                     self._remember_openim_room(uid, room)
-                page_url = self._build_contact_inapp_url(uid)
+                page_url = self._build_contact_inapp_url(
+                    uid,
+                    signed=should_sign_inapp_nav(init_data, sig_in, self.bridge.cfg.telegram.bot_token),
+                )
                 self._spawn(self.prewarm_contact(uid, with_avatar=True))
                 return web.json_response(
                     {"ticket": ticket, "pageUrl": page_url},
