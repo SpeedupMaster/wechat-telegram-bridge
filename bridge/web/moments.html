@@ -25,6 +25,7 @@
     --pop-div: rgba(255, 255, 255, 0.14);
     --avatar-bg: #d9dde3;
     --notice: #b2b2b2;
+    --cm-muted: rgba(0, 0, 0, 0.54);
     --err: #d9383a;
     --accent: #07c160;
     --safe-top: env(safe-area-inset-top, 0px);
@@ -49,6 +50,7 @@
       --pop-div: rgba(255, 255, 255, 0.12);
       --avatar-bg: #2a2e34;
       --notice: rgba(255, 255, 255, 0.36);
+      --cm-muted: rgba(255, 255, 255, 0.46);
       --err: #f07167;
     }
   }
@@ -70,6 +72,7 @@
     --pop-div: rgba(255, 255, 255, 0.12);
     --avatar-bg: #2a2e34;
     --notice: rgba(255, 255, 255, 0.36);
+    --cm-muted: rgba(255, 255, 255, 0.46);
     --err: #f07167;
   }
 
@@ -1112,6 +1115,12 @@
     cursor: pointer;
   }
   .cm-name:active { opacity: 0.6; }
+  .cm-reply {
+    margin: 0 3px;
+    color: var(--cm-muted);
+    font-size: 13px;
+    font-weight: 400;
+  }
   .cm-badge {
     color: var(--time);
     font-size: 12.5px;
@@ -6237,7 +6246,10 @@
           });
           crow.appendChild(who);
           if (cm.replyToName || cm.replyToUser) {
-            crow.appendChild(document.createTextNode('回复'));
+            var replyLabel = document.createElement('span');
+            replyLabel.className = 'cm-reply';
+            replyLabel.textContent = '回复';
+            crow.appendChild(replyLabel);
             var target = document.createElement('span');
             target.className = 'cm-name';
             target.textContent = cm.replyToName || cm.replyToUser;
