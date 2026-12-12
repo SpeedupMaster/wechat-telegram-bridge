@@ -749,17 +749,64 @@ class DirectoryWebMixin:
                 for item in blocked_out:
                     item.pop("_sort", None)
 
-                groups_out: list[dict] = []
-                seen_groups: set[str] = set()
+                unique_raw_groups: list[tuple[str, dict]] = []
+                seen_group_ids: set[str] = set()
                 for raw in raw_groups:
                     if not isinstance(raw, dict):
                         continue
                     gid = str(raw.get("id") or raw.get("roomId") or "").strip()
-                    if not gid or gid in seen_groups or not is_group_id(gid):
+                    if not gid or gid in seen_group_ids or not is_group_id(gid):
                         continue
+                    seen_group_ids.add(gid)
                     if raw.get("isInGroup") is False:
                         continue
-                    seen_groups.add(gid)
+                    unique_raw_groups.append((gid, raw))
+
+                group_sem = asyncio.Semaphore(12)
+
+                async def _enrich_group(gid: str, raw: dict) -> tuple[str, dict] | None:
+                    # agent-wechat's GET /groups only returns catalog summaries (no isInGroup,
+                    # savedToContacts, remark, or muted); enrich via local GET /groups/{id} so
+                    # left/removed groups are filtered out and saved/remark metadata is accurate.
+                    if "isInGroup" in raw and "savedToContacts" in raw:
+                        return (gid, raw)
+                    if not force:
+                        cached_g = self._group_cache.get(gid)
+                        if cached_g is not None:
+                            (g_c, _, _), ts_c = cached_g
+                            if (time.monotonic() - ts_c) < 180.0 and "isInGroup" in g_c:
+                                merged = dict(raw)
+                                for k, v in g_c.items():
+                                    if v is not None or k not in merged:
+                                        merged[k] = v
+                                return None if merged.get("isInGroup") is False else (gid, merged)
+                    async with group_sem:
+                        try:
+                            detail = await wx.group(gid)
+                        except WeChatError as e:
+                            if e.code in ("not_found", "group_contact_unavailable"):
+                                return None
+                            log.debug("Directory group detail fetch failed for %s: %s", gid, e.code)
+                            return (gid, raw)
+                    if not isinstance(detail, dict):
+                        return (gid, raw)
+                    merged = dict(raw)
+                    for k, v in detail.items():
+                        if v is not None or k not in merged:
+                            merged[k] = v
+                    if merged.get("isInGroup") is False:
+                        return None
+                    return (gid, merged)
+
+                enriched_groups = await asyncio.gather(
+                    *(_enrich_group(gid, raw) for gid, raw in unique_raw_groups),
+                )
+
+                groups_out: list[dict] = []
+                for entry in enriched_groups:
+                    if entry is None:
+                        continue
+                    gid, raw = entry
                     allowed_uids.add(gid)
                     name = _group_display_name(raw, gid)
                     py_hint = _extract_py_hint(raw)

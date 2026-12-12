@@ -62,6 +62,8 @@ class DirectoryDaemon(GroupDaemon):
         self.next_label_id = 10
         self.created_groups: list[dict] = []
         self.http_calls: list[tuple[str, str]] = []
+        self.minimal_group_list = False
+        self.group_detail_errors: dict[str, tuple[int, str]] = {}
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         self.http_calls.append((request.method, request.url.path))
@@ -119,14 +121,29 @@ class DirectoryDaemon(GroupDaemon):
                 cur["privacyVersion"] = str(cur.get("privacyVersion") or "") + "x"
                 return httpx.Response(200, json={"id": "ctlb", "state": "succeeded"})
 
-        # List groups (return rich group objects with savedToContacts / memberCount)
+        # List groups (optional minimal catalog shape matching real agent-wechat GET /groups)
         if rest == ["groups"] and m == "GET":
             q = (request.url.params.get("search") or "").lower()
-            items = [
-                g for g in self.groups.values()
-                if not q or q in (g.get("displayName") or "").lower() or q in g["id"].lower()
-            ]
+            items = []
+            for g in self.groups.values():
+                if q and q not in (g.get("displayName") or "").lower() and q not in g["id"].lower():
+                    continue
+                if self.minimal_group_list:
+                    items.append({
+                        "id": g["id"],
+                        "roomId": g["id"],
+                        "displayName": g.get("displayName"),
+                        "ownerId": g.get("ownerId"),
+                        "announcement": g.get("announcement"),
+                        "version": "1",
+                    })
+                else:
+                    items.append(g)
             return httpx.Response(200, json={"items": items, "nextCursor": None})
+
+        if len(rest) == 2 and rest[0] == "groups" and m == "GET" and rest[1] in self.group_detail_errors:
+            st, code = self.group_detail_errors[rest[1]]
+            return httpx.Response(st, json={"error": {"code": code}})
 
         # Create group via POST /groups
         if rest == ["groups"] and m == "POST":
@@ -1093,6 +1110,66 @@ class DirectoryMiniAppTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(cached)
         self.assertTrue(cached[0].get("_threadMuted"))
         self.assertTrue(cached[0].get("_threadPinned"))
+
+    async def test_groups_list_enriches_minimal_catalog_and_excludes_left_groups(self):
+        # Simulate real agent-wechat: GET /groups omits isInGroup, savedToContacts, remark, muted;
+        # GET /groups/{id} returns full group details (or group_contact_unavailable for removed WeCom groups).
+        left_room = "9834973782@chatroom"
+        removed_wecom_room = "505@im.chatroom"
+        active_wecom_room = "606@im.chatroom"
+        transient_err_room = "707@chatroom"
+
+        self.daemon.groups[ROOM_SAVED].update({
+            "remark": "核心群备注",
+            "savedToContacts": True,
+            "muted": True,
+            "isInGroup": True,
+        })
+        self.daemon.add_group(
+            left_room, "熊教官跨境人才孵化第二期",
+            isInGroup=False, savedToContacts=False, muted=True,
+        )
+        self.daemon.threads[left_room].update({"muted": True, "folded": True})
+        self.daemon.add_group(removed_wecom_room, "已退企微群", isInGroup=None, savedToContacts=False)
+        self.daemon.group_detail_errors[removed_wecom_room] = (409, "group_contact_unavailable")
+        self.daemon.add_group(active_wecom_room, "活跃企微群", isInGroup=None, savedToContacts=False)
+        self.daemon.add_group(transient_err_room, "临时失败群", isInGroup=True, savedToContacts=False)
+        self.daemon.group_detail_errors[transient_err_room] = (503, "unavailable")
+
+        self.daemon.minimal_group_list = True
+        self.b.web_app.invalidate_directory()
+
+        owner_init = _make_init_data(self.bot_token, 999)
+        async with self.http.post(f"{self.base}/directory/groups/data", json={"initData": owner_init}) as r:
+            self.assertEqual(r.status, 200)
+            data = await r.json()
+
+        by_gid = {g["id"]: g for g in data["groups"]}
+        # Exited @chatroom (isInGroup=False) and removed @im.chatroom (group_contact_unavailable) are excluded
+        self.assertNotIn(left_room, by_gid)
+        self.assertNotIn(removed_wecom_room, by_gid)
+        # Active @chatroom, active @im.chatroom (isInGroup=None), and transient-error fallback remain
+        self.assertIn(ROOM_SAVED, by_gid)
+        self.assertIn(ROOM_OTHER, by_gid)
+        self.assertIn(active_wecom_room, by_gid)
+        self.assertIn(transient_err_room, by_gid)
+        # Enriched metadata from GET /groups/{id} populates savedToContacts, remark, muted, and counts
+        self.assertTrue(by_gid[ROOM_SAVED]["savedToContacts"])
+        self.assertEqual(by_gid[ROOM_SAVED]["remark"], "核心群备注")
+        self.assertEqual(by_gid[ROOM_SAVED]["name"], "核心群备注")
+        self.assertTrue(by_gid[ROOM_SAVED]["muted"])
+        self.assertEqual(data["counts"]["savedGroups"], 1)
+        self.assertEqual(data["counts"]["groups"], len(data["groups"]))
+        # Folded count excludes the exited folded group
+        self.assertEqual(data["counts"]["foldedGroups"], 0)
+        # Saved group sorts first
+        self.assertEqual(data["groups"][0]["id"], ROOM_SAVED)
+
+        # SSE contact.updated for a group ID invalidates both _group_cache and _directory_cache
+        self.b.web_app._group_cache[active_wecom_room] = (({"id": active_wecom_room, "isInGroup": True}, [], False), time.monotonic())
+        await self.b.handle_event({"kind": "contact.updated", "data": {"contactId": active_wecom_room}})
+        self.assertNotIn(active_wecom_room, self.b.web_app._group_cache)
+        self.assertIsNone(self.b.web_app._directory_cache)
 
 
 if __name__ == "__main__":

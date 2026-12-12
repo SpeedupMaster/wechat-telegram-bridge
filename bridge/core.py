@@ -909,7 +909,10 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
                 # keep the old kind for replaying pre-upgrade event logs and older daemons.
                 cid = data.get("contactId")
                 if self.web_app is not None:
-                    self.web_app.invalidate_contact(cid)
+                    if cid and is_group_id(cid):
+                        self.web_app.invalidate_group(cid)
+                    else:
+                        self.web_app.invalidate_contact(cid)
                 await self.on_wx_profile_changed(cid)
             elif kind == "group.updated":
                 if self.web_app is not None:
