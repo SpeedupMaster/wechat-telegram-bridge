@@ -494,12 +494,6 @@ class DirectoryWebMixin:
                     except WeChatError:
                         return []
 
-                async def _safe_wecom_search() -> list[dict]:
-                    try:
-                        return await wx.list_contacts(search="@openim", relation="all", limit=200, max_pages=5)
-                    except WeChatError:
-                        return []
-
                 async def _safe_threads() -> list[dict]:
                     try:
                         return await wx.list_threads(limit=200)
@@ -512,7 +506,6 @@ class DirectoryWebMixin:
                     pending_reqs,
                     labels_tuple,
                     raw_oa,
-                    raw_wecom,
                     raw_threads,
                 ) = await asyncio.gather(
                     _safe_friends(),
@@ -520,9 +513,16 @@ class DirectoryWebMixin:
                     _safe_pending_requests(),
                     self._fetch_all_contact_labels(force=force),
                     _safe_oa_search(),
-                    _safe_wecom_search(),
                     _safe_threads(),
                 )
+                extra_wecom: list[dict] = []
+                if len(raw_friends) >= 200 * 25:
+                    try:
+                        extra_wecom = await wx.list_contacts(
+                            search="@openim", relation="friend", limit=200, max_pages=5,
+                        )
+                    except WeChatError:
+                        extra_wecom = []
                 all_labels, labels_refresh_pending, labels_supported, _ = labels_tuple
 
                 thread_prefs: dict[str, tuple[bool | None, bool | None, bool | None, bool]] = {}
@@ -651,7 +651,13 @@ class DirectoryWebMixin:
                     cid = str(raw.get("id") or raw.get("username") or "").strip()
                     if not cid or cid in wecom_map or cid in blocked_map or is_group_id(cid) or not _is_openim(cid):
                         return
-                    if cid == self_id or cid.endswith("@stranger"):
+                    if cid == self_id or cid.endswith("@stranger") or cid.endswith("@kefu.openim"):
+                        return
+                    cls = raw.get("classification")
+                    if isinstance(cls, dict) and cls.get("category") == "openim_customer_service":
+                        return
+                    rel = str(raw.get("relation") or "").strip()
+                    if rel and rel != "friend":
                         return
                     is_starred, is_blocked = _note_marks(raw)
                     if is_blocked:
@@ -727,8 +733,8 @@ class DirectoryWebMixin:
                 for raw in (*raw_oa, *raw_threads):
                     if isinstance(raw, dict) and raw.get("kind") != "group":
                         _record_oa(raw)
-                for raw in (*raw_wecom, *raw_threads):
-                    if isinstance(raw, dict) and raw.get("kind") != "group":
+                for raw in extra_wecom:
+                    if isinstance(raw, dict):
                         _record_wecom(raw)
 
                 oa_out = sorted(oa_map.values(), key=lambda item: item["_sort"])

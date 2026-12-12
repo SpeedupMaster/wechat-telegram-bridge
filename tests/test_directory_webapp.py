@@ -1023,6 +1023,77 @@ class DirectoryMiniAppTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(member_jump.startswith(f"/wxcall/contact/u_{FRIEND_L}?sig="))
         self.assertTrue(member_jump.endswith("&back=1"))
 
+    async def test_wecom_list_excludes_non_contact_group_members_threads_and_kefu(self):
+        # Non-friend WeCom group members (local_type=6, flag&1=0 -> relation=non_contact),
+        # unknown-relation rows, lingering direct threads of removed WeCom users, and
+        # WeCom customer service (@kefu.openim) must NOT appear in "企业微信联系人" or "friends".
+        grp_member = "7881300001@openim"
+        unknown_wc = "7881300002@openim"
+        thread_only_wc = "7881300003@openim"
+        removed_wc = "7881300006@openim"
+        kefu_non = "7881300004@kefu.openim"
+        kefu_friend = "7881300005@kefu.openim"
+
+        self.daemon.add_contact(
+            grp_member, "群成员甲", relation="non_contact",
+            classification={"category": "openim"},
+        )
+        self.daemon.add_contact(
+            unknown_wc, "关系未知企微", relation="unknown",
+            classification={"category": "openim"},
+        )
+        self.daemon.add_thread(thread_only_wc, "历史会话企微", kind="direct")
+        self.daemon.missing_contacts.add(thread_only_wc)
+        self.daemon.add_contact(
+            removed_wc, "已删企微好友", relation="non_contact",
+            classification={"category": "openim"},
+        )
+        self.daemon.add_thread(removed_wc, "已删企微好友", kind="direct")
+        self.daemon.add_contact(
+            kefu_non, "客服甲", relation="non_contact",
+            classification={"category": "openim_customer_service"},
+        )
+        self.daemon.add_contact(
+            kefu_friend, "客服乙", relation="friend",
+            classification={"category": "openim_customer_service"},
+        )
+        # Saved WeCom friend with a direct thread still keeps its muted/pinned prefs
+        self.daemon.contacts[WECOM_USER]["privacyVersion"] = "w1"
+        self.daemon.add_thread(WECOM_USER, "陈经理", kind="direct")
+        self.daemon.threads[WECOM_USER].update({"muted": True, "pinned": True})
+
+        self.daemon.contact_searches.clear()
+        self.b.web_app.invalidate_directory()
+        self.b.web_app.invalidate_contact(WECOM_USER)
+
+        owner_init = _make_init_data(self.bot_token, 999)
+        async with self.http.post(f"{self.base}/directory/wecom/data", json={"initData": owner_init}) as r:
+            self.assertEqual(r.status, 200)
+            data = await r.json()
+
+        wecom_ids = [w["id"] for w in data["wecom"]]
+        friend_ids = {f["id"] for f in data["friends"]}
+        blocked_ids = {b["id"] for b in data["blocked"]}
+        self.assertEqual(wecom_ids, [WECOM_USER])
+        self.assertEqual(data["counts"]["wecom"], 1)
+        for excluded in (grp_member, unknown_wc, thread_only_wc, removed_wc, kefu_non, kefu_friend):
+            self.assertNotIn(excluded, wecom_ids)
+            self.assertNotIn(excluded, friend_ids)
+            self.assertNotIn(excluded, blocked_ids)
+
+        # No relation="all" search for @openim was issued
+        self.assertFalse(
+            any(
+                p.get("search") == "@openim" and p.get("relation") == "all"
+                for p in self.daemon.contact_searches
+            )
+        )
+        # Thread prefs are still seeded onto the saved WeCom friend's contact cache
+        cached = self.b.web_app._contact_cache.get(WECOM_USER)
+        self.assertIsNotNone(cached)
+        self.assertTrue(cached[0].get("_threadMuted"))
+        self.assertTrue(cached[0].get("_threadPinned"))
+
 
 if __name__ == "__main__":
     unittest.main()
