@@ -355,7 +355,12 @@ class FakeDaemon:
             items = [t for t in self.threads.values() if t.get("kind") == "group" and (
                 not q or q in (t.get("displayName") or "").lower() or q in t["id"].lower())]
             return httpx.Response(200, json={"items": items})
-        if rest[0] == "groups" and rest[2] == "members" and len(rest) == 3:
+        if rest[0] == "groups" and len(rest) == 2 and m == "GET":
+            g = self.threads.get(rest[1])
+            if g and g.get("kind") == "group":
+                return httpx.Response(200, json={"roomId": g["id"], "isInGroup": True, "savedToContacts": False, **g})
+            return httpx.Response(404, json={"error": {"code": "not_found"}})
+        if rest[0] == "groups" and len(rest) == 3 and rest[2] == "members":
             limit_raw = request.url.params.get("limit")
             if limit_raw is not None:
                 lim = int(limit_raw)
@@ -379,7 +384,7 @@ class FakeDaemon:
             if cur == "p2":
                 return httpx.Response(200, json={"items": members[2:], "nextCursor": None})
             return httpx.Response(200, json={"items": members, "nextCursor": None})
-        if rest[0] == "groups" and rest[2] == "members":
+        if rest[0] == "groups" and len(rest) >= 4 and rest[2] == "members":
             if rest[1] in self.group_members:
                 uid = rest[3]
                 mem = next(
