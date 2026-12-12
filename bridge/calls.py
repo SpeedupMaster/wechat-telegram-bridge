@@ -53,6 +53,10 @@ _INCOMING_ONLY_CALL_OUTCOMES = frozenset({
     "declined_elsewhere",
 })
 _UNCONNECTED_CALL_OUTCOMES = _OUTGOING_ONLY_CALL_OUTCOMES | _INCOMING_ONLY_CALL_OUTCOMES | {"not_connected"}
+# Modern server VoIPBubbleMsg records omit <wording_type> (outcome None) or carry an unmapped code
+# ("unknown"), e.g. WeChat's "通话中断" bubble after hanging up via agent-wechat; a recently ended
+# connected call card should absorb those instead of forwarding a duplicate message.
+_CONNECTED_CALL_OUTCOMES = frozenset({"connected", "ended", "unknown", ""})
 
 
 def _webapp():
@@ -564,6 +568,7 @@ class CallsMixin:
         is_outgoing = msg.get("direction") == "outgoing"
         now = time.monotonic()
 
+        ambiguous_outcome = outcome in ("", "unknown")
         match: dict | None = None
         for entry in reversed(list(self._active_calls.values())):
             if (
@@ -588,9 +593,13 @@ class CallsMixin:
             elif entry_outgoing != is_outgoing:
                 continue
             if entry.get("was_connected"):
-                if outcome not in ("connected", "ended"):
+                if outcome not in _CONNECTED_CALL_OUTCOMES:
                     continue
             elif outcome not in _UNCONNECTED_CALL_OUTCOMES:
+                if ambiguous_outcome:
+                    # A newer unmerged unconnected call exists for this chat and direction;
+                    # don't let an older connected card steal an outcome-less bubble from it.
+                    break
                 continue
             match = entry
             break

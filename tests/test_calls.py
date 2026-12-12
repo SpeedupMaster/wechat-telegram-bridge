@@ -492,6 +492,156 @@ class CallBridgeTests(unittest.IsolatedAsyncioTestCase):
         })
         self.assertEqual(len(self.b.bot.sent), sent_before)
 
+    async def test_connected_call_absorbs_empty_or_unknown_outcome_bubble(self):
+        self.daemon.add_thread("wxid_alice", "Alice")
+        self.b.store.link("wxid_alice", -600, "Alice")
+
+        # 1) Incoming connected call hung up in Telegram -> outcome=None "通话中断" bubble is absorbed
+        await self.b.handle_call_event({
+            "type": "call.offered",
+            "offer": {"callId": "call-int1", "revision": 1, "kind": "direct", "callType": "voice", "callerId": "wxid_alice"},
+        })
+        card1 = self.b.bot.sent[-1]
+        await self.b.handle_call_event({
+            "type": "call.state",
+            "call": {"callId": "call-int1", "revision": 2, "kind": "direct", "callType": "voice", "state": "connected"},
+        })
+        entry1 = self.b._active_calls["call-int1"]
+        entry1["hungup_by_tg"] = True
+        entry1["status_text"] = "📴 已在 Telegram 挂断"
+        await self.b.handle_call_event({
+            "type": "call.state",
+            "call": {"callId": "call-int1", "revision": 3, "kind": "direct", "callType": "voice", "state": "ended"},
+        })
+        self.assertIn("已在 Telegram 挂断", card1.text)
+
+        sent_before = len(self.b.bot.sent)
+        self.daemon.add_message(
+            "cr_int_none", "wxid_alice", "[Voice call]\n通话中断", type_=50, server="7101",
+            summary={"kind": "call", "media": "voice", "outcome": None, "displayText": "通话中断", "durationSeconds": None},
+        )
+        await self.b.handle_event({
+            "cursor": "20", "kind": "message.committed",
+            "data": {"messageId": "cr_int_none", "threadId": "wxid_alice", "origin": "live", "direction": "incoming"},
+        })
+        self.assertEqual(len(self.b.bot.sent), sent_before)
+        self.assertIn("已在 Telegram 挂断", card1.text)
+        self.assertNotIn("通话中断", card1.text)
+        # Replaying the same event remains deduplicated via msgmap
+        await self.b.handle_event({
+            "cursor": "20", "kind": "message.committed",
+            "data": {"messageId": "cr_int_none", "threadId": "wxid_alice", "origin": "live", "direction": "incoming"},
+        })
+        self.assertEqual(len(self.b.bot.sent), sent_before)
+
+        # 2) Connected call ended -> outcome="unknown" "通话中断" bubble is also absorbed without altering card
+        await self.b.handle_call_event({
+            "type": "call.offered",
+            "offer": {"callId": "call-int2", "revision": 1, "kind": "direct", "callType": "voice", "callerId": "wxid_alice"},
+        })
+        card2 = self.b.bot.sent[-1]
+        await self.b.handle_call_event({
+            "type": "call.state",
+            "call": {"callId": "call-int2", "revision": 2, "kind": "direct", "callType": "voice", "state": "connected"},
+        })
+        await self.b.handle_call_event({
+            "type": "call.state",
+            "call": {"callId": "call-int2", "revision": 3, "kind": "direct", "callType": "voice", "state": "ended"},
+        })
+        sent_before = len(self.b.bot.sent)
+        self.daemon.add_message(
+            "cr_int_unk", "wxid_alice", "[Voice call]\n通话中断", type_=50, server="7102",
+            summary={"kind": "call", "media": "voice", "outcome": "unknown", "displayText": "通话中断", "durationSeconds": None},
+        )
+        await self.b.handle_event({
+            "cursor": "21", "kind": "message.committed",
+            "data": {"messageId": "cr_int_unk", "threadId": "wxid_alice", "origin": "live", "direction": "incoming"},
+        })
+        self.assertEqual(len(self.b.bot.sent), sent_before)
+        self.assertIn("通话已结束", card2.text)
+        self.assertNotIn("通话中断", card2.text)
+
+        # 3) Outgoing connected call -> matching outgoing outcome=None bubble is absorbed
+        out_entry = self.b._new_call_entry(
+            "call-out-int", kind="direct", call_type="voice", caller_id="wxid_alice", caller_name="Alice",
+            thread_id="wxid_alice", stage="connected", revision=2,
+        )
+        out_entry.update(direction="outgoing", chat_id=-600, msg_id=9901, was_connected=True,
+                         hungup_by_tg=True, status_text="📴 已在 Telegram 挂断")
+        await self.b.handle_call_event({
+            "type": "call.state",
+            "call": {"callId": "call-out-int", "revision": 3, "kind": "direct", "callType": "voice", "state": "ended"},
+        })
+        sent_before = len(self.b.bot.sent)
+        user_before = len(self.b.user.sent)
+        self.daemon.add_message(
+            "cr_out_int", "wxid_alice", "[Voice call]\n通话中断", type_=50, server="7103", direction="outgoing",
+            summary={"kind": "call", "media": "voice", "outcome": None, "displayText": "通话中断", "durationSeconds": None},
+        )
+        await self.b.handle_event({
+            "cursor": "22", "kind": "message.committed",
+            "data": {"messageId": "cr_out_int", "threadId": "wxid_alice", "origin": "live", "direction": "outgoing"},
+        })
+        self.assertEqual(len(self.b.bot.sent), sent_before)
+        self.assertEqual(len(self.b.user.sent), user_before)
+        self.assertTrue(out_entry.get("_record_merged"))
+        self.assertTrue(self.b.store.seen_wx_msg("cr_out_int"))
+
+        # 4) Connected call card does NOT swallow a known unconnected outcome (e.g. a later missed call)
+        await self.b.handle_call_event({
+            "type": "call.offered",
+            "offer": {"callId": "call-int3", "revision": 1, "kind": "direct", "callType": "voice", "callerId": "wxid_alice"},
+        })
+        await self.b.handle_call_event({
+            "type": "call.state",
+            "call": {"callId": "call-int3", "revision": 2, "kind": "direct", "callType": "voice", "state": "connected"},
+        })
+        await self.b.handle_call_event({
+            "type": "call.state",
+            "call": {"callId": "call-int3", "revision": 3, "kind": "direct", "callType": "voice", "state": "ended"},
+        })
+        sent_before = len(self.b.bot.sent)
+        self.daemon.add_message(
+            "cr_after_missed", "wxid_alice", "[Voice Call]", type_=50, server="7104",
+            summary={"kind": "call", "media": "voice", "outcome": "canceled_by_peer", "durationSeconds": None},
+        )
+        await self.b.handle_event({
+            "cursor": "23", "kind": "message.committed",
+            "data": {"messageId": "cr_after_missed", "threadId": "wxid_alice", "origin": "live", "direction": "incoming"},
+        })
+        self.assertEqual(len(self.b.bot.sent), sent_before + 1)
+        self.assertIn("对方已取消", self.b.bot.sent[-1].text)
+
+        # 5) Newer unconnected call blocks an older unmerged connected call from stealing an outcome-less bubble;
+        # and an unconnected card does NOT swallow an outcome-less phone-answered duration bubble
+        await self.b.handle_call_event({
+            "type": "call.pending",
+            "offer": {"callId": "call-unconn-newer", "revision": 1, "kind": "direct", "callType": "voice", "callerId": "wxid_alice"},
+        })
+        await self.b.handle_call_event({"type": "call.pending", "offer": None})
+        sent_before = len(self.b.bot.sent)
+        self.daemon.add_message(
+            "cr_newer_cancel", "wxid_alice", "[Voice call]\n对方已取消", type_=50, server="7105",
+            summary={"kind": "call", "media": "voice", "outcome": None, "displayText": "对方已取消", "durationSeconds": None},
+        )
+        await self.b.handle_event({
+            "cursor": "24", "kind": "message.committed",
+            "data": {"messageId": "cr_newer_cancel", "threadId": "wxid_alice", "origin": "live", "direction": "incoming"},
+        })
+        self.assertEqual(len(self.b.bot.sent), sent_before + 1)
+        self.assertIn("对方已取消", self.b.bot.sent[-1].text)
+
+        self.daemon.add_message(
+            "cr_phone_dur_none", "wxid_alice", "[Voice call]\n通话时长 02:05", type_=50, server="7106",
+            summary={"kind": "call", "media": "voice", "outcome": None, "displayText": "通话时长 02:05", "durationSeconds": 125},
+        )
+        await self.b.handle_event({
+            "cursor": "25", "kind": "message.committed",
+            "data": {"messageId": "cr_phone_dur_none", "threadId": "wxid_alice", "origin": "live", "direction": "incoming"},
+        })
+        self.assertEqual(len(self.b.bot.sent), sent_before + 2)
+        self.assertIn("通话时长 02:05", self.b.bot.sent[-1].text)
+
     async def test_calls_websocket_handshake_ping_pong_and_commands(self):
         import base64
         import hashlib
