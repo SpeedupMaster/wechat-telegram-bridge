@@ -833,6 +833,15 @@ class TelethonStubAndSlimmerTests(unittest.TestCase):
                 "# Lazy Type* alias and runtime isinstance check (used in telethon/client/uploads.py)\n"
                 "entity_isinstance_ok = isinstance(tt.MessageEntityBold(0, 4), tt.TypeMessageEntity)\n"
                 "hints_ok = th.EntityLike is not None and th.TotalList is telethon.helpers.TotalList\n"
+                "import telethon.tl.functions as tf\n"
+                "forum_reqs_ok = (\n"
+                "    hasattr(tf.messages, 'CreateForumTopicRequest')\n"
+                "    and hasattr(tf.messages, 'EditForumTopicRequest')\n"
+                "    and hasattr(tf.messages, 'CreateChatRequest')\n"
+                "    and hasattr(tf.phone, 'RequestCallRequest')\n"
+                "    and hasattr(tf.upload, 'GetFileRequest')\n"
+                "    and hasattr(tf.upload, 'SaveBigFilePartRequest')\n"
+                ")\n"
                 "print(json.dumps({\n"
                 "    'cur': cur,\n"
                 "    'lazy_at_startup': lazy_at_startup,\n"
@@ -847,6 +856,7 @@ class TelethonStubAndSlimmerTests(unittest.TestCase):
                 "    'roundtrip_ok': roundtrip_ok,\n"
                 "    'entity_isinstance_ok': entity_isinstance_ok,\n"
                 "    'hints_ok': hints_ok,\n"
+                "    'forum_reqs_ok': forum_reqs_ok,\n"
                 "}))\n"
             )
             self.assertTrue(slim["from_tmp"])
@@ -861,6 +871,7 @@ class TelethonStubAndSlimmerTests(unittest.TestCase):
             self.assertTrue(slim["roundtrip_ok"])
             self.assertTrue(slim["entity_isinstance_ok"])
             self.assertTrue(slim["hints_ok"])
+            self.assertTrue(slim["forum_reqs_ok"], "CreateForumTopicRequest/EditForumTopicRequest pruned from slimmed Telethon")
             saved_mib = (stock_full["cur"] - slim["cur"]) / (1024 * 1024)
             self.assertGreater(saved_mib, 12.0, f"Expected >12 MiB savings from slimmer, got {saved_mib:.2f} MiB")
 

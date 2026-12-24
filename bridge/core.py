@@ -39,6 +39,7 @@ from .formatting import (
     GROUP_HELP,
     HELP,  # noqa: F401
     MEDIA_REASONS,
+    OA_TOPIC_HELP,
     PRIVATE_BOT_COMMANDS,
     TG_CAPTION_LIMIT,
     TG_TEXT_LIMIT,  # noqa: F401
@@ -1469,9 +1470,9 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
             self._chat_invite_links.popitem(last=False)
         return link
 
-    async def _chat_jump_url(self, tid: str) -> str | None:
+    async def _chat_jump_url(self, tid: str, thread: dict | str | None = None) -> str | None:
         """Direct Telegram deep link to open the bridged group/topic for `tid`, or None if unavailable."""
-        dest = self._dest_for_thread(tid)
+        dest = self._dest_for_thread(tid, thread)
         if dest is None:
             return None
         chat_id, topic_id = dest
@@ -1545,11 +1546,11 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
                 rows.append((wx, title, str(chat)))
         return rows
 
-    def _link_title(self, tid: str) -> str:
+    def _link_title(self, tid: str, thread: dict | str | None = None) -> str:
         return self.store.link_title(
             tid,
             oa_forum_chat=self.oa_forum_chat,
-            is_official_account=_is_official_account(tid),
+            is_official_account=_is_official_account(thread if thread is not None else tid),
         )
 
     async def _drop_dead_dest(self, chat: int, thread: dict, e: Exception) -> bool:
@@ -1585,6 +1586,10 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
     async def _forum_call(self, name: str, chat: int, **kw):
         """Run a forum-topic request. Newer Telegram layers have it under messages., older under channels."""
         peer = await self.bot.get_input_entity(chat)
+        if name == "CreateForumTopicRequest" and hasattr(functions.messages, "CreateForumTopicRequest"):
+            return await self.bot(functions.messages.CreateForumTopicRequest(peer=peer, **kw))
+        if name == "EditForumTopicRequest" and hasattr(functions.messages, "EditForumTopicRequest"):
+            return await self.bot(functions.messages.EditForumTopicRequest(peer=peer, **kw))
         if cls := getattr(functions.messages, name, None):
             return await self.bot(cls(peer=peer, **kw))
         return await self.bot(getattr(functions.channels, name)(channel=peer, **kw))
@@ -3787,7 +3792,8 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
                 await self._handle_group_link(event, arg.strip())
                 return
             if cmd_name == "/help":
-                help_body = format_help(GROUP_HELP, web_app=self.web_app is not None)
+                help_tpl = OA_TOPIC_HELP if self._is_forum_chat(chat_id) else GROUP_HELP
+                help_body = format_help(help_tpl, web_app=self.web_app is not None)
                 await self._reply_and_cleanup_cmd(
                     chat_id, thread_id, msg.id, help_body,
                     parse_mode="html", delay=self._panel_notice_ttl, label="/help reply",

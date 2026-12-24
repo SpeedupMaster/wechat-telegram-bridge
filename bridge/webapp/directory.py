@@ -2410,26 +2410,33 @@ class DirectoryWebMixin:
                     return web.json_response({"error": "会话 ID 无效"}, status=400)
                 if not self._is_directory_uid_allowed(eid, wx_id):
                     return web.json_response({"error": "无权打开该会话"}, status=403)
-                existed = self.bridge._dest_for_thread(wx_id) is not None
+                fallback_name = str(body.get("name") or "").strip() or wx_id
+                try:
+                    thread = await self.bridge.wx.thread(wx_id)
+                except WeChatError:
+                    thread = {
+                        "id": wx_id,
+                        "kind": "group" if is_group_id(wx_id) else "direct",
+                        "displayName": fallback_name,
+                    }
+                    if _is_official_account(wx_id):
+                        thread["classification"] = {"category": "business"}
+                    elif not is_group_id(wx_id):
+                        try:
+                            ct = await self.bridge.wx.contact(wx_id)
+                            if "classification" in ct:
+                                thread["classification"] = ct.get("classification")
+                        except WeChatError:
+                            return web.json_response({"error": "暂时无法从微信确认该会话类型"}, status=502)
+                existed = self.bridge._dest_for_thread(wx_id, thread) is not None
                 if not existed:
-                    try:
-                        thread = await self.bridge.wx.thread(wx_id)
-                    except WeChatError:
-                        fallback_name = str(body.get("name") or "").strip() or wx_id
-                        thread = {
-                            "id": wx_id,
-                            "kind": "group" if is_group_id(wx_id) else "direct",
-                            "displayName": fallback_name,
-                        }
-                        if _is_official_account(wx_id):
-                            thread["classification"] = {"category": "business"}
                     chat = await self.bridge.ensure_chat(thread)
                     if chat is None:
                         noun = self.bridge._thread_noun(wx_id, thread)
                         return web.json_response({"error": f"暂时无法自动建立 Telegram {noun}"}, status=502)
-                jump = await self.bridge._chat_jump_url(wx_id)
-                noun = self.bridge._thread_noun(wx_id)
-                title = self.bridge._link_title(wx_id) or str(body.get("name") or wx_id)
+                jump = await self.bridge._chat_jump_url(wx_id, thread)
+                noun = self.bridge._thread_noun(wx_id, thread)
+                title = self.bridge._link_title(wx_id, thread) or fallback_name
                 return web.json_response({
                     "ticket": ticket,
                     "chatUrl": jump or "",

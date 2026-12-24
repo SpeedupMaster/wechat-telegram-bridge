@@ -2318,10 +2318,6 @@ class VoipMixin:
                     answered_by_voip=True,
                     status_text="🟡 正在加入…",
                 )
-                if self.web_app is not None and inv.get("web_token"):
-                    tok = inv["web_token"]
-                    entry["web_token"] = tok
-                    self.web_app.tokens[tok] = ("call", call_id)
                 inv["claimed_by"] = "voip"
                 inv["joined_call"] = call_id
                 ctx["wx_call_id"] = call_id
@@ -2390,11 +2386,6 @@ class VoipMixin:
                     names = req.get("names") or {}
                     entry["invitees"] = {cid: names.get(cid) or cid for cid in invitees}
                     entry["dial_request_id"] = res.get("requestId") or ""
-                if self.web_app is not None:
-                    for key in ("web_token", "video_web_token"):
-                        if tok := req.get(key):
-                            entry.setdefault("web_token", tok)
-                            self.web_app.tokens[tok] = ("call", call_id)
                 req["claimed_by"] = "voip"
                 req["call_id"] = call_id
                 self._finish_dial_request(req)

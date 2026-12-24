@@ -301,6 +301,78 @@ class OfficialAccountConfigAndIsolationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.b.oa_forum_chat)
         self.assertEqual(self.b.store.get("oa_forum_chat"), "")
 
+    async def test_non_gh_business_account_fail_closed_and_legacy_threads_ignored(self):
+        await self.b.close()
+        self.b.store.db.close()
+        self.b = await self.make_bridge(bridge_official_accounts=True, official_accounts_forum_chat=0)
+
+        # 1) Legacy `threads` row for non-gh_* business account `newsapp` must be ignored by /find and /open
+        self.b.store.link("newsapp", -588, "Legacy News Group")
+        self.daemon.add_thread("newsapp", "Tencent News")
+        self.daemon.threads["newsapp"]["classification"] = {"category": "business"}
+
+        replies, reply_kws = [], []
+
+        async def reply(t, **kw):
+            replies.append(t)
+            reply_kws.append(kw)
+
+        await self.b.on_bot_command(SimpleNamespace(raw_text="/find newsapp", reply=reply))
+        self.assertNotIn("已建", replies[-1])
+        btn = reply_kws[-1]["buttons"][0][0]
+        self.assertIn("➕ 建话题", btn.text)
+
+        await self.b.on_bot_command(SimpleNamespace(raw_text="/open newsapp", reply=reply))
+        self.assertEqual(self.b.user.created, [])
+        self.assertIn("无法建立 Telegram 话题", replies[-1])
+
+        # 2) Contact-only non-gh_* business account `wxid_biz_svc` (no /threads/{id} entry) must not open or link as normal group
+        self.daemon.contacts["wxid_biz_svc"] = {
+            "id": "wxid_biz_svc",
+            "displayName": "Service Account",
+            "classification": {"category": "business"},
+        }
+        await self.b.on_bot_command(SimpleNamespace(raw_text="/open wxid_biz_svc", reply=reply))
+        self.assertEqual(self.b.user.created, [])
+        self.assertIsNone(self.b.store.chat_for_thread("wxid_biz_svc"))
+        self.assertIn("无法建立 Telegram 话题", replies[-1])
+
+        await self.b.on_tg_unlinked_command(tg_event(-501, 9701, "/link wxid_biz_svc"))
+        self.assertIsNone(self.b.store.chat_for_thread("wxid_biz_svc"))
+        self.assertIn("/oaforum", self.b.bot.sent[-1].text)
+
+        await self.b.on_bot_command(SimpleNamespace(raw_text="/link wxid_biz_svc -501", reply=reply))
+        self.assertIsNone(self.b.store.chat_for_thread("wxid_biz_svc"))
+        self.assertIn("/oaforum", replies[-1])
+
+        # 3) Unverifiable non-gh_* ID (404 in both threads and contacts) fails closed on /link
+        self.daemon.missing_contacts.add("unknown_acct")
+        await self.b.on_bot_command(SimpleNamespace(raw_text="/link unknown_acct -501", reply=reply))
+        self.assertIsNone(self.b.store.chat_for_thread("unknown_acct"))
+
+    async def test_oa_forum_help_uses_dedicated_oa_topic_help(self):
+        self.daemon.add_thread("gh_news", "Daily News")
+        self.daemon.threads["gh_news"]["classification"] = {"category": "business"}
+        self.daemon.add_message("o1", "gh_news", "hello oa")
+        await self.event("o1", "gh_news")
+        topic = self.b.store.topic_for_thread("gh_news")[1]
+
+        # Bound OA topic /help
+        await self.b.on_forum_message(forum_event(OA_FORUM, 9801, "/help", topic=topic))
+        bound_help = self.b.bot.sent[-1].text
+        self.assertIn("公众号/服务号专用话题群", bound_help)
+        self.assertIn("/oaforum off", bound_help)
+        self.assertIn("/rename", bound_help)
+        self.assertNotIn("/jielong", bound_help)
+        self.assertNotIn("/invite", bound_help)
+
+        # Unbound OA topic /help
+        await self.b.on_forum_message(forum_event(OA_FORUM, 9802, "/help", topic=888))
+        unbound_help = self.b.bot.sent[-1].text
+        self.assertIn("公众号/服务号专用话题群", unbound_help)
+        self.assertIn("/oaforum off", unbound_help)
+        self.assertNotIn("/jielong", unbound_help)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1067,19 +1067,30 @@ class ContactsWebMixin:
                 )
 
             if action == "open_chat":
-                existed = self.bridge._dest_for_thread(wx_id) is not None
                 fallback_name = str(payload.get("name") or "").strip() or wx_id
+                try:
+                    thread = await self.bridge.wx.thread(wx_id)
+                except WeChatError:
+                    thread = {
+                        "id": wx_id,
+                        "kind": "direct",
+                        "displayName": fallback_name,
+                    }
+                    if _is_official_account(wx_id):
+                        thread["classification"] = {"category": "business"}
+                    elif not is_group_id(wx_id):
+                        try:
+                            ct = await self.bridge.wx.contact(wx_id)
+                            if "classification" in ct:
+                                thread["classification"] = ct.get("classification")
+                        except WeChatError:
+                            return web.json_response(
+                                {"error": "暂时无法从微信确认该会话类型"},
+                                status=502,
+                                headers={"Cache-Control": "no-store"},
+                            )
+                existed = self.bridge._dest_for_thread(wx_id, thread) is not None
                 if not existed:
-                    try:
-                        thread = await self.bridge.wx.thread(wx_id)
-                    except WeChatError:
-                        thread = {
-                            "id": wx_id,
-                            "kind": "direct",
-                            "displayName": fallback_name,
-                        }
-                        if _is_official_account(wx_id):
-                            thread["classification"] = {"category": "business"}
                     chat = await self.bridge.ensure_chat(thread)
                     if chat is None:
                         noun = self.bridge._thread_noun(wx_id, thread)
@@ -1088,9 +1099,9 @@ class ContactsWebMixin:
                             status=502,
                             headers={"Cache-Control": "no-store"},
                         )
-                jump = await self.bridge._chat_jump_url(wx_id)
-                noun = self.bridge._thread_noun(wx_id)
-                title = self.bridge._link_title(wx_id) or fallback_name
+                jump = await self.bridge._chat_jump_url(wx_id, thread)
+                noun = self.bridge._thread_noun(wx_id, thread)
+                title = self.bridge._link_title(wx_id, thread) or fallback_name
                 return web.json_response(
                     {
                         "ticket": ticket,

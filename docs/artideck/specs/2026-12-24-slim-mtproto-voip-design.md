@@ -61,3 +61,17 @@
 4. **【Builder Call 3】未绑定公众号话题群时的保护与 `/link` 边界**：`bridge_official_accounts=True` 且未设 `oa_forum_chat` 时，公众号消息与 `/open gh_*` 仅触发限频提醒去发 `/oaforum`，返回 `None` 绝不建普通群；`/link` 仅允许公众号绑入 `oa_forum_chat` 话题、普通会话绑入独立普通群。
 5. **【Builder Call 4】`WebApp` 根路径无参数兜底**：`GET /` 无匹配的 `tgWebAppStartParam` 时返回 `404` 纯文本提示。
 6. **【Builder Call 5】公众号话题测试迁移**：将 `tests/test_topics.py` 裁剪并重命名为 `tests/test_oa_topics.py`，保留并补充公众号专用话题群用例。
+
+## 6. 实现结论
+
+### 与规范的差异
+- 无（全部目标、非目标、反目标与 5 项默认实现决策均按规范落地）。
+
+### 规范未显式规定并已拍板的边界细节
+1. **非 `gh_*` 服务号（`classification.category == "business"`）的严格校验与离线预绑定兼容**：在线状态下（`wx_ready=True`），`/open`、`/link`、`/find` 及 Mini App `open_chat` 统一结合 `wx.thread` 与 `wx.contact` 校验 `classification`；若两者均无法确认非 `gh_*` 会话类型则按 fail-closed 拒绝绑定或建群，防止 `newsapp` 等非 `gh_*` 服务号误入普通群；离线状态下（`wx_ready=False`）私聊 `/link <wx_id> <tg_chat>` 仍允许按显式 ID 预绑定普通会话（继续拦截 `gh_*` 与已绑定公众号话题）。
+2. **防止 `slim` 分支 `v*` 标签覆盖 `:latest`**：在 `.github/workflows/image.yml` 的 `docker/metadata-action@v5` 中显式设置 `flavor: latest=false`，确保仅默认分支 `main` 发布 `:latest`，`slim` 分支固定发布 `:slim`。
+3. **公众号专用话题群专属 `/help` 文案**：在 `oa_forum_chat` 内发送 `/help` 时返回专属的 `OA_TOPIC_HELP`（仅展示话题回复、`/wx`、`/fav`、`/recall`、`/rename`、`/link`、`/unlink`、`/oaforum off`），不再混入普通群的通话与群管指令。
+
+### 实施过程中的坑与解决记录
+1. **构建期 `_slim_telethon.py` 树摇误删话题请求类**：删除 `bridge/botapi.py` 与 `bridge/tgstub.py` 后，`bridge/core.py` 原先仅通过字符串字面量调用 `_forum_call("CreateForumTopicRequest" / "EditForumTopicRequest", ...)`，导致 AST 标识符收集器未扫描到这两个 `TLRequest` 并在裁剪 Telethon 时将其移除。已在 `_forum_call` 中改为直接属性引用 `functions.messages.CreateForumTopicRequest` 与 `functions.messages.EditForumTopicRequest`，并在 `tests/test_memory.py` 裁剪子进程测试中补充留存断言。
+2. **原生 VoIP 残留 `WebApp.tokens` 写入**：删除 `CallsWebMixin` 后，`bridge/voip.py` 的 `_claim_wechat_for_voip_ctx` 仍残留对 `self.web_app.tokens` 的条件写入；已移除并补充回归测试。

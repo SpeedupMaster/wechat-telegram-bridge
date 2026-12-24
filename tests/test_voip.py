@@ -5974,6 +5974,54 @@ class VoipReviewRegressionTests(unittest.IsolatedAsyncioTestCase):
                 bridge_ntg = None
                 await asyncio.to_thread(ntg_ref.clear)
 
+    async def test_claim_wechat_for_voip_ctx_with_web_app_ignores_legacy_web_token(self):
+        from bridge.webapp import WebApp
+
+        self.b.cfg.bridge.web_app_url = "https://app.example.com"
+        self.b.web_app = WebApp(self.b, "https://app.example.com", "127.0.0.1:0")
+        self.assertFalse(hasattr(self.b.web_app, "tokens"))
+
+        async def fake_ready(_scope, *, video=None):
+            return {"status": "accepted"}
+
+        async def fake_cmd(cmd):
+            if cmd["type"] == "call.join":
+                return {"status": "accepted", "callId": "join-call-1", "ownerToken": "ot-join"}
+            if cmd["type"] == "call.dial":
+                return {"status": "accepted", "callId": "dial-call-1", "ownerToken": "ot-dial"}
+            raise AssertionError(f"unexpected command: {cmd}")
+
+        self.b._voip_wx_ready = fake_ready
+        self.b._voip_wx_command = fake_cmd
+
+        inv = {
+            "invitation_id": "inv-1",
+            "revision": 0,
+            "call_type": "voice",
+            "caller_id": "wxid_alice",
+            "caller_name": "Alice",
+            "group_id": "room1@chatroom",
+            "web_token": "legacy-inv-tok",
+        }
+        entry_j, tok_j, _ = await self.b._claim_wechat_for_voip_ctx({"mode": "incoming_invite", "invite": inv})
+        self.assertEqual(entry_j["call_id"], "join-call-1")
+        self.assertEqual(tok_j, "ot-join")
+        self.assertNotIn("web_token", entry_j)
+
+        req = {
+            "dial_id": "d1",
+            "kind": "direct",
+            "thread_id": "wxid_alice",
+            "contact_id": "wxid_alice",
+            "name": "Alice",
+            "web_token": "legacy-dial-tok",
+            "video_web_token": "legacy-vdial-tok",
+        }
+        entry_d, tok_d, _ = await self.b._claim_wechat_for_voip_ctx({"mode": "outgoing_dial", "dial_req": req})
+        self.assertEqual(entry_d["call_id"], "dial-call-1")
+        self.assertEqual(tok_d, "ot-dial")
+        self.assertNotIn("web_token", entry_d)
+
 
 if __name__ == "__main__":
     unittest.main()

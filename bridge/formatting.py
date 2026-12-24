@@ -361,6 +361,19 @@ WEBAPP_GROUP_HELP = (
     "旧文字命令手动输入仍兼容。</blockquote>"
 )
 
+OA_TOPIC_HELP = (
+    "<b>📖 公众号/服务号专用话题群命令</b>\n\n"
+    "• 直接在已绑定的话题内发消息或<b>回复</b>消息，即可发送到对应公众号/服务号\n"
+    "• <code>/wx</code> — 查看当前话题对应的公众号/服务号名称与会话 ID\n"
+    "• <code>/fav</code> — 回复公众号消息收藏到微信收藏夹（或 <code>/fav add 文字</code> 新建）\n"
+    "• <code>/recall</code> — 回复自己发出的消息撤回（2 分钟内）\n"
+    "• <code>/rename</code>（<code>/title</code>）— 同步公众号最新微信名称为当前话题标题\n"
+    "• <code>/link</code> [关键词] · <code>/unlink</code> — 绑定、改绑或解除当前话题的公众号会话\n"
+    "• <code>/oaforum off</code> — 取消当前群的公众号/服务号专用话题群设置\n\n"
+    "<blockquote>💡 <code>General</code> 主话题内的普通消息不会转发到微信；"
+    "以 <code>//</code> 开头的消息仅留在 Telegram 话题内。</blockquote>"
+)
+
 _WEBAPP_HELP_MAP = {
     HELP: WEBAPP_HELP,
     GROUP_HELP: WEBAPP_GROUP_HELP,
