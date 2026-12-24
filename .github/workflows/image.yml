@@ -2,7 +2,7 @@ name: Build telegram-bridge image
 
 on:
   push:
-    branches: [main]
+    branches: [main, slim]
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
@@ -29,7 +29,7 @@ jobs:
     needs: test
     runs-on: ubuntu-latest
     # Serialize GHCR push + cleanup across branch/tag/manual publishes so concurrent
-    # main + v* runs never race on `latest` or delete the same untagged manifest (404).
+    # main/slim + v* runs never race on tags or delete the same untagged manifest (404).
     concurrency:
       group: ghcr-image-${{ github.event_name == 'pull_request' && github.run_id || 'publish' }}
       cancel-in-progress: false
@@ -51,6 +51,7 @@ jobs:
           images: ghcr.io/${{ github.repository_owner }}/wechat-telegram-bridge
           tags: |
             type=raw,value=latest,enable={{is_default_branch}}
+            type=raw,value=slim,enable=${{ github.ref == 'refs/heads/slim' }}
             type=semver,pattern={{version}}
       - uses: docker/build-push-action@v6
         with:
@@ -70,4 +71,4 @@ jobs:
           token: ${{ secrets.GITHUB_TOKEN }}
           delete-tags: sha-*
           delete-untagged: true
-          exclude-tags: latest
+          exclude-tags: latest,slim

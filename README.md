@@ -2,20 +2,22 @@
 
 <img src="docs/assets/favicon.png" width="64" height="64" alt="wechat-telegram-bridge logo" />
 
-# wechat-telegram-bridge
+# wechat-telegram-bridge (`slim`)
 
-**基于 MTProto 协议与 Telegram Mini App 的私有化微信 ↔ Telegram 双向桥接**
+**纯 MTProto 协议 · 原生 P2P VoIP 通话 · 公众号专用话题群 · 仿微信 Mini App 双向桥接**
 
 <p>
-  <a href="https://github.com/SpeedupMaster/wechat-telegram-bridge/releases"><img src="https://img.shields.io/badge/version-v1.21.0-07c160?style=flat-square" alt="Version v1.21.0" /></a>
-  <img src="https://img.shields.io/badge/Protocol-Telethon_MTProto-2481cc?style=flat-square" alt="Telethon MTProto" />
-  <img src="https://img.shields.io/badge/Telegram-8--in--1_Mini_App-6366f1?style=flat-square" alt="Telegram Mini App" />
+  <a href="https://github.com/SpeedupMaster/wechat-telegram-bridge/releases"><img src="https://img.shields.io/badge/branch-slim-07c160?style=flat-square" alt="Branch slim" /></a>
+  <img src="https://img.shields.io/badge/Protocol-Pure_MTProto-2481cc?style=flat-square" alt="Pure Telethon MTProto" />
+  <img src="https://img.shields.io/badge/Calling-Native_P2P_VoIP-10b981?style=flat-square" alt="Native P2P VoIP" />
+  <img src="https://img.shields.io/badge/Telegram-WeUI_Mini_Apps-6366f1?style=flat-square" alt="Telegram Mini App" />
   <img src="https://img.shields.io/badge/Python-3.11+-3776ab?style=flat-square" alt="Python 3.11+" />
   <img src="https://img.shields.io/badge/Deploy-Docker_Compose-0db7ed?style=flat-square" alt="Docker Compose" />
 </p>
 
 <p>
-  <a href="#mtproto">MTProto 架构</a> ·
+  <a href="#architecture">纯 MTProto 架构</a> ·
+  <a href="#voip">原生 VoIP 通话</a> ·
   <a href="#mini-app">Mini App 全家桶</a> ·
   <a href="#features">消息体验</a> ·
   <a href="#quick-start">快速部署</a> ·
@@ -26,60 +28,61 @@
 
 <br />
 
-<img src="docs/assets/miniapp-showcase.png" width="100%" alt="wechat-telegram-bridge Telegram Mini App 全家桶实景：朋友圈、通讯录、合并聊天记录、实时音视频通话" />
+<img src="docs/assets/miniapp-showcase.png" width="100%" alt="wechat-telegram-bridge Telegram Mini App 全家桶展示" />
 
 </div>
 
 <br />
 
-基于 [agent-wechat](https://github.com/thisnick/agent-wechat) 与 [Telethon](https://github.com/LonamiWebs/Telethon) 构建的自托管 **微信 ↔ Telegram 双向桥接服务**。它通过 **MTProto 协议直连** 将每个微信私聊和群聊静默映射为独立的 Telegram 群组（或话题），并内置 **8 合 1 仿微信 Telegram Mini App**，让你无需切出 Telegram 即可畅享接近原生的微信收发、大文件直传、朋友圈、通讯录、群管理、收藏夹与实时音视频通话体验。
+基于 [agent-wechat](https://github.com/thisnick/agent-wechat)、[Telethon](https://github.com/LonamiWebs/Telethon) 与 [ntgcalls](https://github.com/pytgcalls/ntgcalls) 构建的自托管 **微信 ↔ Telegram 精简双向桥接服务（`slim` 分支）**。本分支专注打磨单一高体验架构：**纯 MTProto 协议直连**、**私聊/群聊固定独立群组 + 公众号专用话题群隔离**、**原生 Telegram P2P VoIP 音视频通话**，以及 **8 大仿微信 WeUI Mini App**。
 
-| 🚀 MTProto 多连接直连 | 📱 8 合 1 仿微信 Mini App | 💬 全类型消息深度对齐 | 🔒 零公网端口私有部署 |
+| 🚀 纯 MTProto 多连接直连 | 🗂️ 独立群组 + 公众号话题群隔离 | 📞 原生 Telegram P2P VoIP | 📱 仿微信 WeUI Mini App |
 | :--- | :--- | :--- | :--- |
-| 后台静默自动建群并同步头像；自研 `512 KiB × 4–8` 多连接并发，突破 Bot API 限制直传最高 **2 GB** 文件 | 单域名解锁朋友圈、通讯录、好友资料、群管理、收藏夹、聊天记录详情、实时音视频通话与内置阅读器 | 双向原图、WXGF 动图↔透明贴纸、语音按需转文字、微信风图文卡片、转账收款、群接龙、拍一拍与真实 `@` | `agent-wechat` 仅监听 `127.0.0.1:6174`；内置 Cloudflare Tunnel 免开端口；内联数字键盘零明文登录防注销 |
+| 个人号后台静默建群并同步头像；自研 `512 KiB × 4–8` 多连接并发，直传最高 **512 MiB** 大文件；删单条消息即同步撤回 | 1:1 私聊与微信群固定映射独立 Telegram 群；公众号/服务号**仅进入 `/oaforum` 专用话题群**（一公众号一话题，未绑定绝不乱建普通群） | 通过 `/voip` 话务小号 + `ntgcalls` 解锁 iOS CallKit / Android 锁屏响铃、蓝牙耳机接听、贴耳息屏及 1v1 / 4 路群视频原生画中画 | 单域名承载朋友圈、通讯录、好友资料、群管理、收藏夹、合并聊天记录、红包领取详情/个人信息与内置阅读器 |
 
 ---
 
-<a id="mtproto"></a>
+<a id="architecture"></a>
 
-## ⚡ 为什么主推 MTProto 协议
+## ⚡ 纯 MTProto 与会话分流架构
 
-相比受限重重的纯 Bot API 转发方案，**MTProto 完整模式**（Telethon 个人号 + Bot 协同）是本项目的核心推荐架构：
+`slim` 分支移除了纯 HTTP Bot API 降级路径、全局话题模式（`BRIDGE_MODE` / `/forum`）、网页版 WebRTC 通话与 Cloudflare 语音转文字模块，固定采用 **Telethon 个人号 + Bot 双客户端 MTProto 协同架构**：
 
 ```mermaid
 flowchart LR
     WX["微信服务器"] <-->|"私聊 / 群聊 / 音视频 / 原图"| AW["agent-wechat<br/>127.0.0.1:6174"]
-    AW <-->|"SSE 事件流 + Range 断点下载"| TB["telegram-bridge<br/>Telethon MTProto + Bot"]
-    TB <-->|"512 KiB × 4–8 多连接并发"| TG["Telegram 客户端<br/>独立群组 / 头像 / 原生转发"]
+    AW <-->|"SSE 事件流 + Range 断点下载"| TB["telegram-bridge :slim<br/>Telethon MTProto (个人号 + Bot)"]
+    TB <-->|"512 KiB × 4–8 多连接并发"| TG["独立 Telegram 群组<br/>1:1 私聊 & 微信群（同步头像/群名）"]
+    TB <-->|"/oaforum 严格隔离分流"| OA["公众号专用话题超级群<br/>每个公众号/服务号独立话题"]
+    TB <-->|"/voip 话务小号 + ntgcalls"| VOIP["原生 Telegram P2P VoIP<br/>1v1 音视频 & 微信群语音/4路宫格视频"]
     TB --- WA["内置 WebApp<br/>127.0.0.1:8780"]
-    WA <-->|"Cloudflare Tunnel / Caddy"| MA["Telegram Mini App<br/>朋友圈 · 通讯录 · 通话 · 收藏 · 聊天记录"]
+    WA <-->|"Cloudflare Tunnel / Caddy"| MA["Telegram Mini App<br/>朋友圈 · 通讯录 · 群管理 · 收藏 · 聊天记录 · 红包"]
 ```
 
-### MTProto 完整模式 vs 官方 HTTP Bot API
+### 核心架构优势
 
-| 能力维度 | MTProto 完整模式（主推） | 纯 Bot API 极简模式 |
-| :--- | :--- | :--- |
-| **大文件体积与速度** | 默认最高 **512 MiB**（对齐 `agent-wechat` 文件/视频上限），自研 **512 KiB × 4–8 并发连接**，跨区 VPS 传大视频提速显著 | 下载上限 20 MB / 上传上限 50 MB，单连接串行 |
-| **自动建群与同步头像** | 收到新会话**后台零交互静默建群**（普通群，不占 500 超级群配额），自动同步微信头像与备注 | 机器人无法静默建群，首次需在私聊点卡片手动建群/选群 |
-| **消息撤回体验** | 2 分钟内直接**删除单条 Telegram 消息**即同步撤回微信端（批量删除/清历史防误触） | 收不到删消息事件，需回复消息发送 `/recall` |
-| **原生转发与合并转发** | 直接 `Forward` 单条原样转发、多选合并为 `49/19` 聊天记录，**归属本人发出**并支持 Inline 底部按钮 | 发出的合并卡片归属机器人，需回退处理 |
-| **凭证与安全登录** | 填写 `TG_API_ID` + `TG_API_HASH`；内置**内联数字键盘零明文输验证码**与扫码登录，防止泄露注销 | 仅需 `TG_BOT_TOKEN`，免注册 `my.telegram.org` |
+- **512 MiB 多连接并发传输**：对齐 `agent-wechat` 文件/视频上限，大于 `2 MB` 的媒体自动启用 `512 KiB × 4–8` 并发 MTProto 连接，跨区 VPS 传大视频提速显著。
+- **零交互静默建群（不占超级群配额）**：收到新的 1:1 私聊或微信群消息时，个人号后台静默创建**普通群（Basic Group）**并同步微信头像与备注名，不占用 Telegram 账号 500 个超级群/频道配额（手动升级为超级群时自动跟踪迁移）。
+- **公众号/服务号严格话题隔离**：所有 `gh_*` 及公众号/服务号会话**只允许路由至专用话题群**（通过 `TG_OA_FORUM_CHAT` 或在话题超级群内发送 `/oaforum` 绑定）。即使尚未配置 `/oaforum`，收到公众号推送也绝不会退化创建普通群污染聊天列表，仅做低频私聊提醒。
+- **原生交互零割裂**：2 分钟内**直接删除单条 Telegram 消息**即同步撤回微信端（批量删除/清历史自动防误触）；直接用 Telegram 原生 `Forward` 单条原样转发、多选自动合并为微信 `49/19` 聊天记录，归属本人靠右发出。
+- **零明文安全登录**：内置**内联数字键盘零明文输验证码**与桌面扫码登录，避免在聊天中发送明文登录码触发 Telegram 安全注销。
 
-> [!TIP]
-> **灵活兼容两种会话组织方式**：默认使用 **`groups` 群组模式**（每会话一独立群，同步微信头像、独立通知与归档）；若微信群极多，也可随时切为 **`topics` 话题模式**（单群多话题，且支持用 `/link` 把重点聊天单独绑出为独立群），两种模式绑定关系独立保存，切换无损。
+---
 
-<details>
-<summary><b>📊 展开对比：群组模式（<code>groups</code>）vs 话题模式（<code>topics</code>）</b></summary>
+<a id="voip"></a>
 
-| 对比维度 | `groups`（群组模式，默认） | `topics`（话题模式） |
-| :--- | :--- | :--- |
-| **展现形式** | 每个微信私聊/群聊对应一个独立 Telegram 群 | 集中在同一个开启了「话题」的超级群内（每会话一话题），也可按需用 `/link` 单独绑出独立群 |
-| **头像与视觉** | 自动将微信好友/群聊头像同步为 Telegram 群头像 | 话题不支持自定义头像，以颜色图标区分（蓝 = 私聊，绿 = 群聊） |
-| **使用体验** | 最接近原生微信，可独立置顶、静音、分组与归档 | 聊天列表更清爽，适合微信群极多不想建大量群的场景 |
-| **运行要求** | 推荐配齐 MTProto 凭证实现静默自动建群（也兼容纯 Bot Token 手动点选建群） | 仅需 Bot 设为话题群管理员并授予「管理话题」权限；配 MTProto 凭证同样享受 512 MiB 并发传输 |
+## 📞 原生 Telegram P2P VoIP 音视频通话（`/voip`）
 
-> 修改 `.env` 中的 `BRIDGE_MODE` 后，执行 `docker compose up -d --no-deps telegram-bridge` 即可切换生效。
-</details>
+微信音视频通话统一采用 **原生 Telegram P2P VoIP** 桥接（无需打开网页或授予浏览器麦克风权限）：
+
+1. **绑定话务小号**：在机器人私聊发送 `/voip`，按引导用内联键盘或二维码登录**第二个 Telegram 个人账号**作为专用话务小号（建议在主号「隐私设置 → 通话」中将该小号加入 `Always Allow`）。
+2. **原生系统级接听体验**：
+   - 支持 **iOS CallKit 系统级锁屏来电**、**Android 锁屏全屏响铃**、蓝牙耳机/车载按键直接接听与贴耳距离感应息屏。
+   - **全场景覆盖**：支持 **1v1 语音**、**1v1 高清视频**（H.264 `480p` / `720p` / `1080p` 或 MJPEG 自动回退）、**微信群语音实时混音**，以及**最多 4 路自适应宫格同屏的原生群视频**，并支持 Telegram 原生画中画悬浮窗。
+   - **动态来电显示**：响铃前自动将话务小号昵称临时改为当前微信来电人或微信群名（`VOIP_DYNAMIC_NAME=true`），挂断后在防 FloodWait 冷却期后自动恢复原名（`VOIP_RESTORE_NAME=true`）。
+3. **主动发起与未绑定兜底**：
+   - 在已桥接的 Telegram 群内发送 `/call`（群聊可勾选最多 100 名成员），或在「好友资料 Mini App」点击「音视频通话」，即可由话务小号反向呼入你的主号建立微信通话。
+   - 未绑定 `/voip` 话务小号时，收到微信来电仍会实时推送来电通知卡片并提供一键「**📵 拒接**」按钮。
 
 ---
 
@@ -87,23 +90,19 @@ flowchart LR
 
 ## 📱 Telegram Mini App 全家桶
 
-只需为内置网页服务（`127.0.0.1:8780`）配置一个公网 HTTPS 域名（`WEB_APP_URL` + `WEB_APP_NAME`），即可在 Telegram 原生界面内一次性解锁 **8 大仿微信 WeUI Mini App**。所有页面均采用 Telegram `initData` 签名 + 桥接主人身份双重校验，并内置后台预热与单飞缓存，点开即用。
+只需为内置网页服务（`127.0.0.1:8780`）配置一个公网 HTTPS 域名（`WEB_APP_URL` + `WEB_APP_NAME`），即可在 Telegram 原生界面内解锁 **8 大仿微信 WeUI Mini App**（朋友圈、通讯录、好友资料、微信群管理、收藏夹、合并聊天记录、红包领取详情/个人信息、内置链接阅读器）。所有页面均通过 Telegram `initData` 签名 + 桥接主人身份双重校验。
 
-### 1. 朋友圈 · 合并聊天记录 · 实时音视频通话
+### 1. 朋友圈 · 合并聊天记录
 
 <table>
   <tr>
-    <td align="center" width="33%">
-      <img src="docs/assets/miniapp-moments.png" width="240" alt="仿微信朋友圈 Mini App 渲染图" /><br />
+    <td align="center" width="50%">
+      <img src="docs/assets/miniapp-moments.png" width="250" alt="仿微信朋友圈 Mini App 渲染图" /><br />
       <b>📸 朋友圈</b>（<code>/moments</code>）
     </td>
-    <td align="center" width="33%">
-      <img src="docs/assets/miniapp-history.png" width="240" alt="仿微信合并聊天记录 Mini App 渲染图" /><br />
+    <td align="center" width="50%">
+      <img src="docs/assets/miniapp-history.png" width="250" alt="仿微信合并聊天记录 Mini App 渲染图" /><br />
       <b>📜 合并聊天记录</b>（<code>49/19</code>）
-    </td>
-    <td align="center" width="33%">
-      <img src="docs/assets/miniapp-call.png" width="240" alt="微信实时音视频通话 Mini App 渲染图" /><br />
-      <b>📞 实时音视频通话</b>（<code>/call</code>）
     </td>
   </tr>
   <tr>
@@ -116,11 +115,6 @@ flowchart LR
       • 聊天内展示微信风白底摘要卡，点开即见仿微信详情页<br />
       • 自动匹配真实微信头像，同发送者连续发言合并头像<br />
       • 支持原图放大、视频播放、文件下载、<b>嵌套记录逐层展开</b>与分享链接直接阅读
-    </td>
-    <td valign="top">
-      • 单聊来电实时推送，一键拒接或在 Mini App 内直接语音/视频接听与拨打<br />
-      • 群聊发 <code>/call</code> 勾选最多 100 人发起多人语音/视频会议，支持通话中追加邀请<br />
-      • WebCodecs H.264 直通、镜头翻转、画中画自览与 <b>20 秒断线无感恢复</b>
     </td>
   </tr>
 </table>
@@ -149,11 +143,11 @@ flowchart LR
   <tr>
     <td valign="top">
       • 新朋友提醒、星标朋友置顶、仅聊天、群聊、标签、公众号、企业微信与黑名单<br />
-      • 支持 A–Z 拼音首字母侧边索引、极速搜索、直接发起聊天/建群与加好友
+      • 支持 A–Z 拼音首字母侧边索引、极速搜索、直接发起聊天/建群、加好友与「我」的个人资料页
     </td>
     <td valign="top">
       • 查看微信号、地区、个性签名与添加来源，支持一键改备注与勾选标签<br />
-      • 开关星标、黑名单、朋友圈权限与免打扰/置顶/折叠，直达发消息与音视频通话
+      • 开关星标、黑名单、朋友圈权限与免打扰/置顶/折叠，直达发消息与触发原生 VoIP 通话
     </td>
     <td valign="top">
       • 成员网格展示（群主/管理员标识），点成员直达好友资料，支持邀请/移出成员<br />
@@ -166,9 +160,9 @@ flowchart LR
   </tr>
 </table>
 
-### 3. 微信风渲染卡片 & 内置阅读器
+### 3. 微信风渲染卡片 · 红包详情 · 内置阅读器
 
-聊天内收到分享链接、合并转发或个人名片时，内置 Pillow 渲染引擎（`bridge/cards.py`）会自动清理追踪参数与口令噪点并渲染为微信同款卡片，点击按钮即可留在 Mini App 内原地阅读或播放（朋友圈、收藏夹、聊天记录中的分享链接同样支持在 Mini App 内直接打开）：
+聊天内收到分享链接、合并转发、红包转账或个人名片时，内置 Pillow 渲染引擎（`bridge/cards.py`）会自动清理追踪参数与口令噪点并渲染为微信同款卡片，点击按钮即可留在 Mini App 内原地阅读或查看详情：
 
 <table>
   <tr>
@@ -179,7 +173,7 @@ flowchart LR
 </table>
 
 - **公众号与常见网页**：点击「📄 阅读全文」在 Mini App 内原地打开原网页，免去「打开此链接？」确认；附带「🔗 原链接」按钮方便按需切外部浏览器。
-- **小红书笔记**：收到链接立即预抓取图文与视频缓存（防止 `xsec_token` 过期），视频内嵌播放、原图长期可看；遇拦截自动原地跳转原笔记。
+- **小红书笔记**：默认自动提取无水印视频或图文前 10 张原图直发 Telegram 聊天（`XHS_DIRECT_MEDIA=true`），并预抓取缓存供内置阅读页长期查看；遇拦截自动原地跳转原笔记。
 - **抖音 / 哔哩哔哩视频**：自动解析短链与口令文案，在 Mini App 内通过官方嵌入播放器（`open.douyin.com` / `player.bilibili.com`）全屏播放。
 
 ---
@@ -190,11 +184,10 @@ flowchart LR
 
 | 场景 | 体验亮点 |
 | :--- | :--- |
-| **原图、视频、媒体组与大文件** | 双向默认收发原图并原生对齐**多图/多视频合集**（需 `agent-wechat >= 4.8.0`，旧版自动降级逐条收发）：Telegram 相册自动按序批量发送至微信（≥ 3 项合并为一组，支持部分失败一键原组重试与附言引用），微信媒体组自动按序合并为 Telegram 混合图/视频相册（超 10 项自动分批）且保留单条撤回/引用映射；Telegram「作为文件发送」的静态图片（≤ 25 MB）自动按微信原图送达。微信侧超出 `1 MiB` 自动落盘临时文件并支持 HTTP `Range` 断点续传，发完即删不撑爆内存。 |
-| **原生表情包互通** | 微信静态与 WXGF（v0–v5）动图表情自动转为透明通道 Telegram 贴纸（`.webp` / `.webm`）；Telegram 静态/动态贴纸（`.tgs` / `.webm`）与 GIF 自动转为微信原生表情并内置缓存。 |
-| **语音条 & 按需转文字** | 内置 `ffmpeg` 双向转码原生语音条（OGG/Opus）；配置 Cloudflare Workers AI（每日免费 10,000 neurons，默认 `whisper-large-v3-turbo`）后，每条语音下方自动附带「**📝 转文字**」按钮。 |
-| **聊天交互对齐** | 双向引用回复（支持整条与划词部分文本引用，后者需 `agent-wechat >= 4.14.0`）；群内 `@成员` / `@所有人` 触发真实微信强提醒（收到 `@` 自动加 `🔔@我` 标记）；MTProto 模式下自动将 Telegram「正在输入 / 录制语音」状态同步到微信 1:1 私聊（`TYPING_INDICATOR`，需 `agent-wechat >= 4.8.0`）；原生转发逐条/合并直达；手机端发出的消息静音同步，Telegram 回复自动标已读；`//` 开头仅留 Telegram 内部备注。 |
-| **微信特色消息** | 支持视频号（含视频下载）与直播、各类名片（陌生人名片一键加好友）、仿微信「收款前 / 收款后」原地变暗转账卡片（发出靠右、收入「💰 收款 / ↩️ 退还」二次确认）、仿微信「领取前 / 领取后」原地变暗红包卡片与一键「🧧 拆红包」（金额直接上卡）及红金 Mini App / 纯 Bot 领取详情分页（需 `agent-wechat >= 4.7.0`）、群收款状态卡、群接龙发起与一键参与、拍一拍（含撤回同步）、地理位置原生 Venue 卡片与 `/oaforum` 公众号专用话题群。 |
+| **原图、视频、媒体组与大文件** | 双向默认收发原图并原生对齐**多图/多视频合集**（需 `agent-wechat >= 4.8.0`，旧版自动降级逐条收发）：Telegram 相册自动按序批量发送至微信（≥ 3 项合并为一组，支持部分失败一键原组重试与附言引用），微信媒体组自动按序合并为 Telegram 混合图/视频相册（超 10 项自动分批）且保留单条撤回/引用映射；Telegram「作为文件发送」的静态图片（≤ 25 MB）自动按微信原图送达。微信侧超出 `1 MiB` 自动落盘临时文件并支持 HTTP `Range` 断点续传，发完即删不占内存。 |
+| **原生表情包与语音条互通** | 微信静态与 WXGF（v0–v5）动图表情自动转为透明通道 Telegram 贴纸（`.webp` / `.webm`）；Telegram 静态/动态贴纸（`.tgs` / `.webm`）与 GIF 自动转为微信原生表情并内置缓存；内置 `ffmpeg` 双向无损转码原生语音条（OGG/Opus）。 |
+| **聊天交互对齐** | 双向引用回复（支持整条与划词部分文本引用，后者需 `agent-wechat >= 4.14.0`）；群内 `@成员` / `@所有人` 触发真实微信强提醒（收到 `@` 自动加 `🔔@我` 标记）；自动将 Telegram「正在输入 / 录制语音」状态同步到微信 1:1 私聊（`TYPING_INDICATOR`，需 `agent-wechat >= 4.8.0`）；原生转发逐条/合并直达；手机端发出的消息静音同步，Telegram 回复自动标已读；`//` 开头仅留 Telegram 内部备注。 |
+| **微信特色消息与持久化队列** | 支持视频号（含视频下载）与直播、各类名片（陌生人名片一键加好友）、仿微信「收款前 / 收款后」原地变暗转账卡片（收入「💰 收款 / ↩️ 退还」二次确认）、仿微信红包卡片与一键「🧧 拆红包」及红金 Mini App 领取详情分页（需 `agent-wechat >= 4.7.0`）、群收款状态卡、群接龙发起与一键参与、拍一拍（含撤回同步）、地理位置原生 Venue 卡片，以及 Telegram 短暂不可达期间的 SQLite 持久化待补发队列（Outbox）。 |
 
 ---
 
@@ -202,23 +195,22 @@ flowchart LR
 
 ## 🚀 5 分钟快速开始
 
-本方案将 `agent-wechat` 与 `telegram-bridge` 部署在同一台 Linux VPS 上（`x86_64` / `linux/amd64`）。容器使用 Host 网络，`agent-wechat` 仅监听回环地址 `127.0.0.1:6174`，**不向公网暴露任何端口**。
+本方案将 `agent-wechat` 与 `telegram-bridge:slim` 部署在同一台 Linux VPS 上（`x86_64` / `linux/amd64`）。容器使用 Host 网络，`agent-wechat` 仅监听回环地址 `127.0.0.1:6174`，**不向公网暴露任何端口**。
 
-### 第一步：准备 Telegram 凭证（推荐配齐 MTProto）
+### 第一步：准备 Telegram MTProto 凭证（三项均必填）
 
-1. **`TG_BOT_TOKEN`（必填）**：私聊 [@BotFather](https://t.me/BotFather) 发送 `/newbot` 创建机器人获取。
-2. **`TG_API_ID` & `TG_API_HASH`（强烈推荐）**：登录 [my.telegram.org](https://my.telegram.org) → *API development tools* 创建应用获取，用于启用 **MTProto 完整模式**（后台静默自动建群、512 MiB 多连接并发传输、删消息即撤回）。
-   - *注：若暂时无法申请，两项也可留空，仅凭 `TG_BOT_TOKEN` 走 HTTP Bot API 启动体验（`groups` / `topics` 均可用）。*
+1. **`TG_BOT_TOKEN`**：私聊 [@BotFather](https://t.me/BotFather) 发送 `/newbot` 创建机器人获取。
+2. **`TG_API_ID` & `TG_API_HASH`**：登录 [my.telegram.org](https://my.telegram.org) → *API development tools* 创建应用获取。
 
 ### 第二步：一键初始化与启动
 
 ```bash
-git clone https://github.com/SpeedupMaster/wechat-telegram-bridge.git
+git clone -b slim https://github.com/SpeedupMaster/wechat-telegram-bridge.git
 cd wechat-telegram-bridge
 sh setup.sh
 ```
 
-`setup.sh` 会引导填写 `.env`、初始化 `./data/` 目录、拉起全部容器并打印一次性配对码：
+`setup.sh` 会引导填写 `.env`、初始化 `./data/` 目录、拉起全部容器（默认镜像 `ghcr.io/speedupmaster/wechat-telegram-bridge:slim`）并打印一次性配对码：
 
 ```text
 在 Telegram 里打开你的机器人，发送：
@@ -237,23 +229,24 @@ docker compose logs telegram-bridge | grep "PAIRING CODE"
 ```
 </details>
 
-### 第三步：配对与零明文登录
+### 第三步：配对、登录与可选绑定
 
-在 Telegram 私聊你的机器人完成以下 3 步：
+在 Telegram 私聊你的机器人完成初始化：
 
 1. **安全配对**：发送 `/login 配对码`（仅能查看服务器日志的人可完成配对）。
-2. **登录 Telegram 账号（MTProto 模式）**：
-   - **💬 验证码登录（推荐）**：点「📱 一键使用当前手机号」→ 收到验证码后在**内联数字键盘**逐位点按并确认（全程不发明文验证码，防 Telegram 判定泄露注销）→ 如开了两步验证按提示输入密码（验证后自动秒删）。
-   - **📷 扫码登录**：在电脑/网页端打开对话时，可用手机 Telegram「设置 → 设备 → 关联桌面设备」扫码完成。
-   - *若使用话题模式（`BRIDGE_MODE=topics`），建一个开启「话题」的群、把 Bot 设为管理员（勾选「管理话题」）并在群内发 `/forum` 即可。*
-3. **登录微信**：机器人自动触发微信登录（老设备优先推送**手机一键确认**，首次则发送二维码）；收到「**✅ 微信已登录**」即部署完成！
+2. **登录 Telegram 主个人号**：
+   - **💬 验证码登录（推荐）**：点「📱 一键使用当前手机号」→ 收到验证码后在**内联数字键盘**逐位点按并确认（全程不发明文验证码）→ 如开了两步验证按提示输入密码（验证后自动秒删）。
+   - **📷 扫码登录**：在桌面/网页端打开对话时，可用手机 Telegram「设置 → 设备 → 关联桌面设备」扫码完成。
+3. **登录微信**：机器人自动触发微信登录（老设备优先推送**手机一键确认**，首次则发送二维码）；收到「**✅ 微信已登录**」即完成核心桥接。
+4. **绑定公众号专用话题群（推荐）**：新建一个开启了「**话题（Topics）**」的 Telegram 超级群，将机器人拉入设为管理员并勾选「管理话题」权限，在该群内发送 `/oaforum` 即可收纳所有公众号/服务号推送。
+5. **绑定原生 VoIP 话务小号（推荐）**：私聊机器人发送 `/voip`，登录第二个 Telegram 账号即可解锁原生系统级微信音视频通话。
 
 > [!TIP]
 > **手机点击「登录」后久未响应？** 部分微信环境在设备确认登录时需要手机直连服务器 TCP `8050-8100` 端口。若约 90 秒仍无响应，在 VPS 防火墙临时放行 TCP `8050-8100`，登录成功后关闭即可。
 
-### 第四步：开启 Mini App 全家桶（强烈推荐）
+### 第四步：开启 Mini App 全家桶（推荐）
 
-为本机 `127.0.0.1:8780` 配上一个公网 HTTPS 地址并在 `@BotFather` 注册短名称，即可解锁上文全部 8 大 Mini App（包括浏览器要求 HTTPS 的实时音视频通话）。
+为本机 `127.0.0.1:8780` 配上一个公网 HTTPS 地址并在 `@BotFather` 注册短名称，即可解锁上文全部 8 大仿微信 WeUI Mini App。
 
 #### 1. 配置公网 HTTPS（推荐内置 Cloudflare Tunnel，免开端口、免证书）
 
@@ -271,26 +264,26 @@ docker compose logs telegram-bridge | grep "PAIRING CODE"
    ```
 
 > [!WARNING]
-> 请勿对该子域名启用 Cloudflare Access 鉴权、Bot Fight Mode 或交互式质询，否则 Mini App 无法加载或通话 WebSocket 会断开；也不要使用每次重启都会变域名的 `trycloudflare.com` 临时隧道。
+> 请勿对该子域名启用 Cloudflare Access 鉴权、Bot Fight Mode 或交互式质询，否则 Telegram 内置 WebView 无法加载 Mini App；也不要使用每次重启都会变域名的 `trycloudflare.com` 临时隧道。
 
 <details>
 <summary><b>🌐 使用自建 Caddy / Nginx 反向代理（替代 Cloudflare Tunnel）</b></summary>
 
 1. 将域名（如 `app.example.com`）解析至 VPS 公网 IP 并放行 `80` / `443`。
-2. **Caddy 示例**（自动签证书并原生支持 WebSocket）：
+2. **Caddy 示例**（自动签发 HTTPS 证书）：
    ```caddyfile
    app.example.com {
        reverse_proxy 127.0.0.1:8780
    }
    ```
-   **Nginx 注意**：需显式开启 WebSocket 升级头（`proxy_http_version 1.1; proxy_set_header Upgrade $http_upgrade; proxy_set_header Connection "upgrade";`）并将 `proxy_read_timeout` 设为 `3600s`（支持挂载子路径如 `https://example.com/wxapp`，转发时需保留前缀）。
+   （支持挂载子路径如 `https://example.com/wxapp`，反向代理转发时保留路径前缀即可。）
 3. 在 `.env` 写入 `WEB_APP_URL=https://app.example.com` 并执行 `docker compose up -d --no-deps telegram-bridge`。
 </details>
 
 #### 2. 在 `@BotFather` 注册为原生 Mini App
 
 1. 私聊 `@BotFather` 发送 `/newapp` → 选择你的机器人 → **Web App URL** 填你的 `WEB_APP_URL` → 设置一个短名称（如 `app`）。
-   - *顺手推荐*：给机器人开启 `/setinline` 并顺手开启 **`/setinlinefeedback` → `100%`**，这样在 MTProto 群组模式下，你本人发出的名片、合并转发聊天记录以及手机端发出的微信红包都会靠右显示且自带底部原生按钮（单聊发出的右侧红包在对方领取后也能原地变暗并保留按钮）。
+   - *顺手推荐*：给机器人开启 `/setinline` 并开启 **`/setinlinefeedback` → `100%`**，这样你本人发出的名片、合并转发聊天记录以及手机端发出的微信红包都会靠右显示且自带底部原生按钮。
 2. 将短名称写入 `.env` 并无感重启桥接容器：
    ```ini
    WEB_APP_NAME=app
@@ -298,16 +291,6 @@ docker compose logs telegram-bridge | grep "PAIRING CODE"
    ```bash
    docker compose up -d --no-deps telegram-bridge
    ```
-
-<details>
-<summary><b>🎙️ 实时音视频通话使用说明与上游限制</b></summary>
-
-- **麦克风与摄像头**：首次接听/拨打需授权权限；若个别客户端内置 WebView 不支持采集，页面会提示「在浏览器中打开」；摄像头未授权时自动降级为仅语音。
-- **防回声与断线恢复**：建议佩戴耳机并保持页面在前台；若误关页面，**20 秒内**点消息卡片上的「🎧 通话界面」即可无缝恢复，超时则自动挂断。
-- **协议与时长**：支持 Calls Protocol v3 / v4 自动协商（视频需 `agent-wechat >= 3.0.0`，v4 需 `>= 3.8.0` 支持切镜头与拥塞清队）；单聊与群发起呼叫时自动播放 Soft Ripple 去电回铃音（接通、首位成员入会或取消挂断即时静音）；单聊来电可接听 58 秒、群邀请 45 秒、主叫 60 秒无应答自动取消（`>= 4.0.0`）；受上游限制单次通话最长 20 分钟。
-- **原生 P2P VoIP 息屏接听（`/voip`）**：在配置 `TG_API_ID` / `TG_API_HASH` 后，可在机器人私聊发 `/voip` 登录第二个 Telegram 用户账号作为「话务桥接小号」（内置 `ntgcalls` WebRTC 引擎），解锁 **iOS CallKit / Android 锁屏全屏响铃、蓝牙耳机/车载按键直接接听、贴耳息屏以及 1v1 与群视频原生画中画悬浮窗**（覆盖 1v1 语音、微信群语音实时混音、1v1 视频及最多 4 路自适应宫格同屏的原生群视频；主号隐私设置 `Calls` 建议将小号加入 `Always Allow`）。
-- **群管理权限说明**：按仓库 `compose.yaml` 部署时自动使用 daemon owner 令牌，自带完整 `admin` 权限，无需额外配置。
-</details>
 
 ---
 
@@ -332,25 +315,25 @@ docker compose logs telegram-bridge | grep "PAIRING CODE"
 | `/contacts` | 私聊 | 打开仿微信 **通讯录 Mini App**（新朋友、星标、群聊、标签、公众号、黑名单、加好友，别名 `/txl`） |
 | `/moments [好友]` | 私聊 / 好友群 | 打开仿微信 **朋友圈 Mini App** 或指定好友相册（支持发/删动态与点赞评论，别名 `/pyq`） |
 | `/fav [关键词]` | 私聊 / 群内 | 浏览与管理 **微信收藏夹 Mini App**；群内回复消息发 `/fav` 可直接收藏该消息（别名 `/favorites`） |
-| `/call [成员]` | 好友 / 微信群 | 发起单聊语音/视频通话，或在微信群内勾选成员发起多人音视频通话 |
-| `/contact` | 好友会话 | 打开 **好友资料 Mini App**（备注、标签、星标、黑名单、朋友圈权限、发起通话，别名 `/info`） |
+| `/voip` | 私聊 | 登录或管理 **原生 VoIP 话务桥接小号**（支持测试响铃、动态改名开关与解绑） |
+| `/call [成员]` | 好友 / 微信群 | 通过 `/voip` 话务小号发起单聊语音/视频通话，或在微信群内勾选成员发起多人音视频通话 |
+| `/oaforum [off]` | 话题超级群 | 将当前开启了话题的超级群设为 **公众号/服务号专用话题群**（`off` 取消） |
+| `/contact` | 好友会话 | 打开 **好友资料 Mini App**（备注、标签、星标、黑名单、朋友圈权限、发起 VoIP 通话，别名 `/info`） |
 | `/group` | 微信群 | 打开 **群管理 Mini App**（成员网格、群二维码、群公告、群备注、邀请/踢人、退群，别名 `/groupinfo`） |
 | `/find [关键词]` | 私聊 | 搜索微信联系人/群聊（支持拼音、标签名与群备注），点按钮直接打开会话 |
-| `/transfers` | 私聊 / 群内 | 查看待处理微信转账，支持二次确认收款或退还 |
-| `/card [关键词]` | 任意会话 | 向当前会话发送好友、公众号或本人的微信名片（别名 `/sharecard`） |
 | `/status` | 私聊 | 查看运行时长、收发统计、绑定会话数、微信在线态与待处理请求/转账数 |
 
 <details>
-<summary><b>📖 展开查看完整命令速查表（全部私聊与群/话题命令）</b></summary>
+<summary><b>📖 展开查看完整命令速查表（全部私聊与群/公众号话题命令）</b></summary>
 
 #### 私聊机器人命令
 
 | 命令 | 说明 |
 | :--- | :--- |
 | `/find [关键词]` | 搜索联系人与微信群（不填列出最近会话；支持拼音/首字母、标签名与群备注搜索） |
-| `/open [关键词]` | 为指定联系人或微信群新建 Telegram 群/话题并主动发起聊天 |
-| `/chats [关键词]` | 查看当前已绑定的所有微信会话列表（别名 `/list`） |
-| `/link [关键词]` | `groups` 模式交互式绑定现有 Telegram 群；也支持 `/link 微信ID TG群ID` 直接绑定独立群 |
+| `/open [关键词]` | 为指定联系人/微信群新建独立 Telegram 群（公众号需先配置 `/oaforum` 并在专用话题群内创建话题） |
+| `/chats [关键词]` | 查看当前已绑定的所有微信群组与公众号话题列表（别名 `/list`） |
+| `/link [关键词]` | 交互式将普通微信会话绑定到现有独立 Telegram 群，或 `/link 微信ID TG群ID` 直接绑定 |
 | `/contacts` | 打开仿微信通讯录 Mini App（别名 `/txl`） |
 | `/moments [好友 \| me \| ID]` | 打开朋友圈或指定好友相册 Mini App（别名 `/pyq`，需配 `WEB_APP_URL`） |
 | `/fav [关键词 \| 类型 \| tags]` | 浏览、搜索与管理微信收藏夹（配 `WEB_APP_URL` 附 Mini App 入口，别名 `/favorites`） |
@@ -362,18 +345,19 @@ docker compose logs telegram-bridge | grep "PAIRING CODE"
 | `/syncnames` | 从微信重新拉取全部好友资料与备注（不批量改 Telegram 标题，完成后列出不一致会话） |
 | `/status` | 查看运行时长、收发统计、微信登录态与待处理提醒 |
 | `/wxlogin` | 手动触发微信重新登录（手机确认或扫码） |
-| `/voip` | 登录或管理原生 VoIP 话务桥接小号（支持测试响铃、动态开关与解绑） |
-| `/start` | 查看精简介绍、当前运行模式与快速上手说明 |
+| `/voip` | 登录或管理原生 VoIP 话务桥接小号（支持测试响铃、动态改名与解绑） |
+| `/start` | 查看精简介绍与快速上手说明 |
 | `/help` | 查看完整使用指南 |
 
-#### 桥接群 / 话题内命令
+#### 桥接群 / 公众号话题群内命令
 
 | 命令 | 适用 | 说明 |
 | :--- | :---: | :--- |
 | `/wx` | 通用 | 查看当前群/话题绑定的微信名称与原始会话 ID |
+| `/oaforum [off]` | 话题超级群 | 将当前开启了话题的超级群设为**公众号/服务号专用话题群**（每个公众号一独立话题，`off` 取消） |
 | `/contact` | 好友 | 打开好友资料卡 / Mini App（备注、标签、星标、黑名单、朋友圈权限，别名 `/info`） |
 | `/group` | 微信群 | 打开微信群资料卡 / Mini App（成员、公告、二维码、邀请/移出、退群，别名 `/groupinfo`） |
-| `/call [成员]` | 通用 | 拨打单聊/群语音与视频通话（需配 `/voip` 话务小号或 `WEB_APP_URL`） |
+| `/call [成员]` | 好友 / 微信群 | 通过 `/voip` 话务小号拨打单聊/群语音与视频通话 |
 | `/card [关键词 \| me]` | 通用 | 发送好友、公众号或本人的原生微信名片（别名 `/sharecard`） |
 | `/pat [成员 \| me]` | 通用 | 拍一拍好友或群成员（支持回复消息直接拍发送者，`/pat me` 拍自己） |
 | `/jielong [标题 \| 第一条]` | 微信群 | 发起群接龙；回复接龙发 `/jielong 内容` 或点「➕ 参与接龙」按钮参与 |
@@ -395,13 +379,9 @@ docker compose logs telegram-bridge | grep "PAIRING CODE"
 | `/recall` | 通用 | 回复自己发出的消息撤回对应微信消息（2 分钟内有效） |
 | `/rename` | 通用 | 拉取最新微信备注/群名并同步为当前群/话题标题（别名 `/title`） |
 | `/avatar` | 独立群 | 重新拉取微信头像并同步为当前 Telegram 群头像 |
-| `/link [关键词]` | 通用 | 绑定或改绑当前群/话题；`topics` 模式下在未开话题的普通群发此命令可单独绑出独立群 |
-| `/unlink` | 通用 | 解除当前群/话题的绑定（`topics` 模式独立群解绑后消息自动回到话题群） |
-| `/forum` | `topics` | 将当前开启了话题的超级群设为桥接主群 |
-| `/oaforum [off]` | 通用 | 将当前话题群设为**公众号/服务号专用话题群**（每个公众号一独立话题，`off` 取消） |
+| `/link [关键词]` | 通用 | 绑定或改绑当前会话（普通私聊/微信群仅可绑定独立普通群，公众号仅可绑定 `/oaforum` 专用话题群内的话题） |
+| `/unlink` | 通用 | 解除当前群或公众号话题的绑定 |
 | `/help` | 通用 | 查看群内命令帮助 |
-
-> **话题模式补充**：`General` 主话题内的普通消息不会转发到微信；子话题被删后收到新消息会自动重建；如需将某常用会话单独拎出，新建未开话题的普通群、拉 Bot 设为管理员后发 `/link` 即可。
 </details>
 
 ---
@@ -410,51 +390,44 @@ docker compose logs telegram-bridge | grep "PAIRING CODE"
 
 ## ⚙️ 配置说明
 
-配置分为两层：**`.env` 环境变量**（优先级更高，涵盖绝大部分常用设置）与可选的 **`config/config.toml`**（精细行为微调）。
+配置分为两层：**`.env` 环境变量**（优先级更高，涵盖绝大部分常用设置）与可选的 **`config/config.toml`**（精细行为微调）。已移除的旧版兼容变量若写入 `config.toml` 会直接提示配置校验错误，避免静默失效。
 
 ### 常用环境变量（`.env`）
 
 | 分类 | 变量名 | 默认值 | 说明 |
 | :--- | :--- | :--- | :--- |
-| **核心 MTProto** | `TG_BOT_TOKEN` | 必填 | `@BotFather` 获取的机器人 Token |
-| | `TG_API_ID` / `TG_API_HASH` | 推荐填写 | `my.telegram.org` 获取；留空则回退 HTTP Bot API 极简模式 |
-| | `BRIDGE_MODE` | `groups` | `groups`（一会话一群）或 `topics`（单群多话题） |
+| **核心 MTProto（必填）** | `TG_BOT_TOKEN` | 必填 | `@BotFather` 获取的机器人 Token |
+| | `TG_API_ID` / `TG_API_HASH` | 必填 | `my.telegram.org` 获取的 MTProto 应用凭证 |
+| | `TG_PROXY` | 空 | 连接 Telegram 的代理地址，如 `socks5://127.0.0.1:7890`（海外 VPS 留空） |
 | | `TG_TRANSFER_WORKERS` | `0` | 大文件（≥ 2 MB）并发 MTProto 连接数（`0` = 自动 4–8 连接，`1` = 单连接，`2`–`16` = 指定上限） |
-| **Mini App 与隧道** | `WEB_APP_URL` | 空 | Mini App 服务的公网 HTTPS 地址（向下兼容旧名 `CALL_WEB_URL`） |
-| | `WEB_APP_NAME` | 空 | `@BotFather` `/newapp` 注册的 Mini App 短名称（兼容 `CALL_WEB_APP`） |
+| **公众号专用话题群** | `BRIDGE_OFFICIAL_ACCOUNTS` | `true` | 是否桥接微信公众号/服务号推送 |
+| | `TG_OA_FORUM_CHAT` | `0` | 公众号/服务号专用话题群 ID（`-100...`，也可直接在话题超级群发 `/oaforum` 绑定） |
+| **原生 VoIP 通话** | `VOIP_VIDEO_CODEC` | `h264` | 原生 1v1 / 群视频编码（`h264` 无 `libx264` 自动回退 `jpeg`；或 `jpeg` / `off`） |
+| | `VOIP_VIDEO_QUALITY` | `720p` | 1v1 原生 H.264 视频档位（`480p` @15fps / `720p` @20fps 默认 / `1080p` @24fps；群视频自动协商 `640×480` @15fps 最多 4 路宫格） |
+| | `VOIP_DYNAMIC_NAME` / `VOIP_RESTORE_NAME` | `true` / `true` | 呼叫前动态将话务小号昵称改为当前来电人/群名，挂断后延迟恢复原昵称 |
+| **Mini App 与隧道** | `WEB_APP_URL` | 空 | Mini App 服务的公网 HTTPS 地址 |
+| | `WEB_APP_LISTEN` | `127.0.0.1:8780` | Mini App 网页服务本机监听地址 |
+| | `WEB_APP_NAME` | 空 | `@BotFather` `/newapp` 注册的 Mini App 短名称 |
 | | `COMPOSE_PROFILES` / `CF_TUNNEL_TOKEN` | 空 | 设为 `cloudflare` 并填隧道 Token 即自动拉起内置 `cloudflared` |
-| **语音转文字** | `CF_ACCOUNT_ID` / `CF_API_TOKEN` | 空 | 同时填写即启用语音消息下方「📝 转文字」按钮（需 `Workers AI: Read` 权限，免费额度每日 10,000 neurons） |
-| **增强选项** | `TG_OA_FORUM_CHAT` | `0` | 公众号/服务号专用话题群 ID（也可在话题群发 `/oaforum` 指定） |
-| | `TYPING_INDICATOR` | `true` | MTProto 模式下将 Telegram「正在输入 / 录制语音」状态同步到微信 1:1 私聊（需 `agent-wechat >= 4.8.0`，隐私敏感可设为 `false`） |
+| **体验与防掉线** | `XHS_DIRECT_MEDIA` | `true` | 收到小红书笔记时直接提取无水印视频或前 10 张原图发至 Telegram |
+| | `TYPING_INDICATOR` | `true` | 将 Telegram「正在输入 / 录制语音」状态同步到微信 1:1 私聊（需 `agent-wechat >= 4.8.0`） |
 | | `MOMENT_NOTIFICATIONS` | `true` | 将朋友圈实时互动通知（点赞、评论、回复、@提醒）推送到机器人私聊（需 `agent-wechat >= 4.4.0`） |
+| | `GROUP_SYSTEM_NOTICES` | `true` | 在桥接群内静音提示微信群成员加入、离开、群名变更等系统事件 |
 | | `EMOJI_TO_WECHAT` | `false` | 将 Telegram 常见 Emoji 反向转为微信自带小黄脸代码（如 `😁` → `[呲牙]`） |
-| | `AUTO_RELOGIN` | `false` | 微信掉线后随机延迟自动重登一次（需手机开启「自动登录该设备」，内置防顶号与冷却保护） |
+| | `AUTO_RELOGIN` | `false` | 微信掉线后随机延迟自动重登一次（需手机开启「自动登录该设备」，内置冷却保护） |
 
 <details>
-<summary><b>📑 展开查看完整环境变量清单与 <code>config/config.toml</code> 高级配置</b></summary>
+<summary><b>📑 展开查看其余环境变量与 <code>config/config.toml</code> 高级配置</b></summary>
 
 #### 其余环境变量（`.env`）
 
 | 变量名 | 默认值 | 说明 |
 | :--- | :--- | :--- |
-| `TG_PROXY` | 空 | 连接 Telegram 的代理地址，如 `socks5://127.0.0.1:7890`（海外 VPS 留空） |
-| `TG_BOT_API_URL` | `https://api.telegram.org` | 自建 Local Bot API Server 地址（仅未填 `TG_API_ID`/`TG_API_HASH` 时生效） |
-| `TG_FORUM_CHAT` | `0` | `topics` 模式话题群 ID（`-100...`），留空可在群内发 `/forum` 指定 |
-| `BRIDGE_OFFICIAL_ACCOUNTS` | `true` | 是否桥接微信公众号/服务号推送 |
-| `WEB_APP_LISTEN` | `127.0.0.1:8780` | Mini App 网页服务本机监听地址（兼容 `CALL_WEB_LISTEN`） |
-| `CALL_HEVC_RECEIVE` | `false` | 微信视频通话中开放 H.265/HEVC 直通接收（支持 WebCodecs HEVC 解码的非 iOS/Safari 浏览器可免转码直通最高 1080p，降低 VPS CPU 占用） |
-| `VOIP_CALLS` | `true` | 是否在已登录 `/voip` 话务小号时启用原生 Telegram P2P VoIP 呼叫 |
-| `VOIP_VIDEO_CODEC` | `h264` | 原生 1v1 / 群视频编码（`h264` 无 `libx264` 时自动回退 `jpeg`；或 `jpeg` / `off`） |
-| `VOIP_VIDEO_QUALITY` | `720p` | 1v1 原生 H.264 视频分辨率档位（`480p` @15fps / `720p` @20fps 默认 / `1080p` @24fps 高清，需 CPU 充裕且 `agent-wechat >= 4.12.1`；群视频遵循微信会议上限自动协商 `640×480` @15fps 并支持 1～4 人自适应宫格同屏） |
-| `VOIP_DYNAMIC_NAME` | `true` | 呼叫前动态将话务小号显示名称设为当前微信来电人/群名（内置防 FloodWait 限流） |
-| `VOIP_RESTORE_NAME` | `true` | 通话结束后自动将话务小号显示名称恢复为原昵称（若距上次改名不足 20 秒冷却期则空闲后延迟恢复） |
-| `ARTICLE_PROXY` | 空 | 仅用于小红书抓取及抖音/B 站短链解析的独立代理（与 `TG_PROXY` 独立） |
-| `VOICE_STT_MODEL` | `@cf/openai/whisper-large-v3-turbo` | Cloudflare Workers AI 语音转文字模型名 |
-| `VOICE_STT_LANGUAGE` | 空 | 可选固定识别语言（如 `zh`/`en`），留空自动检测兼顾中英混说 |
-| `VOICE_STT_PROMPT` | 简体中文引导词 | Whisper `initial_prompt` 提示词（默认引导规范简体中文与标点） |
-| `VOICE_STT_PROXY` | 空 | 仅用于请求 Cloudflare Workers AI 的独立代理（与 `TG_PROXY` 独立） |
+| `TG_RETRY_MAX_AGE_HOURS` | `72` | Telegram 暂时不可达期间待补发事件最多保留小时数 |
+| `TG_RETRY_MAX_ITEMS` | `2000` | 待补发队列最多保留事件条数（设为 `0` 关闭持久化队列） |
+| `BRIDGE_IMAGE` | `ghcr.io/speedupmaster/wechat-telegram-bridge:slim` | 自定义 `telegram-bridge` 容器镜像地址 |
 | `AGENT_WECHAT_VERSION` | `latest` | 上游 `agent-wechat` 镜像版本标签（如固定为 `v4.14.0`） |
-| `AGENT_WECHAT_COMPUTER_NAME` | `ubuntu-desktop` | 自定义上报给微信的已登录设备名称（限 1–100 UTF-8 字节、不能含控制字符，用于登录与会话续期，需 `agent-wechat >= 4.14.0`；改完执行 `docker compose up -d agent-wechat` 生效） |
+| `AGENT_WECHAT_COMPUTER_NAME` | `ubuntu-desktop` | 自定义上报给微信的已登录设备名称（限 1–100 UTF-8 字节，需 `agent-wechat >= 4.14.0`） |
 
 #### 高级配置（`config/config.toml`）
 
@@ -467,21 +440,22 @@ docker compose logs telegram-bridge | grep "PAIRING CODE"
 | `bridge_official_accounts` | `true` | 是否桥接公众号/服务号推送 |
 | `official_accounts_forum_chat` | `0` | 公众号专用话题群 ID（环境变量 `TG_OA_FORUM_CHAT`） |
 | `forward_outgoing` / `outgoing_silent` | `true` / `true` | 是否将手机端自发消息同步至 Telegram / 是否静音发送 |
-| `sync_avatar` | `true` | 自动建群时同步微信头像为群头像（仅 `groups` 模式） |
+| `sync_avatar` | `true` | 自动建群时同步微信头像为群头像 |
 | `mark_read_on_reply` | `true` | 在 Telegram 回复后自动将对应微信会话标为已读 |
 | `create_interval_seconds` | `20` | 两次自动建群最小间隔秒数，防触发限流 |
 | `max_media_mb` | `512` | 单个媒体文件收发体积上限（MiB，默认对齐 `agent-wechat` 512 MiB 文件/视频上限） |
 | `tg_transfer_workers` | `0` | 大文件并发 MTProto 连接数（`0` 自动，`1` 单连接，`2`–`16` 指定上限） |
 | `call_notifications` | `true` | 是否推送微信音视频来电通知与一键拒接按钮 |
+| `voip_video_codec` / `voip_video_quality` | `"h264"` / `"720p"` | 原生 VoIP 视频编码与分辨率档位 |
+| `voip_dynamic_name` / `voip_restore_name` | `true` / `true` | 原生 VoIP 话务小号动态来电显示与挂断后昵称恢复 |
 | `link_card_images` | `true` | 是否将分享链接渲染为微信风横向图文卡片 |
-| `xhs_reader` / `douyin_reader` / `bilibili_reader` | `true` | 是否在 Mini App 内置阅读器 / 官方嵌入播放器中打开对应平台卡片 |
+| `xhs_reader` / `xhs_direct_media` | `true` / `true` | 小红书内置阅读器开关 / 无水印视频与原图直发开关 |
+| `douyin_reader` / `bilibili_reader` | `true` / `true` | 是否在 Mini App 官方嵌入播放器中打开抖音 / B 站视频卡片 |
 | `links_in_app` | `true` | 其余网页卡片（含公众号）在 Mini App 内原地打开并附「🔗 原链接」 |
-| `article_proxy` | `""` | 小红书抓取与短链解析独立代理（支持 `http`/`https`/`socks5`/`socks5h`） |
-| `cf_account_id` / `cf_api_token` | `""` | Cloudflare Workers AI 语音转文字凭证 |
-| `voice_stt_model` / `voice_stt_language` / `voice_stt_prompt` / `voice_stt_proxy` | 见上表 | 语音转文字模型、语言、提示词与独立代理 |
 | `friend_requests` | `true` | 是否将新的微信好友请求推送到机器人私聊 |
-| `moment_notifications` | `true` | 是否将朋友圈实时互动通知推送到机器人私聊（环境变量 `MOMENT_NOTIFICATIONS`，需 `agent-wechat >= 4.4.0`） |
-| `typing_indicator` | `true` | 是否在 MTProto 模式下将输入/录制语音状态同步到微信 1:1 私聊（环境变量 `TYPING_INDICATOR`，需 `agent-wechat >= 4.8.0`） |
+| `moment_notifications` | `true` | 是否将朋友圈实时互动通知推送到机器人私聊 |
+| `group_system_notices` | `true` | 是否在桥接群内静音提示微信群成员变更与改名通知 |
+| `typing_indicator` | `true` | 是否将输入/录制语音状态同步到微信 1:1 私聊 |
 | `auto_rename` | `true` | 微信备注/群名变化后是否自动更新 Telegram 标题 |
 | `gif_as_sticker` | `true` | 是否将 Telegram 发送的 GIF 转为微信原生表情 |
 | `emoji_to_wechat` | `false` | 是否将常见 Emoji 反向转为微信自带小黄脸代码 |
@@ -489,6 +463,7 @@ docker compose logs telegram-bridge | grep "PAIRING CODE"
 | `auto_relogin_delay_min` / `max` | `45` / `180` | 掉线后发起自动重登前的随机延迟区间（秒） |
 | `auto_relogin_timeout_seconds` | `60` | 单次静默重登超时秒数 |
 | `auto_relogin_cooldown_seconds` | `3600` | 两次自动重登之间的最小冷却秒数（持久化） |
+| `tg_retry_max_age_hours` / `tg_retry_max_items` | `72` / `2000` | Telegram 不可达期间本地 SQLite 待补发队列保留策略 |
 | `skip_threads` | `["weixin"]` | 忽略不桥接的微信会话 ID 列表 |
 </details>
 
@@ -501,11 +476,11 @@ docker compose logs telegram-bridge | grep "PAIRING CODE"
 更新桥接容器时**务必加上 `--no-deps`**，不会重启 `agent-wechat`，微信登录态全程保持在线：
 
 ```bash
-# 拉取最新预构建镜像更新
+# 拉取最新 :slim 预构建镜像更新
 docker compose pull telegram-bridge
 docker compose up -d --no-deps telegram-bridge
 
-# 或拉取源码在本机构建更新
+# 或拉取 slim 分支源码在本机构建更新
 git pull
 docker compose -f compose.yaml -f compose.build.yaml up -d --no-deps --build telegram-bridge
 ```
@@ -527,14 +502,14 @@ docker compose -f compose.yaml -f compose.build.yaml up -d --no-deps --build tel
 | 清理旧镜像 | `docker image prune -f` |
 
 > [!NOTE]
-> **关于 `wx daemon doctor --fix` 离线维护（`agent-wechat >= 4.5.0`）**：不带 `--fix` 的 `wx daemon doctor` 为纯只读诊断，停服状态下会预览各账号 `control.sqlite` 可回收的行数与磁盘空间；带 `--fix` 必须在 `agent-wechat` 停止时运行（镜像入口点已为 `wx`，因此 `docker compose run` 直接传 `daemon doctor --fix ...`），会一次性应用保留策略并执行 `VACUUM` 释放空间，同时清理残留死进程文件，**绝不会**删除 `.sqlite-recovery-*` 恢复备份、微信账号资料或损坏数据库。
+> **与主分支数据库零迁移兼容**：`slim` 分支完整保留了 `data/bridge-data/bridge.db` 的全部 SQLite 表结构（`chats` 保存独立群绑定，`topics` 保存 `/oaforum` 公众号话题绑定，`msgmap`、`kv`、`outbox` 保持不变），原有部署切至 `:slim` 无需重新登录或重新建群。
 
 #### 持久化目录与备份建议
 
 | 路径 | 建议备份 | 说明 |
 | :--- | :---: | :--- |
 | `.env` 与 `config/` | **是** | 环境变量密钥与自定义高级配置 |
-| `data/bridge-data/` | **是** | SQLite 数据库 `bridge.db`（会话映射、消息映射、事件游标）与 `user.session` |
+| `data/bridge-data/` | **是** | SQLite 数据库 `bridge.db`、Telegram 主号 `user.session` 与话务小号 `voip.session` |
 | `data/wechat-data/` | **是** | `agent-wechat` 持久化的微信设备信息与登录态 |
 | `data/wechat-token/` | **是** | 容器间通信的守护进程 API Token |
 | `data/wechat-config/` | 否 | 启动时由 `token-init` 自动生成的配置 |
@@ -559,7 +534,7 @@ export TG_BOT_TOKEN="123456:ABC-DEF..."
 export WECHAT_TOKEN="your_agent_wechat_token"
 
 python -m bridge                 # 加 -v 输出 Debug 详细日志
-python -m unittest discover -s tests -v   # 运行离线单元测试套件
+python -m unittest discover -s tests -t . -v   # 运行离线单元测试套件
 ```
 
 #### 项目目录结构
@@ -571,53 +546,55 @@ python -m unittest discover -s tests -v   # 运行离线单元测试套件
 │   ├── core.py            # 双向桥接核心装配、生命周期、SSE 事件流与消息收发撤回
 │   ├── tgtransfer.py      # Telegram 大文件 512 KiB 多连接并发收发引擎
 │   ├── wechat.py          # agent-wechat HTTP/SSE/WS 客户端、流式下载与断点续传
-│   ├── botapi.py          # 免 API_ID/API_HASH 的轻量 HTTP Bot API 客户端
 │   ├── login.py           # 配对码引导、内联数字键盘零明文登录与微信重登
-│   ├── commands.py        # 私聊/群管理命令、/forum /oaforum 与交互式绑定选择器
-│   ├── calls.py           # 微信音视频来电与群通话信令状态机、/call 发起
-│   ├── cards.py           # 微信风横向图文/名片/聊天记录卡片渲染（Pillow）
+│   ├── commands.py        # 私聊/群管理命令、/oaforum 公众号专用话题群与交互式绑定
+│   ├── calls.py           # 微信音视频来电与群通话信令状态机、/call 原生 VoIP 呼叫入口
+│   ├── voip.py            # 原生 Telegram P2P VoIP 话务小号（/voip + ntgcalls WebRTC 桥接）
+│   ├── voip_media.py      # VoIP 音视频编解码（Opus/PCM 混音、H.264/MJPEG 与 4 路群视频宫格）
+│   ├── cards.py           # 微信风横向图文/名片/聊天记录/红包转账卡片渲染（Pillow）
 │   ├── forwards.py        # Telegram 原生转发/合并转发与聊天记录摘要渲染
-│   ├── media_groups.py    # 双向媒体组合集（Telegram 相册 <-> 微信 media_batch / mediaGroup 与原组重试）
+│   ├── media_groups.py    # 双向媒体组合集（Telegram 相册 <-> 微信 media_batch / mediaGroup）
 │   ├── typing.py          # Telegram MTProto 输入/录语音状态 -> 微信 1:1 typing 指示器同步
 │   ├── contacts.py        # 好友请求卡片、/requests、/add、/contact 资料与权限
 │   ├── groups.py          # 微信群资料、公告、二维码、备注、建群、成员管理与退群
-│   ├── labels.py          # 微信联系人标签管理
+│   ├── labels.py / regions.py  # 微信联系人标签管理与地区字典
 │   ├── favorites.py       # 微信收藏夹 /fav 浏览、搜索、新增与标签编辑
-│   ├── moments.py         # 微信朋友圈 /moments 入口与辅助
-│   ├── transfers.py       # 待处理微信转账列表与二次确认收款/退还
+│   ├── moments.py         # 微信朋友圈 /moments 入口与实时互动通知
+│   ├── transfers.py / red_packets.py  # 微信转账二次确认收退与红包拆取/详情
+│   ├── outbox.py          # Telegram 不可达期间的本地 SQLite 持久化待补发队列
 │   ├── stickers.py        # 贴纸与微信原生表情（含 WXGF v0–v5 动图）双向转换
 │   ├── emojis.py          # 微信小黄脸（简/繁/英/斜杠/PUA）与 Unicode Emoji 互转
-│   ├── stt.py             # Cloudflare Workers AI 微信语音转文字客户端
-│   ├── article.py         # Mini App 阅读器公共会话、缓存与跳转渲染
-│   ├── xhs.py / douyin.py / bilibili.py / embed.py  # 各平台预抓与嵌入播放器
+│   ├── article.py / _article_worker.py  # Mini App 阅读器公共会话、缓存与独立子进程抓取
+│   ├── xhs.py / douyin.py / bilibili.py / embed.py  # 小红书原图视频直提与各平台嵌入播放器
 │   ├── formatting.py      # 正文格式化、帮助文案、命令菜单与 @提及解析
-│   ├── store.py           # SQLite 状态存储（绑定、消息映射、游标与容量治理）
-│   ├── config.py / tghtml.py / mem.py  # 配置解析、HTML 实体扩展与内存裁剪
+│   ├── store.py           # SQLite 状态存储（群绑定、公众号话题绑定、消息映射与游标）
+│   ├── config.py / tghtml.py / mem.py  # 配置校验、HTML 实体扩展、Telethon 惰性导入与内存裁剪
+│   ├── _slim_telethon.py  # Docker 构建期 Telethon TL 类型与 RPCError 按需静态裁剪
 │   ├── webapp/            # 统一 aiohttp Telegram Mini App 服务端
 │   │   ├── server.py      # 路由注册、生命周期、startapp 分发与后台预热缓存
 │   │   ├── auth.py        # initData 校验、handoff ticket 与 HMAC 签名
-│   │   ├── calls.py       # CallSession、WXV1/WXCM 音视频帧 WebSocket 中转
 │   │   ├── moments.py     # 朋友圈 Feed/相册、点赞评论、发/删动态与媒体代理
-│   │   ├── directory.py   # 通讯录 Mini App 路由、拼音索引与单飞缓存
-│   │   ├── contacts.py    # 好友资料卡、标签、星标/黑名单与聊天设置 RPC
+│   │   ├── directory.py / me.py  # 通讯录 Mini App、拼音索引、单飞缓存与「我」资料页
+│   │   ├── contacts.py    # 好友资料卡、标签、星标/黑名单、聊天设置与触发原生 VoIP 通话
 │   │   ├── groups.py      # 群管理 Mini App、实时二维码与成员管理 RPC
 │   │   ├── favorites.py   # 收藏夹列表、搜索、Markdown 笔记与批量操作 RPC
 │   │   ├── history.py     # 合并聊天记录（49/19）解析、媒体代理与嵌套展开
+│   │   ├── red_packets.py # 微信红包领取详情与手气榜 Mini App RPC
 │   │   └── reader.py / media.py  # 外链阅读器、头像代理与 Range 支持
 │   └── web/               # 仿微信 WeUI Mini App 静态前端模板
 │       ├── moments.html   # 朋友圈浏览、互动与发表页
-│       ├── directory.html # 仿微信通讯录主页
+│       ├── directory.html / me.html  # 仿微信通讯录主页与「我」个人信息页
 │       ├── contact.html   # 好友资料与权限管理页
 │       ├── group.html     # 微信群聊信息与管理页
 │       ├── favorites.html # 微信收藏夹与批量标签管理页
 │       ├── history.html   # 合并转发聊天记录详情页
-│       ├── call.html / worklet.js  # 实时音视频通话与 PCM16 AudioWorklet
+│       ├── red_packet.html  # 微信红包领取详情页
 │       └── reader.html / player.html / redirect.html  # 阅读器与嵌入播放器
 ├── tests/                 # 按功能拆分的离线单元测试套件
-├── docs/                  # GitHub Pages 展示页与 README 视觉素材
-├── compose.yaml           # Docker Compose（token-init + agent-wechat + telegram-bridge + cloudflared）
+├── docs/assets/           # README 真实渲染卡片与 Mini App 视觉配图
+├── compose.yaml           # Docker Compose（token-init + agent-wechat + telegram-bridge:slim + cloudflared）
 ├── compose.build.yaml     # 本机构建覆盖文件
-├── Dockerfile             # 内置 ffmpeg、gifsicle 与 Noto CJK/Emoji 字体
+├── Dockerfile             # 内置 ffmpeg、gifsicle、Telethon 裁剪与 Noto CJK/Emoji 字体
 └── setup.sh               # VPS 一键交互式部署脚本
 ```
 </details>
@@ -644,8 +621,8 @@ python -m unittest discover -s tests -v   # 运行离线单元测试套件
 <summary><b>3. 自动建群会触发 Telegram 频率限制或占满群上限吗？</b></summary>
 
 - **频率限制**：内置自动等待重试与 `create_interval_seconds = 20` 限速保护。
-- **数量上限**：`groups` 模式默认创建**普通群（Basic Group）**，不占用账号 500 个超级群/频道配额；手动升级为超级群时桥接也会自动跟踪迁移并更新群 ID。
-- 若微信群非常多，可设为 `BRIDGE_MODE=topics` 使用话题模式。
+- **数量上限**：1:1 私聊与微信群默认创建**普通群（Basic Group）**，不占用账号 500 个超级群/频道配额；手动升级为超级群时桥接会自动跟踪迁移并更新群 ID。
+- **公众号分流**：所有公众号/服务号统一进入 `/oaforum` 专用话题群（只占 1 个超级群配额，群内按话题区分各公众号），不会消耗建群额度。
 </details>
 
 <details>

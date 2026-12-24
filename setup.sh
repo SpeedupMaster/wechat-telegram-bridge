@@ -1,6 +1,6 @@
 #!/usr/bin/env sh
-# One-step setup on the VPS: asks for Telegram credentials (only TG_BOT_TOKEN is required;
-# TG_API_ID and TG_API_HASH are optional in both modes), starts everything, and prints the pairing code.
+# One-step setup on the VPS: asks for Telegram MTProto credentials (TG_BOT_TOKEN, TG_API_ID,
+# and TG_API_HASH are all required), starts everything, and prints the pairing code.
 set -eu
 cd "$(dirname "$0")"
 
@@ -18,24 +18,30 @@ ask() {  # ask VAR "prompt"
   eval "$1=\$value"
 }
 
+ask_uint() {  # ask_uint VAR "prompt"
+  value=""
+  while :; do
+    printf '%s' "$2"
+    read -r value
+    case "$value" in
+      ''|*[!0-9]*|0)
+        echo "请输入正整数 TG_API_ID（从 https://my.telegram.org 获取）。"
+        ;;
+      *)
+        break
+        ;;
+    esac
+  done
+  eval "$1=\$value"
+}
+
 if [ ! -f .env ]; then
-  echo "== 填写 Telegram 信息（只需一次，保存在 .env）=="
-  echo "bot_token：找 @BotFather 发 /newbot 创建机器人得到"
+  echo "== 填写 Telegram MTProto 凭证（只需一次，保存在 .env）=="
+  echo "1) bot_token：找 @BotFather 发 /newbot 创建机器人得到"
   ask TG_BOT_TOKEN "TG_BOT_TOKEN: "
-  echo "使用方式：1) 群组模式：每个微信会话对应一个独立 Telegram 群，同步微信头像与群名（默认）"
-  echo "          2) 话题模式：一个话题群内每会话一话题，全自动静默建话题"
-  printf '选择 1 或 2（回车 = 1）: '
-  read -r mode_choice || mode_choice=""
-  case "$mode_choice" in 2) BRIDGE_MODE=topics ;; *) BRIDGE_MODE=groups ;; esac
-  echo "api_id / api_hash（可选：直接回车跳过则仅用 TG_BOT_TOKEN 走官方 Bot API，免申请 my.telegram.org；"
-  echo "                  填写则直连 MTProto，支持后台静默建群与最高 2 GB 大文件传输）"
-  printf 'TG_API_ID（直接回车跳过）: '
-  read -r TG_API_ID || TG_API_ID=""
-  if [ -n "$TG_API_ID" ]; then
-    ask TG_API_HASH "TG_API_HASH: "
-  else
-    TG_API_HASH=""
-  fi
+  echo "2) api_id / api_hash：登录 https://my.telegram.org → API development tools 创建应用得到"
+  ask_uint TG_API_ID "TG_API_ID: "
+  ask TG_API_HASH "TG_API_HASH: "
   printf 'TG_PROXY（海外 VPS 直接回车跳过）: '
   read -r TG_PROXY || TG_PROXY=""
   (
@@ -45,7 +51,6 @@ if [ ! -f .env ]; then
       echo "TG_API_HASH=$TG_API_HASH"
       echo "TG_BOT_TOKEN=$TG_BOT_TOKEN"
       echo "TG_PROXY=$TG_PROXY"
-      echo "BRIDGE_MODE=$BRIDGE_MODE"
     } > .env
   )
   echo "已写入 .env"
@@ -71,10 +76,10 @@ while [ $i -lt 90 ]; do
     echo
     echo "    /login $code"
     echo
-    echo "然后按机器人的提示完成设置（群模式登录 Telegram；话题模式设置话题群），再登录微信。"
+    echo "然后按机器人的提示登录 Telegram 个人号与微信（公众号可在话题群发 /oaforum 绑定，原生通话可发 /voip 绑定话务小号）。"
     exit 0
   fi
-  if printf '%s\n' "$logs" | grep -q -e "Telegram user:" -e "Topics mode:" -e "Groups mode (bot-only"; then
+  if printf '%s\n' "$logs" | grep -q "Telegram user:"; then
     echo "Telegram 已经登录过了。如果微信还没登录，机器人会把二维码发给你（也可以私聊机器人发 /wxlogin）。"
     exit 0
   fi

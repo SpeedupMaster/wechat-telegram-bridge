@@ -1,6 +1,6 @@
 # 静态页图片素材说明
 
-本目录存放 GitHub Pages 介绍页使用的全部图片素材。
+本目录存放 README 介绍使用的全部图片素材。
 
 ## 真实代码渲染卡片（由仓库 `bridge/cards.py` 直接生成）
 
@@ -27,4 +27,3 @@
 | `miniapp-group.png` | 微信群聊管理 Mini App（`bridge/web/group.html`） |
 | `miniapp-favorites.png` | 微信收藏夹 Mini App（`bridge/web/favorites.html`） |
 | `miniapp-history.png` | 合并转发聊天记录详情 Mini App（`bridge/web/history.html`） |
-| `miniapp-call.png` | 微信实时音视频通话 Mini App（`bridge/web/call.html`） |
