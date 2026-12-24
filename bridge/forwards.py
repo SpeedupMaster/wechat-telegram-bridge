@@ -548,8 +548,7 @@ class ForwardsMixin:
         silent = self.cfg.bridge.outgoing_silent
         user_client = getattr(self, "user", None)
         use_user = (
-            not self.bot_only
-            and user_client is not None
+            user_client is not None
             and hasattr(user_client, "send_file")
             and hasattr(user_client, "send_message")
         )
@@ -705,7 +704,7 @@ class ForwardsMixin:
                 if chat_id < -1000000000000:
                     self.store.map_message(chat_id, "user", m.id, dest_id, loc or None, srv or None)
                 self._index_tg_fwd_msg(chat_id, "bot", m, dest_id, loc or None, srv or None, sender_kind="bot")
-                if not self.bot_only:
+                if self.user is not None:
                     self._pair(chat_id, _fingerprint(m), bot=(dest_id, loc or None, srv or None))
         return sent_msgs
 
@@ -792,18 +791,17 @@ class ForwardsMixin:
         if not items:
             return
         user_ids = [int(it["msg"].id) for it in items if getattr(it.get("msg"), "id", None) is not None]
-        if not self.bot_only and user_ids:
-            user_client = getattr(self, "user", None)
-            if user_client is not None and hasattr(user_client, "delete_messages"):
-                try:
-                    await user_client.delete_messages(chat_id, user_ids)
-                    return
-                except Exception as e:
-                    log.debug("Could not delete forwarded TG messages %s via user client in %s: %s", user_ids, chat_id, e)
+        user_client = getattr(self, "user", None)
+        if user_ids and user_client is not None and hasattr(user_client, "delete_messages"):
+            try:
+                await user_client.delete_messages(chat_id, user_ids)
+                return
+            except Exception as e:
+                log.debug("Could not delete forwarded TG messages %s via user client in %s: %s", user_ids, chat_id, e)
         bot_ids: list[int] = []
         for it in items:
             bid = it.get("bot_msg_id")
-            if bid is None and (self.bot_only or chat_id < -1000000000000):
+            if bid is None and (user_client is None or chat_id < -1000000000000):
                 bid = getattr(it.get("msg"), "id", None)
             if bid is not None:
                 bot_ids.append(int(bid))

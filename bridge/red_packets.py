@@ -673,8 +673,7 @@ class RedPacketsMixin:
         """
         user_client = getattr(self, "user", None)
         if (
-            self.bot_only
-            or user_client is None
+            user_client is None
             or not isinstance(media, Media)
             or media.filename != "red-packet-card.png"
         ):
@@ -928,8 +927,7 @@ class RedPacketsMixin:
                     # placing a clickable detail link in the caption (user messages cannot carry inline buttons).
                     user_client = getattr(self, "user", None)
                     if (
-                        not self.bot_only
-                        and user_client is not None
+                        user_client is not None
                         and hasattr(user_client, "edit_message")
                         and card_media is not None
                         and msg_ids

@@ -2195,14 +2195,6 @@ class ConfigTests(unittest.TestCase):
             self.assertTrue(cfg.data_dir.is_dir())
             with self.assertRaisesRegex(ValueError, "TG_BOT_TOKEN"):
                 load_config(Path(tmp) / "missing.toml", {k: v for k, v in env.items() if k != "TG_BOT_TOKEN"})
-            self.assertEqual((cfg.bridge.mode, cfg.bridge.forum_chat), ("groups", 0))
-            cfg = load_config(Path(tmp) / "missing.toml",
-                              {**env, "BRIDGE_MODE": "Topic", "TG_FORUM_CHAT": "-1001234567890"})
-            self.assertEqual((cfg.bridge.mode, cfg.bridge.forum_chat), ("topics", -1001234567890))
-            with self.assertRaisesRegex(ValueError, "mode"):
-                load_config(Path(tmp) / "missing.toml", {**env, "BRIDGE_MODE": "channels"})
-            with self.assertRaisesRegex(ValueError, "TG_FORUM_CHAT"):
-                load_config(Path(tmp) / "missing.toml", {**env, "TG_FORUM_CHAT": "my group"})
             self.assertFalse(cfg.bridge.auto_relogin)
             cfg = load_config(Path(tmp) / "missing.toml", {**env, "AUTO_RELOGIN": "true"})
             self.assertTrue(cfg.bridge.auto_relogin)

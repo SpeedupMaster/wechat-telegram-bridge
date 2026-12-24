@@ -1310,10 +1310,6 @@ class GroupsMixin:
             if is_group_id(wx_id) and wx_id not in seen:
                 seen.add(wx_id)
                 rooms.append(wx_id)
-        for wx_id, _, _, _ in self.store.list_topic_groups():
-            if is_group_id(wx_id) and wx_id not in seen:
-                seen.add(wx_id)
-                rooms.append(wx_id)
         for fc in self._active_forums():
             for wx_id, _, _, _ in self.store.list_topics(fc):
                 if is_group_id(wx_id) and wx_id not in seen:

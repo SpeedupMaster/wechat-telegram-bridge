@@ -490,8 +490,8 @@ class VoipMixin:
         if saved_ah and saved_ah.lstrip("-").isdigit():
             self._voip_owner_peer = types.InputUser(user_id=self.owner_id, access_hash=int(saved_ah))
 
-        # 3) Groups mode (`self.user` online): mutual contact import/addition between main account & voip account
-        if not self.bot_only and self.user is not None:
+        # 3) Main user account (`self.user`) online: mutual contact import/addition between main account & voip account
+        if self.user is not None:
             await self._pair_voip_mutual_contacts()
 
     def _set_voip_owner_access_hash(self, access_hash: int) -> None:

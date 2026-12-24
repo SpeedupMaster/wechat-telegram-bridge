@@ -1332,17 +1332,17 @@ class VoipLoginAndSlimTests(unittest.IsolatedAsyncioTestCase):
         texts = [m.text for m in self.b.bot.sent if m.text]
         self.assertTrue(any("主号自己" in t for t in texts))
 
-    async def test_topics_mode_qr_login_and_owner_dm_activates_access_hash(self):
-        # Topics mode: user_client is None, so owner sends 1 DM to voip_user to activate access_hash
-        cfg_topics = Config(
+    async def test_no_user_client_qr_login_and_owner_dm_activates_access_hash(self):
+        # When user_client is None, owner sends 1 DM to voip_user to activate access_hash
+        cfg_nouser = Config(
             WeChatConfig(token="secret-token"),
             TelegramConfig(api_id=12345, api_hash="hash123", bot_token="123:bot"),
-            BridgeConfig(mode="topics", forum_chat=-100123456),
-            Path(self.tmp.name) / "topics.toml",
+            BridgeConfig(),
+            Path(self.tmp.name) / "nouser.toml",
         )
         voip_c = FakeVoipClient(authorized=False, me_id=778, need_2fa=False)
         ntg_mod, _ = make_fake_ntgcalls_module()
-        bt = Bridge(cfg_topics, user_client=None, bot_client=FakeBot(), voip_client=voip_c, ntg_module=ntg_mod)
+        bt = Bridge(cfg_nouser, user_client=None, bot_client=FakeBot(), voip_client=voip_c, ntg_module=ntg_mod)
         await bt.wx.http.aclose()
         bt.wx.http = httpx.AsyncClient(transport=httpx.MockTransport(self.daemon.handler))
         bt.bot_me = SimpleNamespace(username="mybot", id=10)

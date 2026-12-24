@@ -18,7 +18,7 @@ from telethon import types
 
 from bridge.config import BridgeConfig, Config, TelegramConfig, WeChatConfig
 from bridge.core import Bridge
-from bridge.formatting import GROUP_HELP, HELP, PRIVATE_BOT_COMMANDS, TOPIC_GROUP_HELP, TOPIC_HELP, format_help
+from bridge.formatting import GROUP_HELP, HELP, PRIVATE_BOT_COMMANDS, format_help
 from bridge.moments import _MOMENTS_OPEN_PROMPT
 from bridge.webapp import WebApp
 from bridge.webapp.directory import char_pinyin_initial, pinyin_initial, pinyin_initials, pinyin_sort_key
@@ -550,12 +550,11 @@ class DirectoryMiniAppTests(unittest.IsolatedAsyncioTestCase):
         ):
             self.assertNotIn(hidden_grp, grp)
 
-        # Non-WEB_APP_URL menus include pin/unpin; WEB_APP_URL topic menu also hides them
-        from bridge.formatting import GROUP_BOT_COMMANDS, TOPIC_GROUP_BOT_COMMANDS, WEBAPP_TOPIC_GROUP_BOT_COMMANDS
+        # Non-WEB_APP_URL menus include pin/unpin; WEB_APP_URL group menu hides them
+        from bridge.formatting import GROUP_BOT_COMMANDS, WEBAPP_GROUP_BOT_COMMANDS
         for cmd in ("pin", "unpin"):
             self.assertIn(cmd, [c for c, _ in GROUP_BOT_COMMANDS])
-            self.assertIn(cmd, [c for c, _ in TOPIC_GROUP_BOT_COMMANDS])
-            self.assertNotIn(cmd, [c for c, _ in WEBAPP_TOPIC_GROUP_BOT_COMMANDS])
+            self.assertNotIn(cmd, [c for c, _ in WEBAPP_GROUP_BOT_COMMANDS])
 
         # Help texts are streamlined when web_app=True, and legacy full CLI when web_app=False
         self.assertIn("<code>/info</code>", format_help(GROUP_HELP, web_app=True))
@@ -565,14 +564,11 @@ class DirectoryMiniAppTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("<code>/groupqr</code>", format_help(GROUP_HELP, web_app=False))
         self.assertIn("<code>/pin</code>", format_help(GROUP_HELP, web_app=False))
         self.assertIn("<code>/unpin</code>", format_help(GROUP_HELP, web_app=False))
-        self.assertIn("<code>/contacts</code>", format_help(TOPIC_HELP, web_app=True))
-        self.assertNotIn("<code>/requests</code>", format_help(TOPIC_HELP, web_app=True))
-        self.assertNotIn("<code>/pin</code>", format_help(TOPIC_HELP, web_app=True))
-        self.assertIn("<code>/requests</code>", format_help(TOPIC_HELP, web_app=False))
-        self.assertIn("<code>/pin</code>", format_help(TOPIC_HELP, web_app=False))
-        self.assertIn("<code>/info</code>", format_help(TOPIC_GROUP_HELP, web_app=True))
-        self.assertNotIn("<code>/pin</code>", format_help(TOPIC_GROUP_HELP, web_app=True))
-        self.assertIn("<code>/pin</code>", format_help(TOPIC_GROUP_HELP, web_app=False))
+        self.assertIn("<code>/contacts</code>", format_help(HELP, web_app=True))
+        self.assertNotIn("<code>/requests</code>", format_help(HELP, web_app=True))
+        self.assertNotIn("<code>/pin</code>", format_help(HELP, web_app=True))
+        self.assertIn("<code>/requests</code>", format_help(HELP, web_app=False))
+        self.assertIn("<code>/pin</code>", format_help(HELP, web_app=False))
 
         # 2) Smart /info dispatches to Contact Profile in direct chat and Group Info in group chat
         await self.b.on_tg_message(tg_event(-901, 20, "/info"))
@@ -1883,38 +1879,25 @@ class DirectoryMiniAppTests(unittest.IsolatedAsyncioTestCase):
 
         app = self.b.web_app
 
-        # 1) O(1) _build_dest_lookup matches Bridge._dest_for_thread across both groups & topics modes
+        # 1) O(1) _build_dest_lookup matches Bridge._dest_for_thread with or without oa_forum_chat
         self.b.store.link(FRIEND_A, -10010, "Alice")
         self.b.store.link(OA_ID, -10011, "TechOA")
-        self.b.store.link_topic(FRIEND_Z, -20001, 11, "ZengTopic")
+        self.b.store.link_topic(FRIEND_Z, -20001, 11, "ZengLegacyTopic")
         self.b.store.link_topic(OA_ID, -20002, 22, "OATopic")
-        self.b.store.link_topic_group(FRIEND_L, -30001, "LinGroup")
-        self.b.store.link_topic_group(FRIEND_C, -20001, "ForumZeroInvalid")
 
         sample_ids = [FRIEND_A, FRIEND_Z, FRIEND_L, FRIEND_C, OA_ID, "wxid_unlinked"]
-        saved_topics = self.b.topics
-        saved_forum = self.b.forum_chat
         saved_oa_forum = self.b.oa_forum_chat
         try:
-            for topics_flag, fchat, oachat in (
-                (False, None, None),
-                (False, None, -20002),
-                (True, -20001, None),
-                (True, -20001, -20002),
-            ):
-                self.b.topics = topics_flag
-                self.b.forum_chat = fchat
+            for oachat in (None, -20002):
                 self.b.oa_forum_chat = oachat
                 fast_dest = app._build_dest_lookup()
                 for cid in sample_ids:
                     self.assertEqual(
                         fast_dest(cid),
                         self.b._dest_for_thread(cid),
-                        f"mismatch for {cid} under topics={topics_flag}, forum={fchat}, oa={oachat}",
+                        f"mismatch for {cid} under oa={oachat}",
                     )
         finally:
-            self.b.topics = saved_topics
-            self.b.forum_chat = saved_forum
             self.b.oa_forum_chat = saved_oa_forum
 
         # Materialization uses bulk lookup (zero per-row topic_for_thread / chat_for_thread SQLite queries)

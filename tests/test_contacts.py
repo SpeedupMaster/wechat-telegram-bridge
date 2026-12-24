@@ -888,17 +888,17 @@ class ContactsTests(unittest.IsolatedAsyncioTestCase):
         })
         self.assertEqual(_button_urls(self.b.bot.sent[-1]), ["https://t.me/c/2223334445/1"])
 
-        # 5) Forum topics mode: links directly to t.me/c/<forum>/<topic> and t.me/c/<forum>/<topic>/<last_msg>
+        # 5) Official-account forum topics: links directly to t.me/c/<forum>/<topic> and t.me/c/<forum>/<topic>/<last_msg>
         await self.b.close()
         self.b.store.db.close()
         cfg = Config(
             WeChatConfig(token="secret-token"),
             TelegramConfig(api_id=1, api_hash="x", bot_token="y"),
-            BridgeConfig(mode="topics", forum_chat=FORUM, create_interval_seconds=0, sync_avatar=False),
-            Path(self.tmp.name) / "topics.toml",
+            BridgeConfig(official_accounts_forum_chat=FORUM, create_interval_seconds=0, sync_avatar=False),
+            Path(self.tmp.name) / "oa_topics.toml",
         )
         self.daemon = FakeDaemon()
-        self.b = Bridge(cfg, user_client=None, bot_client=FakeForumBot())
+        self.b = Bridge(cfg, user_client=FakeUser(), bot_client=FakeForumBot())
         await self.b.wx.http.aclose()
         self.b.wx.http = httpx.AsyncClient(
             transport=httpx.MockTransport(self.daemon.handler),
@@ -911,12 +911,12 @@ class ContactsTests(unittest.IsolatedAsyncioTestCase):
         await self.b.wx.resolve_account()
 
         self.daemon.add_thread("wxid_alice", "Alice")
-        self.b.store.link_topic("wxid_alice", FORUM, 10010, "Alice")
-        self.b.store.link_topic("wxid_demo_chen", FORUM, 10020, "陈示例")
+        self.b.store.link("wxid_alice", -705, "Alice")
+        self.b.store.link_topic("gh_demo_oa", FORUM, 10020, "官方号")
         self.daemon.add_message(
-            "m_topic_card1", "wxid_alice", body="[Shared contact]\n陈示例", type_=42,
+            "m_topic_card1", "wxid_alice", body="[Shared contact]\n官方号", type_=42,
             sender="wxid_alice", server="6010", createdAt="2099-01-01T00:00:00+00:00",
-            summary={"kind": "contact_card", "cardKind": "personal", "nickname": "陈示例", "contactId": "wxid_demo_chen"},
+            summary={"kind": "contact_card", "cardKind": "official", "nickname": "官方号", "contactId": "gh_demo_oa"},
         )
         await self.b.handle_event({
             "cursor": "45", "kind": "message.committed",
@@ -924,11 +924,11 @@ class ContactsTests(unittest.IsolatedAsyncioTestCase):
         })
         self.assertEqual(_button_urls(self.b.bot.sent[-1]), ["https://t.me/c/9000000001/10020"])
 
-        self.b.store.map_message(FORUM, "bot", 10088, "wxid_demo_chen", "wx_m88", "s88")
+        self.b.store.map_message(FORUM, "bot", 10088, "gh_demo_oa", "wx_m88", "s88")
         self.daemon.add_message(
-            "m_topic_card2", "wxid_alice", body="[Shared contact]\n陈示例", type_=42,
+            "m_topic_card2", "wxid_alice", body="[Shared contact]\n官方号", type_=42,
             sender="wxid_alice", server="6011", createdAt="2099-01-01T00:00:00+00:00",
-            summary={"kind": "contact_card", "cardKind": "personal", "nickname": "陈示例", "contactId": "wxid_demo_chen"},
+            summary={"kind": "contact_card", "cardKind": "official", "nickname": "官方号", "contactId": "gh_demo_oa"},
         )
         await self.b.handle_event({
             "cursor": "46", "kind": "message.committed",

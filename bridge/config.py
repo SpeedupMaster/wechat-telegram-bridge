@@ -45,7 +45,6 @@ class TelegramConfig:
         self.proxy = str(self.proxy or "").strip()
 
 
-MODES = {"groups": "groups", "group": "groups", "topics": "topics", "topic": "topics", "forum": "topics"}
 VOIP_VIDEO_CODECS = {"h264": "h264", "jpeg": "jpeg", "mjpeg": "jpeg", "off": "off"}
 VOIP_VIDEO_QUALITIES = {
     "480p": "480p",
@@ -64,16 +63,12 @@ VOIP_VIDEO_QUALITIES = {
 @dataclass
 class BridgeConfig:
     data_dir: str = "data"
-    # "groups": one Telegram group per WeChat chat, created by your Telegram account (needs account login).
-    # "topics": one forum supergroup, one topic per WeChat chat, run by the bot alone.
-    mode: str = "groups"
-    forum_chat: int = 0  # topics mode: the forum supergroup id (-100...); 0 = set it with /forum in the group
     title_direct: str = "{name}"
     title_group: str = "👥 {name}"
     bridge_groups: bool = True
     bridge_official_accounts: bool = True
-    # Optional forum supergroup id (-100...) to route official/service accounts as individual topics
-    # (0 = disabled, or set dynamically by sending /oaforum in a forum supergroup).
+    # Dedicated forum supergroup id (-100...) where official/service accounts are routed as individual topics
+    # (0 = unset until configured via /oaforum in a forum supergroup).
     official_accounts_forum_chat: int = 0
     forward_outgoing: bool = True
     outgoing_silent: bool = True
@@ -128,13 +123,6 @@ class BridgeConfig:
     skip_threads: list[str] = field(default_factory=list)
 
     def __post_init__(self) -> None:
-        mode = MODES.get(str(self.mode).strip().lower())
-        if mode is None:
-            raise ValueError(f"[bridge] mode must be \"groups\" or \"topics\", not {self.mode!r}")
-        self.mode = mode
-        if isinstance(self.forum_chat, bool):
-            raise ValueError(f"[bridge] forum_chat must be a number, not {self.forum_chat!r}")
-        self.forum_chat = int(self.forum_chat or 0)
         if isinstance(self.official_accounts_forum_chat, bool):
             raise ValueError(
                 f"[bridge] official_accounts_forum_chat must be a number, not {self.official_accounts_forum_chat!r}"
@@ -320,8 +308,6 @@ ENV = {
     "WECHAT_TOKEN_FILE": ("wechat", "token_file"),
     "WECHAT_ACCOUNT": ("wechat", "account"),
     "BRIDGE_DATA_DIR": ("bridge", "data_dir"),
-    "BRIDGE_MODE": ("bridge", "mode"),
-    "TG_FORUM_CHAT": ("bridge", "forum_chat"),
     "BRIDGE_OFFICIAL_ACCOUNTS": ("bridge", "bridge_official_accounts"),
     "TG_OA_FORUM_CHAT": ("bridge", "official_accounts_forum_chat"),
     "WEB_APP_URL": ("bridge", "web_app_url"),
@@ -341,7 +327,7 @@ ENV = {
     "TG_RETRY_MAX_AGE_HOURS": ("bridge", "tg_retry_max_age_hours"),
     "TG_RETRY_MAX_ITEMS": ("bridge", "tg_retry_max_items"),
 }
-INT_KEYS = {"api_id", "forum_chat", "official_accounts_forum_chat", "tg_transfer_workers", "tg_retry_max_items"}
+INT_KEYS = {"api_id", "official_accounts_forum_chat", "tg_transfer_workers", "tg_retry_max_items"}
 FLOAT_KEYS = {"tg_retry_max_age_hours"}
 BOOL_KEYS = {
     "auto_relogin",

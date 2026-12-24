@@ -68,7 +68,7 @@ class TypingMixin:
     def _resolve_typing_thread(self, update: Any) -> str | None:
         if isinstance(update, types.UpdateChatUserTyping):
             chat_id = -abs(int(update.chat_id))
-            return self.store.thread_for_chat(chat_id) or self.store.thread_for_topic_group(chat_id)
+            return self.store.thread_for_chat(chat_id)
         if isinstance(update, types.UpdateChannelUserTyping):
             chat_id = -1000000000000 - abs(int(update.channel_id))
             if self._is_forum_chat(chat_id):
@@ -76,7 +76,7 @@ class TypingMixin:
                 if not topic_id:
                     return None
                 return self.store.thread_for_topic(chat_id, int(topic_id))
-            return self.store.thread_for_chat(chat_id) or self.store.thread_for_topic_group(chat_id)
+            return self.store.thread_for_chat(chat_id)
         return None
 
     async def on_tg_typing(self, update: Any) -> None:

@@ -421,7 +421,7 @@ class BridgePhase1Tests(unittest.IsolatedAsyncioTestCase):
             cfg = Config(
                 WeChatConfig(token="secret-token"),
                 TelegramConfig(api_id=1, api_hash="x", bot_token="123:abc"),
-                BridgeConfig(mode="topics", forum_chat=-1009000000001, create_interval_seconds=0, sync_avatar=False),
+                BridgeConfig(official_accounts_forum_chat=-1009000000001, create_interval_seconds=0, sync_avatar=False),
                 Path(tmp.name) / "config.toml",
             )
             bot = FakeForumBot()
@@ -433,7 +433,9 @@ class BridgePhase1Tests(unittest.IsolatedAsyncioTestCase):
             )
             await b.wx.resolve_account()
             b.bot_me = SimpleNamespace(username="mybot", id=1)
-            b.store.link_topic("wxid_bob", -1009000000001, 55, "Bob")
+            self.daemon.add_thread("gh_bob", "Bob OA")
+            self.daemon.threads["gh_bob"]["classification"] = {"category": "business"}
+            b.store.link_topic("gh_bob", -1009000000001, 55, "Bob OA")
             try:
                 orig_send_file = bot.send_file
                 calls = 0
@@ -447,13 +449,16 @@ class BridgePhase1Tests(unittest.IsolatedAsyncioTestCase):
 
                 bot.send_file = fail_topic_once
                 loc_msg = {
-                    "id": "m_loc", "threadId": "wxid_bob", "type": LOCATION, "direction": "incoming",
+                    "id": "m_loc", "threadId": "gh_bob", "type": LOCATION, "direction": "incoming",
                     "location": {"latitude": 31.23, "longitude": 121.47, "name": "外滩", "address": "上海"},
                 }
-                sent = await b._send_tg(-1009000000001, {"id": "wxid_bob", "kind": "direct", "displayName": "Bob"},
-                                        "", "", loc_msg, None, None, False)
+                sent = await b._send_tg(
+                    -1009000000001,
+                    {"id": "gh_bob", "kind": "direct", "displayName": "Bob OA", "classification": {"category": "business"}},
+                    "", "", loc_msg, None, None, False,
+                )
                 self.assertEqual(len(sent), 1)
-                self.assertNotEqual(b.store.topic_for_thread("wxid_bob")[1], 55)
+                self.assertNotEqual(b.store.topic_for_thread("gh_bob")[1], 55)
             finally:
                 await b.close()
         finally:
@@ -549,7 +554,7 @@ class CardsAndConfigPhase1Tests(unittest.TestCase):
             {"call_notifications": "false"},
             {"skip_threads": "weixin"},
             {"skip_threads": [123]},
-            {"forum_chat": True},
+            {"official_accounts_forum_chat": True},
         ):
             with self.assertRaises(ValueError, msg=f"expected ValueError for {bad_kw!r}"):
                 BridgeConfig(**bad_kw)  # type: ignore[arg-type]
@@ -643,7 +648,7 @@ class CoreDbOptimizationTests(unittest.IsolatedAsyncioTestCase):
         cfg = Config(
             WeChatConfig(token="secret-token"),
             TelegramConfig(api_id=1, api_hash="x", bot_token="123:abc"),
-            BridgeConfig(mode="groups", create_interval_seconds=0, sync_avatar=False),
+            BridgeConfig(create_interval_seconds=0, sync_avatar=False),
             Path(self.tmp.name) / "config.toml",
         )
         self.b = core.Bridge(cfg, user_client=FakeUser(), bot_client=FakeBot())

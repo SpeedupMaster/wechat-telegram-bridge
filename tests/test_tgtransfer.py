@@ -823,10 +823,10 @@ class BridgeIntegrationAndTimingLogTests(unittest.IsolatedAsyncioTestCase):
         cfg = Config(
             WeChatConfig(token="tok"),
             TelegramConfig(api_id=1, api_hash="h", bot_token="1:a"),
-            BridgeConfig(mode="topics"),
+            BridgeConfig(),
             Path(tmp) / "config.toml",
         )
-        return core.Bridge(cfg)
+        return core.Bridge(cfg, user_client=None)
 
     async def test_tg_media_uses_parallel_download_and_logs_timing_for_large_files(self):
         payload = b"A" * 256

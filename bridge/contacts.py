@@ -464,10 +464,7 @@ class ContactsMixin:
             for wx_id, _, _ in self._link_rows():
                 if not is_group_id(wx_id) and (title := await self._outdated_title(wx_id)):
                     outdated.append((self._link_title(wx_id) or wx_id, title))
-            has_standalone = self.topics and any(
-                not self._is_forum_chat(c) for _, c, _, _ in self.store.list_topic_groups()
-            )
-            noun = "群/话题" if has_standalone else ("话题" if self.topics else "群")
+            noun = "群/话题" if self.oa_forum_chat else "群"
             lines = ["✅ 联系人资料已从微信重新同步。" if result.get("complete") or not result.get("resumeAvailable")
                      else "⚠️ 同步了一部分，还没完成，稍后再发一次 <code>/syncnames</code> 会接着同步。"]
             failed = result.get("failedItems")
@@ -1963,7 +1960,7 @@ class ContactsMixin:
         """Delete the triggering `/card` command and any bot picker/confirm message once the card is sent."""
         if isinstance(cmd_msg, int):
             user_client = getattr(self, "user", None)
-            if not self.bot_only and user_client is not None and hasattr(user_client, "delete_messages"):
+            if user_client is not None and hasattr(user_client, "delete_messages"):
                 try:
                     await user_client.delete_messages(chat_id, [cmd_msg])
                 except Exception as e:
@@ -1973,7 +1970,7 @@ class ContactsMixin:
                     await self.bot.delete_messages(chat_id, [cmd_msg])
                 except Exception as e:
                     log.debug("Could not delete /card command message %s via bot in %s: %s", cmd_msg, chat_id, e)
-        if isinstance(bot_msg_id, int) and (not self.bot_only or bot_msg_id != cmd_msg):
+        if isinstance(bot_msg_id, int) and (self.user is not None or bot_msg_id != cmd_msg):
             try:
                 await self.bot.delete_messages(chat_id, [bot_msg_id])
             except Exception as e:
@@ -2033,8 +2030,7 @@ class ContactsMixin:
             silent = self.cfg.bridge.outgoing_silent
             user_client = getattr(self, "user", None)
             use_user = (
-                not self.bot_only
-                and user_client is not None
+                user_client is not None
                 and hasattr(user_client, "send_file")
                 and hasattr(user_client, "send_message")
             )
@@ -2220,7 +2216,7 @@ class ContactsMixin:
                         self._index_tg_fwd_msg(
                             chat_id, "bot", m, thread_id, resolved_local, server_id, sender_kind="bot",
                         )
-                        if not self.bot_only:
+                        if self.user is not None:
                             self._pair(chat_id, _fingerprint(m), bot=(thread_id, resolved_local, server_id))
             elif not inline_sent and cmd_msg is not None and res_eff:
                 self._record_send(chat_id, cmd_msg, thread_id, res_eff)

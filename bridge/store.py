@@ -350,18 +350,12 @@ class Store:
                               (tg_chat, tg_topic)).fetchone()
         return row[0] if row else None
 
-    def thread_for_topic_group(self, tg_chat: int) -> str | None:
-        return self.thread_for_topic(tg_chat, 0)
-
     def link_topic(self, wx_thread: str, tg_chat: int, tg_topic: int, title: str) -> None:
         with self._tx():
             self.db.execute("DELETE FROM topics WHERE wx_thread=? OR (tg_chat=? AND tg_topic=?)",
                             (wx_thread, tg_chat, tg_topic))
             self.db.execute("INSERT INTO topics(wx_thread,tg_chat,tg_topic,title,created_at) VALUES(?,?,?,?,?)",
                             (wx_thread, tg_chat, tg_topic, title, int(time.time())))
-
-    def link_topic_group(self, wx_thread: str, tg_chat: int, title: str) -> None:
-        self.link_topic(wx_thread, tg_chat, 0, title)
 
     def unlink_topic(self, wx_thread: str) -> None:
         self.db.execute("DELETE FROM topics WHERE wx_thread=?", (wx_thread,))
@@ -370,11 +364,6 @@ class Store:
         return list(self.db.execute(
             "SELECT wx_thread, tg_topic, COALESCE(title, ''), created_at FROM topics WHERE tg_chat=? AND tg_topic > 0 "
             "ORDER BY created_at DESC", (tg_chat,)))
-
-    def list_topic_groups(self) -> list[tuple[str, int, str, int]]:
-        return list(self.db.execute(
-            "SELECT wx_thread, tg_chat, COALESCE(title, ''), created_at FROM topics WHERE tg_topic = 0 "
-            "ORDER BY created_at DESC"))
 
     def update_topic_title(self, wx_thread: str, title: str) -> None:
         self.db.execute("UPDATE topics SET title=? WHERE wx_thread=?", (title, wx_thread))
@@ -387,29 +376,20 @@ class Store:
         self,
         wx_thread: str,
         *,
-        topics: bool,
-        forum_chat: int | None = None,
         oa_forum_chat: int | None = None,
         is_official_account: bool = False,
     ) -> str:
         """O(1) primary-key lookup of the stored Telegram title for a WeChat thread."""
-        active_forums: set[int] = set()
-        if topics and forum_chat:
-            active_forums.add(forum_chat)
         if oa_forum_chat:
-            active_forums.add(oa_forum_chat)
-        if active_forums or topics:
             row = self.db.execute(
                 "SELECT tg_chat, tg_topic, COALESCE(title, '') FROM topics WHERE wx_thread=?",
                 (wx_thread,),
             ).fetchone()
             if row:
                 tg_chat, tg_topic, title = row
-                if tg_topic > 0 and tg_chat in active_forums:
+                if tg_topic > 0 and tg_chat == oa_forum_chat:
                     return title
-                if topics and tg_topic == 0 and tg_chat not in active_forums:
-                    return title
-        if not topics and not (oa_forum_chat and is_official_account):
+        if not is_official_account:
             title = self.thread_title(wx_thread)
             if title is not None:
                 return title

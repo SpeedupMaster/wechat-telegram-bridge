@@ -340,7 +340,7 @@ class OutboxMixin:
         if bot is None or not _telethon_transport_live(bot):
             return False
         user = getattr(self, "user", None)
-        if not getattr(self, "bot_only", True) and user is not None and not _telethon_transport_live(user):
+        if user is not None and not _telethon_transport_live(user):
             return False
         return True
 

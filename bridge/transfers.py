@@ -265,8 +265,7 @@ class TransfersMixin:
         """Post an outgoing WeChat transfer card right-aligned via `self.user` (no buttons needed)."""
         user_client = getattr(self, "user", None)
         if (
-            self.bot_only
-            or user_client is None
+            user_client is None
             or not hasattr(user_client, "send_file")
             or not isinstance(media, Media)
             or media.filename != "transfer-card.png"
@@ -343,8 +342,7 @@ class TransfersMixin:
                 if side == "user":
                     user_client = getattr(self, "user", None)
                     if (
-                        not self.bot_only
-                        and user_client is not None
+                        user_client is not None
                         and hasattr(user_client, "edit_message")
                         and card_media is not None
                         and msg_ids

@@ -510,13 +510,13 @@ class MomentsHiddenWithoutWebAppTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("WEB_APP_URL", self.b.bot.sent[-1].text)
         self.assertEqual(self.daemon.calls, [])
 
-    async def test_moments_hidden_in_topics_mode_and_unbound_topic(self):
+    async def test_moments_hidden_without_web_app_and_unbound_oa_topic(self):
         tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         try:
             cfg = Config(
                 WeChatConfig(token="secret-token"),
                 TelegramConfig(api_id=1, api_hash="x", bot_token="y"),
-                BridgeConfig(mode="topics", forum_chat=-1009000000001, create_interval_seconds=0, sync_avatar=False),
+                BridgeConfig(official_accounts_forum_chat=-1009000000001, create_interval_seconds=0, sync_avatar=False),
                 Path(tmp.name) / "config.toml",
             )
             b = Bridge(cfg, user_client=FakeUser(), bot_client=FakeBot())

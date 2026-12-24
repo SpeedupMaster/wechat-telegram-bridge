@@ -1027,22 +1027,26 @@ class CallBridgeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.b.bot.sent), bot_before + 1)
         self.assertIn("已拒绝", self.b.bot.sent[-1].text)
 
-        # 5) bot_only mode falls back to the bot/left message cleanly
-        self.b.bot_only = True
-        bot_before = len(self.b.bot.sent)
-        user_before = len(self.b.user.sent)
-        self.daemon.add_message(
-            "cr_mob_botonly", "wxid_alice", "[Video call]\n通话时长 01:05", type_=50, server="7405",
-            direction="outgoing",
-            summary={"kind": "call", "media": "video", "outcome": "connected", "durationSeconds": 65},
-        )
-        await self.b.handle_event({
-            "cursor": "54", "kind": "message.committed",
-            "data": {"messageId": "cr_mob_botonly", "threadId": "wxid_alice", "origin": "live", "direction": "outgoing"},
-        })
-        self.assertEqual(len(self.b.user.sent), user_before)
-        self.assertEqual(len(self.b.bot.sent), bot_before + 1)
-        self.assertIn("通话时长 1:05", self.b.bot.sent[-1].text)
+        # 5) When self.user is unavailable, falls back to the bot/left message cleanly
+        saved_user = self.b.user
+        self.b.user = None
+        try:
+            bot_before = len(self.b.bot.sent)
+            user_before = len(saved_user.sent)
+            self.daemon.add_message(
+                "cr_mob_nouser", "wxid_alice", "[Video call]\n通话时长 01:05", type_=50, server="7405",
+                direction="outgoing",
+                summary={"kind": "call", "media": "video", "outcome": "connected", "durationSeconds": 65},
+            )
+            await self.b.handle_event({
+                "cursor": "54", "kind": "message.committed",
+                "data": {"messageId": "cr_mob_nouser", "threadId": "wxid_alice", "origin": "live", "direction": "outgoing"},
+            })
+            self.assertEqual(len(saved_user.sent), user_before)
+            self.assertEqual(len(self.b.bot.sent), bot_before + 1)
+            self.assertIn("通话时长 1:05", self.b.bot.sent[-1].text)
+        finally:
+            self.b.user = saved_user
 
     async def test_calls_websocket_handshake_ping_pong_and_commands(self):
         import base64
@@ -1361,7 +1365,7 @@ class CallsLoopHardeningTests(unittest.IsolatedAsyncioTestCase):
         cfg = Config(
             WeChatConfig(token="secret-token"),
             TelegramConfig(api_id=1, api_hash="x", bot_token="123:abc"),
-            BridgeConfig(mode="groups", create_interval_seconds=0, sync_avatar=False),
+            BridgeConfig(create_interval_seconds=0, sync_avatar=False),
             Path(self.tmp.name) / "config.toml",
         )
         self.b = Bridge(cfg, user_client=FakeUser(), bot_client=FakeBot())

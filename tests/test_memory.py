@@ -74,29 +74,12 @@ class LazyImportTests(unittest.TestCase):
 
 
 class ClientAndStoreMemoryTests(unittest.TestCase):
-    def test_topics_mode_skips_user_client_and_caps_entity_cache(self):
+    def test_user_and_bot_clients_cap_entity_cache_and_sqlite_pragmas(self):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
-            cfg_topics = Config(
-                WeChatConfig(token="tok"),
-                TelegramConfig(api_id=1, api_hash="h", bot_token="1:a"),
-                BridgeConfig(mode="topics"),
-                Path(tmp) / "config.toml",
-            )
-            b_topics = core.Bridge(cfg_topics)
-            try:
-                self.assertIsNone(b_topics.user)
-                self.assertFalse((Path(tmp) / "data" / "user.session").exists())
-                self.assertEqual(b_topics.bot._entity_cache_limit, core.TG_ENTITY_CACHE_LIMIT)
-                self.assertEqual(b_topics.bot.session._conn.execute("PRAGMA cache_size").fetchone()[0], -512)
-                self.assertEqual(b_topics.bot.session._conn.execute("PRAGMA temp_store").fetchone()[0], 1)
-                self.assertIsNone(b_topics.web_app)
-            finally:
-                asyncio.run(b_topics.close())
-
             cfg_groups = Config(
                 WeChatConfig(token="tok"),
                 TelegramConfig(api_id=1, api_hash="h", bot_token="1:a"),
-                BridgeConfig(mode="groups"),
+                BridgeConfig(),
                 Path(tmp) / "config.toml",
             )
             b_groups = core.Bridge(cfg_groups)
@@ -105,6 +88,9 @@ class ClientAndStoreMemoryTests(unittest.TestCase):
                 self.assertEqual(b_groups.user._entity_cache_limit, core.TG_ENTITY_CACHE_LIMIT)
                 self.assertEqual(b_groups.bot._entity_cache_limit, core.TG_ENTITY_CACHE_LIMIT)
                 self.assertEqual(b_groups.user.session._conn.execute("PRAGMA cache_size").fetchone()[0], -512)
+                self.assertEqual(b_groups.bot.session._conn.execute("PRAGMA cache_size").fetchone()[0], -512)
+                self.assertEqual(b_groups.bot.session._conn.execute("PRAGMA temp_store").fetchone()[0], 1)
+                self.assertIsNone(b_groups.web_app)
             finally:
                 asyncio.run(b_groups.close())
 
@@ -132,7 +118,7 @@ class ClientAndStoreMemoryTests(unittest.TestCase):
             cfg = Config(
                 WeChatConfig(token="tok"),
                 TelegramConfig(api_id=1, api_hash="h", bot_token="1:a"),
-                BridgeConfig(mode="groups"),
+                BridgeConfig(),
                 Path(tmp) / "config.toml",
             )
             b = core.Bridge(cfg)
@@ -289,10 +275,10 @@ class IdleCleanupAndBoundsTests(unittest.IsolatedAsyncioTestCase):
             cfg = Config(
                 WeChatConfig(token="tok"),
                 TelegramConfig(api_id=1, api_hash="h", bot_token="1:a"),
-                BridgeConfig(mode="topics"),
+                BridgeConfig(),
                 Path(tmp) / "config.toml",
             )
-            b = core.Bridge(cfg)
+            b = core.Bridge(cfg, user_client=None)
             try:
                 cards._load_font(None, 24)
                 self.assertGreater(cards._load_font.cache_info().currsize, 0)
@@ -310,10 +296,10 @@ class IdleCleanupAndBoundsTests(unittest.IsolatedAsyncioTestCase):
             cfg = Config(
                 WeChatConfig(token="tok"),
                 TelegramConfig(api_id=1, api_hash="h", bot_token="1:a"),
-                BridgeConfig(mode="topics"),
+                BridgeConfig(),
                 Path(tmp) / "config.toml",
             )
-            b = core.Bridge(cfg)
+            b = core.Bridge(cfg, user_client=None)
             try:
                 async def fake_contact_names(wx_id, *, fresh=False):
                     return f"R_{wx_id}", f"N_{wx_id}"
@@ -348,10 +334,10 @@ class TelegramMediaSpillTests(unittest.IsolatedAsyncioTestCase):
             cfg = Config(
                 WeChatConfig(token="tok"),
                 TelegramConfig(api_id=1, api_hash="h", bot_token="1:a"),
-                BridgeConfig(mode="topics"),
+                BridgeConfig(),
                 Path(tmp) / "config.toml",
             )
-            b = core.Bridge(cfg)
+            b = core.Bridge(cfg, user_client=None)
             try:
                 await b.wx.http.aclose()
                 b.wx.http = httpx.AsyncClient(
@@ -407,10 +393,10 @@ class TelegramMediaSpillTests(unittest.IsolatedAsyncioTestCase):
             cfg = Config(
                 WeChatConfig(token="tok"),
                 TelegramConfig(api_id=1, api_hash="h", bot_token="1:a"),
-                BridgeConfig(mode="topics"),
+                BridgeConfig(),
                 Path(tmp) / "config.toml",
             )
-            b = core.Bridge(cfg)
+            b = core.Bridge(cfg, user_client=None)
             try:
                 async def fake_download(file=None):
                     self.assertIsInstance(file, str)
@@ -447,10 +433,10 @@ class TelegramMediaSpillTests(unittest.IsolatedAsyncioTestCase):
             cfg = Config(
                 WeChatConfig(token="tok"),
                 TelegramConfig(api_id=1, api_hash="h", bot_token="1:a"),
-                BridgeConfig(mode="topics", gif_as_sticker=True),
+                BridgeConfig(gif_as_sticker=True),
                 Path(tmp) / "config.toml",
             )
-            b = core.Bridge(cfg)
+            b = core.Bridge(cfg, user_client=None)
             try:
                 created_dirs: list[str] = []
 
@@ -511,10 +497,10 @@ class TelegramMediaSpillTests(unittest.IsolatedAsyncioTestCase):
             cfg = Config(
                 WeChatConfig(token="tok"),
                 TelegramConfig(api_id=1, api_hash="h", bot_token="1:a"),
-                BridgeConfig(mode="topics"),
+                BridgeConfig(),
                 Path(tmp) / "config.toml",
             )
-            b = core.Bridge(cfg)
+            b = core.Bridge(cfg, user_client=None)
             try:
                 contact_calls = 0
                 gate = asyncio.Event()
@@ -605,7 +591,7 @@ class StickerAndMemTests(unittest.TestCase):
             cfg = Config(
                 WeChatConfig(token="tok"),
                 TelegramConfig(api_id=1, api_hash="h", bot_token="1:a"),
-                BridgeConfig(mode="groups"),
+                BridgeConfig(),
                 Path(tmp) / "config.toml",
             )
             b = core.Bridge(cfg)

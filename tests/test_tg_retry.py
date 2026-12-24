@@ -1170,12 +1170,11 @@ class Task6ReviewFixesTests(BridgeTestMixin, unittest.IsolatedAsyncioTestCase):
         self.assertFalse(await self.b._probe_telegram_reachable())
         self.assertEqual(mt_bot.get_me_calls, 0)
 
-        # When bot is live but user (bot_only=False) is reconnecting, probe still returns False!
+        # When bot is live but user is reconnecting, probe still returns False!
         mt_bot._sender._reconnecting = False
         mt_bot._sender._connection._connected = True
         mt_user = _FakeMTProto(live=False)
         self.b.user = mt_user
-        self.b.bot_only = False
         self.assertFalse(await self.b._probe_telegram_reachable())
         self.assertEqual(mt_bot.get_me_calls, 0)
 
@@ -1197,7 +1196,7 @@ class Task6ReviewFixesTests(BridgeTestMixin, unittest.IsolatedAsyncioTestCase):
             cfg = Config(
                 WeChatConfig(token="tok"),
                 TelegramConfig(api_id=123, api_hash="abc", bot_token="1:tok"),
-                BridgeConfig(mode="groups"),
+                BridgeConfig(),
                 Path(td) / "config.toml",
             )
             with patch("bridge.core.TelegramClient", _CaptureTC):
@@ -1211,13 +1210,14 @@ class Task6ReviewFixesTests(BridgeTestMixin, unittest.IsolatedAsyncioTestCase):
             self.assertIs(kw.get("raise_last_call_error"), True)
 
     async def test_finding3_ensure_topic_propagates_transient_error_to_outbox(self) -> None:
-        self.b.topics = True
-        self.b.bot_only = True
-        self.b.forum_chat = -1009000000001
-        self.daemon.threads["wxid_new"] = {"id": "wxid_new", "kind": "direct", "displayName": "Brand New"}
+        self.b.oa_forum_chat = -1009000000001
+        self.daemon.threads["gh_new"] = {
+            "id": "gh_new", "kind": "direct", "displayName": "Brand New OA",
+            "classification": {"category": "business"},
+        }
         self.daemon.messages["m_new"] = {
-            "id": "m_new", "threadId": "wxid_new", "serverId": "902", "type": 1,
-            "body": "first msg from new contact", "direction": "incoming", "createdAt": "2026-12-22T12:00:00Z",
+            "id": "m_new", "threadId": "gh_new", "serverId": "902", "type": 1,
+            "body": "first msg from new OA", "direction": "incoming", "createdAt": "2026-12-22T12:00:00Z",
         }
 
         tg_down = True
@@ -1237,16 +1237,16 @@ class Task6ReviewFixesTests(BridgeTestMixin, unittest.IsolatedAsyncioTestCase):
         self.b._create_topic = flaky_create_topic
         self.b.bot.get_me = flaky_get_me
 
-        await self.event("m_new", "wxid_new")
+        await self.event("m_new", "gh_new")
         self.assertEqual(self.b.store.outbox_count(), 1)
         self.assertEqual(created, [])
 
         tg_down = False
         await self._drain_all()
         self.assertEqual(self.b.store.outbox_count(), 0)
-        self.assertEqual(created, [(-1009000000001, "Brand New")])
+        self.assertEqual(created, [(-1009000000001, "Brand New OA")])
         self.assertEqual(len(self.b.bot.sent), 1)
-        self.assertEqual(self.b.bot.sent[0].text, "first msg from new contact")
+        self.assertEqual(self.b.bot.sent[0].text, "first msg from new OA")
 
     async def test_finding4_handle_event_respects_event_concurrency_limit(self) -> None:
         from bridge.core import _CURRENT_EVENT_SLOT, _EventSlot

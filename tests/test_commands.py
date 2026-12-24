@@ -877,12 +877,10 @@ class CommandAndPickerTests(BridgeTestMixin, unittest.IsolatedAsyncioTestCase):
         self.daemon.send_error = None
 
     async def test_pat_and_jielong_menus_and_private_hints(self):
-        from bridge.formatting import GROUP_BOT_COMMANDS, TOPIC_GROUP_BOT_COMMANDS
+        from bridge.formatting import GROUP_BOT_COMMANDS
 
         self.assertIn("pat", [c for c, _ in GROUP_BOT_COMMANDS])
         self.assertIn("jielong", [c for c, _ in GROUP_BOT_COMMANDS])
-        self.assertIn("pat", [c for c, _ in TOPIC_GROUP_BOT_COMMANDS])
-        self.assertIn("jielong", [c for c, _ in TOPIC_GROUP_BOT_COMMANDS])
 
         replies: list[str] = []
 
@@ -1254,8 +1252,6 @@ class CommandAndPickerTests(BridgeTestMixin, unittest.IsolatedAsyncioTestCase):
             GROUP_HELP,
             HELP,
             TG_TEXT_LIMIT,
-            TOPIC_GROUP_HELP,
-            TOPIC_HELP,
             format_help,
             format_start,
         )
@@ -1309,24 +1305,15 @@ class CommandAndPickerTests(BridgeTestMixin, unittest.IsolatedAsyncioTestCase):
         finally:
             self.b.web_app = None
 
-        # 3) format_start covers topics (with/without forum_ready) and bot_only modes cleanly
-        start_topics_unready = format_start(
-            topics=True, web_app=True, wx_state="在线", linked_count=0, forum_ready=False,
+        # 3) format_start renders offline state cleanly
+        start_unlogged = format_start(
+            web_app=True, wx_state="未登录（发 /wxlogin）", linked_count=0,
         )
-        self.assertIn("话题模式", start_topics_unready)
-        self.assertIn("<code>/forum</code>", start_topics_unready)
-        start_topics_ready = format_start(
-            topics=True, web_app=False, wx_state="在线", linked_count=3, forum_ready=True,
-        )
-        self.assertNotIn("<code>/forum</code>", start_topics_ready)
-        start_bot_only = format_start(
-            topics=False, bot_only=True, web_app=True, wx_state="未登录（发 /wxlogin）", linked_count=0,
-        )
-        self.assertIn("群组模式（仅机器人）", start_bot_only)
-        self.assertIn("未登录（发 /wxlogin）", start_bot_only)
+        self.assertIn("群组模式", start_unlogged)
+        self.assertIn("未登录（发 /wxlogin）", start_unlogged)
 
         # 4) Every /start and /help variant parses cleanly in Telethon and tghtml within Telegram's limit
-        for tmpl in (HELP, GROUP_HELP, TOPIC_HELP, TOPIC_GROUP_HELP):
+        for tmpl in (HELP, GROUP_HELP):
             for web_app in (True, False):
                 rendered = format_help(tmpl, web_app=web_app)
                 plain, ents = tl_html.parse(rendered)
@@ -1335,7 +1322,7 @@ class CommandAndPickerTests(BridgeTestMixin, unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn(">", plain)
                 plain2, _ = TG_HTML.parse(rendered)
                 self.assertEqual(plain, plain2)
-                if tmpl in (HELP, TOPIC_HELP):
+                if tmpl is HELP:
                     self.assertTrue(
                         any(
                             isinstance(e, tl_types.MessageEntityBlockquote) and getattr(e, "collapsed", False)
@@ -1344,7 +1331,7 @@ class CommandAndPickerTests(BridgeTestMixin, unittest.IsolatedAsyncioTestCase):
                         f"Expected expandable blockquote in private help (web_app={web_app})",
                     )
 
-        for rendered in (start_plain, start_wa, start_topics_unready, start_topics_ready, start_bot_only):
+        for rendered in (start_plain, start_wa, start_unlogged):
             plain, ents = tl_html.parse(rendered)
             self.assertLess(len(plain), TG_TEXT_LIMIT)
             self.assertNotIn("<", plain)

@@ -16,15 +16,13 @@ from tests.fakes import FakeBot, FakeUser
 from tests.test_groups import GroupDaemon
 
 
-def _make_cfg(tmpdir: str, *, mode: str = "groups", group_system_notices: bool = True,
+def _make_cfg(tmpdir: str, *, group_system_notices: bool = True,
               forward_outgoing: bool = True) -> Config:
     return Config(
         wechat=WeChatConfig(base_url="http://mock", token="tok", account=""),
         telegram=TelegramConfig(api_id=1, api_hash="h", bot_token="123:ABC"),
         bridge=BridgeConfig(
             data_dir=tmpdir,
-            mode=mode,
-            forum_chat=-1009990001 if mode == "topics" else 0,
             forward_outgoing=forward_outgoing,
             sync_avatar=False,
             call_notifications=False,
@@ -121,17 +119,16 @@ class PlanBSystemNoticeFormattingTests(unittest.TestCase):
 
 
 class GroupSystemNoticesBridgeTests(unittest.IsolatedAsyncioTestCase):
-    async def _make_bridge(self, tmpdir: str, *, mode: str = "groups",
+    async def _make_bridge(self, tmpdir: str, *,
                            group_system_notices: bool = True, forward_outgoing: bool = False):
         cfg = _make_cfg(
             tmpdir,
-            mode=mode,
             group_system_notices=group_system_notices,
             forward_outgoing=forward_outgoing,
         )
         daemon = GroupDaemon()
         bot = FakeBot()
-        user = FakeUser() if mode == "groups" else None
+        user = FakeUser()
         b = Bridge(cfg, user_client=user, bot_client=bot)
         await b.wx.http.aclose()
         b.wx.http = httpx.AsyncClient(
@@ -284,36 +281,6 @@ class GroupSystemNoticesBridgeTests(unittest.IsolatedAsyncioTestCase):
             "groupId": self.room, "source": "remote_sync", "origin": "live", "membersRefreshed": True,
         }})
         self.assertEqual(len([m for m in self.bot.sent if m.chat == -5001]), 1)
-
-    async def test_seed_group_snapshots_and_topics_mode_routing(self):
-        tmp2 = tempfile.TemporaryDirectory()
-        b2 = None
-        try:
-            b2, daemon2, bot2 = await self._make_bridge(tmp2.name, mode="topics")
-            room = "3003@chatroom"
-            daemon2.add_group(room, "话题测试群", isInGroup=True, memberCount=2)
-            daemon2.group_members[room] = [
-                {"id": "wxid_me", "displayName": "我"},
-                {"id": "wxid_a", "displayName": "甲"},
-            ]
-            b2.store.link_topic(room, -1009990001, 42, "👥 话题测试群")
-
-            seeded = await b2.seed_group_snapshots()
-            self.assertEqual(seeded, 1)
-
-            daemon2.group_members[room].append({"id": "wxid_b", "displayName": "乙"})
-            await b2.handle_event({"kind": "group.updated", "data": {
-                "groupId": room, "source": "remote_sync", "origin": "live", "membersRefreshed": True,
-            }})
-            sent = [m for m in bot2.sent if m.chat == -1009990001]
-            self.assertEqual(len(sent), 1)
-            self.assertEqual(sent[0].kwargs.get("reply_to"), 42)
-            self.assertIn("乙 加入了群聊", sent[0].text)
-        finally:
-            if b2 is not None:
-                await b2.close()
-                b2.store.db.close()
-            tmp2.cleanup()
 
     async def test_seed_group_snapshots_in_groups_mode_reads_linked_threads(self):
         # Also include a non-group DM in threads to ensure only @chatroom threads are seeded.

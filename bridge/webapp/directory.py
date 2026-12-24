@@ -722,39 +722,23 @@ class DirectoryWebMixin:
         )
 
     def _build_dest_lookup(self) -> Callable[[str], tuple[int, int | None] | None]:
-        """Build an O(1) lookup matching `Bridge._dest_for_thread` using 1-3 bulk SQLite queries."""
+        """Build an O(1) lookup matching `Bridge._dest_for_thread` using 1-2 bulk SQLite queries."""
         b = self.bridge
         store = getattr(b, "store", None)
         if store is None or not (
             hasattr(store, "list_topics")
-            and hasattr(store, "list_topic_groups")
             and hasattr(store, "list_threads")
         ):
             return b._dest_for_thread
 
         dest_map: dict[str, tuple[int, int | None]] = {}
-        topics_mode = bool(getattr(b, "topics", False))
-        forum_chat = getattr(b, "forum_chat", None)
         oa_forum_chat = getattr(b, "oa_forum_chat", None)
-
-        if topics_mode:
-            if oa_forum_chat:
-                for wx, tg_topic, _, _ in store.list_topics(oa_forum_chat):
-                    dest_map[wx] = (oa_forum_chat, tg_topic)
-            if forum_chat and forum_chat != oa_forum_chat:
-                for wx, tg_topic, _, _ in store.list_topics(forum_chat):
-                    if wx not in dest_map and not (oa_forum_chat and _is_official_account(wx)):
-                        dest_map[wx] = (forum_chat, tg_topic)
-            for wx, tg_chat, _, _ in store.list_topic_groups():
-                if wx not in dest_map and not b._is_forum_chat(tg_chat):
-                    dest_map[wx] = (tg_chat, None)
-        else:
-            if oa_forum_chat:
-                for wx, tg_topic, _, _ in store.list_topics(oa_forum_chat):
-                    dest_map[wx] = (oa_forum_chat, tg_topic)
-            for wx, tg_chat, _, _ in store.list_threads():
-                if wx not in dest_map and not (oa_forum_chat and _is_official_account(wx)):
-                    dest_map[wx] = (tg_chat, None)
+        if oa_forum_chat:
+            for wx, tg_topic, _, _ in store.list_topics(oa_forum_chat):
+                dest_map[wx] = (oa_forum_chat, tg_topic)
+        for wx, tg_chat, _, _ in store.list_threads():
+            if wx not in dest_map and not _is_official_account(wx):
+                dest_map[wx] = (tg_chat, None)
         return dest_map.get
 
     def _build_group_inapp_url(self, room: str, *, signed: bool = False) -> str:

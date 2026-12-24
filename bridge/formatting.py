@@ -239,7 +239,7 @@ HELP = (
     "• <code>/labels</code> — 编辑当前好友的微信标签（单聊）\n"
     "• <code>/wx</code> — 查看当前群对应的微信会话\n\n"
     "<b>互动与消息</b>\n"
-    "• <code>/call</code> [成员] — 语音/视频通话或群通话（需配置通话页面）\n"
+    "• <code>/call</code> [成员] — 发起语音/视频通话或群通话\n"
     "• <code>/members</code>（<code>/at</code>）[关键词] — 群成员列表，点按复制 <code>@名字</code>\n"
     "• <code>/pat</code> [成员 | me] — 拍一拍好友或群成员\n"
     "• <code>/card</code>（<code>/sharecard</code>）[关键词 | me] — 发送微信名片\n"
@@ -274,7 +274,7 @@ GROUP_HELP = (
     "• <code>/labels</code> — 编辑当前好友的微信标签（单聊）\n"
     "• <code>/wx</code> — 查看当前群对应的微信会话\n\n"
     "<b>互动与消息</b>\n"
-    "• <code>/call</code> [成员] — 语音/视频通话或群通话（需配置通话页面）\n"
+    "• <code>/call</code> [成员] — 发起语音/视频通话或群通话\n"
     "• <code>/members</code>（<code>/at</code>）[关键词] — 群成员列表，点按复制 <code>@名字</code>\n"
     "• <code>/pat</code> [成员 | me] — 拍一拍好友或群成员\n"
     "• <code>/card</code>（<code>/sharecard</code>）[关键词 | me] — 发送微信名片\n"
@@ -295,90 +295,6 @@ GROUP_HELP = (
     "• <code>/link</code> [关键词] · <code>/unlink</code> — 改绑或解除当前群与微信的绑定\n"
     "• <code>/oaforum</code> — 把开启话题的群设为公众号专用话题群\n\n"
     "<blockquote>💡 发 <code>@成员名</code> / <code>@所有人</code> 可微信提醒；删单条消息或回复 <code>/recall</code> 可撤回；"
-    "<code>//</code> 开头仅留在 Telegram。</blockquote>"
-)
-
-TOPIC_HELP = (
-    "<b>📖 微信 ↔ Telegram 使用指南（话题模式）</b>\n\n"
-    "默认所有微信会话汇聚在同一个话题群（每会话一话题），也可按需把重要会话单独绑到普通群："
-    "发消息即发送到微信，<b>回复</b>即微信引用回复。\n\n"
-    "<b>私聊命令</b>\n"
-    "• <code>/find</code> [关键词] — 搜索联系人/群（留空列最近会话，点按钮打开）\n"
-    "• <code>/open</code> [关键词] — 为联系人/群新建话题并发起聊天\n"
-    "• <code>/chats</code>（<code>/list</code>）[关键词] — 查看已连接的会话列表\n"
-    "• <code>/link</code> 微信ID TG群ID — 把微信会话绑定到独立普通群\n"
-    "• <code>/requests</code> — 查看待处理的微信好友请求，一键通过\n"
-    "• <code>/transfers</code> [in | out] — 处理待收/待退的微信转账\n"
-    "• <code>/fav</code>（<code>/favorites</code>）[关键词 | 类型 | tags] — 浏览与管理微信收藏夹\n"
-    "• <code>/labels</code> [add | rename | del | refresh] — 管理微信联系人标签\n"
-    "• <code>/add</code> 微信号 [验证消息] — 按微信号添加微信好友\n"
-    "• <code>/newgroup</code> 关键词 关键词 [| 群名] — 勾选好友新建微信群\n"
-    "• <code>/syncnames</code> — 从微信重新同步全部好友资料与备注\n"
-    "• <code>/status</code> · <code>/wxlogin</code> · <code>/voip</code> — 运行状态 / 登录微信 / 原生 VoIP 小号\n"
-    "• <code>/start</code> — 查看简介与当前连接概览\n\n"
-    "<b>话题 / 独立群内命令</b>（群内发 <code>/help</code> 也可查看）\n"
-    "<blockquote expandable><b>资料与会话</b>\n"
-    "• <code>/contact</code>（<code>/info</code>）— 好友资料、标签与朋友圈权限\n"
-    "• <code>/remark</code> 新备注 — 修改好友或群私有备注（<code>-</code> 清除）\n"
-    "• <code>/labels</code> — 编辑当前好友的微信标签（单聊）\n"
-    "• <code>/wx</code> — 查看当前话题/群对应的微信会话\n\n"
-    "<b>互动与消息</b>\n"
-    "• <code>/call</code> [成员] — 语音/视频通话或群通话（需配置通话页面）\n"
-    "• <code>/members</code>（<code>/at</code>）[关键词] — 群成员列表，点按复制 <code>@名字</code>\n"
-    "• <code>/pat</code> [成员 | me] — 拍一拍好友或群成员\n"
-    "• <code>/card</code>（<code>/sharecard</code>）[关键词 | me] — 发送微信名片\n"
-    "• <code>/jielong</code> 标题 | 第一条 — 发起或参与微信群接龙\n"
-    "• <code>/fav</code> — 回复消息收藏（或 <code>/fav add 文字</code> 新建）\n"
-    "• <code>/transfers</code> [in | out | all] — 查看当前会话待处理转账\n"
-    "• <code>/recall</code> — 回复自己发的消息撤回（2 分钟内）\n\n"
-    "<b>微信群与会话设置</b>\n"
-    "• <code>/group</code> — 群资料与管理面板（免打扰、二维码、邀人/踢人、退群等）\n"
-    "• <code>/announce</code> 内容 — 发布或清空群公告（<code>-</code> 清空，仅群主/管理员）\n"
-    "• <code>/groupqr</code> — 获取当前微信群邀请二维码\n"
-    "• <code>/invite</code> · <code>/kick</code> [关键词] — 邀请好友进群 / 移出群成员\n"
-    "• <code>/groupname</code> 群名 · <code>/myname</code> 昵称 — 改群名 / 我的群昵称\n"
-    "• <code>/mute</code> · <code>/unmute</code> — 免打扰；<code>/pin</code> · <code>/unpin</code> — 置顶；"
-    "<code>/fold</code> · <code>/unfold</code> — 折叠；<code>/leave</code> — 退群\n\n"
-    "<b>绑定与话题群设置</b>\n"
-    "• <code>/rename</code>（<code>/title</code>）· <code>/avatar</code> — 同步微信名称（独立群支持同步头像）\n"
-    "• <code>/link</code> [关键词] · <code>/unlink</code> — 绑定、改绑或解绑（独立群解绑后回到话题群）\n"
-    "• <code>/forum</code> · <code>/oaforum</code> — 设置桥接主话题群 / 公众号专用话题群</blockquote>\n\n"
-    "<b>实用技巧</b>\n"
-    "<blockquote>• <b>原生转发</b>：单条原样转发，多选自动合并为聊天记录卡片\n"
-    "• <b>提醒与本地消息</b>：发 <code>@成员名</code> / <code>@所有人</code> 提醒微信；<code>//</code> 开头仅留在 Telegram\n"
-    "• <b>单独拎出成群</b>：新建未开话题的普通群，拉我为管理员后发 <code>/link</code> 即可\n"
-    "• <b>好友请求</b>：收到微信好友请求会推送到私聊，可直接通过</blockquote>"
-)
-
-TOPIC_GROUP_HELP = (
-    "<b>📖 话题群命令</b>\n\n"
-    "<b>资料与会话</b>\n"
-    "• <code>/contact</code>（<code>/info</code>）— 好友资料、标签与朋友圈权限\n"
-    "• <code>/remark</code> 新备注 — 修改好友或群私有备注（<code>-</code> 清除）\n"
-    "• <code>/labels</code> — 编辑当前好友的微信标签（单聊）\n"
-    "• <code>/wx</code> — 查看当前话题对应的微信会话\n\n"
-    "<b>互动与消息</b>\n"
-    "• <code>/call</code> [成员] — 语音/视频通话或群通话（需配置通话页面）\n"
-    "• <code>/members</code>（<code>/at</code>）[关键词] — 群成员列表，点按复制 <code>@名字</code>\n"
-    "• <code>/pat</code> [成员 | me] — 拍一拍好友或群成员\n"
-    "• <code>/card</code>（<code>/sharecard</code>）[关键词 | me] — 发送微信名片\n"
-    "• <code>/jielong</code> 标题 | 第一条 — 发起或参与微信群接龙\n"
-    "• <code>/fav</code> — 回复消息收藏（或 <code>/fav add 文字</code> 新建）\n"
-    "• <code>/transfers</code> [in | out | all] — 查看当前会话待处理转账\n"
-    "• <code>/recall</code> — 回复自己发的消息撤回（2 分钟内）\n\n"
-    "<b>微信群与会话设置</b>\n"
-    "• <code>/group</code> — 群资料与管理（免打扰、二维码、邀人/踢人、退群等）\n"
-    "• <code>/announce</code> 内容 — 发布或清空群公告（<code>-</code> 清空，仅群主/管理员）\n"
-    "• <code>/groupqr</code> — 获取微信群邀请二维码\n"
-    "• <code>/invite</code> · <code>/kick</code> [关键词] — 邀请好友进群 / 移出群成员\n"
-    "• <code>/groupname</code> 群名 · <code>/myname</code> 昵称 — 改群名 / 我的群昵称\n"
-    "• <code>/mute</code> · <code>/unmute</code> — 免打扰；<code>/pin</code> · <code>/unpin</code> — 置顶；"
-    "<code>/fold</code> · <code>/unfold</code> — 折叠；<code>/leave</code> — 退群\n\n"
-    "<b>绑定与话题群设置</b>\n"
-    "• <code>/rename</code>（<code>/title</code>）— 同步最新微信名称为话题标题\n"
-    "• <code>/link</code> [关键词] · <code>/unlink</code> — 绑定、改绑或解绑微信会话\n"
-    "• <code>/forum</code> · <code>/oaforum</code> — 设置桥接主话题群 / 公众号专用话题群\n\n"
-    "<blockquote>💡 发 <code>@成员名</code> / <code>@所有人</code> 可微信提醒；回复 <code>/recall</code> 可撤回；"
     "<code>//</code> 开头仅留在 Telegram。</blockquote>"
 )
 
@@ -445,112 +361,28 @@ WEBAPP_GROUP_HELP = (
     "旧文字命令手动输入仍兼容。</blockquote>"
 )
 
-WEBAPP_TOPIC_HELP = (
-    "<b>📖 微信 ↔ Telegram 使用指南（话题模式）</b>\n\n"
-    "默认所有微信会话汇聚在同一个话题群（每会话一话题），也可按需把重要会话单独绑到普通群。\n\n"
-    "<b>私聊命令</b>\n"
-    "<i>💡 底部快捷栏可直接打开「朋友圈 / 通讯录 / 我」</i>\n"
-    "• <code>/contacts</code>（<code>/txl</code>）— 通讯录 Mini App（好友、新朋友、群聊、标签）\n"
-    "• <code>/moments</code>（<code>/pyq</code>）[好友 | me | ID] — 朋友圈动态或好友相册\n"
-    "• <code>/me</code> [qr] — 个人资料 Mini App（昵称、头像、封面、拍一拍与个人二维码）\n"
-    "• <code>/fav</code>（<code>/favorites</code>）[关键词 | 类型] — 微信收藏夹 Mini App\n"
-    "• <code>/open</code> [关键词] — 为联系人/群新建话题并发起聊天\n"
-    "• <code>/chats</code>（<code>/list</code>）[关键词] — 查看已连接的会话列表\n"
-    "• <code>/link</code> 微信ID TG群ID — 把微信会话绑定到独立普通群\n"
-    "• <code>/transfers</code> [in | out] — 处理待收/待退的微信转账\n"
-    "• <code>/status</code> · <code>/wxlogin</code> · <code>/voip</code> — 运行状态 / 登录微信 / 原生 VoIP 小号\n"
-    "• <code>/start</code> — 查看简介与当前连接概览\n\n"
-    "<b>话题 / 独立群内命令</b>（群内发 <code>/help</code> 也可查看）\n"
-    "<blockquote expandable><b>资料与面板</b>\n"
-    "• <code>/info</code> — 好友资料（备注/标签/免打扰/置顶/折叠/权限）或群聊管理\n"
-    "• <code>/moments</code>（<code>/pyq</code>）— 打开当前好友的朋友圈（单聊）\n"
-    "• <code>/wx</code> — 查看当前话题/群对应的微信会话\n\n"
-    "<b>互动与消息</b>\n"
-    "• <code>/call</code> [成员] — 发起语音/视频通话或群通话\n"
-    "• <code>/members</code>（<code>/at</code>）[关键词] — 群成员列表，点按复制 <code>@名字</code>\n"
-    "• <code>/pat</code> [成员 | me] — 拍一拍好友或群成员\n"
-    "• <code>/card</code>（<code>/sharecard</code>）[关键词 | me] — 发送微信名片\n"
-    "• <code>/jielong</code> 标题 | 第一条 — 发起或参与微信群接龙\n"
-    "• <code>/fav</code> — 回复消息收藏（或 <code>/fav add 文字</code> 新建）\n"
-    "• <code>/transfers</code> [in | out | all] — 查看当前会话待处理转账\n"
-    "• <code>/recall</code> — 回复自己发的消息撤回（2 分钟内）\n\n"
-    "<b>绑定与话题群设置</b>\n"
-    "• <code>/rename</code>（<code>/title</code>）· <code>/avatar</code> — 同步微信名称（独立群支持同步头像）\n"
-    "• <code>/link</code> [关键词] · <code>/unlink</code> — 绑定、改绑或解绑（独立群解绑后回到话题群）\n"
-    "• <code>/forum</code> · <code>/oaforum</code> — 设置桥接主话题群 / 公众号专用话题群</blockquote>\n\n"
-    "<b>实用技巧</b>\n"
-    "<blockquote>• <b>原生转发</b>：单条原样转发，多选自动合并为聊天记录卡片\n"
-    "• <b>提醒与本地消息</b>：发 <code>@成员名</code> / <code>@所有人</code> 提醒微信；<code>//</code> 开头仅留在 Telegram\n"
-    "• <b>单独拎出成群</b>：新建未开话题的普通群，拉我为管理员后发 <code>/link</code> 即可\n"
-    "• <b>快捷命令</b>：习惯 <code>/remark</code>、<code>/mute</code>、<code>/add</code> 等纯文字命令仍可直接输入</blockquote>"
-)
-
-WEBAPP_TOPIC_GROUP_HELP = (
-    "<b>📖 话题群命令</b>\n\n"
-    "<b>资料与面板</b>\n"
-    "• <code>/info</code> — 好友资料（备注/标签/免打扰/置顶/折叠/权限）或群聊管理\n"
-    "• <code>/moments</code>（<code>/pyq</code>）— 打开当前好友的朋友圈（单聊）\n"
-    "• <code>/wx</code> — 查看当前话题对应的微信会话\n\n"
-    "<b>互动与消息</b>\n"
-    "• <code>/call</code> [成员] — 发起语音/视频通话或群通话\n"
-    "• <code>/members</code>（<code>/at</code>）[关键词] — 群成员列表，点按复制 <code>@名字</code>\n"
-    "• <code>/pat</code> [成员 | me] — 拍一拍好友或群成员\n"
-    "• <code>/card</code>（<code>/sharecard</code>）[关键词 | me] — 发送微信名片\n"
-    "• <code>/jielong</code> 标题 | 第一条 — 发起或参与微信群接龙\n"
-    "• <code>/fav</code> — 回复消息收藏（或 <code>/fav add 文字</code> 新建）\n"
-    "• <code>/transfers</code> [in | out | all] — 查看当前会话待处理转账\n"
-    "• <code>/recall</code> — 回复自己发的消息撤回（2 分钟内）\n\n"
-    "<b>绑定与话题群设置</b>\n"
-    "• <code>/rename</code>（<code>/title</code>）— 同步最新微信名称为话题标题\n"
-    "• <code>/link</code> [关键词] · <code>/unlink</code> — 绑定、改绑或解绑微信会话\n"
-    "• <code>/forum</code> · <code>/oaforum</code> — 设置桥接主话题群 / 公众号专用话题群\n\n"
-    "<blockquote>💡 备注、标签、群公告、群二维码、免打扰、置顶、折叠、邀人/踢人等均可在 <code>/info</code> 中完成；"
-    "旧文字命令手动输入仍兼容。</blockquote>"
-)
-
 _WEBAPP_HELP_MAP = {
     HELP: WEBAPP_HELP,
     GROUP_HELP: WEBAPP_GROUP_HELP,
-    TOPIC_HELP: WEBAPP_TOPIC_HELP,
-    TOPIC_GROUP_HELP: WEBAPP_TOPIC_GROUP_HELP,
 }
 
 
 def format_start(
     *,
-    topics: bool = False,
-    bot_only: bool = False,
     web_app: bool = True,
     wx_state: str = "",
     wx_account: str = "",
     linked_count: int | None = None,
-    forum_ready: bool = True,
 ) -> str:
     """Return a concise welcome & quick-start card for private `/start`."""
-    if topics:
-        intro = (
-            "微信会话默认汇聚在同一个话题群（每会话一话题），也可按需绑定到独立普通群。"
-            "在话题或群里发消息即发送到微信，<b>回复</b>即微信引用回复。"
-        )
-        mode_label = "话题模式"
-        noun, where = "话题", "话题/群"
-    elif bot_only:
-        intro = (
-            "每个微信会话对应一个 Telegram 群（收到新消息或发 <code>/open</code> 时可一键新建/选群绑定）。"
-            "在群里发消息即发送到微信，<b>回复</b>即微信引用回复。"
-        )
-        mode_label = "群组模式（仅机器人）"
-        noun, where = "群", "群"
-    else:
-        intro = (
-            "每个微信会话自动对应一个 Telegram 群："
-            "在群里发消息即发送到微信，<b>回复</b>消息即微信引用回复。"
-        )
-        mode_label = "群组模式"
-        noun, where = "群", "群"
+    intro = (
+        "每个微信会话自动对应一个 Telegram 群（公众号/服务号进入专用话题群）："
+        "在群里发消息即发送到微信，<b>回复</b>消息即微信引用回复。"
+    )
+    noun, where = "群", "群"
 
     status_lines: list[str] = []
-    mode_line = f"模式：{mode_label}"
+    mode_line = "模式：群组模式"
     if linked_count is not None:
         mode_line += f" · 已连接 {linked_count} 个会话"
     status_lines.append(mode_line)
@@ -559,8 +391,6 @@ def format_start(
         if wx_account:
             wx_line += f" · <code>{_esc(wx_account)}</code>"
         status_lines.append(wx_line)
-    if topics and not forum_ready:
-        status_lines.append("⚠️ 尚未设置话题群：在开启「话题」的群里设为管理员后发 <code>/forum</code>")
     status_block = "<blockquote>" + "\n".join(status_lines) + "</blockquote>\n\n"
 
     if web_app:
@@ -596,16 +426,6 @@ def format_help(template: str, *, web_app: bool = True) -> str:
     return "\n".join(
         line for line in template.split("\n")
         if "<code>/moments</code>" not in line and "<code>/contacts</code>" not in line
-    )
-
-
-def forum_setup_text(bot_username: str) -> str:
-    return (
-        "<b>设置话题群</b>（只需一次）\n"
-        "1. 新建一个 Telegram 群，在群设置里开启「话题」(Topics)\n"
-        f"2. 把 @{_esc(bot_username)} 拉进群并设为管理员，勾选「管理话题」权限\n"
-        "3. 在群里发送 <code>/forum</code>\n\n"
-        "之后每个微信会话会自动在群里生成一个话题。"
     )
 
 
@@ -666,63 +486,6 @@ GROUP_BOT_COMMANDS = [
 ]
 
 
-TOPIC_PRIVATE_BOT_COMMANDS = [
-    ("find", "搜索微信联系人或群（可一键建话题）"),
-    ("open", "为微信会话新建话题发起聊天"),
-    ("chats", "查看已连接的会话列表"),
-    ("link", "绑定微信会话与独立TG群"),
-    ("requests", "查看待处理的微信好友请求"),
-    ("transfers", "查看待处理的微信转账（收款/退还）"),
-    ("labels", "查看与管理微信联系人标签"),
-    ("fav", "浏览、搜索与管理微信收藏夹"),
-    ("moments", "浏览微信朋友圈动态与好友相册"),
-    ("contacts", "打开微信通讯录（好友、新朋友、群聊、标签）"),
-    ("me", "查看或管理个人资料与微信二维码"),
-    ("add", "按微信号添加微信好友"),
-    ("newgroup", "勾选好友新建微信群"),
-    ("syncnames", "从微信重新同步好友备注"),
-    ("status", "查看运行与微信在线状态"),
-    ("wxlogin", "重新登录微信（手机确认或扫码）"),
-    ("voip", "管理原生 VoIP 话务桥接小号"),
-    ("help", "查看使用指南"),
-]
-
-TOPIC_GROUP_BOT_COMMANDS = [
-    ("wx", "查看对应的微信会话"),
-    ("contact", "查看好友资料、标签与朋友圈权限"),
-    ("card", "发送微信名片（好友、公众号或本人）"),
-    ("pat", "拍一拍好友或群成员"),
-    ("jielong", "发起或参与微信群接龙"),
-    ("remark", "修改好友备注或群私有备注"),
-    ("labels", "编辑当前好友的微信标签"),
-    ("moments", "查看当前好友的朋友圈相册"),
-    ("transfers", "查看待处理的微信转账（收款/退还）"),
-    ("call", "给好友打微信语音/视频电话或发起群通话"),
-    ("members", "查看群成员（点按复制 @名字）"),
-    ("group", "微信群资料与管理"),
-    ("announce", "发布或清空微信群公告"),
-    ("groupqr", "获取微信群邀请二维码"),
-    ("invite", "邀请好友进微信群"),
-    ("kick", "把成员移出微信群"),
-    ("groupname", "修改微信群名"),
-    ("myname", "修改我在本群的昵称"),
-    ("mute", "开启微信消息免打扰"),
-    ("unmute", "关闭微信消息免打扰"),
-    ("pin", "置顶当前微信会话"),
-    ("unpin", "取消置顶当前微信会话"),
-    ("fold", "折叠当前已免打扰的微信会话"),
-    ("unfold", "取消折叠当前微信会话"),
-    ("leave", "退出微信群"),
-    ("recall", "回复消息以撤回微信消息"),
-    ("avatar", "同步微信头像到独立群头像"),
-    ("rename", "同步最新微信名称到群/话题标题"),
-    ("link", "绑定或切换当前群/话题对应的微信会话"),
-    ("unlink", "解除当前群/话题与微信的绑定"),
-    ("forum", "把当前群设为桥接话题群"),
-    ("oaforum", "把当前群设为公众号/服务号专用话题群"),
-    ("help", "查看群内命令帮助"),
-]
-
 # Streamlined menus registered when WEB_APP_URL is configured (heavy management moved into Mini Apps).
 WEBAPP_PRIVATE_BOT_COMMANDS = [
     ("contacts", "微信通讯录（好友、新朋友、群聊、标签）"),
@@ -733,21 +496,6 @@ WEBAPP_PRIVATE_BOT_COMMANDS = [
     ("transfers", "查看待处理的微信转账（收款/退还）"),
     ("chats", "查看已连接的会话列表"),
     ("link", "选择绑定微信会话与TG群"),
-    ("status", "查看运行与微信在线状态"),
-    ("wxlogin", "重新登录微信（手机确认或扫码）"),
-    ("voip", "管理原生 VoIP 话务桥接小号"),
-    ("help", "查看使用指南"),
-]
-
-WEBAPP_TOPIC_PRIVATE_BOT_COMMANDS = [
-    ("contacts", "微信通讯录（好友、新朋友、群聊、标签）"),
-    ("moments", "微信朋友圈动态与好友相册"),
-    ("me", "个人资料、头像封面与我的二维码"),
-    ("fav", "微信收藏夹"),
-    ("open", "为微信会话新建话题发起聊天"),
-    ("transfers", "查看待处理的微信转账（收款/退还）"),
-    ("chats", "查看已连接的会话列表"),
-    ("link", "绑定微信会话与独立TG群"),
     ("status", "查看运行与微信在线状态"),
     ("wxlogin", "重新登录微信（手机确认或扫码）"),
     ("voip", "管理原生 VoIP 话务桥接小号"),
@@ -770,26 +518,6 @@ WEBAPP_GROUP_BOT_COMMANDS = [
     ("link", "绑定或切换当前群对应的微信会话"),
     ("unlink", "解除当前群与微信的绑定"),
     ("oaforum", "把当前话题群设为公众号/服务号专用话题群"),
-    ("help", "查看群内命令帮助"),
-]
-
-WEBAPP_TOPIC_GROUP_BOT_COMMANDS = [
-    ("info", "当前好友资料或群聊管理"),
-    ("moments", "查看当前好友的朋友圈相册"),
-    ("members", "查看群成员（点按复制 @名字）"),
-    ("call", "发起微信语音/视频通话或群通话"),
-    ("recall", "回复消息以撤回微信消息"),
-    ("pat", "拍一拍好友或群成员"),
-    ("card", "发送微信名片（好友、公众号或本人）"),
-    ("jielong", "发起或参与微信群接龙"),
-    ("transfers", "查看待处理的微信转账（收款/退还）"),
-    ("wx", "查看对应的微信会话"),
-    ("rename", "同步最新微信名称到群/话题标题"),
-    ("avatar", "同步微信头像到独立群头像"),
-    ("link", "绑定或切换当前群/话题对应的微信会话"),
-    ("unlink", "解除当前群/话题与微信的绑定"),
-    ("forum", "把当前群设为桥接话题群"),
-    ("oaforum", "把当前群设为公众号/服务号专用话题群"),
     ("help", "查看群内命令帮助"),
 ]
 

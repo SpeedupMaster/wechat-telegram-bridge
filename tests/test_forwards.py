@@ -677,7 +677,6 @@ class ForwardAndMiniAppTests(unittest.IsolatedAsyncioTestCase):
             web_app_name="wxcall",
             forward_outgoing=False,
         )
-        self.b.bot_only = True
         self.b.user = None
 
         self.daemon.add_thread("wxid_alice", "Alice")

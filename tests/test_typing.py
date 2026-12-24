@@ -99,7 +99,7 @@ class OutboundTypingBridgeTests(unittest.IsolatedAsyncioTestCase):
         cfg = Config(
             wechat=WeChatConfig(base_url="http://daemon", token="secret-token", account=ACC),
             telegram=TelegramConfig(api_id=12345, api_hash="hash", bot_token="123:tok"),
-            bridge=BridgeConfig(data_dir=self.tmp.name, mode="groups", sync_avatar=False),
+            bridge=BridgeConfig(data_dir=self.tmp.name, sync_avatar=False),
             path=Path(self.tmp.name) / "config.toml",
         )
         self.bot = FakeBot()
@@ -127,8 +127,9 @@ class OutboundTypingBridgeTests(unittest.IsolatedAsyncioTestCase):
         self.b.store.link("wxid_alice", -501, "Alice")
         self.b.store.link("12345@chatroom", -502, "👥 周末群")
         self.b.store.link("7881300@openim", -503, "企微同事")
-        self.b.forum_chat = FORUM
+        self.b.oa_forum_chat = FORUM
         self.b.store.link_topic("wxid_bob", FORUM, 3001, "Bob")
+        self.b.store.link_topic("gh_news", FORUM, 3002, "News OA")
 
     async def asyncTearDown(self):
         await self._drain_bg()
@@ -170,8 +171,17 @@ class OutboundTypingBridgeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.daemon.typing_calls[-1], ("wxid_alice", {"active": False, "mode": "recording"}))
 
     async def test_forum_topic_typing_resolves_topic_and_auto_clears_on_idle(self):
-        self.b.topics = True
         channel_id = abs(FORUM) - 10 ** 12
+        # Official accounts in OA forum never trigger 1:1 personal typing indicator
+        upd_oa = types.UpdateChannelUserTyping(
+            channel_id=channel_id,
+            from_id=types.PeerUser(OWNER),
+            action=types.SendMessageTypingAction(),
+            top_msg_id=3002,
+        )
+        await self.b.on_tg_typing(upd_oa)
+        self.assertEqual(self.daemon.typing_calls, [])
+
         upd = types.UpdateChannelUserTyping(
             channel_id=channel_id,
             from_id=types.PeerUser(OWNER),

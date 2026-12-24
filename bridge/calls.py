@@ -338,10 +338,6 @@ class CallsMixin:
         if chat is _UNSET:
             chat = await self.ensure_chat(thread)
         if chat is None:
-            if getattr(self, "bot_only", False) and not getattr(self, "topics", False) and self.owner_id:
-                sent = await self._rich_call_msg(self.bot.send_message, self.owner_id, text, buttons=buttons,
-                                                 link_preview=False)
-                return self.owner_id, sent.id
             return None
         for retry in (False, True):
             topic = self._topic_for(chat, thread["id"])
@@ -588,11 +584,7 @@ class CallsMixin:
             await self._delete_call_cmd_msg(chat_id, cmd_msg_id, bot_cmd_msg_id)
 
         user_client = getattr(self, "user", None)
-        use_user = (
-            not self.bot_only
-            and user_client is not None
-            and hasattr(user_client, "send_message")
-        )
+        use_user = user_client is not None and hasattr(user_client, "send_message")
         if not use_user:
             return False
 
@@ -907,8 +899,7 @@ class CallsMixin:
         """Post an outgoing phone-side WeChat call record right-aligned via `self.user`."""
         user_client = getattr(self, "user", None)
         if (
-            self.bot_only
-            or user_client is None
+            user_client is None
             or not hasattr(user_client, "send_message")
             or is_group_id(thread.get("id"))
         ):
@@ -1662,7 +1653,7 @@ class CallsMixin:
         if not isinstance(cmd_msg_id, int):
             return
         user_client = getattr(self, "user", None)
-        if not self.bot_only and user_client is not None and hasattr(user_client, "delete_messages"):
+        if user_client is not None and hasattr(user_client, "delete_messages"):
             try:
                 await user_client.delete_messages(chat_id, [cmd_msg_id])
             except Exception as e:
@@ -1685,7 +1676,7 @@ class CallsMixin:
             except Exception as e:
                 log.debug("Could not delete /call command message %s via bot in %s: %s",
                           target_cmd, chat_id, e)
-        if not self.bot_only and chat_id >= -1000000000000:
+        if user_client is not None and chat_id >= -1000000000000:
             self._user_to_bot_msg.pop((chat_id, cmd_msg_id), None)
 
     async def _delete_dial_msgs(self, req: dict) -> bool:

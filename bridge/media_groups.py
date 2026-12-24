@@ -1237,5 +1237,5 @@ class MediaGroupsMixin:
             self._index_tg_fwd_msg(
                 chat, "bot", m, msg["threadId"], msg["id"], msg.get("serverId"), sender_kind="bot",
             )
-            if not self.bot_only:
+            if self.user is not None:
                 self._pair(chat, _fingerprint(m), bot=(msg["threadId"], msg["id"], msg.get("serverId")))
