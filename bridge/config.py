@@ -92,22 +92,15 @@ class BridgeConfig:
     tg_transfer_workers: int = 0  # 0 = auto (4-8 parallel 512 KiB MTProto connections), 1 = stock Telethon, 2-16 = cap
     call_notifications: bool = True
     # Native Telegram P2P VoIP bridge via a secondary Telegram user account (/voip) + ntgcalls:
-    voip_calls: bool = True
     voip_video_codec: str = "h264"  # "h264" (falls back to jpeg if libx264 missing), "jpeg" (640x480@15), or "off"
     voip_video_quality: str = "720p"  # H.264 resolution tier: "480p" (15fps), "720p" (20fps), or "1080p" (24fps)
     voip_dynamic_name: bool = True  # dynamically set secondary VoIP account name to caller/group before ringing
     voip_restore_name: bool = True  # restore secondary VoIP account's original display name after the call ends
-    # Optional opt-in HEVC (H.265) passthrough video receive in call Mini App (default false for broadest compatibility).
-    call_hevc_receive: bool = False
-    # Telegram Mini App / web server (calls, chat history, Moments, Favorites, link readers; empty URL = off):
+    # Telegram Mini App / web server (chat history, Moments, Favorites, Contacts, link readers; empty URL = off):
     # web_app_url is the public HTTPS address your reverse proxy forwards to web_app_listen.
     web_app_url: str = ""
     web_app_listen: str = "127.0.0.1:8780"
     web_app_name: str = ""  # optional BotFather Mini App short name: buttons open t.me/<bot>/<app> instead
-    # Deprecated aliases retained for backwards compatibility with older configs/callers:
-    call_web_url: str | None = field(default=None, repr=False, compare=False)
-    call_web_listen: str | None = field(default=None, repr=False, compare=False)
-    call_web_app: str | None = field(default=None, repr=False, compare=False)
     link_card_images: bool = True
     # Deprecated, ignored: Official Account articles are no longer fetched; their cards open the original page in
     # place like any other link (links_in_app). Still accepted so existing config files keep loading.
@@ -163,10 +156,8 @@ class BridgeConfig:
             "sync_avatar",
             "mark_read_on_reply",
             "call_notifications",
-            "voip_calls",
             "voip_dynamic_name",
             "voip_restore_name",
-            "call_hevc_receive",
             "link_card_images",
             "article_reader",
             "xhs_reader",
@@ -231,12 +222,6 @@ class BridgeConfig:
         self.create_interval_seconds = create_interval
         if not isinstance(self.skip_threads, list) or not all(isinstance(x, str) for x in self.skip_threads):
             raise ValueError(f"[bridge] skip_threads must be a list of strings, not {self.skip_threads!r}")
-        if not self.web_app_url and self.call_web_url is not None:
-            self.web_app_url = self.call_web_url
-        if self.web_app_listen == "127.0.0.1:8780" and self.call_web_listen is not None:
-            self.web_app_listen = self.call_web_listen
-        if not self.web_app_name and self.call_web_app is not None:
-            self.web_app_name = self.call_web_app
         self.web_app_url = str(self.web_app_url or "").strip().rstrip("/")
         if self.web_app_url and not self.web_app_url.lower().startswith(("https://", "http://")):
             raise ValueError(f"[bridge] web_app_url must start with https://, not {self.web_app_url!r}")
@@ -246,10 +231,6 @@ class BridgeConfig:
         if not sep or not port.isdigit() or not host or not (0 <= int(port) <= 65535):
             raise ValueError(f"[bridge] web_app_listen must look like \"127.0.0.1:8780\", not {self.web_app_listen!r}")
         self.web_app_listen = listen
-        # Keep deprecated alias attributes mirrored so legacy readers continue working.
-        self.call_web_url = self.web_app_url
-        self.call_web_listen = self.web_app_listen
-        self.call_web_app = self.web_app_name
         for name in (
             "auto_relogin_delay_min",
             "auto_relogin_delay_max",
@@ -352,15 +333,9 @@ ENV = {
     "TG_FORUM_CHAT": ("bridge", "forum_chat"),
     "BRIDGE_OFFICIAL_ACCOUNTS": ("bridge", "bridge_official_accounts"),
     "TG_OA_FORUM_CHAT": ("bridge", "official_accounts_forum_chat"),
-    # Legacy CALL_WEB_* aliases come first so WEB_APP_* takes precedence when both are set.
-    "CALL_WEB_URL": ("bridge", "web_app_url"),
-    "CALL_WEB_LISTEN": ("bridge", "web_app_listen"),
-    "CALL_WEB_APP": ("bridge", "web_app_name"),
     "WEB_APP_URL": ("bridge", "web_app_url"),
     "WEB_APP_LISTEN": ("bridge", "web_app_listen"),
     "WEB_APP_NAME": ("bridge", "web_app_name"),
-    "CALL_HEVC_RECEIVE": ("bridge", "call_hevc_receive"),
-    "VOIP_CALLS": ("bridge", "voip_calls"),
     "VOIP_VIDEO_CODEC": ("bridge", "voip_video_codec"),
     "VOIP_VIDEO_QUALITY": ("bridge", "voip_video_quality"),
     "VOIP_DYNAMIC_NAME": ("bridge", "voip_dynamic_name"),
@@ -380,20 +355,13 @@ FLOAT_KEYS = {"tg_retry_max_age_hours"}
 BOOL_KEYS = {
     "auto_relogin",
     "bridge_official_accounts",
-    "call_hevc_receive",
     "emoji_to_wechat",
     "group_system_notices",
     "moment_notifications",
     "typing_indicator",
-    "voip_calls",
     "voip_dynamic_name",
     "voip_restore_name",
     "xhs_direct_media",
-}
-_LEGACY_BRIDGE_KEYS = {
-    "call_web_url": "web_app_url",
-    "call_web_listen": "web_app_listen",
-    "call_web_app": "web_app_name",
 }
 
 
@@ -422,13 +390,6 @@ def load_config(path: str | Path, environ: dict | None = None) -> Config:
     if path.is_file():
         with path.open("rb") as f:
             raw = tomllib.load(f)
-    if isinstance(raw.get("bridge"), dict):
-        braw = raw["bridge"]
-        for old_key, new_key in _LEGACY_BRIDGE_KEYS.items():
-            if old_key in braw:
-                old_val = braw.pop(old_key)
-                if new_key not in braw or not str(braw.get(new_key) or "").strip():
-                    braw[new_key] = old_val
     for var, (section, key) in ENV.items():
         value = environ.get(var, "").strip()
         if value:

@@ -25,7 +25,7 @@ from bridge.webapp import make_handoff_ticket, verify_handoff_ticket
 from bridge.config import BridgeConfig, Config, TelegramConfig, WeChatConfig
 from bridge.store import Store
 from bridge.wechat import APP, APP_QUOTE, LOCATION, VOICE, Media
-from tests.fakes import FakeBot, FakeDaemon, FakeForumBot, FakeUser, _FakeCallsSocket, _init_data
+from tests.fakes import FakeBot, FakeDaemon, FakeForumBot, FakeUser
 
 
 class HtmlSplitTests(unittest.TestCase):
@@ -460,7 +460,7 @@ class BridgePhase1Tests(unittest.IsolatedAsyncioTestCase):
             tmp.cleanup()
 
 
-class CallWebSecurityTests(unittest.IsolatedAsyncioTestCase):
+class WebAppRootAndNoCallRoutesTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         cfg = Config(
@@ -468,9 +468,9 @@ class CallWebSecurityTests(unittest.IsolatedAsyncioTestCase):
             TelegramConfig(api_id=1, api_hash="x", bot_token="123:abc"),
             BridgeConfig(
                 create_interval_seconds=0, sync_avatar=False,
-                web_app_url="http://127.0.0.1/wxcall",
+                web_app_url="http://127.0.0.1/wxapp",
                 web_app_listen="127.0.0.1:0",
-                web_app_name="callapp",
+                web_app_name="wxapp",
             ),
             Path(self.tmp.name) / "config.toml",
         )
@@ -486,79 +486,29 @@ class CallWebSecurityTests(unittest.IsolatedAsyncioTestCase):
         self.b.tg_ready.set()
         self.b.owner_id = 999
         await self.b.wx.resolve_account()
-        self.b._calls_sock = _FakeCallsSocket()
         await self.b.web_app.start()
         self.http = aiohttp.ClientSession()
-        self.base = f"http://127.0.0.1:{self.b.web_app.bound_port}/wxcall"
-        await self.b.handle_call_event({
-            "type": "hello", "protocolVersion": 3, "clientId": "ctl-1", "conferenceInvitations": [],
-            "capabilities": {"directAudio": True},
-            "audioFormat": {"sampleRate": 16000, "channels": 1, "frameMs": 20},
-        })
+        self.base = f"http://127.0.0.1:{self.b.web_app.bound_port}/wxapp"
 
     async def asyncTearDown(self):
         await self.http.close()
         await self.b.close()
         self.tmp.cleanup()
 
-    async def test_miniapp_mode_requires_init_data_or_valid_handoff_ticket(self):
-        self.daemon.add_thread("wxid_alice", "Alice")
-        await self.b.handle_call_event({"type": "call.offered", "offer": {
-            "callId": "sec-1", "revision": 1, "kind": "direct", "callType": "voice", "callerId": "wxid_alice"}})
-        entry = self.b._active_calls["sec-1"]
-        token = entry["web_token"]
+    async def test_root_without_start_param_and_legacy_call_routes_return_404(self):
+        for path in ("/", "/call/some_tok", "/worklet.js", "/ws"):
+            async with self.http.get(self.base + path) as r:
+                self.assertEqual(r.status, 404, f"expected 404 on {path}, got {r.status}")
+        async with self.http.get(self.base + "/healthz") as rh:
+            self.assertEqual(rh.status, 200)
+        async with self.http.get(self.base + "/?tgWebAppStartParam=d_main") as rd:
+            self.assertEqual(rd.status, 200)
 
-        # 1) Plain browser without initData or handoff ticket -> rejected in Mini App mode
-        ws_anon = await self.http.ws_connect(self.base + "/ws")
-        await ws_anon.send_json({"type": "auth", "token": token, "initData": ""})
-        msg = await ws_anon.receive_json(timeout=2)
-        self.assertEqual(msg["type"], "fatal")
-        await ws_anon.close()
-
-        # 2) Tampered handoff ticket -> rejected
-        ws_bad = await self.http.ws_connect(self.base + "/ws")
-        await ws_bad.send_json({"type": "auth", "token": token, "handoff": "9999999999.deadbeef"})
-        msg = await ws_bad.receive_json(timeout=2)
-        self.assertEqual(msg["type"], "fatal")
-        await ws_bad.close()
-
-        # 3) Owner Mini App initData -> accepted and receives signed handoff ticket
-        ws_owner = await self.http.ws_connect(self.base + "/ws")
-        await ws_owner.send_json({"type": "auth", "token": token, "initData": _init_data("123:abc", 999)})
-        st = await ws_owner.receive_json(timeout=2)
-        self.assertEqual(st["type"], "state")
-        self.assertEqual(st["phase"], "ringing")
-        handoff = st.get("handoff")
-        self.assertTrue(handoff)
-        self.assertTrue(verify_handoff_ticket(handoff, token, "123:abc"))
-        self.assertFalse(verify_handoff_ticket(handoff, "other-token", "123:abc"))
-        await ws_owner.close()
-
-        # 4) External browser carrying valid handoff ticket -> accepted and gets refreshed ticket for reconnects
-        ws_browser = await self.http.ws_connect(self.base + "/ws")
-        await ws_browser.send_json({"type": "auth", "token": token, "handoff": handoff})
-        st2 = await ws_browser.receive_json(timeout=2)
-        self.assertEqual(st2["type"], "state")
-        self.assertEqual(st2["phase"], "ringing")
-        self.assertTrue(verify_handoff_ticket(st2.get("handoff", ""), token, "123:abc"))
-        await ws_browser.close()
-
-        # 5) Expired handoff ticket -> rejected
-        expired = make_handoff_ticket(token, "123:abc", ttl=10, now=time.time() - 60)
-        self.assertFalse(verify_handoff_ticket(expired, token, "123:abc"))
-
-    async def test_call_page_sets_nonce_csp_matching_both_inline_scripts(self):
-        async with self.http.get(self.base + "/call/sometoken") as r:
-            self.assertEqual(r.status, 200)
-            csp = r.headers.get("Content-Security-Policy", "")
-            body = await r.text()
-        m = re.search(r"script-src 'nonce-([^']+)' blob:", csp)
-        self.assertIsNotNone(m, csp)
-        nonce = m.group(1)
-        self.assertIn("connect-src 'self' ws: wss:", csp)
-        self.assertIn("media-src 'self' blob: mediastream:", csp)
-        self.assertEqual(body.count(f'<script nonce="{nonce}">'), 2)
-        self.assertNotIn("__NONCE__", body)
+        ticket = make_handoff_ticket("d:main", "123:abc")
+        self.assertTrue(verify_handoff_ticket(ticket, "d:main", "123:abc"))
+        self.assertFalse(verify_handoff_ticket(ticket, "d:other", "123:abc"))
+        expired = make_handoff_ticket("d:main", "123:abc", ttl=10, now=time.time() - 60)
+        self.assertFalse(verify_handoff_ticket(expired, "d:main", "123:abc"))
 
 
 class CardsAndConfigPhase1Tests(unittest.TestCase):
@@ -594,7 +544,6 @@ class CardsAndConfigPhase1Tests(unittest.TestCase):
             {"create_interval_seconds": float("nan")},
             {"create_interval_seconds": False},
             {"web_app_listen": "127.0.0.1:65536"},
-            {"call_web_listen": "127.0.0.1:65536"},
             {"bridge_groups": "yes"},
             {"sync_avatar": 1},
             {"call_notifications": "false"},
@@ -605,64 +554,43 @@ class CardsAndConfigPhase1Tests(unittest.TestCase):
             with self.assertRaises(ValueError, msg=f"expected ValueError for {bad_kw!r}"):
                 BridgeConfig(**bad_kw)  # type: ignore[arg-type]
 
-    def test_web_app_config_aliases_and_backwards_compatibility(self):
-        from bridge.config import load_config
+    def test_web_app_config_and_removed_call_web_keys_rejected(self):
+        from bridge.config import ENV, load_config
+
+        for removed_env in (
+            "CALL_WEB_URL",
+            "CALL_WEB_LISTEN",
+            "CALL_WEB_APP",
+            "CALL_HEVC_RECEIVE",
+            "VOIP_CALLS",
+        ):
+            self.assertNotIn(removed_env, ENV)
 
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             cfg_path = Path(tmp) / "config.toml"
-            base_env = {"TG_BOT_TOKEN": "123:tok", "WECHAT_TOKEN": "wx-tok"}
+            base_env = {"TG_API_ID": "1", "TG_API_HASH": "h", "TG_BOT_TOKEN": "123:tok", "WECHAT_TOKEN": "wx-tok"}
 
-            # 1) Legacy CALL_WEB_* env vars still work seamlessly
-            cfg_old = load_config(cfg_path, {
+            cfg = load_config(cfg_path, {
                 **base_env,
-                "CALL_WEB_URL": "https://legacy.example.com/",
-                "CALL_WEB_LISTEN": "127.0.0.1:9001",
-                "CALL_WEB_APP": "legacyapp",
-            })
-            self.assertEqual(cfg_old.bridge.web_app_url, "https://legacy.example.com")
-            self.assertEqual(cfg_old.bridge.web_app_listen, "127.0.0.1:9001")
-            self.assertEqual(cfg_old.bridge.web_app_name, "legacyapp")
-            self.assertEqual(cfg_old.bridge.call_web_url, "https://legacy.example.com")
-            self.assertEqual(cfg_old.bridge.call_web_app, "legacyapp")
-
-            # 2) New WEB_APP_* env vars override legacy CALL_WEB_* when both are set
-            cfg_both = load_config(cfg_path, {
-                **base_env,
-                "CALL_WEB_URL": "https://legacy.example.com",
-                "CALL_WEB_LISTEN": "127.0.0.1:9001",
-                "CALL_WEB_APP": "legacyapp",
                 "WEB_APP_URL": "https://new.example.com/",
                 "WEB_APP_LISTEN": "127.0.0.1:9002",
                 "WEB_APP_NAME": "newapp",
             })
-            self.assertEqual(cfg_both.bridge.web_app_url, "https://new.example.com")
-            self.assertEqual(cfg_both.bridge.web_app_listen, "127.0.0.1:9002")
-            self.assertEqual(cfg_both.bridge.web_app_name, "newapp")
+            self.assertEqual(cfg.bridge.web_app_url, "https://new.example.com")
+            self.assertEqual(cfg.bridge.web_app_listen, "127.0.0.1:9002")
+            self.assertEqual(cfg.bridge.web_app_name, "newapp")
 
-            # 3) Legacy TOML keys load and are overridden by new TOML keys or env vars
-            cfg_path.write_text(
-                '[bridge]\ncall_web_url = "https://toml-old.example.com"\n'
-                'call_web_listen = "127.0.0.1:9100"\ncall_web_app = "tomlold"\n',
-                encoding="utf-8",
-            )
-            cfg_toml_old = load_config(cfg_path, base_env)
-            self.assertEqual(cfg_toml_old.bridge.web_app_url, "https://toml-old.example.com")
-            self.assertEqual(cfg_toml_old.bridge.web_app_listen, "127.0.0.1:9100")
-            self.assertEqual(cfg_toml_old.bridge.web_app_name, "tomlold")
-
-            cfg_path.write_text(
-                '[bridge]\ncall_web_url = "https://toml-old.example.com"\n'
-                'web_app_url = "https://toml-new.example.com"\n'
-                'web_app_name = "tomlnew"\n',
-                encoding="utf-8",
-            )
-            cfg_toml_new = load_config(cfg_path, base_env)
-            self.assertEqual(cfg_toml_new.bridge.web_app_url, "https://toml-new.example.com")
-            self.assertEqual(cfg_toml_new.bridge.web_app_name, "tomlnew")
-
-            # Legacy env var overrides new TOML key (env always beats file)
-            cfg_env_wins = load_config(cfg_path, {**base_env, "CALL_WEB_URL": "https://env-override.example.com"})
-            self.assertEqual(cfg_env_wins.bridge.web_app_url, "https://env-override.example.com")
+            for key, val in (
+                ("call_web_url", '"https://toml-old.example.com"'),
+                ("call_web_listen", '"127.0.0.1:9100"'),
+                ("call_web_app", '"tomlold"'),
+                ("call_hevc_receive", "true"),
+                ("voip_calls", "false"),
+            ):
+                p = Path(tmp) / f"{key}.toml"
+                p.write_text(f"[bridge]\n{key} = {val}\n", encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "unknown keys"):
+                    load_config(p, base_env)
 
     def test_article_fetcher_httpx_fallback_sets_trust_env_false(self):
         created_kw = []

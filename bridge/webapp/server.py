@@ -2,7 +2,6 @@
 
 Hosts all browser / Telegram Mini App features behind a single loopback HTTP listener (`web_app_listen`)
 and public HTTPS reverse proxy (`web_app_url`):
-  - Real-time WeChat voice/video calls (`calls.py`)
   - Combined chat-history viewer (`history.py`)
   - WeChat Moments viewer (`moments.py`)
   - WeChat Favorites browser & editor (`favorites.py`)
@@ -38,7 +37,6 @@ from .auth import (
     READER_PREFIX,
     RED_PACKET_PREFIX,
 )
-from .calls import CallSession, CallsWebMixin
 from .contacts import _CONTACT_CACHE_TTL, ContactsWebMixin
 from .directory import (
     _DIRECTORY_CACHE_TTL,
@@ -106,7 +104,6 @@ async def _gzip_middleware(request: web.Request, handler):
 
 
 class WebApp(
-    CallsWebMixin,
     HistoryWebMixin,
     MomentsWebMixin,
     FavoritesWebMixin,
@@ -128,13 +125,6 @@ class WebApp(
         self.host = host.strip("[]")
         self.port = int(port)
         self.app_name = app_name
-        # web token -> ("call", call_id) | ("invite", invitation_id) | ("dial", dial_id)
-        self.tokens: dict[str, tuple[str, str]] = {}
-        self.clients: dict[str, set[web.WebSocketResponse]] = {}  # web token -> open pages
-        self._ws_visible: dict[web.WebSocketResponse, bool] = {}  # page ws -> !document.hidden
-        self.sessions: dict[str, CallSession] = {}  # call_id -> session
-        self.page_diags: dict[str, dict[str, object]] = {}  # web token -> latest client audio diag
-        self._ready_holds: int = 0
         self._tasks: set[asyncio.Task] = set()
         self._runner: web.AppRunner | None = None
         self.bound_port = self.port
@@ -245,8 +235,6 @@ class WebApp(
         app.router.add_get(p + "/", self._page)
         if p:
             app.router.add_get(p, self._page)
-        app.router.add_get(p + "/call/{token}", self._page)
-        app.router.add_get(p + "/worklet.js", self._worklet)
         app.router.add_get(p + "/read/{aid}", self._read)
         app.router.add_get(p + "/history/{hid}", self._history_page)
         app.router.add_post(p + "/history/{hid}/data", self._history_data)
@@ -287,7 +275,6 @@ class WebApp(
         app.router.add_post(p + "/me/{eid}/cover", self._me_set_cover)
         app.router.add_get(p + "/me/{eid}/qr", self._me_qr)
         app.router.add_post(p + "/me/{eid}/qr/reset", self._me_qr_reset)
-        app.router.add_get(p + "/ws", self._ws)
         app.router.add_get(p + "/healthz", self._health)
         return app
 
@@ -305,8 +292,6 @@ class WebApp(
 
     async def stop(self) -> None:
         self._bg_prewarm_enabled = False
-        for sess in list(self.sessions.values()):
-            await sess.close()
         pending: list[asyncio.Task] = [
             *self._tasks,
             *self._article_fetches.values(),
@@ -345,9 +330,6 @@ class WebApp(
         self._own_avatar_inflight.clear()
         self._own_cover_inflight.clear()
         await self.article_fetcher.close()
-        for conns in list(self.clients.values()):
-            for ws in list(conns):
-                await ws.close()
         if self._runner is not None:
             await self._runner.cleanup()
             self._runner = None
@@ -437,10 +419,7 @@ class WebApp(
         if self._prune_share_drafts(now=cur, max_age=_MOMENT_SHARE_DRAFT_IDLE_TTL):
             evicted = True
 
-        active_calls = bool(self.sessions) or any(self.clients.values())
-        is_idle = (not active_calls) and (
-            self._last_web_access_at <= 0.0 or (cur - self._last_web_access_at) >= idle_seconds
-        )
+        is_idle = self._last_web_access_at <= 0.0 or (cur - self._last_web_access_at) >= idle_seconds
         if is_idle:
             if self._moments_media_cache or self._moments_media_cache_bytes:
                 self._moments_media_cache.clear()
@@ -667,7 +646,11 @@ class WebApp(
             return self._red_packet_shell(start[len(RED_PACKET_PREFIX):])
         if start.startswith(ME_PREFIX):  # Personal profile (Me) hub shares the Mini App's single URL
             return self._me_shell(start[len(ME_PREFIX):])
-        return self._call_page_response()
+        return web.Response(
+            status=404,
+            text="请从 Telegram 机器人内打开对应的 Mini App 页面",
+            headers={"Cache-Control": "no-store"},
+        )
 
     def _spawn(self, coro) -> None:
         task = asyncio.create_task(coro)

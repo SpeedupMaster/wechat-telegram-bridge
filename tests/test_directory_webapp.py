@@ -1973,12 +1973,13 @@ class DirectoryMiniAppTests(unittest.IsolatedAsyncioTestCase):
         res = subprocess.run([sys.executable, "-OO", "-c", code], capture_output=True, text=True)
         self.assertEqual(res.returncode, 0, res.stderr)
 
-        # 2) Serving every Mini App shell + call page + worklet renders valid UTF-8 with CSP nonce & bounded byte cache
+        # 2) Serving every Mini App shell renders valid UTF-8 with CSP nonce & bounded byte cache
         web_assets.clear_web_cache()
         self.assertEqual(web_assets.web_cache_bytes(), 0)
+        for removed_path in ("/", "/worklet.js"):
+            async with self.http.get(f"{self.base}{removed_path}") as r404:
+                self.assertEqual(r404.status, 404, removed_path)
         paths = (
-            "/",
-            "/worklet.js",
             "/history/12345678",
             "/moments/feed",
             "/favorites/all",
@@ -1993,14 +1994,10 @@ class DirectoryMiniAppTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(r.status, 200, path)
                 body = await r.text()
                 self.assertTrue(body, path)
-                if path == "/worklet.js":
-                    self.assertIn("registerProcessor", body)
-                else:
-                    csp = r.headers.get("Content-Security-Policy", "")
-                    self.assertIn("script-src 'nonce-", csp, path)
-                    self.assertNotIn("__NONCE__", body, path)
-                    self.assertNotIn("__CFG__", body, path)
-                    self.assertNotIn("__WORKLET__", body, path)
+                csp = r.headers.get("Content-Security-Policy", "")
+                self.assertIn("script-src 'nonce-", csp, path)
+                self.assertNotIn("__NONCE__", body, path)
+                self.assertNotIn("__CFG__", body, path)
             self.assertLessEqual(len(web_assets._WEB_BYTES_CACHE), web_assets._WEB_BYTES_CACHE_MAX_ITEMS)
             self.assertLessEqual(web_assets.web_cache_bytes(), web_assets._WEB_BYTES_CACHE_MAX_BYTES)
 
@@ -2097,18 +2094,7 @@ class DirectoryMiniAppTests(unittest.IsolatedAsyncioTestCase):
         self.assertGreater(web_assets.web_cache_bytes(), 0)
         trim_mock.assert_called_once()
 
-        # 2) Active call session blocks idle cache wipe even past idle_seconds
-        app.sessions["active-call"] = object()  # type: ignore[assignment]
-        try:
-            with patch.object(srv_mod, "schedule_trim_memory"):
-                await app.prune_idle_caches(idle_seconds=600.0, now=access_ts + 700.0)
-            self.assertIn(("p1", 0, "full"), app._moments_media_cache)
-            self.assertFalse(fake_sess.closed)
-            self.assertGreater(web_assets.web_cache_bytes(), 0)
-        finally:
-            app.sessions.pop("active-call", None)
-
-        # 3) Once idle with no active calls, all heavy caches + web template bytes + idle fetcher + shrink_memory run
+        # 2) Once idle past idle_seconds, all heavy caches + web template bytes + idle fetcher + shrink_memory run
         shrink_calls: list[int] = []
         with (
             patch.object(srv_mod, "schedule_trim_memory") as trim_idle,
@@ -3059,7 +3045,7 @@ async function runContactEmbeddedScenario(contactJs) {
         return {ok: true, status: 200, json: async () => ({ticket: 'ct1', contact: contactPayload, allLabels: []})};
       }
       if (bodyObj.action === 'start_call') {
-        return {ok: true, status: 200, json: async () => ({ticket: 'ct1', ok: true, pageUrl: '/wxcall/call/tok1?h=h1'})};
+        return {ok: true, status: 200, json: async () => ({ticket: 'ct1', ok: true, nativeVoip: true, closeApp: true})};
       }
       throw new Error('Unexpected contact fetch action: ' + bodyObj.action);
     },
@@ -3092,7 +3078,7 @@ async function runContactEmbeddedScenario(contactJs) {
     'Expected contact_profile_navigate for Moments, got: ' + JSON.stringify(parentMsgs),
   );
 
-  // 3) Starting a call delegates top-level navigation to parent with keepBack: false
+  // 3) Starting a native VoIP call requests Mini App close via parent postMessage
   parentMsgs.length = 0;
   const callBtn = findAll(byId.main, '.hero-act-btn').find(b => b.children.some(ch => ch.textContent === '音视频通话'));
   assert(callBtn, 'Expected call button');
@@ -3103,8 +3089,8 @@ async function runContactEmbeddedScenario(contactJs) {
   await flushMicrotasks();
   assert.strictEqual(iframeNavigated, null, 'Embedded call start must not navigate iframe itself');
   assert(
-    parentMsgs.some(m => m.msg.eventType === 'contact_profile_navigate' && m.msg.eventData && m.msg.eventData.keepBack === false && m.msg.eventData.url.includes('/wxcall/call/tok1')),
-    'Expected contact_profile_navigate for call, got: ' + JSON.stringify(parentMsgs),
+    parentMsgs.some(m => m.msg.eventType === 'web_app_close'),
+    'Expected web_app_close for native VoIP call, got: ' + JSON.stringify(parentMsgs),
   );
 
   // 4) Mutating contact (star toggle) notifies parent with contact_profile_dirty

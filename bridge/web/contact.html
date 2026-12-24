@@ -2509,26 +2509,13 @@
     if (!c || !c.canCall || state.busyAction) return;
     haptic('light');
     state.busyAction = true;
-    showToast(
-      c.nativeVoipCall
-        ? (callType === 'video' ? '正在发起原生视频呼叫…' : '正在发起原生语音呼叫…')
-        : (callType === 'video' ? '正在打开视频通话…' : '正在打开语音通话…')
-    );
+    showToast(callType === 'video' ? '正在发起原生视频呼叫…' : '正在发起原生语音呼叫…');
     try {
       var res = await apiCall({action: 'start_call', callType: callType, name: c.displayName || c.id});
       closeModal();
       if (res.nativeVoip) {
         if (res.message) showToast(res.message);
         if (res.closeApp !== false) closeMiniAppAfterVoip();
-        return;
-      }
-      if (res.pageUrl) {
-        var callDest = res.pageUrl + (inTg ? location.hash : '');
-        if (embedded && postTg('contact_profile_navigate', {url: callDest, keepBack: false})) return;
-        if (inTg) postTg('web_app_setup_back_button', {is_visible: false});
-        location.href = callDest;
-      } else if (res.callUrl) {
-        openExternalTgLink(res.callUrl);
       }
     } catch (e) {
       showToast(e.message || '发起通话失败');

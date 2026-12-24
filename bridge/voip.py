@@ -214,7 +214,7 @@ class VoipMixin:
 
     @property
     def voip_enabled(self) -> bool:
-        if not self.cfg.telegram.has_mtproto or not self.cfg.bridge.voip_calls:
+        if not self.cfg.telegram.has_mtproto:
             return False
         saved = self.store.get("voip_enabled")
         if saved == "0":
@@ -1780,12 +1780,6 @@ class VoipMixin:
             return True
         if any(s.readied and not s.closed for s in self._voip_sessions.values()):
             return True
-        web = getattr(self, "web_app", None)
-        if web is not None:
-            if getattr(web, "_ready_holds", 0) > 0:
-                return True
-            if any(s.readied and not s.closed for s in web.sessions.values()):
-                return True
         return False
 
     async def _withdraw_call_readiness(self) -> None:
@@ -1857,11 +1851,7 @@ class VoipMixin:
                     _VOIP_H264_QUALITY_TIERS["720p"],
                 )
             send_codecs = ["h264", "jpeg"]
-            rx_codecs = (
-                ["h265", "h264", "jpeg"]
-                if getattr(self.cfg.bridge, "call_hevc_receive", False)
-                else ["h264", "jpeg"]
-            )
+            rx_codecs = ["h264", "jpeg"]
             raw_w = _clamp(hc.get("maxWidth"), 64, 1920, long_cap)
             raw_h = _clamp(hc.get("maxHeight"), 64, 1920, short_cap)
             if raw_w >= raw_h:

@@ -280,10 +280,6 @@ class ReaderWebTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(ART_URL, text)
         self.assertNotIn("retry=1", text)
 
-    def test_call_tokens_never_look_like_reader_links(self):
-        with mock.patch("bridge.webapp.calls.secrets.token_urlsafe", side_effect=["r_abc", "r_def", "callTok"]):
-            self.assertEqual(self.web._new_token("call", "c1"), "callTok")
-
     async def test_reader_page(self):
         aid = self.b.store.article_id(NOTE_URL)
         calls = []
@@ -309,15 +305,9 @@ class ReaderWebTests(unittest.IsolatedAsyncioTestCase):
             s3, _, t3 = await get(f"/?tgWebAppStartParam=r_{aid}")
             self.assertEqual((s3, len(calls)), (200, 1))
             self.assertIn("第一段", t3)
-            # The call page itself redirects r_ start parameters in the browser.
-            _, _, call_page = await get("/")
-            self.assertIn("'/read/'", call_page)
-            # ... from <head>, before the call page's styles or UI exist, so the call screen never flashes.
-            head_redirect = call_page.index("window.__wxReader = true")
-            self.assertLess(head_redirect, call_page.index("<style>"))
-            self.assertLess(head_redirect, call_page.index("<body"))
-            self.assertIn('(window.__wxReader) return;', call_page)
-            self.assertNotIn("__CFG__", call_page)
+            # Without a recognized start parameter, root returns 404 (no web call page).
+            s_root, _, _ = await get("/")
+            self.assertEqual(s_root, 404)
             s4, _, t4 = await get("/read/unknownid123")
             self.assertEqual(s4, 404)
             self.assertIn("链接已失效", t4)

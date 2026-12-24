@@ -21,9 +21,7 @@ from tests.fakes import (
     FakeUser,
     _CallbackEvent,
     _FakeCallsSocket,
-    _FakeMediaSocket,
     _button_texts,
-    _button_urls,
     _init_data,
     tg_event,
 )
@@ -132,13 +130,13 @@ class CallBridgeTests(unittest.IsolatedAsyncioTestCase):
         })
         self.assertIn("已在 Telegram 拒接", call_msg.text)
 
-    async def test_call_command_needs_call_page(self):
+    async def test_call_command_needs_voip_account(self):
         self.daemon.add_thread("wxid_alice", "Alice")
         self.b.store.link("wxid_alice", -700, "Alice")
         self.b.wx_ready = True
-        self.assertIsNone(self.b.web_app)
+        self.assertFalse(self.b.voip_ready)
         await self.b.on_tg_message(tg_event(-700, 10, "/call"))
-        self.assertIn("WEB_APP_URL", self.b.bot.sent[-1].text)
+        self.assertIn("/voip", self.b.bot.sent[-1].text)
 
     async def test_call_lifecycle_updates_and_pending_cancelled(self):
         self.daemon.add_thread("wxid_bob", "Bob")
@@ -1185,1156 +1183,6 @@ class CallBridgeTests(unittest.IsolatedAsyncioTestCase):
             await server.wait_closed()
 
 
-class CallWebTests(unittest.IsolatedAsyncioTestCase):
-    async def asyncSetUp(self):
-        import aiohttp
-        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
-        cfg = Config(WeChatConfig(token="secret-token"), TelegramConfig(api_id=1, api_hash="x", bot_token="123:abc"),
-                     BridgeConfig(create_interval_seconds=0, sync_avatar=False,
-                                  web_app_url="http://127.0.0.1/wxcall", web_app_listen="127.0.0.1:0"),
-                     Path(self.tmp.name) / "config.toml")
-        self.daemon = FakeDaemon()
-        self.b = Bridge(cfg, user_client=FakeUser(), bot_client=FakeBot())
-        await self.b.wx.http.aclose()
-        self.b.wx.http = httpx.AsyncClient(transport=httpx.MockTransport(self.daemon.handler),
-                                           headers={"Authorization": "Bearer secret-token"})
-        self.b.wx._poll_initial_delay = 0.0
-        self.b.wx._avatar_poll_interval = 0.0
-        self.b._bot_pair_wait = 0.0
-        self.b.bot_input = object()
-        self.b.bot_me = SimpleNamespace(username="mybot")
-        self.b.tg_ready.set()
-        self.b.owner_id = 999
-        await self.b.wx.resolve_account()
-        self.sock = _FakeCallsSocket()
-        self.b._calls_sock = self.sock
-        self.media = _FakeMediaSocket()
-        self.media_calls: list[tuple[str, str, str]] = []
-
-        async def call_media(call_id, client_id, owner_token, timeout=10.0):
-            self.media_calls.append((call_id, client_id, owner_token))
-            return self.media, {"type": "media.ready", "protocolVersion": 3,
-                                "sendTracks": [{"media": "audio", "id": 1, "generation": 1, "direction": "send",
-                                                "format": {"sampleRate": 16000, "channels": 1, "frameMs": 20}}],
-                                "receiveTracks": [{"media": "audio", "id": 2, "generation": 1, "direction": "receive",
-                                                   "format": {"sampleRate": 16000, "channels": 1, "frameMs": 20}}]}
-
-        self.b.wx.call_media = call_media
-        await self.b.web_app.start()
-        self.http = aiohttp.ClientSession()
-        self.base = f"http://127.0.0.1:{self.b.web_app.bound_port}/wxcall"
-        await self.b.handle_call_event({
-            "type": "hello", "protocolVersion": 3, "clientId": "ctl-1", "conferenceInvitations": [],
-            "capabilities": {"directAudio": True, "conferenceJoin": True, "conferenceAudio": True},
-            "audioFormat": {"sampleRate": 16000, "channels": 1, "frameMs": 20},
-        })
-
-    async def asyncTearDown(self):
-        await self.http.close()
-        await self.b.close()
-        self.b.store.db.close()
-        self.tmp.cleanup()
-
-    async def _page(self, token: str, init_data: str = ""):
-        ws = await self.http.ws_connect(self.base + "/ws")
-        await ws.send_json({"type": "auth", "token": token, "initData": init_data})
-        return ws
-
-    async def _next(self, ws, mtype: str = "state", pred=lambda m: True, timeout: float = 2.0) -> dict:
-        import aiohttp
-        while True:
-            msg = await asyncio.wait_for(ws.receive(), timeout=timeout)
-            if msg.type != aiohttp.WSMsgType.TEXT:
-                if msg.type in (aiohttp.WSMsgType.CLOSE, aiohttp.WSMsgType.CLOSED):
-                    raise AssertionError("page socket closed")
-                continue
-            m = json.loads(msg.data)
-            if m.get("type") == mtype and pred(m):
-                return m
-
-    async def _until(self, cond, timeout: float = 2.0):
-        for _ in range(int(timeout / 0.01)):
-            if cond():
-                return
-            await asyncio.sleep(0.01)
-        raise AssertionError("condition not met")
-
-    def test_verify_init_data(self):
-        from bridge.webapp import verify_init_data
-        good = _init_data("123:abc", 999)
-        self.assertEqual(verify_init_data(good, "123:abc"), 999)
-        self.assertIsNone(verify_init_data(good, "123:other"))
-        self.assertIsNone(verify_init_data(good.replace("999", "998"), "123:abc"))
-        self.assertIsNone(verify_init_data(_init_data("123:abc", 999, auth_date=1000), "123:abc"))
-        self.assertIsNone(verify_init_data("", "123:abc"))
-        self.assertIsNone(verify_init_data("hash=abc&hash=def", "123:abc"))
-
-    async def test_page_served_under_prefix(self):
-        async with self.http.get(self.base + "/call/sometoken") as r:
-            self.assertEqual(r.status, 200)
-            body = await r.text()
-            self.assertEqual(r.headers.get("Referrer-Policy"), "no-referrer")
-        self.assertIn("registerProcessor('bridge-io'", body)
-        self.assertIn('"base": "/wxcall"', body)
-        self.assertNotIn("__CFG__", body)
-        self.assertNotIn("__WORKLET__", body)
-
-    async def test_answer_pending_call_relay_audio_mute_and_hangup(self):
-        import aiohttp
-        import struct
-        from bridge.wechat import WXCM_KIND_PCM_S16LE, decode_wxcm_frame
-        self.daemon.add_thread("wxid_alice", "Alice")
-
-        async def on_cmd(cmd):
-            if cmd["type"] == "call.ready" and cmd.get("ready"):
-                async def offered():
-                    await asyncio.sleep(0.01)
-                    await self.b.handle_call_event({"type": "call.offered", "offer": {
-                        "callId": "call-1", "revision": 3, "kind": "direct", "callType": "voice",
-                        "callerId": "wxid_alice"}})
-                asyncio.create_task(offered())
-            if cmd["type"] == "call.answer":
-                async def connected():
-                    await asyncio.sleep(0.01)
-                    await self.b.handle_call_event({"type": "call.state", "call": {
-                        "callId": "call-1", "revision": 4, "kind": "direct", "callType": "voice",
-                        "direction": "incoming", "state": "connected", "ownedByThisClient": True}})
-                asyncio.create_task(connected())
-                return {"type": "command.result", "status": "accepted", "callId": "call-1", "ownerToken": "own-1"}
-            return None
-
-        self.sock.on_command = on_cmd
-        await self.b.handle_call_event({"type": "call.pending", "offer": {
-            "callId": "call-1", "revision": 1, "kind": "direct", "callType": "voice",
-            "callerId": "wxid_alice", "phase": "waiting_for_ready"}})
-        msg = self.b.bot.sent[-1]
-        self.assertEqual(_button_texts(msg), ["📞 接听", "📵 拒接"])
-        self.assertEqual([len(row) for row in msg.kwargs["buttons"]], [1, 1])  # stacked, full width
-        url = _button_urls(msg)[0]
-        self.assertTrue(url.startswith("http://127.0.0.1/wxcall/call/"))
-        token = url.rsplit("/", 1)[1]
-
-        # A Mini App opened by somebody else is refused even with the right link
-        intruder = await self._page(token, _init_data("123:abc", 111))
-        fatal = await self._next(intruder, "fatal")
-        self.assertIn("本人", fatal["message"])
-        await intruder.close()
-
-        ws = await self._page(token, _init_data("123:abc", 999))
-        st = await self._next(ws)
-        self.assertEqual((st["phase"], st["name"], st["answerable"]), ("ringing", "Alice", True))
-
-        await ws.send_json({"type": "answer"})
-        await ws.send_json({"type": "answer"})  # double tap: ignored without an error on the page
-        seen = []
-        while True:
-            m = json.loads((await asyncio.wait_for(ws.receive(), timeout=2)).data)
-            seen.append(m["type"])
-            if m["type"] == "state" and m["phase"] == "active":
-                st = m
-                break
-        self.assertNotIn("error", seen)
-        self.assertTrue(st["mine"])
-        self.assertEqual(st["rate"], 16000)
-        self.assertEqual([c["type"] for c in self.sock.commands[:2]], ["call.ready", "call.answer"])
-        self.assertEqual(self.sock.commands[0]["scope"], {"kind": "offer", "callId": "call-1", "expectedRevision": 1})
-        self.assertEqual(self.sock.commands[1]["expectedRevision"], 3)
-        self.assertEqual(self.media_calls, [("call-1", "ctl-1", "own-1")])
-        self.assertEqual(self.media.sent[0], {"type": "track.start", "trackId": 1, "generation": 1})
-        self.assertIn("通话中（Telegram 接听）", msg.text)
-        self.assertEqual(_button_texts(msg), ["🎧 通话界面", "📴 挂断"])
-
-        # page -> WeChat (WXCM v3 binary frame)
-        pcm = struct.pack("<4h", 1, -1, 32767, -32768)
-        await ws.send_bytes(pcm)
-        await self._until(lambda: len(self.media.sent_bytes) >= 1)
-        chunk = decode_wxcm_frame(self.media.sent_bytes[0])
-        assert chunk is not None
-        self.assertEqual((chunk["kind"], chunk["trackId"], chunk["generation"]), (WXCM_KIND_PCM_S16LE, 1, 1))
-        self.assertEqual(chunk["payload"], pcm)
-
-        # WeChat -> page: track id header + PCM
-        self.media.queue.put_nowait({"type": "audio.chunk", "trackId": 2, "generation": 1, "sequence": 1,
-                                     "timestampMicros": 0, "pcm": b"\x01\x00\x02\x00"})
-        got = None
-        while got is None:
-            m = await asyncio.wait_for(ws.receive(), timeout=2)
-            if m.type == aiohttp.WSMsgType.BINARY:
-                got = m.data
-        self.assertEqual(got, struct.pack("<I", 2) + b"\x01\x00\x02\x00")
-        sess = self.b.web_app.sessions["call-1"]  # flow counters behind the "no sound" log lines
-        self.assertEqual((sess.rx_chunks, sess.rx_to_page, sess.tx_chunks), (1, 1, 1))
-
-        # mute -> call.mute; the daemon then moves the send track to a new generation
-        await ws.send_json({"type": "mute", "muted": True})
-        st = await self._next(ws, pred=lambda m: m.get("muted"))
-        self.assertEqual(self.sock.commands[-1], {"type": "call.mute", "callId": "call-1", "muted": True})
-        await self.b.handle_call_event({"type": "track.updated", "callId": "call-1", "track": {
-            "media": "audio", "id": 1, "generation": 2, "direction": "send",
-            "format": {"sampleRate": 16000, "channels": 1, "frameMs": 20}}})
-        self.assertEqual(self.media.sent[-1], {"type": "track.start", "trackId": 1, "generation": 2})
-        n_chunks = len(self.media.sent_bytes)
-        await ws.send_bytes(pcm)  # muted: dropped
-        await asyncio.sleep(0.05)
-        self.assertEqual(len(self.media.sent_bytes), n_chunks)
-
-        # hang up from the page
-        await ws.send_json({"type": "hangup"})
-        await self._until(lambda: self.sock.commands[-1]["type"] == "call.hangup")
-        self.assertEqual(self.sock.commands[-1]["expectedRevision"], 4)
-        await self._until(lambda: "已在 Telegram 挂断" in msg.text)
-        await self.b.handle_call_event({"type": "call.state", "call": {
-            "callId": "call-1", "revision": 6, "kind": "direct", "callType": "voice",
-            "direction": "incoming", "state": "ended", "ownedByThisClient": True}})
-        st = await self._next(ws, pred=lambda m: m["phase"] == "ended")
-        self.assertIn("已在 Telegram 挂断", msg.text)
-        self.assertIsNone(msg.kwargs["buttons"])
-        self.assertTrue(self.media.closed)
-        # readiness advertised for the pending offer is withdrawn once the call is over
-        self.assertEqual(self.sock.commands[-1]["type"], "call.ready")
-        self.assertFalse(self.sock.commands[-1]["ready"])
-        self.assertFalse(self.b.web_app.has_session("call-1"))
-        await ws.close()
-
-    async def test_unknown_token_video_call_and_answered_elsewhere(self):
-        ws = await self._page("nope-not-a-token")
-        fatal = await self._next(ws, "fatal")
-        self.assertIn("失效", fatal["message"])
-        await ws.close()
-
-        self.daemon.add_thread("wxid_bob", "Bob")
-        await self.b.handle_call_event({"type": "call.offered", "offer": {
-            "callId": "vid-1", "revision": 2, "kind": "direct", "callType": "video", "callerId": "wxid_bob"}})
-        self.assertEqual(_button_texts(self.b.bot.sent[-1]), ["📵 拒接"])  # video cannot be answered
-
-        await self.b.handle_call_event({"type": "call.offered", "offer": {
-            "callId": "v-2", "revision": 2, "kind": "direct", "callType": "voice", "callerId": "wxid_bob"}})
-        msg = self.b.bot.sent[-1]
-        token = _button_urls(msg)[0].rsplit("/", 1)[1]
-        ws = await self._page(token)  # plain browser: the link alone authorises
-        self.assertEqual((await self._next(ws))["phase"], "ringing")
-        await self.b.handle_call_event({"type": "call.state", "call": {
-            "callId": "v-2", "revision": 3, "kind": "direct", "callType": "voice",
-            "direction": "incoming", "state": "connected", "ownedByThisClient": False}})
-        st = await self._next(ws, pred=lambda m: m["phase"] != "ringing")
-        self.assertEqual(st["phase"], "elsewhere")
-        await ws.send_json({"type": "answer"})
-        err = await self._next(ws, "error")
-        self.assertIn("已在其他设备处理", err["message"])
-        self.assertEqual(self.sock.commands, [])
-        await ws.close()
-
-    async def test_reject_from_page(self):
-        self.daemon.add_thread("wxid_bob", "Bob")
-        await self.b.handle_call_event({"type": "call.offered", "offer": {
-            "callId": "r-1", "revision": 2, "kind": "direct", "callType": "voice", "callerId": "wxid_bob"}})
-        msg = self.b.bot.sent[-1]
-        ws = await self._page(_button_urls(msg)[0].rsplit("/", 1)[1])
-        await self._next(ws)
-        await ws.send_json({"type": "reject"})
-        st = await self._next(ws, pred=lambda m: m["phase"] == "ended")
-        self.assertIn("已在 Telegram 拒接", st["status"])
-        self.assertEqual([c["type"] for c in self.sock.commands], ["call.reject"])
-        self.assertIn("已在 Telegram 拒接", msg.text)
-        await ws.close()
-
-    async def test_join_group_call_and_auto_hangup_when_page_closes(self):
-        from bridge.webapp import calls as callweb
-        self.daemon.add_thread("123@chatroom", "Team", kind="group")
-
-        async def on_cmd(cmd):
-            if cmd["type"] == "call.join":
-                # The daemon reports the new call before the command result reaches us
-                await self.b.handle_call_event({"type": "call.state", "call": {
-                    "callId": "conf-1", "revision": 2, "kind": "conference", "callType": "voice",
-                    "direction": "outgoing", "state": "connected", "ownedByThisClient": True,
-                    "groupId": "123@chatroom", "participants": []}})
-                return {"type": "command.result", "status": "accepted", "callId": "conf-1", "ownerToken": "own-c"}
-            return None
-
-        self.sock.on_command = on_cmd
-        await self.b.handle_call_event({"type": "conference.invitations", "invitations": [
-            {"invitationId": "inv-1", "revision": 4, "groupId": "123@chatroom", "callerId": "wxid_a"}]})
-        msg = self.b.bot.sent[-1]
-        self.assertEqual(_button_texts(msg), ["📞 加入"])
-        token = _button_urls(msg)[0].rsplit("/", 1)[1]
-
-        ws = await self._page(token)
-        st = await self._next(ws)
-        self.assertEqual((st["phase"], st["joinable"], st["name"]), ("invite", True, "Team"))
-        await ws.send_json({"type": "join"})
-        st = await self._next(ws, pred=lambda m: m["phase"] == "active")
-        self.assertTrue(st["mine"])
-        self.assertEqual([c["type"] for c in self.sock.commands[:2]], ["call.ready", "call.join"])
-        self.assertEqual(self.sock.commands[0]["scope"], {"kind": "outgoing"})
-        self.assertEqual(self.sock.commands[1]["invitationRevision"], 4)
-        self.assertEqual(self.media_calls, [("conf-1", "ctl-1", "own-c")])
-        self.assertIn("微信群语音通话", msg.text)
-        self.assertIn("通话中（Telegram 接听）", msg.text)
-        self.assertEqual(_button_texts(msg), ["🎧 通话界面", "📴 挂断"])
-
-        # The invitation disappears once joined: the message keeps showing the call
-        await self.b.handle_call_event({"type": "conference.invitations", "invitations": []})
-        self.assertIn("通话中", msg.text)
-
-        # Closing the page hangs up after the grace period
-        callweb.DETACH_GRACE_SECONDS, saved = 0.05, callweb.DETACH_GRACE_SECONDS
-        try:
-            await ws.close()
-            await self._until(lambda: self.sock.commands[-1]["type"] == "call.hangup")
-        finally:
-            callweb.DETACH_GRACE_SECONDS = saved
-        self.assertEqual(self.sock.commands[-1]["callId"], "conf-1")
-        await self._until(lambda: "自动挂断" in msg.text)
-
-    async def test_reconnecting_page_takes_over_within_grace(self):
-        from bridge.webapp import calls as callweb
-        self.daemon.add_thread("wxid_alice", "Alice")
-
-        async def on_cmd(cmd):
-            if cmd["type"] == "call.answer":
-                return {"type": "command.result", "status": "accepted", "callId": "c-9", "ownerToken": "own-9"}
-            return None
-
-        self.sock.on_command = on_cmd
-        await self.b.handle_call_event({"type": "call.offered", "offer": {
-            "callId": "c-9", "revision": 2, "kind": "direct", "callType": "voice", "callerId": "wxid_alice"}})
-        token = _button_urls(self.b.bot.sent[-1])[0].rsplit("/", 1)[1]
-        ws = await self._page(token)
-        await self._next(ws)
-        await ws.send_json({"type": "answer"})
-        st = await self._next(ws, pred=lambda m: m["phase"] == "connecting")
-        self.assertTrue(st["mine"])
-        await self.b.handle_call_event({"type": "call.state", "call": {
-            "callId": "c-9", "revision": 3, "kind": "direct", "callType": "voice",
-            "direction": "incoming", "state": "connected", "ownedByThisClient": True}})
-        await self._next(ws, pred=lambda m: m["phase"] == "active")
-
-        callweb.DETACH_GRACE_SECONDS, saved = 0.3, callweb.DETACH_GRACE_SECONDS
-        try:
-            await ws.close()
-            ws2 = await self._page(token)
-            st = await self._next(ws2)
-            self.assertEqual((st["phase"], st["mine"]), ("active", False))
-            await ws2.send_json({"type": "attach"})
-            st = await self._next(ws2, pred=lambda m: m["mine"])
-            await asyncio.sleep(0.4)
-        finally:
-            callweb.DETACH_GRACE_SECONDS = saved
-        self.assertNotIn("call.hangup", [c["type"] for c in self.sock.commands])
-        self.assertTrue(self.b.web_app.has_session("c-9"))
-        await ws2.close()
-
-    # ---------------------------------------------------------------- outgoing calls
-    def _link_alice(self) -> int:
-        self.daemon.add_thread("wxid_alice", "Alice")
-        self.b.store.link("wxid_alice", -700, "Alice")
-        self.b.wx_ready = True
-        return -700
-
-    def _on_dial(self, call_id: str, *states: str):
-        async def on_cmd(cmd):
-            if cmd["type"] == "call.dial":
-                # The daemon reports the new call before the command result reaches us
-                for i, state in enumerate(states):
-                    await self.b.handle_call_event({"type": "call.state", "call": {
-                        "callId": call_id, "revision": i + 1, "kind": "direct", "callType": "voice",
-                        "direction": "outgoing", "state": state, "ownedByThisClient": True}})
-                return {"type": "command.result", "status": "accepted", "callId": call_id, "ownerToken": "own-" + call_id}
-            return None
-        self.sock.on_command = on_cmd
-
-    async def _call_card(self, chat: int):
-        await self.b.on_tg_message(tg_event(chat, 10, "/call"))
-        msg = self.b.bot.sent[-1]
-        return msg, _button_urls(msg)[0].rsplit("/", 1)[1]
-
-    async def test_dial_ring_and_cancel_from_page(self):
-        chat = self._link_alice()
-        self._on_dial("out-1", "dialing")
-        msg, token = await self._call_card(chat)
-        self.assertIn("微信语音通话", msg.text)
-        self.assertIn("呼叫：<b>Alice</b>", msg.text)
-        self.assertEqual(_button_texts(msg), ["📞 开始呼叫", "✖️ 取消"])
-        self.assertEqual(self.sock.commands, [])  # nothing is dialled until the page asks for it
-
-        ws = await self._page(token, _init_data("123:abc", 999))
-        st = await self._next(ws)
-        self.assertEqual((st["phase"], st["dialable"], st["name"], st["title"]), ("dial", True, "Alice", "微信语音通话"))
-        await ws.send_json({"type": "dial"})
-        await ws.send_json({"type": "dial"})  # double tap: dialled once
-        st = await self._next(ws, pred=lambda m: m["phase"] == "calling")
-        self.assertTrue(st["mine"])
-        self.assertEqual([c["type"] for c in self.sock.commands], ["call.ready", "call.dial"])
-        self.assertEqual(self.sock.commands[0]["scope"], {"kind": "outgoing"})
-        self.assertEqual(self.sock.commands[1]["target"], {"kind": "direct", "contactId": "wxid_alice"})
-        self.assertEqual(self.sock.commands[1]["callType"], "voice")
-        await self._until(lambda: "正在呼叫" in msg.text)
-        self.assertEqual(_button_texts(msg), ["🎧 通话界面", "📴 取消呼叫"])
-        self.assertEqual(_button_urls(msg)[0].rsplit("/", 1)[1], token)  # same link keeps working
-
-        await self.b.handle_call_event({"type": "call.state", "call": {
-            "callId": "out-1", "revision": 2, "kind": "direct", "callType": "voice",
-            "direction": "outgoing", "state": "ringing", "ownedByThisClient": True}})
-        self.assertIn("对方响铃中", msg.text)
-
-        await ws.send_json({"type": "hangup"})
-        await self._until(lambda: self.sock.commands[-1]["type"] == "call.cancel")
-        self.assertEqual(self.sock.commands[-1]["expectedRevision"], 2)
-        await self._until(lambda: "已在 Telegram 取消呼叫" in msg.text)
-        user_sent_before = len(self.b.user.sent)
-        user_del_before = len(self.b.user.deleted)
-        bot_del_before = len(self.b.bot.deleted)
-        await self.b.handle_call_event({"type": "call.state", "call": {
-            "callId": "out-1", "revision": 3, "kind": "direct", "callType": "voice",
-            "direction": "outgoing", "state": "ended", "ownedByThisClient": True}})
-        await self._next(ws, pred=lambda m: m["phase"] == "ended")
-        self.assertEqual(self.b.user.deleted[user_del_before:], [10])
-        self.assertEqual(self.b.bot.deleted[bot_del_before:], [msg.id])
-        self.assertEqual(len(self.b.user.sent) - user_sent_before, 1)
-        user_rec = self.b.user.sent[-1]
-        self.assertEqual(user_rec.chat, chat)
-        self.assertIn("微信语音通话", user_rec.text)
-        self.assertIn("呼叫：<b>Alice</b>", user_rec.text)
-        self.assertIn("已在 Telegram 取消呼叫", user_rec.text)
-        self.assertNotIn("buttons", user_rec.kwargs)
-        self.assertEqual(self.media_calls, [])
-        self.assertFalse(self.sock.commands[-1]["ready"])  # readiness withdrawn
-        await ws.close()
-
-    async def test_dial_connects_relays_audio_and_hangs_up(self):
-        chat = self._link_alice()
-        self._on_dial("out-2", "dialing", "ringing")
-        msg, token = await self._call_card(chat)
-        ws = await self._page(token)
-        await self._next(ws)
-        await ws.send_json({"type": "dial"})
-        await self._next(ws, pred=lambda m: m["phase"] == "calling")
-        await self._until(lambda: "对方响铃中" in msg.text)  # state that arrived before the command result
-
-        await self.b.handle_call_event({"type": "call.state", "call": {
-            "callId": "out-2", "revision": 3, "kind": "direct", "callType": "voice",
-            "direction": "outgoing", "state": "connected", "ownedByThisClient": True}})
-        st = await self._next(ws, pred=lambda m: m["phase"] == "active")
-        self.assertTrue(st["mine"])
-        self.assertEqual(self.media_calls, [("out-2", "ctl-1", "own-out-2")])
-        self.assertIn("通话中（Telegram 发起）", msg.text)
-        self.assertEqual(_button_texts(msg), ["🎧 通话界面", "📴 挂断"])
-
-        await self.b.on_bot_callback(_CallbackEvent(999, f"callhup:{self.b._active_calls['out-2']['token']}".encode()))
-        self.assertEqual(self.sock.commands[-1]["type"], "call.hangup")
-        self.assertIn("已在 Telegram 挂断", msg.text)
-        await ws.close()
-
-    async def test_dial_peer_status_rings_and_rejects(self):
-        chat = self._link_alice()
-        self._on_dial("out-ps", "dialing", "ringing")
-        msg, token = await self._call_card(chat)
-        ws = await self._page(token)
-        await self._next(ws)
-        await ws.send_json({"type": "dial"})
-        await self._next(ws, pred=lambda m: m["phase"] == "calling")
-        await self._until(lambda: "对方响铃中" in msg.text)
-
-        ps = {"type": "call.peer_status", "callId": "out-ps", "participantId": "wxid_alice"}
-        await self.b.handle_call_event({**ps, "status": {"code": 3, "kind": "acknowledged"}})
-        self.assertIn("对方手机已响铃", msg.text)
-        st = await self._next(ws, pred=lambda m: "对方手机已响铃" in m["status"])
-        self.assertEqual(st["phase"], "calling")
-        # A later call.state revision keeps the more precise ringing text
-        await self.b.handle_call_event({"type": "call.state", "call": {
-            "callId": "out-ps", "revision": 3, "kind": "direct", "callType": "voice",
-            "direction": "outgoing", "state": "ringing", "ownedByThisClient": True}})
-        self.assertIn("对方手机已响铃", msg.text)
-
-        user_sent_before = len(self.b.user.sent)
-        user_del_before = len(self.b.user.deleted)
-        bot_del_before = len(self.b.bot.deleted)
-        await self.b.handle_call_event({**ps, "status": {"code": 5, "kind": "rejected"}})
-        await self.b.handle_call_event({"type": "call.state", "call": {
-            "callId": "out-ps", "revision": 4, "kind": "direct", "callType": "voice",
-            "direction": "outgoing", "state": "ended", "ownedByThisClient": True}})
-        st = await self._next(ws, pred=lambda m: m["phase"] == "ended")
-        self.assertIn("对方已拒绝", st["status"])
-        self.assertEqual(self.b.user.deleted[user_del_before:], [10])
-        self.assertEqual(self.b.bot.deleted[bot_del_before:], [msg.id])
-        self.assertEqual(len(self.b.user.sent) - user_sent_before, 1)
-        user_rec = self.b.user.sent[-1]
-        self.assertIn("呼叫未接通（对方已拒绝）", user_rec.text)
-        # Events after the call ended change nothing
-        await self.b.handle_call_event({**ps, "status": {"code": 4, "kind": "left"}})
-        self.assertEqual(len(self.b.user.sent) - user_sent_before, 1)
-        self.assertIn("呼叫未接通（对方已拒绝）", user_rec.text)
-        await ws.close()
-
-    async def test_dial_unanswered_busy_cancel_and_expiry(self):
-        from bridge.webapp import calls as callweb
-        chat = self._link_alice()
-
-        # The other side never picks up
-        self._on_dial("out-3", "dialing", "ringing", "ended")
-        msg, token = await self._call_card(chat)
-        user_sent_before = len(self.b.user.sent)
-        user_del_before = len(self.b.user.deleted)
-        bot_del_before = len(self.b.bot.deleted)
-        ws = await self._page(token)
-        await self._next(ws)
-        await ws.send_json({"type": "dial"})
-        st = await self._next(ws, pred=lambda m: m["phase"] == "ended")
-        self.assertIn("呼叫未接通", st["status"])
-        await self._until(lambda: len(self.b.user.sent) > user_sent_before)
-        self.assertEqual(len(self.b.user.sent) - user_sent_before, 1)
-        self.assertIn("呼叫未接通", self.b.user.sent[-1].text)
-        self.assertEqual(self.b.user.deleted[user_del_before:], [10])
-        self.assertEqual(self.b.bot.deleted[bot_del_before:], [msg.id])
-        await ws.close()
-
-        # Busy: the error is shown and the card stays usable
-        async def busy(cmd):
-            if cmd["type"] == "call.dial":
-                return {"type": "command.result", "status": "error", "code": "busy"}
-            return None
-        self.sock.on_command = busy
-        self.sock.commands.clear()
-        msg, token = await self._call_card(chat)
-        ws = await self._page(token)
-        await self._next(ws)
-        await ws.send_json({"type": "dial"})
-        err = await self._next(ws, "error")
-        self.assertIn("其他未结束的通话", err["message"])
-        self.assertEqual([c["type"] for c in self.sock.commands], ["call.ready", "call.dial", "call.ready"])
-        self.assertFalse(self.sock.commands[-1]["ready"])
-        self.assertEqual(_button_texts(msg), ["📞 开始呼叫", "✖️ 取消"])
-
-        # Cancel button on the card: only the owner; deletes both `/call` and the bot card while ending the page
-        data = next(d for row in msg.kwargs["buttons"] for b in row
-                    if (d := getattr(getattr(b, "type", None), "data", None) or getattr(b, "data", None)))
-        self.assertTrue(data.startswith(b"dialx:"))
-        intruder = _CallbackEvent(111, data)
-        await self.b.on_bot_callback(intruder)
-        self.assertEqual(intruder.answers, [("只有桥接账号本人可以操作", True)])
-        user_del_before = len(self.b.user.deleted)
-        bot_del_before = len(self.b.bot.deleted)
-        await self.b.on_bot_callback(_CallbackEvent(999, data))
-        self.assertEqual(self.b.user.deleted[user_del_before:], [10])
-        self.assertEqual(self.b.bot.deleted[bot_del_before:], [msg.id])
-        st = await self._next(ws, pred=lambda m: m["phase"] == "ended")
-        self.assertIn("已取消", st["status"])
-        await ws.send_json({"type": "dial"})
-        err = await self._next(ws, "error")
-        self.assertIn("已取消或已过期", err["message"])
-        await ws.close()
-
-        # A new /call retires the previous live card; an unused card expires and deletes both `/call` and card
-        callweb.DIAL_REQUEST_TTL, saved = 0.5, callweb.DIAL_REQUEST_TTL
-        try:
-            first, _ = await self._call_card(chat)
-            user_del_before = len(self.b.user.deleted)
-            bot_del_before = len(self.b.bot.deleted)
-            second, second_tok = await self._call_card(chat)
-            self.assertIn("此链接已失效", first.text)
-            self.assertIsNone(first.kwargs["buttons"])
-            ws_exp = await self._page(second_tok)
-            await self._next(ws_exp)
-            await self._until(lambda: second.id in self.b.bot.deleted[bot_del_before:])
-            self.assertIn(10, self.b.user.deleted[user_del_before:])
-            st_exp = await self._next(ws_exp, pred=lambda m: m["phase"] == "ended")
-            self.assertIn("已过期", st_exp["status"])
-            await ws_exp.close()
-        finally:
-            callweb.DIAL_REQUEST_TTL = saved
-
-    def _team(self) -> int:
-        self.b._calls_caps = {**self.b._calls_caps, "conferenceCreate": True}
-        self.b.wx_ready = True
-        self.daemon.add_thread("123@chatroom", "Team", kind="group")
-        self.b.store.link("123@chatroom", -900, "Team")
-        self.daemon.group_members["123@chatroom"] = (
-            [{"id": "wxid_me", "displayName": "Me"},
-             {"id": "wxid_a", "displayName": "Alice"},
-             {"id": "wxid_b", "displayName": "Bob", "alias": "bobby"},
-             {"id": "wxid_c", "displayName": "Carol"}]
-            + [{"id": f"wxid_m{i:02}", "displayName": f"Member {i:02}"} for i in range(1, 12)])
-        return -900
-
-    async def _press(self, msg, label: str, user: int = 999):
-        data = next(d for row in msg.kwargs["buttons"] for b in row if label in b.text
-                    and (d := getattr(getattr(b, "type", None), "data", None) or getattr(b, "data", None)))
-        ev = _CallbackEvent(user, data)
-        await self.b.on_bot_callback(ev)
-        return ev
-
-    async def test_group_dial_member_picker_and_call(self):
-        chat = self._team()
-        # Our own WeChat ID is learned from GET /profile when opening the group dial picker, and left out of the picker
-        self.daemon.self_wxid = "wxid_me"
-
-        await self.b.on_tg_message(tg_event(chat, 10, "/call bobby"))
-        self.assertEqual(self.b._self_wxid, "wxid_me")
-        self.assertEqual(self.b.store.get("self_wxid"), "wxid_me")
-        msg = self.b.bot.sent[-1]
-        self.assertIn("微信群语音通话", msg.text)
-        self.assertIn("群：<b>Team</b>", msg.text)
-        self.assertIn("邀请（1 人）：Bob", msg.text)
-        texts = _button_texts(msg)
-        self.assertEqual(texts[:2], ["✅ Bob", "▫️ Alice"])  # matches first, ticked
-        self.assertNotIn("▫️ Me", texts)
-        self.assertIn("1/2", texts)
-        self.assertIn("📞 开始呼叫（1 人）", texts)
-        token = _button_urls(msg)[0].rsplit("/", 1)[1]
-
-        intruder = await self._press(msg, "Alice", user=111)
-        self.assertEqual(intruder.answers, [("只有桥接账号本人可以操作", True)])
-        await self._press(msg, "Alice")
-        self.assertIn("邀请（2 人）：Bob、Alice", msg.text)
-        await self._press(msg, "▶️")
-        self.assertIn("2/2", _button_texts(msg))
-        self.assertIn("▫️ Member 11", _button_texts(msg))
-        await self._press(msg, "◀️")
-
-        ws = await self._page(token)
-        st = await self._next(ws)
-        self.assertEqual((st["phase"], st["group"], st["dialable"], st["status"], st["title"]),
-                         ("dial", True, True, "将邀请 2 人", "微信群语音通话"))
-        await self._press(msg, "清空")
-        self.assertNotIn("开始呼叫", " ".join(_button_texts(msg)))
-        st = await self._next(ws, pred=lambda m: not m["dialable"])
-        await self._press(msg, "全选")
-        self.assertIn("邀请（14 人）", msg.text)
-        await self._press(msg, "清空")
-        await self._press(msg, "Bob")
-        await self._press(msg, "Alice")
-        st = await self._next(ws, pred=lambda m: m["status"] == "将邀请 2 人")
-
-        async def on_cmd(cmd):
-            if cmd["type"] == "call.dial":
-                await self.b.handle_call_event({"type": "call.invitation_result", "callId": "conf-o",
-                                                "requestId": cmd.get("requestId", "r"), "results": [
-                    {"contactId": "wxid_b", "status": "submitted", "verificationRequired": False},
-                    {"contactId": "wxid_a", "status": "rejected", "verificationRequired": False}]})
-                await self.b.handle_call_event({"type": "call.state", "call": {
-                    "callId": "conf-o", "revision": 2, "kind": "conference", "callType": "voice",
-                    "direction": "outgoing", "state": "connected", "ownedByThisClient": True,
-                    "groupId": "123@chatroom", "participants": [
-                        {"participantId": "p1", "contactId": "wxid_b", "membership": "joined"},
-                        {"participantId": "p2", "contactId": "wxid_a", "membership": "invited"}]}})
-                return {"type": "command.result", "status": "accepted", "callId": "conf-o", "ownerToken": "own-c"}
-            return None
-        self.sock.on_command = on_cmd
-        await ws.send_json({"type": "dial"})
-        st = await self._next(ws, pred=lambda m: m["phase"] == "active")
-        self.assertTrue(st["mine"])
-        self.assertTrue(st["group"])
-        dial = next(c for c in self.sock.commands if c["type"] == "call.dial")
-        self.assertEqual(dial["target"], {"kind": "conference", "groupId": "123@chatroom",
-                                          "invitees": ["wxid_b", "wxid_a"]})
-        self.assertEqual(self.media_calls, [("conf-o", "ctl-1", "own-c")])
-        await self._until(lambda: "群通话中（Telegram 发起）" in msg.text)
-        self.assertIn("邀请（2 人）：Bob、Alice", msg.text)
-        self.assertIn("已加入：1 人", msg.text)
-        self.assertIn("邀请异常：Alice（被拒绝）", msg.text)
-        self.assertEqual(_button_texts(msg), ["🎧 通话界面", "📴 挂断"])
-
-        await ws.send_json({"type": "hangup"})
-        await self._until(lambda: self.sock.commands[-1]["type"] == "call.hangup")  # leave, not cancel
-        await ws.close()
-
-    async def test_group_call_invites_more_members(self):
-        chat = self._team()
-        self.b._calls_caps = {**self.b._calls_caps, "conferenceInvite": True}
-        self.b._self_wxid = "wxid_me"
-        await self.b.on_tg_message(tg_event(chat, 10, "/call bobby"))
-        card = self.b.bot.sent[-1]
-        token = _button_urls(card)[0].rsplit("/", 1)[1]
-        ws = await self._page(token)
-        await self._next(ws)
-
-        def state(rev, st, participants):
-            return {"type": "call.state", "call": {
-                "callId": "conf-i", "revision": rev, "kind": "conference", "callType": "voice",
-                "direction": "outgoing", "state": st, "ownedByThisClient": True, "groupId": "123@chatroom",
-                "participants": participants}}
-
-        async def on_cmd(cmd):
-            if cmd["type"] == "call.dial":
-                await self.b.handle_call_event(state(1, "connected", [
-                    {"participantId": "p1", "contactId": "wxid_b", "membership": "joined"}]))
-                return {"type": "command.result", "status": "accepted", "callId": "conf-i", "ownerToken": "own-i"}
-            if cmd["type"] == "call.invite":
-                return {"type": "command.result", "status": "accepted", "callId": "conf-i"}
-            return None
-        self.sock.on_command = on_cmd
-        await ws.send_json({"type": "dial"})
-        await self._next(ws, pred=lambda m: m["phase"] == "active")
-        await self._until(lambda: "群通话中（Telegram 发起）" in card.text)
-        self.assertEqual(_button_texts(card), ["🎧 通话界面", "➕ 邀请更多人", "📴 挂断"])
-
-        intruder = await self._press(card, "邀请更多人", user=111)
-        self.assertEqual(intruder.answers, [("只有桥接账号本人可以操作", True)])
-        await self._press(card, "邀请更多人")
-        picker = self.b.bot.sent[-1]
-        self.assertIsNot(picker, card)
-        self.assertEqual(picker.kwargs.get("reply_to"), card.id)
-        self.assertIn("邀请加入群语音通话", picker.text)
-        self.assertIn("邀请：尚未选择", picker.text)
-        texts = _button_texts(picker)
-        self.assertNotIn("▫️ Bob", texts)  # already in the call
-        self.assertNotIn("▫️ Me", texts)
-        self.assertIn("▫️ Alice", texts)
-        self.assertNotIn("发送邀请", " ".join(texts))
-        await self._press(picker, "Alice")
-        await self._press(picker, "Carol")
-        self.assertIn("➕ 发送邀请（2 人）", _button_texts(picker))
-
-        await self._press(picker, "发送邀请")
-        invite = self.sock.commands[-1]
-        self.assertEqual(invite, {**invite, "type": "call.invite", "callId": "conf-i",
-                                  "contactIds": ["wxid_a", "wxid_c"]})
-        self.assertIn("已邀请 2 人", picker.text)
-        self.assertIsNone(picker.kwargs["buttons"])
-        self.assertIn("邀请（3 人）：Bob、Alice、Carol", card.text)
-
-        await self.b.handle_call_event({"type": "call.invitation_result", "callId": "conf-i", "results": [
-            {"contactId": "wxid_a", "status": "submitted", "verificationRequired": False},
-            {"contactId": "wxid_c", "status": "submitted", "verificationRequired": True}]})
-        self.assertIn("邀请异常：Carol（需要验证）", card.text)
-
-        # A pending invitation is left out of the next list; a failed one can be retried
-        await self._press(card, "邀请更多人")
-        picker = self.b.bot.sent[-1]
-        texts = _button_texts(picker)
-        self.assertNotIn("▫️ Alice", texts)
-        self.assertIn("▫️ Carol", texts)
-
-        async def refuse(cmd):
-            if cmd["type"] == "call.invite":
-                return {"type": "command.result", "status": "error", "code": "not_owner"}
-            return None
-        self.sock.on_command = refuse
-        await self._press(picker, "Carol")
-        await self._press(picker, "发送邀请")
-        self.assertIn("邀请失败", self.b.bot.sent[-1].text)
-        self.assertIn("➕ 发送邀请（1 人）", _button_texts(picker))  # still usable
-
-        # The call ends: the open list closes, `/call` & bot card are removed, and user posts the final record
-        user_sent_before = len(self.b.user.sent)
-        user_del_before = len(self.b.user.deleted)
-        bot_del_before = len(self.b.bot.deleted)
-        await self.b.handle_call_event(state(2, "ended", []))
-        await self._until(lambda: picker.kwargs["buttons"] is None)
-        self.assertIn("群通话已结束", picker.text)
-        await self._until(lambda: len(self.b.user.sent) > user_sent_before)
-        self.assertEqual(self.b.user.deleted[user_del_before:], [10])
-        self.assertEqual(self.b.bot.deleted[bot_del_before:], [card.id])
-        group_rec = self.b.user.sent[-1]
-        self.assertEqual(group_rec.chat, chat)
-        self.assertIn("微信群语音通话", group_rec.text)
-        self.assertIn("群：<b>Team</b>", group_rec.text)
-        self.assertIn("邀请（3 人）：Bob、Alice、Carol", group_rec.text)
-        self.assertIn("通话已结束", group_rec.text)
-        await ws.close()
-
-    async def test_group_dial_no_match_and_empty(self):
-        chat = self._team()
-        await self.b.on_tg_message(tg_event(chat, 10, "/call nobody"))
-        self.assertIn("没有匹配「nobody」的群成员", self.b.bot.sent[-1].text)
-        await self.b.on_tg_message(tg_event(chat, 11, "/call"))
-        msg = self.b.bot.sent[-1]
-        self.assertIn("邀请：尚未选择", msg.text)
-        self.assertNotIn("开始呼叫", " ".join(_button_texts(msg)))
-        self.daemon.group_members["123@chatroom"] = []
-        await self.b.on_tg_message(tg_event(chat, 12, "/call"))
-        self.assertIn("没有拿到群成员", self.b.bot.sent[-1].text)
-
-    async def test_call_command_refused_when_unavailable(self):
-        chat = self._link_alice()
-        self.daemon.add_thread("123@chatroom", "Team", kind="group")
-        self.b.store.link("123@chatroom", -701, "Team")
-        await self.b.on_tg_message(tg_event(-701, 10, "/call"))
-        self.assertIn("不支持发起微信群语音通话", self.b.bot.sent[-1].text)  # no conferenceCreate
-
-        self.daemon.add_thread("filehelper", "文件传输助手")
-        self.b.store.link("filehelper", -702, "文件传输助手")
-        await self.b.on_tg_message(tg_event(-702, 10, "/call"))
-        self.assertIn("文件传输助手和公众号不能接听微信电话", self.b.bot.sent[-1].text)
-
-        self.b._calls_caps = {}
-        await self.b.on_tg_message(tg_event(chat, 11, "/call"))
-        self.assertIn("不支持发起微信语音通话", self.b.bot.sent[-1].text)
-
-        self.b._calls_caps = {"directAudio": True}
-        self.b._calls_sock = None
-        await self.b.on_tg_message(tg_event(chat, 12, "/call"))
-        self.assertIn("通话信令未连接", self.b.bot.sent[-1].text)
-
-        self.b._calls_sock = self.sock
-        self.b.wx_ready = False
-        await self.b.on_tg_message(tg_event(chat, 13, "/call"))
-        self.assertIn("微信尚未登录", self.b.bot.sent[-1].text)
-        self.assertEqual(self.sock.commands, [])
-        self.assertEqual(self.b._dial_requests, {})
-
-    async def test_dial_cancel_deletes_command_and_card_across_modes_and_invite_picker(self):
-        # 1) Direct /call cancel removes both `/call` command and bot card.
-        chat = self._link_alice()
-        self.b._calls_caps = {
-            **self.b._calls_caps,
-            "directVideo": True, "conferenceCreate": True, "conferenceVideo": True, "conferenceInvite": True,
-        }
-        await self.b.on_tg_message(tg_event(chat, 30, "/call"))
-        card = self.b.bot.sent[-1]
-        user_del_before = len(self.b.user.deleted)
-        bot_del_before = len(self.b.bot.deleted)
-        await self._press(card, "取消")
-        self.assertEqual(self.b.user.deleted[user_del_before:], [30])
-        self.assertEqual(self.b.bot.deleted[bot_del_before:], [card.id])
-
-        # 2) Group /call picker cancel removes both `/call` command and picker card.
-        team_chat = self._team()
-        await self.b.on_tg_message(tg_event(team_chat, 31, "/call"))
-        picker = self.b.bot.sent[-1]
-        user_del_before = len(self.b.user.deleted)
-        bot_del_before = len(self.b.bot.deleted)
-        await self._press(picker, "取消")
-        self.assertEqual(self.b.user.deleted[user_del_before:], [31])
-        self.assertEqual(self.b.bot.deleted[bot_del_before:], [picker.id])
-
-        # 3) Userbot command delete failure falls back to bot deletion using bot-side cmd ID.
-        self.b._record_user_bot_pair(chat, 32, 432)
-        await self.b.on_tg_message(tg_event(chat, 32, "/call"))
-        card_fb = self.b.bot.sent[-1]
-        orig_user_del = self.b.user.delete_messages
-
-        async def fail_user_del(c, ids):
-            raise RuntimeError("user delete failed")
-
-        self.b.user.delete_messages = fail_user_del
-        bot_del_before = len(self.b.bot.deleted)
-        await self._press(card_fb, "取消")
-        self.assertEqual(self.b.bot.deleted[bot_del_before:], [432, card_fb.id])
-        self.b.user.delete_messages = orig_user_del
-
-        # 4) Bot-only mode deletes both `/call` command and bot card via bot.
-        self.b.bot_only = True
-        await self.b.on_tg_message(tg_event(chat, 33, "/call"))
-        card_bot = self.b.bot.sent[-1]
-        bot_del_before = len(self.b.bot.deleted)
-        await self._press(card_bot, "取消")
-        self.assertEqual(self.b.bot.deleted[bot_del_before:], [33, card_bot.id])
-        self.b.bot_only = False
-
-        # 5) Cancelling an in-call invite picker deletes ONLY the invite picker card, not the active call card.
-        await self.b.on_tg_message(tg_event(team_chat, 35, "/call bobby"))
-        call_card = self.b.bot.sent[-1]
-        call_token = _button_urls(call_card)[0].rsplit("/", 1)[1]
-        ws = await self._page(call_token)
-        await self._next(ws)
-
-        async def on_conf_cmd(cmd):
-            if cmd["type"] == "call.dial":
-                await self.b.handle_call_event({"type": "call.state", "call": {
-                    "callId": "conf-inv-1", "revision": 1, "kind": "conference", "callType": "voice",
-                    "direction": "outgoing", "state": "connected", "ownedByThisClient": True,
-                    "groupId": "123@chatroom",
-                    "participants": [{"participantId": "p1", "contactId": "wxid_b", "membership": "joined"}],
-                }})
-                return {"type": "command.result", "status": "accepted", "callId": "conf-inv-1", "ownerToken": "own-1"}
-            return None
-
-        self.sock.on_command = on_conf_cmd
-        await ws.send_json({"type": "dial"})
-        await self._next(ws, pred=lambda m: m["phase"] == "active")
-        await self._until(lambda: "群通话中（Telegram 发起）" in call_card.text)
-        await self._press(call_card, "邀请更多人")
-        inv_picker = self.b.bot.sent[-1]
-        self.assertNotEqual(inv_picker.id, call_card.id)
-        user_del_before = len(self.b.user.deleted)
-        bot_del_before = len(self.b.bot.deleted)
-        await self._press(inv_picker, "取消")
-        self.assertEqual(self.b.user.deleted[user_del_before:], [])
-        self.assertEqual(self.b.bot.deleted[bot_del_before:], [inv_picker.id])
-        self.assertNotIn(call_card.id, self.b.bot.deleted)
-        await ws.close()
-
-        # 6) Bot card delete failure falls back to editing card text to `已取消` without buttons.
-        await self.b.on_tg_message(tg_event(chat, 34, "/call"))
-        card_err = self.b.bot.sent[-1]
-        orig_bot_del = self.b.bot.delete_messages
-
-        async def fail_bot_del(c, ids):
-            raise RuntimeError("bot delete failed")
-
-        self.b.bot.delete_messages = fail_bot_del
-        await self._press(card_err, "取消")
-        self.assertIn("已取消", card_err.text)
-        self.assertIsNone(card_err.kwargs["buttons"])
-        self.b.bot.delete_messages = orig_bot_del
-
-    async def test_outgoing_call_end_deletes_command_and_reposts_as_user(self):
-        from bridge import tghtml
-
-        chat = self._link_alice()
-        self.b._calls_caps = {
-            **self.b._calls_caps,
-            "directVideo": True, "conferenceCreate": True, "conferenceVideo": True,
-        }
-
-        async def _dial_call(chat_id: int, cmd_id: int, cmd_text: str, call_id: str, *,
-                             call_type: str = "voice", connected: bool = True,
-                             kind: str = "direct", group_id: str | None = None,
-                             topic: int | None = None):
-            from tests.fakes import forum_event
-
-            async def on_cmd(cmd):
-                if cmd["type"] == "call.dial":
-                    call_payload = {
-                        "callId": call_id, "revision": 1, "kind": kind, "callType": call_type,
-                        "direction": "outgoing", "state": "connected" if connected else "ringing",
-                        "ownedByThisClient": True,
-                    }
-                    if group_id:
-                        call_payload["groupId"] = group_id
-                        call_payload["participants"] = []
-                    await self.b.handle_call_event({"type": "call.state", "call": call_payload})
-                    return {"type": "command.result", "status": "accepted", "callId": call_id,
-                            "ownerToken": "own-" + call_id}
-                return None
-
-            self.sock.on_command = on_cmd
-            ev = forum_event(chat_id, cmd_id, cmd_text, topic=topic) if topic is not None else tg_event(chat_id, cmd_id, cmd_text)
-            await self.b.on_tg_message(ev)
-            card = self.b.bot.sent[-1]
-            urls = _button_urls(card)
-            token = urls[1 if call_type == "video" and len(urls) > 1 else 0].rsplit("/", 1)[1]
-            ws = await self._page(token)
-            await self._next(ws)
-            await ws.send_json({"type": "dial"})
-            await self._next(ws, pred=lambda m: m["phase"] == ("active" if connected else "calling"))
-            return card, ws
-
-        # 1) Direct video /call connects, hangs up, ends via `ending` -> `ended`:
-        # deletes `/call` and bot card, reposts once as user with duration, silent=outgoing_silent,
-        # and suppresses both concurrent and late UpdateNewMessage self-echoes (even with `<Alice>`).
-        self.daemon.threads["wxid_alice"]["displayName"] = "<Alice>"
-        self.b.cfg.bridge.outgoing_silent = True
-        self.daemon.sends.clear()
-        card1, ws1 = await _dial_call(chat, 40, "/call", "out-v1", call_type="video", connected=True)
-        self.b._active_calls["out-v1"]["connected_at"] -= 65
-        await self.b.on_bot_callback(_CallbackEvent(999, f"callhup:{self.b._active_calls['out-v1']['token']}".encode()))
-
-        concurrent_echoes: list[int] = []
-
-        async def _concurrent_echo(sent):
-            # Simulate Telethon UpdateNewMessage delivering parsed plain text before send_message returns
-            plain, _ = tghtml.HTML.parse(sent.text)
-            concurrent_echoes.append(sent.id)
-            await self.b.on_tg_message(tg_event(sent.chat, sent.id, plain))
-
-        self.b.user.on_send = _concurrent_echo
-        user_sent_before = len(self.b.user.sent)
-        user_del_before = len(self.b.user.deleted)
-        bot_del_before = len(self.b.bot.deleted)
-        try:
-            await self.b.handle_call_event({"type": "call.state", "call": {
-                "callId": "out-v1", "revision": 2, "kind": "direct", "callType": "video",
-                "direction": "outgoing", "state": "ending", "ownedByThisClient": True}})
-            await self.b.handle_call_event({"type": "call.state", "call": {
-                "callId": "out-v1", "revision": 3, "kind": "direct", "callType": "video",
-                "direction": "outgoing", "state": "ended", "ownedByThisClient": True}})
-        finally:
-            self.b.user.on_send = None
-        await ws1.close()
-
-        self.assertEqual(self.b.user.deleted[user_del_before:], [40])
-        self.assertEqual(self.b.bot.deleted[bot_del_before:], [card1.id])
-        self.assertEqual(len(self.b.user.sent) - user_sent_before, 1)
-        rec1 = self.b.user.sent[-1]
-        self.assertEqual(rec1.chat, chat)
-        self.assertTrue(rec1.kwargs.get("silent"))
-        self.assertFalse(rec1.kwargs.get("link_preview"))
-        self.assertIn("📹 <b>微信视频通话</b>", rec1.text)
-        self.assertIn("呼叫：<b>&lt;Alice&gt;</b>", rec1.text)
-        self.assertIn("已在 Telegram 挂断", rec1.text)
-        self.assertIn("时长：<b>1:05</b>", rec1.text)
-        self.assertIn("<tg-time ", rec1.text)
-        self.assertEqual(concurrent_echoes, [rec1.id])
-        # Late UpdateNewMessage with the same message ID is also ignored
-        plain1, _ = tghtml.HTML.parse(rec1.text)
-        await self.b.on_tg_message(tg_event(chat, rec1.id, plain1))
-        self.assertEqual(self.daemon.sends, [])
-        self.daemon.threads["wxid_alice"]["displayName"] = "Alice"
-        self.b.cfg.bridge.outgoing_silent = False
-
-        # 2) Basic group: user command delete fails -> falls back to bot deletion with bot-side cmd ID,
-        # while the final call record is still posted by user and old bot card is deleted.
-        self.b._record_user_bot_pair(chat, 41, 441)
-        card2, ws2 = await _dial_call(chat, 41, f"/call@{self.b.bot_me.username}", "out-fb-del", connected=False)
-        orig_user_del = self.b.user.delete_messages
-
-        async def fail_user_del(c, ids):
-            raise RuntimeError("user delete failed")
-
-        self.b.user.delete_messages = fail_user_del
-        user_sent_before = len(self.b.user.sent)
-        bot_del_before = len(self.b.bot.deleted)
-        try:
-            await self.b.handle_call_event({"type": "call.state", "call": {
-                "callId": "out-fb-del", "revision": 2, "kind": "direct", "callType": "voice",
-                "direction": "outgoing", "state": "ended", "ownedByThisClient": True}})
-        finally:
-            self.b.user.delete_messages = orig_user_del
-        await ws2.close()
-        self.assertEqual(len(self.b.user.sent) - user_sent_before, 1)
-        self.assertEqual(self.b.bot.deleted[bot_del_before:], [441, card2.id])
-        self.assertIn("呼叫未接通", self.b.user.sent[-1].text)
-
-        # 3) Forum topics mode: reposted user call record targets the thread's topic via reply_to.
-        forum_id = -1009000000009
-        topic_id = 777
-        self.b.topics = True
-        self.b.forum_chat = forum_id
-        self.b.store.link_topic("wxid_alice", forum_id, topic_id, "Alice")
-        card3, ws3 = await _dial_call(forum_id, 42, "/call", "out-topic", connected=False, topic=topic_id)
-        user_sent_before = len(self.b.user.sent)
-        user_del_before = len(self.b.user.deleted)
-        bot_del_before = len(self.b.bot.deleted)
-        await self.b.handle_call_event({"type": "call.state", "call": {
-            "callId": "out-topic", "revision": 2, "kind": "direct", "callType": "voice",
-            "direction": "outgoing", "state": "ended", "ownedByThisClient": True}})
-        await ws3.close()
-        self.assertEqual(self.b.user.deleted[user_del_before:], [42])
-        self.assertEqual(self.b.bot.deleted[bot_del_before:], [card3.id])
-        self.assertEqual(len(self.b.user.sent) - user_sent_before, 1)
-        self.assertEqual(self.b.user.sent[-1].chat, forum_id)
-        self.assertEqual(self.b.user.sent[-1].kwargs.get("reply_to"), topic_id)
-        self.b.store.unlink_topic("wxid_alice")
-        self.b.topics = False
-        self.b.forum_chat = None
-
-        # 4) Bot-only mode: `/call` command is deleted via bot, while the final record stays on the bot card.
-        self.b.bot_only = True
-        card4, ws4 = await _dial_call(chat, 43, "/call", "out-botonly", connected=False)
-        user_sent_before = len(self.b.user.sent)
-        bot_del_before = len(self.b.bot.deleted)
-        await self.b.handle_call_event({"type": "call.state", "call": {
-            "callId": "out-botonly", "revision": 2, "kind": "direct", "callType": "voice",
-            "direction": "outgoing", "state": "ended", "ownedByThisClient": True}})
-        await ws4.close()
-        self.b.bot_only = False
-        self.assertEqual(len(self.b.user.sent), user_sent_before)
-        self.assertEqual(self.b.bot.deleted[bot_del_before:], [43])
-        self.assertNotIn(card4.id, self.b.bot.deleted)
-        self.assertIn("呼叫未接通", card4.text)
-        self.assertIsNone(card4.kwargs["buttons"])
-
-        # 5) User send failure falls back to editing the bot card without deleting it (command still removed).
-        card5, ws5 = await _dial_call(chat, 44, "/call", "out-send-err", connected=False)
-        orig_user_send = self.b.user.send_message
-
-        async def fail_user_send(*args, **kw):
-            raise RuntimeError("user send failed")
-
-        self.b.user.send_message = fail_user_send
-        user_del_before = len(self.b.user.deleted)
-        bot_del_before = len(self.b.bot.deleted)
-        try:
-            await self.b.handle_call_event({"type": "call.state", "call": {
-                "callId": "out-send-err", "revision": 2, "kind": "direct", "callType": "voice",
-                "direction": "outgoing", "state": "ended", "ownedByThisClient": True}})
-        finally:
-            self.b.user.send_message = orig_user_send
-        await ws5.close()
-        self.assertEqual(self.b.user.deleted[user_del_before:], [44])
-        self.assertEqual(self.b.bot.deleted[bot_del_before:], [])
-        self.assertIn("呼叫未接通", card5.text)
-        self.assertIsNone(card5.kwargs["buttons"])
-
-        # 6) Bot card delete failure after user repost still leaves user record and strips bot buttons.
-        card6, ws6 = await _dial_call(chat, 45, "/call", "out-botdel-err", connected=False)
-        orig_bot_del = self.b.bot.delete_messages
-
-        async def fail_bot_del(c, ids):
-            raise RuntimeError("bot delete failed")
-
-        self.b.bot.delete_messages = fail_bot_del
-        user_sent_before = len(self.b.user.sent)
-        user_del_before = len(self.b.user.deleted)
-        try:
-            await self.b.handle_call_event({"type": "call.state", "call": {
-                "callId": "out-botdel-err", "revision": 2, "kind": "direct", "callType": "voice",
-                "direction": "outgoing", "state": "ended", "ownedByThisClient": True}})
-        finally:
-            self.b.bot.delete_messages = orig_bot_del
-        await ws6.close()
-        self.assertEqual(self.b.user.deleted[user_del_before:], [45])
-        self.assertEqual(len(self.b.user.sent) - user_sent_before, 1)
-        self.assertIsNone(card6.kwargs["buttons"])
-
-        # 7) Calls WebSocket reconnect `hello` dropping an active outgoing call also cleans up & reposts as user.
-        card7, ws7 = await _dial_call(chat, 46, "/call", "out-hello-reset", connected=True)
-        user_sent_before = len(self.b.user.sent)
-        user_del_before = len(self.b.user.deleted)
-        bot_del_before = len(self.b.bot.deleted)
-        await self.b.handle_call_event({"type": "hello", "clientId": "ctl-2"})
-        await ws7.close()
-        self.assertEqual(self.b.user.deleted[user_del_before:], [46])
-        self.assertEqual(self.b.bot.deleted[bot_del_before:], [card7.id])
-        self.assertEqual(len(self.b.user.sent) - user_sent_before, 1)
-        self.assertIn("通话已结束", self.b.user.sent[-1].text)
-
-        # 8) Incoming call ending stays on the bot card (never reposted by user).
-        user_sent_before = len(self.b.user.sent)
-        await self.b.handle_call_event({"type": "call.offered", "offer": {
-            "callId": "in-stay-1", "revision": 1, "kind": "direct", "callType": "voice", "callerId": "wxid_alice"}})
-        in_card = self.b.bot.sent[-1]
-        await self.b.handle_call_event({"type": "call.state", "call": {
-            "callId": "in-stay-1", "revision": 2, "kind": "direct", "callType": "voice",
-            "direction": "incoming", "state": "ended", "ownedByThisClient": False}})
-        self.assertEqual(len(self.b.user.sent), user_sent_before)
-        self.assertNotIn(in_card.id, self.b.bot.deleted)
-        self.assertIn("来电已结束", in_card.text)
-        self.assertIsNone(in_card.kwargs["buttons"])
-
-    async def test_v45_state_exposes_direction_and_participant_status(self):
-        # 1) Direct dial token reports direction="outgoing"
-        chat = self._link_alice()
-        _, dial_tok = await self._call_card(chat)
-        st_dial = self.b.web_app._state(dial_tok, None)
-        self.assertEqual(st_dial["phase"], "dial")
-        self.assertEqual(st_dial["direction"], "outgoing")
-
-        # 2) Conference invite token reports direction="incoming"
-        self.daemon.add_thread("123@chatroom", "产品群", kind="group")
-        self.b.store.link("123@chatroom", -702, "👥 产品群")
-        await self.b.handle_call_event({"type": "conference.invitations", "invitations": [
-            {"invitationId": "inv-dir-1", "revision": 1, "groupId": "123@chatroom", "callerId": "wxid_alice"},
-        ]})
-        inv_tok = _button_urls(self.b.bot.sent[-1])[0].rsplit("/", 1)[1]
-        st_inv = self.b.web_app._state(inv_tok, None)
-        self.assertEqual(st_inv["phase"], "invite")
-        self.assertEqual(st_inv["direction"], "incoming")
-
-        # 3) Outgoing conference call exposes direction="outgoing" and participant status/membership
-        self.b._self_wxid = "wxid_me"
-        entry = self.b._new_call_entry(
-            "conf-dir-1", kind="conference", call_type="voice", caller_id="wxid_me",
-            caller_name="产品群", thread_id="123@chatroom", stage="ringing", revision=1,
-        )
-        entry["direction"] = "outgoing"
-        entry["participants"] = [
-            {"participantId": "1", "contactId": "wxid_me", "membership": "joined", "status": {"kind": "joined"}},
-            {"participantId": "2", "contactId": "wxid_alice", "membership": "invited", "status": {"kind": "acknowledged"}},
-            {"participantId": "3", "contactId": "wxid_bob", "membership": "left", "status": {"kind": "rejected"}},
-        ]
-        tok = self.b.web_app.token_for_call(entry)
-        st_conf = self.b.web_app._state(tok, None)
-        self.assertEqual(st_conf["direction"], "outgoing")
-        by_cid = {p["contactId"]: p for p in st_conf["participants"]}
-        self.assertEqual((by_cid["wxid_me"]["self"], by_cid["wxid_me"]["joined"]), (True, True))
-        self.assertEqual((by_cid["wxid_alice"]["membership"], by_cid["wxid_alice"]["status"]), ("invited", "acknowledged"))
-        self.assertEqual((by_cid["wxid_bob"]["membership"], by_cid["wxid_bob"]["status"]), ("left", "rejected"))
-
-
 class CallMediaSocketTests(unittest.IsolatedAsyncioTestCase):
     async def test_call_media_attach_and_audio_roundtrip(self):
         from aiohttp import WSMsgType, web
@@ -2505,587 +1353,6 @@ class CallMediaSocketTests(unittest.IsolatedAsyncioTestCase):
             await server.wait_closed()
 
 
-class CallConcurrencyAndCrashHardeningTests(unittest.IsolatedAsyncioTestCase):
-    async def asyncSetUp(self):
-        import aiohttp
-        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
-        cfg = Config(
-            WeChatConfig(token="secret-token"),
-            TelegramConfig(api_id=1, api_hash="x", bot_token="123:abc"),
-            BridgeConfig(
-                create_interval_seconds=0, sync_avatar=False,
-                web_app_url="http://127.0.0.1/wxcall", web_app_listen="127.0.0.1:0",
-            ),
-            Path(self.tmp.name) / "config.toml",
-        )
-        self.daemon = FakeDaemon()
-        self.b = Bridge(cfg, user_client=FakeUser(), bot_client=FakeBot())
-        await self.b.wx.http.aclose()
-        self.b.wx.http = httpx.AsyncClient(
-            transport=httpx.MockTransport(self.daemon.handler),
-            headers={"Authorization": "Bearer secret-token"},
-        )
-        self.b.bot_input = object()
-        self.b.bot_me = SimpleNamespace(username="mybot")
-        self.b.tg_ready.set()
-        self.b.wx_ready = True
-        self.b.owner_id = 999
-        await self.b.wx.resolve_account()
-        self.sock = _FakeCallsSocket()
-        self.b._calls_sock = self.sock
-        await self.b.web_app.start()
-        self.http = aiohttp.ClientSession()
-        self.base = f"http://127.0.0.1:{self.b.web_app.bound_port}/wxcall"
-        await self.b.handle_call_event({
-            "type": "hello", "protocolVersion": 3, "clientId": "ctl-race", "conferenceInvitations": [],
-            "capabilities": {"directAudio": True, "directVideo": True},
-            "audioFormat": {"sampleRate": 16000, "channels": 1, "frameMs": 20},
-        })
-
-    async def asyncTearDown(self):
-        await self.http.close()
-        await self.b.close()
-        self.b.store.db.close()
-        self.tmp.cleanup()
-
-    async def test_withdraw_readiness_does_not_revoke_inflight_answer_or_reject(self):
-        self.daemon.add_thread("wxid_alice", "Alice")
-        self.daemon.add_thread("wxid_bob", "Bob")
-
-        # Call A is pending (will be rejected) while Call B is simultaneously mid-answer awaiting call.offered
-        await self.b.handle_call_event({"type": "call.pending", "offer": {
-            "callId": "call-a", "revision": 1, "kind": "direct", "callType": "voice", "callerId": "wxid_alice"}})
-        await self.b.handle_call_event({"type": "call.pending", "offer": {
-            "callId": "call-b", "revision": 1, "kind": "direct", "callType": "voice", "callerId": "wxid_bob"}})
-
-        b_ready_sent = asyncio.Event()
-        release_b_offer = asyncio.Event()
-
-        async def on_cmd(cmd):
-            if cmd["type"] == "call.ready" and cmd.get("ready"):
-                cid = (cmd.get("scope") or {}).get("callId")
-                if cid == "call-a":
-                    await self.b.handle_call_event({"type": "call.offered", "offer": {
-                        "callId": "call-a", "revision": 2, "kind": "direct", "callType": "voice",
-                        "callerId": "wxid_alice"}})
-                elif cid == "call-b":
-                    b_ready_sent.set()
-                    async def deliver_b():
-                        await release_b_offer.wait()
-                        await self.b.handle_call_event({"type": "call.offered", "offer": {
-                            "callId": "call-b", "revision": 2, "kind": "direct", "callType": "voice",
-                            "callerId": "wxid_bob"}})
-                    asyncio.create_task(deliver_b())
-                return {"type": "command.result", "status": "accepted"}
-            if cmd["type"] == "call.answer":
-                return {"type": "command.result", "status": "accepted", "callId": "call-b", "ownerToken": "own-b"}
-            return {"type": "command.result", "status": "accepted"}
-
-        self.sock.on_command = on_cmd
-        entry_a = self.b._active_calls["call-a"]
-        entry_b = self.b._active_calls["call-b"]
-
-        ans_task = asyncio.create_task(self.b.web_app.answer(entry_b, None))
-        await asyncio.wait_for(b_ready_sent.wait(), timeout=2.0)
-
-        # Reject Call A while Call B is still awaiting offered_event (before Call B enters sessions)
-        await self.b._reject_call(entry_a)
-        ready_false_mid = [c for c in self.sock.commands if c["type"] == "call.ready" and not c.get("ready")]
-        self.assertEqual(ready_false_mid, [], "must not revoke call.ready while Call B is mid-answer")
-
-        # Now let Call B finish answering and then end -> readiness is cleanly withdrawn at the end
-        release_b_offer.set()
-        await asyncio.wait_for(ans_task, timeout=2.0)
-        self.assertTrue(self.b.web_app.has_session("call-b"))
-        await self.b.handle_call_event({"type": "call.state", "call": {
-            "callId": "call-b", "revision": 3, "kind": "direct", "callType": "voice",
-            "direction": "incoming", "state": "ended", "ownedByThisClient": True}})
-        ready_false_end = [c for c in self.sock.commands if c["type"] == "call.ready" and not c.get("ready")]
-        self.assertEqual(len(ready_false_end), 1)
-
-    async def test_unexpected_media_crash_reports_and_hangs_up_call(self):
-        self.daemon.add_thread("wxid_alice", "Alice")
-
-        async def broken_call_media(call_id, client_id, owner_token, timeout=10.0):
-            raise RuntimeError("unexpected codec explosion")
-
-        self.b.wx.call_media = broken_call_media
-
-        async def on_cmd(cmd):
-            if cmd["type"] == "call.answer":
-                async def connected():
-                    await asyncio.sleep(0.01)
-                    await self.b.handle_call_event({"type": "call.state", "call": {
-                        "callId": "crash-1", "revision": 3, "kind": "direct", "callType": "voice",
-                        "direction": "incoming", "state": "connected", "ownedByThisClient": True}})
-                asyncio.create_task(connected())
-                return {"type": "command.result", "status": "accepted", "callId": "crash-1", "ownerToken": "own-cr"}
-            return {"type": "command.result", "status": "accepted"}
-
-        self.sock.on_command = on_cmd
-        await self.b.handle_call_event({"type": "call.offered", "offer": {
-            "callId": "crash-1", "revision": 2, "kind": "direct", "callType": "voice", "callerId": "wxid_alice"}})
-        entry = self.b._active_calls["crash-1"]
-        await self.b.web_app.answer(entry, None)
-
-        for _ in range(100):
-            if any(c["type"] == "call.hangup" for c in self.sock.commands):
-                break
-            await asyncio.sleep(0.01)
-        self.assertIn("call.hangup", [c["type"] for c in self.sock.commands])
-        self.assertTrue(any("媒体中转异常中断" in m.text for m in self.b.bot.sent))
-
-    async def test_media_capacity_error_names_reason_when_call_drops(self):
-        from unittest import mock
-        from bridge.webapp import calls as callweb
-        from tests.fakes import _FakeMediaSocket
-        self.daemon.add_thread("wxid_alice", "Alice")
-        media = _FakeMediaSocket()
-
-        async def call_media(call_id, client_id, owner_token, timeout=10.0):
-            fmt = {"sampleRate": 16000, "channels": 1, "frameMs": 20}
-            return media, {"type": "media.ready", "protocolVersion": 3,
-                           "sendTracks": [{"media": "audio", "id": 1, "generation": 1, "direction": "send",
-                                           "format": fmt}],
-                           "receiveTracks": [{"media": "audio", "id": 2, "generation": 1, "direction": "receive",
-                                              "format": fmt}]}
-
-        self.b.wx.call_media = call_media
-
-        async def until(cond):
-            for _ in range(200):
-                if cond():
-                    return
-                await asyncio.sleep(0.01)
-            raise AssertionError("condition not met")
-
-        async def on_cmd(cmd):
-            if cmd["type"] == "call.answer":
-                async def connected():
-                    await asyncio.sleep(0.01)
-                    await self.b.handle_call_event({"type": "call.state", "call": {
-                        "callId": "cap-1", "revision": 3, "kind": "direct", "callType": "voice",
-                        "direction": "incoming", "state": "connected", "ownedByThisClient": True}})
-                asyncio.create_task(connected())
-                return {"type": "command.result", "status": "accepted", "callId": "cap-1", "ownerToken": "own-cap"}
-            return {"type": "command.result", "status": "accepted"}
-
-        self.sock.on_command = on_cmd
-        await self.b.handle_call_event({"type": "call.offered", "offer": {
-            "callId": "cap-1", "revision": 2, "kind": "direct", "callType": "voice", "callerId": "wxid_alice"}})
-        entry = self.b._active_calls["cap-1"]
-        with mock.patch.object(callweb, "MEDIA_CLOSE_GRACE_SECONDS", 0):
-            await self.b.web_app.answer(entry, None)
-            await until(lambda: bool(media.sent))  # track.start sent: media attached
-            with self.assertLogs("bridge.webapp", level="WARNING") as logs:
-                media.queue.put_nowait({"type": "call.error", "code": "capacity"})
-                media.queue.put_nowait(None)  # daemon closes the socket
-                await until(lambda: any(c["type"] == "call.hangup" for c in self.sock.commands))
-        self.assertTrue(any("media error from agent-wechat: capacity" in line for line in logs.output))
-        self.assertTrue(any("通话音频连接已断开：发往微信的音频积压" in m.text for m in self.b.bot.sent))
-
-    async def test_same_origin_worklet_csp_and_page_audio_diag_logged_on_no_mic(self):
-        from bridge.webapp import calls as callweb
-        from tests.fakes import _FakeMediaSocket, _button_urls, _init_data
-
-        async with self.http.get(self.base + "/worklet.js") as rw:
-            self.assertEqual(rw.status, 200)
-            self.assertIn("javascript", rw.headers.get("Content-Type", ""))
-            wbody = await rw.text()
-        self.assertIn("registerProcessor('bridge-io'", wbody)
-
-        async with self.http.get(self.base + "/call/sometoken") as rp:
-            self.assertEqual(rp.status, 200)
-            csp = rp.headers.get("Content-Security-Policy", "")
-        self.assertIn("worker-src 'self' blob:", csp)
-        self.assertIn("media-src 'self' blob: mediastream:", csp)
-
-        self.daemon.add_thread("wxid_alice", "Alice")
-        media = _FakeMediaSocket()
-
-        async def call_media(call_id, client_id, owner_token, timeout=10.0):
-            return media, {
-                "type": "media.ready",
-                "protocolVersion": 3,
-                "sendTracks": [{"media": "audio", "id": 1, "generation": 1, "direction": "send",
-                                "format": {"sampleRate": 16000, "channels": 1, "frameMs": 20}}],
-                "receiveTracks": [{"media": "audio", "id": 2, "generation": 1, "direction": "receive",
-                                   "format": {"sampleRate": 16000, "channels": 1, "frameMs": 20}}],
-            }
-
-        self.b.wx.call_media = call_media
-
-        async def on_cmd(cmd):
-            if cmd["type"] == "call.answer":
-                async def connected():
-                    await asyncio.sleep(0.01)
-                    await self.b.handle_call_event({"type": "call.state", "call": {
-                        "callId": "ios-diag-1", "revision": 3, "kind": "direct", "callType": "voice",
-                        "direction": "incoming", "state": "connected", "ownedByThisClient": True}})
-                asyncio.create_task(connected())
-                return {"type": "command.result", "status": "accepted", "callId": "ios-diag-1", "ownerToken": "own-d"}
-            return {"type": "command.result", "status": "accepted"}
-
-        self.sock.on_command = on_cmd
-        await self.b.handle_call_event({"type": "call.offered", "offer": {
-            "callId": "ios-diag-1", "revision": 2, "kind": "direct", "callType": "voice", "callerId": "wxid_alice"}})
-        token = _button_urls(self.b.bot.sent[-1])[0].rsplit("/", 1)[1]
-
-        ws = await self.http.ws_connect(self.base + "/ws")
-        callweb.AUDIO_CHECK_SECONDS, saved_chk = 0.05, callweb.AUDIO_CHECK_SECONDS
-        try:
-            await ws.send_json({"type": "auth", "token": token, "initData": _init_data("123:abc", 999)})
-            await asyncio.wait_for(ws.receive(), timeout=2.0)
-            with self.assertLogs("bridge.webapp", level="INFO") as cm:
-                await ws.send_json({"type": "answer"})
-                await ws.send_json({
-                    "type": "diag",
-                    "engine": "worklet",
-                    "ctxState": "interrupted",
-                    "sampleRate": 48000,
-                    "currentTime": 0.0,
-                    "ticks": 0,
-                    "trackState": "live",
-                    "trackMuted": False,
-                })
-                media.queue.put_nowait({
-                    "type": "audio.chunk", "trackId": 2, "generation": 1, "sequence": 1,
-                    "timestampMicros": 0, "pcm": b"\x10\x00" * 320,
-                })
-                await asyncio.sleep(0.12)
-                await self.b.handle_call_event({"type": "call.state", "call": {
-                    "callId": "ios-diag-1", "revision": 4, "kind": "direct", "callType": "voice",
-                    "direction": "incoming", "state": "ended", "ownedByThisClient": True}})
-            joined_logs = "\n".join(cm.output)
-            self.assertIn("no microphone audio from the call page", joined_logs)
-            self.assertIn("ctxState=interrupted", joined_logs)
-            self.assertIn("engine=worklet", joined_logs)
-        finally:
-            callweb.AUDIO_CHECK_SECONDS = saved_chk
-            await ws.close()
-
-    async def test_call_summary_reports_page_playback_underruns(self):
-        import struct
-        from tests.fakes import _FakeMediaSocket, _button_urls, _init_data
-
-        self.daemon.add_thread("wxid_alice", "Alice")
-        media = _FakeMediaSocket()
-
-        async def call_media(call_id, client_id, owner_token, timeout=10.0):
-            return media, {
-                "type": "media.ready",
-                "protocolVersion": 3,
-                "sendTracks": [{"media": "audio", "id": 1, "generation": 1, "direction": "send",
-                                "format": {"sampleRate": 16000, "channels": 1, "frameMs": 20}}],
-                "receiveTracks": [{"media": "audio", "id": 2, "generation": 1, "direction": "receive",
-                                   "format": {"sampleRate": 16000, "channels": 1, "frameMs": 20}}],
-            }
-
-        self.b.wx.call_media = call_media
-
-        async def on_cmd(cmd):
-            if cmd["type"] == "call.answer":
-                async def connected():
-                    await asyncio.sleep(0.01)
-                    await self.b.handle_call_event({"type": "call.state", "call": {
-                        "callId": "under-1", "revision": 3, "kind": "direct", "callType": "voice",
-                        "direction": "incoming", "state": "connected", "ownedByThisClient": True}})
-                asyncio.create_task(connected())
-                return {"type": "command.result", "status": "accepted", "callId": "under-1", "ownerToken": "own-u"}
-            return {"type": "command.result", "status": "accepted"}
-
-        self.sock.on_command = on_cmd
-        await self.b.handle_call_event({"type": "call.offered", "offer": {
-            "callId": "under-1", "revision": 2, "kind": "direct", "callType": "voice", "callerId": "wxid_alice"}})
-        token = _button_urls(self.b.bot.sent[-1])[0].rsplit("/", 1)[1]
-
-        ws = await self.http.ws_connect(self.base + "/ws")
-        try:
-            await ws.send_json({"type": "auth", "token": token, "initData": _init_data("123:abc", 999)})
-            await asyncio.wait_for(ws.receive(), timeout=2.0)
-            with self.assertLogs("bridge.webapp", level="INFO") as cm:
-                await ws.send_json({"type": "answer"})
-                while True:
-                    m = json.loads((await asyncio.wait_for(ws.receive(), timeout=2.0)).data)
-                    if m.get("type") == "state" and m.get("phase") == "active":
-                        break
-                media.queue.put_nowait({
-                    "type": "audio.chunk", "trackId": 2, "generation": 1, "sequence": 1,
-                    "timestampMicros": 0, "pcm": b"\x10\x00" * 320,
-                })
-                for _ in range(3):
-                    await ws.send_bytes(struct.pack("<h", 9000) * 320)
-                # Periodic page report without an error: playback stats only.
-                await ws.send_json({"type": "diag", "engine": "worklet", "ctxState": "running",
-                                    "rxUnder": 7, "rxBufMs": 140})
-                await asyncio.sleep(0.1)
-                await self.b.handle_call_event({"type": "call.state", "call": {
-                    "callId": "under-1", "revision": 4, "kind": "direct", "callType": "voice",
-                    "direction": "incoming", "state": "ended", "ownedByThisClient": True}})
-            joined_logs = "\n".join(cm.output)
-            self.assertIn("(1 relayed to the page), page playback underruns 7 (jitter buffer 140 ms), "
-                          "3 mic chunks from the page", joined_logs)
-            self.assertNotIn("reported audio issue", joined_logs)
-        finally:
-            await ws.close()
-
-    async def test_silent_mic_chunks_warn_with_diag_and_ending_retains_media_until_ended(self):
-        import struct
-        from bridge.webapp import calls as callweb
-        from tests.fakes import _FakeMediaSocket, _button_urls, _init_data
-
-        self.daemon.add_thread("wxid_alice", "Alice")
-        media = _FakeMediaSocket()
-
-        async def call_media(call_id, client_id, owner_token, timeout=10.0):
-            return media, {
-                "type": "media.ready",
-                "protocolVersion": 3,
-                "sendTracks": [{"media": "audio", "id": 1, "generation": 1, "direction": "send",
-                                "format": {"sampleRate": 16000, "channels": 1, "frameMs": 20}}],
-                "receiveTracks": [{"media": "audio", "id": 2, "generation": 1, "direction": "receive",
-                                   "format": {"sampleRate": 16000, "channels": 1, "frameMs": 20}}],
-            }
-
-        self.b.wx.call_media = call_media
-
-        async def on_cmd(cmd):
-            if cmd["type"] == "call.answer":
-                async def connected():
-                    await asyncio.sleep(0.01)
-                    await self.b.handle_call_event({"type": "call.state", "call": {
-                        "callId": "silent-end-1", "revision": 3, "kind": "direct", "callType": "voice",
-                        "direction": "incoming", "state": "connected", "ownedByThisClient": True}})
-                asyncio.create_task(connected())
-                return {"type": "command.result", "status": "accepted", "callId": "silent-end-1", "ownerToken": "own-s"}
-            return {"type": "command.result", "status": "accepted"}
-
-        self.sock.on_command = on_cmd
-        await self.b.handle_call_event({"type": "call.offered", "offer": {
-            "callId": "silent-end-1", "revision": 2, "kind": "direct", "callType": "voice", "callerId": "wxid_alice"}})
-        token = _button_urls(self.b.bot.sent[-1])[0].rsplit("/", 1)[1]
-
-        ws = await self.http.ws_connect(self.base + "/ws")
-        callweb.AUDIO_CHECK_SECONDS, saved_chk = 0.06, callweb.AUDIO_CHECK_SECONDS
-        try:
-            await ws.send_json({"type": "auth", "token": token, "initData": _init_data("123:abc", 999)})
-            await asyncio.wait_for(ws.receive(), timeout=2.0)
-            with self.assertLogs("bridge.webapp", level="INFO") as cm:
-                await ws.send_json({"type": "answer"})
-                while True:
-                    m = json.loads((await asyncio.wait_for(ws.receive(), timeout=2.0)).data)
-                    if m.get("type") == "state" and m.get("phase") == "active":
-                        break
-                await ws.send_json({
-                    "type": "diag",
-                    "engine": "worklet",
-                    "ctxState": "running",
-                    "sampleRate": 48000,
-                    "txFrames": 50,
-                    "txNonZero": 0,
-                    "inPeak": 0,
-                    "txPeak": 0,
-                    "aec": False,
-                    "recovery": "raw_mic",
-                    "trackState": "live",
-                    "trackMuted": True,
-                    "ageMs": 3412,
-                    "gumMs": 640,
-                })
-                media.queue.put_nowait({
-                    "type": "audio.chunk", "trackId": 2, "generation": 1, "sequence": 1,
-                    "timestampMicros": 0, "pcm": b"\x10\x00" * 320,
-                })
-                # Send 5 all-zero PCM chunks from the page before AUDIO_CHECK_SECONDS fires
-                for _ in range(5):
-                    await ws.send_bytes(b"\x00\x00" * 320)
-                await asyncio.sleep(0.10)
-
-                # Now call enters "ending": page sees ended state, late mic chunks stop forwarding,
-                # and /media stays open until "ended" so agent-wechat never drops /calls/socket!
-                await self.b.handle_call_event({"type": "call.state", "call": {
-                    "callId": "silent-end-1", "revision": 4, "kind": "direct", "callType": "voice",
-                    "direction": "incoming", "state": "ending", "ownedByThisClient": True}})
-                self.assertFalse(media.closed, "media socket must stay open during 'ending' until 'ended'")
-                sent_before_ending = len(media.sent_bytes)
-                await ws.send_bytes(struct.pack("<h", 12000) * 320)
-                await asyncio.sleep(0.02)
-                self.assertEqual(len(media.sent_bytes), sent_before_ending)
-
-                # Terminal "ended" arrives -> media socket closes cleanly and logs nonzero/peak + diag
-                await self.b.handle_call_event({"type": "call.state", "call": {
-                    "callId": "silent-end-1", "revision": 5, "kind": "direct", "callType": "voice",
-                    "direction": "incoming", "state": "ended", "ownedByThisClient": True}})
-                self.assertTrue(media.closed)
-
-            joined_logs = "\n".join(cm.output)
-            self.assertIn("microphone chunks arrived", joined_logs)
-            self.assertIn("audio is silent (nonzero: 0, peak: 0", joined_logs)
-            self.assertIn("recovery=raw_mic", joined_logs)
-            self.assertIn("trackMuted=True", joined_logs)
-            self.assertIn("ageMs=3412, gumMs=640", joined_logs)
-            self.assertIn("5 mic chunks from the page (nonzero 0, peak 0)", joined_logs)
-        finally:
-            callweb.AUDIO_CHECK_SECONDS = saved_chk
-            await ws.close()
-
-
-
-
-class TxBacklogTrimTests(unittest.TestCase):
-    """The bridge mirrors agent-wechat's wall-clock-paced uplink queue and drops surplus mic audio."""
-
-    def _session(self):
-        from bridge.webapp import CallSession
-        sess = SimpleNamespace(rate=16000, tx_trimmed_samples=0, _tx_backlog=0.0, _tx_backlog_at=0.0)
-        return sess, lambda n, peak: CallSession._trim_tx_backlog(sess, n, peak)
-
-    def test_real_time_stream_is_never_trimmed(self):
-        from unittest import mock
-        sess, trim = self._session()
-        clock = [100.0]
-        with mock.patch("bridge.webapp.calls.time.monotonic", lambda: clock[0]):
-            for _ in range(500):  # 10 s of 20 ms chunks at exactly real time
-                self.assertFalse(trim(320, 9000))
-                clock[0] += 0.02
-        self.assertEqual(sess.tx_trimmed_samples, 0)
-
-    def test_burst_trims_quiet_chunks_first_then_any_above_hard_limit(self):
-        from unittest import mock
-        from bridge.webapp import TX_BACKLOG_HARD_MS, TX_BACKLOG_SOFT_MS
-        sess, trim = self._session()
-        with mock.patch("bridge.webapp.calls.time.monotonic", lambda: 50.0):
-            loud_ok = sum(not trim(320, 9000) for _ in range(TX_BACKLOG_SOFT_MS // 20))
-            self.assertEqual(loud_ok, TX_BACKLOG_SOFT_MS // 20)
-            self.assertTrue(trim(320, 0))  # quiet chunk above the soft limit: dropped
-            self.assertFalse(trim(320, 9000))  # loud chunk still fits under the hard limit
-            kept = 1 + sum(not trim(320, 9000) for _ in range(50))
-        self.assertLessEqual(sess._tx_backlog * 1000 / 16000, TX_BACKLOG_HARD_MS)
-        self.assertEqual(loud_ok + kept, TX_BACKLOG_HARD_MS // 20)
-        self.assertEqual(sess.tx_trimmed_samples, (1 + 51 - kept) * 320)
-
-    def test_slow_drift_stays_bounded(self):
-        from unittest import mock
-        from bridge.webapp import TX_BACKLOG_HARD_MS
-        sess, trim = self._session()
-        clock = [0.0]
-        with mock.patch("bridge.webapp.calls.time.monotonic", lambda: clock[0]):
-            for i in range(15000):  # 5 min, page clock 0.5 % fast, every other chunk silent (iOS)
-                trim(320, 0 if i % 2 else 9000)
-                clock[0] += 0.02 / 1.005
-        self.assertLessEqual(sess._tx_backlog * 1000 / 16000, TX_BACKLOG_HARD_MS)
-        self.assertGreater(sess.tx_trimmed_samples, 0)
-
-    def test_jitter_stalls_on_realtime_stream_do_not_drop_quiet_consonants_and_overrun_crossfades(self):
-        import array
-        from unittest import mock
-        from bridge.webapp import CallSession
-        from bridge.wechat import decode_wxcm_frame
-
-        sess, trim = self._session()
-        clock = [10.0]
-        stall_starts = (12.00, 13.80, 15.60, 17.40, 19.20)
-        with mock.patch("bridge.webapp.calls.time.monotonic", lambda: clock[0]):
-            for idx in range(500):  # 10.0s @ exact 1.0x real-time (320 samples / 20ms)
-                ideal_t = 10.0 + idx * 0.020
-                arrive_t = ideal_t
-                for st in stall_starts:
-                    if st <= ideal_t < st + 0.150:
-                        arrive_t = st + 0.150
-                        break
-                clock[0] = arrive_t
-                peak = 220 if (idx % 4 == 3) else 9000
-                trim(320, peak)
-        self.assertEqual(
-            sess.tx_trimmed_samples,
-            0,
-            f"WebApp CallSession falsely dropped {sess.tx_trimmed_samples} consonant samples after WebView jitter",
-        )
-
-        # Verify actual CallSession.from_page crossfades 8 leading samples across an overrun drop (+12000 -> -12000)
-        sent_wxcm: list[bytes] = []
-
-        class _RecMedia:
-            async def send_bytes(self, b: bytes) -> None:
-                sent_wxcm.append(b)
-
-        fake_web = SimpleNamespace(bridge=SimpleNamespace(_calls_sock=None))
-        cs = CallSession(fake_web, {"call_id": "c-xfade", "terminal": False}, "tok", False)  # type: ignore[arg-type]
-        ws_marker = object()
-        cs.active_ws = ws_marker  # type: ignore[assignment]
-        cs.media = _RecMedia()
-        cs.send_track = 1
-        cs.send_gen = 1
-        pos_pcm = array.array("h", [12000] * 320).tobytes()
-        quiet_pcm = array.array("h", [150] * 320).tobytes()
-        neg_pcm = array.array("h", [-12000] * 320).tobytes()
-
-        async def _drive_overrun() -> None:
-            with mock.patch("bridge.webapp.calls.time.monotonic", lambda: 50.0):
-                for _ in range(6):  # 120ms reaches soft limit with +12000
-                    await cs.from_page(ws_marker, pos_pcm)  # type: ignore[arg-type]
-                await cs.from_page(ws_marker, quiet_pcm)  # type: ignore[arg-type]  # >120ms quiet -> dropped!
-                await cs.from_page(ws_marker, neg_pcm)  # type: ignore[arg-type]  # loud -> kept, must crossfade!
-
-        asyncio.run(_drive_overrun())
-        self.assertEqual(cs.tx_trimmed_samples, 320)
-        self.assertEqual(len(sent_wxcm), 7)
-        resumed_payload = decode_wxcm_frame(sent_wxcm[-1])["payload"]  # type: ignore[index]
-        resumed_samples = array.array("h")
-        resumed_samples.frombytes(resumed_payload)
-        self.assertGreater(
-            resumed_samples[0],
-            -10000,
-            f"Overrun drop spliced +12000 -> {resumed_samples[0]} without crossfade",
-        )
-        prev_tail = 12000
-        joined = [prev_tail, *list(resumed_samples[:12])]
-        max_jump = max(abs(joined[i] - joined[i - 1]) for i in range(1, len(joined)))
-        self.assertLess(max_jump, 5000, f"Post-trim splice caused {max_jump} click discontinuity")
-
-        # Verify WebApp CallSession._video_to_page drops post-discontinuity H.264 P-frames & requests a fresh keyframe
-        page_bytes: list[bytes] = []
-        media_jsons: list[dict] = []
-
-        class _PageWs:
-            closed = False
-
-            async def send_bytes(self, b: bytes) -> None:
-                page_bytes.append(b)
-
-        class _VidMedia:
-            async def send_json(self, obj: dict) -> None:
-                media_jsons.append(obj)
-
-        fake_web_v = SimpleNamespace(
-            bridge=SimpleNamespace(_calls_sock=None),
-            is_ws_visible=lambda _ws: True,
-        )
-        csv = CallSession(
-            fake_web_v,  # type: ignore[arg-type]
-            {"call_id": "c-vdisc", "terminal": False},
-            "tok",
-            False,
-            video_receive=True,
-        )
-        csv.active_ws = _PageWs()  # type: ignore[assignment]
-        csv.media = _VidMedia()
-        csv.video_rx_tracks[65538] = {"id": 65538, "codec": "h264", "active": True}
-
-        async def _drive_vdisc() -> None:
-            from bridge.wechat import WXCM_KIND_H264
-
-            await csv._video_to_page({"trackId": 65538, "kind": WXCM_KIND_H264, "flags": 0x01, "payload": b"idr1"})
-            await csv._video_to_page(
-                {"trackId": 65538, "kind": WXCM_KIND_H264, "flags": 0x00, "payload": b"p-broken", "discontinuity": True}
-            )
-            await csv._video_to_page({"trackId": 65538, "kind": WXCM_KIND_H264, "flags": 0x01, "payload": b"idr2"})
-
-        asyncio.run(_drive_vdisc())
-        self.assertEqual(len(page_bytes), 2, "Broken post-discontinuity P-frame must not be forwarded to WebCodecs")
-        self.assertEqual(media_jsons, [{"type": "video.request_keyframe", "trackId": 65538}])
-
-
 class CallsLoopHardeningTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
@@ -3159,8 +1426,6 @@ class CallsLoopHardeningTests(unittest.IsolatedAsyncioTestCase):
         self.assertAlmostEqual(sleeps[2], 1.1, places=3)
 
     async def test_calls_loop_does_not_block_on_slow_ensure_chat(self):
-        from unittest import mock
-
         class PushableCallsSock(_FakeCallsSocket):
             def __init__(self):
                 super().__init__()
@@ -3193,13 +1458,7 @@ class CallsLoopHardeningTests(unittest.IsolatedAsyncioTestCase):
             track_seen.set()
 
         self.b.ensure_chat = slow_ensure_chat
-        self.b.web_app = SimpleNamespace(
-            on_track_event=on_track,
-            on_entry_changed=mock.AsyncMock(),
-            can_answer=lambda _e: False,
-            has_session=lambda _cid: False,
-            stop=mock.AsyncMock(),
-        )
+        self.b.on_wx_track_event_voip = on_track
 
         async def fake_calls_socket():
             return sock, {"type": "hello", "clientId": "c-slow"}
@@ -3248,14 +1507,6 @@ class CallsLoopHardeningTests(unittest.IsolatedAsyncioTestCase):
                 await loop_task
 
     async def test_dial_requests_eviction_cancels_expire_task_and_marks_not_live(self):
-        from unittest import mock
-
-        self.b.web_app = SimpleNamespace(
-            can_dial=lambda _conf, video=False: False,
-            link=lambda tok: f"https://example.com/{tok}",
-            token_for_dial=lambda req, video=False: req["dial_id"],
-            stop=mock.AsyncMock(),
-        )
         old_tasks: list[asyncio.Task] = []
         old_reqs: list[dict] = []
         for i in range(51):
@@ -3305,76 +1556,239 @@ class CallsLoopHardeningTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.gather(*old_tasks, return_exceptions=True)
 
 
-class CallDialToneTests(unittest.TestCase):
-    def test_v45_call_html_soft_ripple_dial_tone_synthesis_and_policy(self):
-        import re
-        import shutil
-        import subprocess
-        from bridge.web import load_text
+class VoipDialCommandAndCleanupTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        from tests.test_voip import FakeVoipClient, make_fake_ntgcalls_module
 
-        html = load_text("call.html")
-        for needle in (
-            "DIAL_TONE_LOOP_SEC",
-            "renderSoftRippleDialSamples",
-            "getDialToneBuffer",
-            "inspectConferenceDialState",
-            "shouldPlayRingback",
-            "pagehide",
-            "beforeunload",
-        ):
-            self.assertIn(needle, html)
-
-        scripts = re.findall(r"<script[^>]*>(.*?)</script>", html, re.S)
-        self.assertGreaterEqual(len(scripts), 2)
-        main_js = scripts[-1].replace("__CFG__", '{"base":""}').replace("__WORKLET__", '""')
-
-        node = shutil.which("node")
-        if not node:
-            self.skipTest("node not installed")
-
-        # 1) Syntax check full call.html script via stdin (avoids Windows argv length limits)
-        res = subprocess.run(
-            [node, "-e", "new Function(require('fs').readFileSync(0, 'utf8'));"],
-            input=main_js,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        cfg = Config(
+            WeChatConfig(token="secret-token"),
+            TelegramConfig(api_id=1, api_hash="x", bot_token="123:abc"),
+            BridgeConfig(create_interval_seconds=0, sync_avatar=False),
+            Path(self.tmp.name) / "config.toml",
         )
-        self.assertEqual(res.returncode, 0, res.stderr)
-
-        # 2) Verify Soft Ripple waveform bounds & conference roster policy
-        m_synth = re.search(
-            r"(const DIAL_TONE_LOOP_SEC = .*?function inspectConferenceDialState\(participants\) \{.*?\n  \})",
-            main_js,
-            re.S,
+        self.daemon = FakeDaemon()
+        self.voip_client = FakeVoipClient(authorized=True, me_id=778, need_2fa=False)
+        self.voip_client.entities[999] = types.InputPeerUser(user_id=999, access_hash=555000999)
+        ntg_mod, _ = make_fake_ntgcalls_module()
+        self.b = Bridge(
+            cfg,
+            user_client=FakeUser(),
+            bot_client=FakeBot(),
+            voip_client=self.voip_client,
+            ntg_module=ntg_mod,
         )
-        self.assertIsNotNone(m_synth)
-        harness = m_synth.group(1) + r"""
-const samples = renderSoftRippleDialSamples(48000);
-if (samples.length !== 192000) throw new Error("bad length " + samples.length);
-let peak = 0;
-for (let i = 0; i < samples.length; i++) {
-  if (!Number.isFinite(samples[i])) throw new Error("non-finite sample");
-  const a = Math.abs(samples[i]);
-  if (a > peak) peak = a;
-}
-if (!(peak > 0.03 && peak <= 0.255)) throw new Error("unexpected peak " + peak);
-const r1 = inspectConferenceDialState([
-  {self: true, joined: true, status: "joined"},
-  {self: false, joined: false, membership: "invited", status: "acknowledged"},
-]);
-if (r1.hasRemoteJoined || r1.allRemotesTerminal) throw new Error("r1 wrong");
-const r2 = inspectConferenceDialState([
-  {self: true, joined: true, status: "joined"},
-  {self: false, joined: true, membership: "joined", status: "joined"},
-]);
-if (!r2.hasRemoteJoined || r2.allRemotesTerminal) throw new Error("r2 wrong");
-const r3 = inspectConferenceDialState([
-  {self: true, joined: true, status: "joined"},
-  {self: false, joined: false, membership: "left", status: "rejected"},
-  {self: false, joined: false, membership: "invited", status: "no_response"},
-]);
-if (r3.hasRemoteJoined || !r3.allRemotesTerminal) throw new Error("r3 wrong");
-"""
-        res2 = subprocess.run([node, "-e", harness], capture_output=True, text=True)
-        self.assertEqual(res2.returncode, 0, res2.stderr)
+        await self.b.wx.http.aclose()
+        self.b.wx.http = httpx.AsyncClient(
+            transport=httpx.MockTransport(self.daemon.handler),
+            headers={"Authorization": "Bearer secret-token"},
+        )
+        self.b.wx._poll_initial_delay = 0.0
+        self.b.wx._avatar_poll_interval = 0.0
+        self.b._bot_pair_wait = 0.0
+        self.b.bot_input = object()
+        self.b.bot_me = SimpleNamespace(username="mybot", id=10)
+        self.b.tg_ready.set()
+        self.b.owner_id = 999
+        await self.b.wx.resolve_account()
+        await self.b.start_voip_if_authorized()
+        self.sock = _FakeCallsSocket()
+        self.b._calls_sock = self.sock
+        await self.b.handle_call_event({
+            "type": "hello", "protocolVersion": 3, "clientId": "ctl-1", "conferenceInvitations": [],
+            "capabilities": {"directAudio": True, "conferenceJoin": True, "conferenceAudio": True},
+            "audioFormat": {"sampleRate": 16000, "channels": 1, "frameMs": 20},
+        })
+
+    async def asyncTearDown(self):
+        await self.b.close()
+        self.b.store.db.close()
+        self.tmp.cleanup()
+
+    def _link_alice(self) -> int:
+        self.daemon.add_thread("wxid_alice", "Alice")
+        self.b.store.link("wxid_alice", -700, "Alice")
+        self.b.wx_ready = True
+        return -700
+
+    def _team(self) -> int:
+        self.b._calls_caps = {**self.b._calls_caps, "conferenceCreate": True}
+        self.b.wx_ready = True
+        self.daemon.add_thread("123@chatroom", "Team", kind="group")
+        self.b.store.link("123@chatroom", -900, "Team")
+        self.daemon.group_members["123@chatroom"] = (
+            [{"id": "wxid_me", "displayName": "Me"},
+             {"id": "wxid_a", "displayName": "Alice"},
+             {"id": "wxid_b", "displayName": "Bob", "alias": "bobby"},
+             {"id": "wxid_c", "displayName": "Carol"}]
+            + [{"id": f"wxid_m{i:02}", "displayName": f"Member {i:02}"} for i in range(1, 12)]
+        )
+        return -900
+
+    async def _press(self, msg, label: str, user: int = 999):
+        data = next(
+            d for row in msg.kwargs["buttons"] for b in row
+            if label in b.text and (d := getattr(getattr(b, "type", None), "data", None) or getattr(b, "data", None))
+        )
+        ev = _CallbackEvent(user, data)
+        await self.b.on_bot_callback(ev)
+        return ev
+
+    def test_verify_init_data(self):
+        from bridge.webapp import verify_init_data
+        good = _init_data("123:abc", 999)
+        self.assertEqual(verify_init_data(good, "123:abc"), 999)
+        self.assertIsNone(verify_init_data(good, "123:other"))
+        self.assertIsNone(verify_init_data(good.replace("999", "998"), "123:abc"))
+        self.assertIsNone(verify_init_data(_init_data("123:abc", 999, auth_date=1000), "123:abc"))
+        self.assertIsNone(verify_init_data("", "123:abc"))
+        self.assertIsNone(verify_init_data("hash=abc&hash=def", "123:abc"))
+
+    async def test_group_dial_no_match_and_empty(self):
+        chat = self._team()
+        await self.b.on_tg_message(tg_event(chat, 10, "/call nobody"))
+        self.assertIn("没有匹配「nobody」的群成员", self.b.bot.sent[-1].text)
+        await self.b.on_tg_message(tg_event(chat, 11, "/call"))
+        msg = self.b.bot.sent[-1]
+        self.assertIn("邀请：尚未选择", msg.text)
+        self.assertNotIn("原生群语音呼叫", " ".join(_button_texts(msg)))
+        self.daemon.group_members["123@chatroom"] = []
+        await self.b.on_tg_message(tg_event(chat, 12, "/call"))
+        self.assertIn("没有拿到群成员", self.b.bot.sent[-1].text)
+
+    async def test_call_command_refused_when_unavailable(self):
+        chat = self._link_alice()
+        self.daemon.add_thread("123@chatroom", "Team", kind="group")
+        self.b.store.link("123@chatroom", -701, "Team")
+        await self.b.on_tg_message(tg_event(-701, 10, "/call"))
+        self.assertIn("不支持发起微信群语音通话", self.b.bot.sent[-1].text)
+
+        self.daemon.add_thread("filehelper", "文件传输助手")
+        self.b.store.link("filehelper", -702, "文件传输助手")
+        await self.b.on_tg_message(tg_event(-702, 10, "/call"))
+        self.assertIn("文件传输助手和公众号不能接听微信电话", self.b.bot.sent[-1].text)
+
+        self.b._calls_caps = {}
+        await self.b.on_tg_message(tg_event(chat, 11, "/call"))
+        self.assertIn("不支持发起微信语音通话", self.b.bot.sent[-1].text)
+
+        self.b._calls_caps = {"directAudio": True}
+        self.b._calls_sock = None
+        await self.b.on_tg_message(tg_event(chat, 12, "/call"))
+        self.assertIn("通话信令未连接", self.b.bot.sent[-1].text)
+
+        self.b._calls_sock = self.sock
+        self.b.wx_ready = False
+        await self.b.on_tg_message(tg_event(chat, 13, "/call"))
+        self.assertIn("微信尚未登录", self.b.bot.sent[-1].text)
+        self.assertEqual(self.sock.commands, [])
+        self.assertEqual(self.b._dial_requests, {})
+
+    async def test_dial_cancel_deletes_command_and_card(self):
+        chat = self._link_alice()
+        self.b._calls_caps = {
+            **self.b._calls_caps,
+            "directVideo": True, "conferenceCreate": True, "conferenceVideo": True, "conferenceInvite": True,
+        }
+        await self.b.on_tg_message(tg_event(chat, 30, "/call"))
+        card = self.b.bot.sent[-1]
+        user_del_before = len(self.b.user.deleted)
+        bot_del_before = len(self.b.bot.deleted)
+        await self._press(card, "取消")
+        self.assertEqual(self.b.user.deleted[user_del_before:], [30])
+        self.assertEqual(self.b.bot.deleted[bot_del_before:], [card.id])
+
+        team_chat = self._team()
+        await self.b.on_tg_message(tg_event(team_chat, 31, "/call"))
+        picker = self.b.bot.sent[-1]
+        user_del_before = len(self.b.user.deleted)
+        bot_del_before = len(self.b.bot.deleted)
+        await self._press(picker, "取消")
+        self.assertEqual(self.b.user.deleted[user_del_before:], [31])
+        self.assertEqual(self.b.bot.deleted[bot_del_before:], [picker.id])
+
+        self.b._record_user_bot_pair(chat, 32, 432)
+        await self.b.on_tg_message(tg_event(chat, 32, "/call"))
+        card_fb = self.b.bot.sent[-1]
+        orig_user_del = self.b.user.delete_messages
+
+        async def fail_user_del(c, ids):
+            raise RuntimeError("user delete failed")
+
+        self.b.user.delete_messages = fail_user_del
+        bot_del_before = len(self.b.bot.deleted)
+        await self._press(card_fb, "取消")
+        self.assertEqual(self.b.bot.deleted[bot_del_before:], [432, card_fb.id])
+        self.b.user.delete_messages = orig_user_del
+
+        await self.b.on_tg_message(tg_event(chat, 34, "/call"))
+        card_err = self.b.bot.sent[-1]
+        orig_bot_del = self.b.bot.delete_messages
+
+        async def fail_bot_del(c, ids):
+            raise RuntimeError("bot delete failed")
+
+        self.b.bot.delete_messages = fail_bot_del
+        await self._press(card_err, "取消")
+        self.assertIn("已取消", card_err.text)
+        self.assertIsNone(card_err.kwargs["buttons"])
+        self.b.bot.delete_messages = orig_bot_del
+
+    async def test_outgoing_call_end_deletes_command_and_reposts_as_user(self):
+        from bridge import tghtml
+
+        chat = self._link_alice()
+        self.daemon.threads["wxid_alice"]["displayName"] = "<Alice>"
+        self.b.cfg.bridge.outgoing_silent = True
+        self.daemon.sends.clear()
+
+        entry = self.b._new_call_entry(
+            "out-v1", kind="direct", call_type="video", caller_id="wxid_me",
+            caller_name="<Alice>", thread_id="wxid_alice", stage="connected", revision=1,
+        )
+        entry["direction"] = "outgoing"
+        entry["answered_by_voip"] = True
+        entry["was_connected"] = True
+        entry["connected_at"] = 1700000000.0
+        entry["cmd_msg_id"] = 40
+        card1 = await self.b.bot.send_message(chat, "dialing", parse_mode="html")
+        entry["chat_id"] = chat
+        entry["msg_id"] = card1.id
+        entry["status_text"] = "📴 已在 Telegram 挂断"
+        entry["hungup_by_tg"] = True
+        entry["ended_at"] = 1700000065.0
+
+        concurrent_echoes: list[int] = []
+
+        async def _concurrent_echo(sent):
+            plain, _ = tghtml.HTML.parse(sent.text)
+            concurrent_echoes.append(sent.id)
+            await self.b.on_tg_message(tg_event(sent.chat, sent.id, plain))
+
+        self.b.user.on_send = _concurrent_echo
+        user_sent_before = len(self.b.user.sent)
+        user_del_before = len(self.b.user.deleted)
+        bot_del_before = len(self.b.bot.deleted)
+        try:
+            await self.b.handle_call_event({"type": "call.state", "call": {
+                "callId": "out-v1", "revision": 3, "kind": "direct", "callType": "video",
+                "direction": "outgoing", "state": "ended", "ownedByThisClient": True}})
+        finally:
+            self.b.user.on_send = None
+
+        self.assertEqual(self.b.user.deleted[user_del_before:], [40])
+        self.assertEqual(self.b.bot.deleted[bot_del_before:], [card1.id])
+        self.assertEqual(len(self.b.user.sent) - user_sent_before, 1)
+        rec1 = self.b.user.sent[-1]
+        self.assertEqual(rec1.chat, chat)
+        self.assertTrue(rec1.kwargs.get("silent"))
+        self.assertIn("📹 <b>微信视频通话</b>", rec1.text)
+        self.assertIn("呼叫：<b>&lt;Alice&gt;</b>", rec1.text)
+        self.assertIn("已在 Telegram 挂断", rec1.text)
+        self.assertIn("时长：<b>1:05</b>", rec1.text)
+        self.assertEqual(concurrent_echoes, [rec1.id])
+        plain1, _ = tghtml.HTML.parse(rec1.text)
+        await self.b.on_tg_message(tg_event(chat, rec1.id, plain1))
+        self.assertEqual(self.daemon.sends, [])
+
+

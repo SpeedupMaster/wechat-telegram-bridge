@@ -47,7 +47,8 @@ from tests.fakes import (
 class VoipConfigTests(unittest.TestCase):
     def test_defaults(self):
         cfg = BridgeConfig()
-        self.assertTrue(cfg.voip_calls)
+        self.assertFalse(hasattr(cfg, "voip_calls"))
+        self.assertFalse(hasattr(cfg, "call_hevc_receive"))
         self.assertEqual(cfg.voip_video_codec, "h264")
         self.assertEqual(cfg.voip_video_quality, "720p")
         self.assertTrue(cfg.voip_dynamic_name)
@@ -58,14 +59,13 @@ class VoipConfigTests(unittest.TestCase):
             toml_path = Path(tmp) / "config.toml"
             toml_path.write_text(
                 '[wechat]\ntoken = "wx-secret"\n'
-                '[telegram]\nbot_token = "123:abc"\n'
-                '[bridge]\nvoip_calls = false\nvoip_video_codec = "MJPEG"\n'
+                '[telegram]\napi_id = 12345\napi_hash = "h"\nbot_token = "123:abc"\n'
+                '[bridge]\nvoip_video_codec = "MJPEG"\n'
                 'voip_video_quality = "FHD"\nvoip_dynamic_name = false\n'
                 'voip_restore_name = false\n',
                 encoding="utf-8",
             )
             loaded = load_config(toml_path, environ={})
-            self.assertFalse(loaded.bridge.voip_calls)
             self.assertEqual(loaded.bridge.voip_video_codec, "jpeg")
             self.assertEqual(loaded.bridge.voip_video_quality, "1080p")
             self.assertFalse(loaded.bridge.voip_dynamic_name)
@@ -74,14 +74,12 @@ class VoipConfigTests(unittest.TestCase):
             overridden = load_config(
                 toml_path,
                 environ={
-                    "VOIP_CALLS": "true",
                     "VOIP_VIDEO_CODEC": "OFF",
                     "VOIP_VIDEO_QUALITY": "480",
                     "VOIP_DYNAMIC_NAME": "1",
                     "VOIP_RESTORE_NAME": "true",
                 },
             )
-            self.assertTrue(overridden.bridge.voip_calls)
             self.assertEqual(overridden.bridge.voip_video_codec, "off")
             self.assertEqual(overridden.bridge.voip_video_quality, "480p")
             self.assertTrue(overridden.bridge.voip_dynamic_name)
@@ -92,8 +90,6 @@ class VoipConfigTests(unittest.TestCase):
         self.assertEqual(BridgeConfig(voip_video_quality="SD").voip_video_quality, "480p")
 
     def test_invalid_values_rejected(self):
-        with self.assertRaises(ValueError):
-            BridgeConfig(voip_calls="yes")  # type: ignore[arg-type]
         with self.assertRaises(ValueError):
             BridgeConfig(voip_dynamic_name=1)  # type: ignore[arg-type]
         with self.assertRaises(ValueError):
@@ -2139,7 +2135,7 @@ class VoipSignalingAndMediaBridgeTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertLess(pcm_peak(loud), 27000)
 
-    async def test_webapp_and_voip_coexistence_claimed_by_arbitration_and_second_call_busy_fallback(self):
+    async def test_second_incoming_call_while_voip_busy_posts_card_without_interrupting_active_call(self):
         voip_c, ntg_mod, ntg, bw = await self._make_bridge(web_app_url="http://127.0.0.1/wxcall")
         try:
             async def on_cmd(cmd: dict):
@@ -2149,31 +2145,6 @@ class VoipSignalingAndMediaBridgeTests(unittest.IsolatedAsyncioTestCase):
 
             self.sock.on_command = on_cmd
 
-            # Order 1: WebApp answers first -> immediately discards VoIP ring
-            await bw.handle_call_event(
-                {
-                    "type": "call.offered",
-                    "offer": {
-                        "callId": "co-1",
-                        "revision": 1,
-                        "kind": "direct",
-                        "callType": "voice",
-                        "callerId": "wxid_alice",
-                    },
-                }
-            )
-            await self._wait_until(lambda: (bw._active_voip_call or {}).get("tg_call_id") is not None)
-            card1 = bw.bot.sent[-1]
-            self.assertEqual(len(_button_urls(card1)), 0)
-            entry1 = bw._active_calls["co-1"]
-            await bw.web_app.answer(entry1, None)
-            self.assertEqual(entry1.get("claimed_by"), "webapp")
-            await self._wait_until(lambda: bw._active_voip_call is None)
-            self.assertTrue(any(type(r).__name__ == "DiscardCallRequest" for r in voip_c.requests))
-            await bw.web_app.sessions["co-1"].close()
-
-            # Order 2: VoIP answers first -> WebApp cannot answer and shows native-answered state;
-            # 2nd concurrent incoming call falls back to chat card without interrupting active VoIP call
             await bw.handle_call_event(
                 {
                     "type": "call.offered",
@@ -2188,7 +2159,6 @@ class VoipSignalingAndMediaBridgeTests(unittest.IsolatedAsyncioTestCase):
             )
             await self._wait_until(lambda: (bw._active_voip_call or {}).get("tg_call_id") is not None)
             entry2 = bw._active_calls["co-2"]
-            tok2 = bw.web_app.token_for_call(entry2)
             req_call2 = [r for r in voip_c.requests if type(r).__name__ == "RequestCallRequest"][-1]
             await voip_c.fire_raw(
                 types.UpdatePhoneCall(
@@ -2204,16 +2174,8 @@ class VoipSignalingAndMediaBridgeTests(unittest.IsolatedAsyncioTestCase):
                 )
             )
             await self._wait_until(lambda: entry2.get("claimed_by") == "voip" and bw.has_voip_session("co-2"))
-            from bridge.webapp.calls import CallActionError
 
-            with self.assertRaises(CallActionError) as err_ctx:
-                await bw.web_app.answer(entry2, None)
-            self.assertIn("原生通话", str(err_ctx.exception))
-            st2 = bw.web_app._state(tok2, None)
-            self.assertFalse(st2["answerable"])
-            self.assertIn("原生通话", st2["status"])
-
-            # Concurrent 2nd incoming WeChat call while co-2 is active on VoIP -> chat card only, no 3rd RequestCall
+            # Concurrent 2nd incoming WeChat call while co-2 is active on VoIP -> chat card only, no 2nd RequestCall
             reqs_before = len([r for r in voip_c.requests if type(r).__name__ == "RequestCallRequest"])
             await bw.handle_call_event(
                 {
@@ -2348,21 +2310,20 @@ class VoipSignalingAndMediaBridgeTests(unittest.IsolatedAsyncioTestCase):
             await bw.handle_call_event({"type": "conference.invitations", "invitations": []})
             await self._wait_until(lambda: bw._active_voip_call is None)
 
-            # 5) Pausing VoIP (voip_ready=False) restores web buttons for dial, incoming, and group invite
+            # 5) Pausing VoIP (voip_ready=False) prompts /voip on /call and shows only reject on incoming offer
             bw.store.set("voip_enabled", "0")
             self.assertFalse(bw.voip_ready)
 
             await bw.on_tg_message(tg_event(-701, 12, "/call"))
-            dial_web = bw.bot.sent[-1]
-            self.assertEqual(len(_button_urls(dial_web)), 2)
-            self.assertEqual([label for label, _ in _callback_buttons(dial_web)], ["✖️ 取消"])
-            self.assertIn("通话页面", dial_web.text)
+            dial_paused = bw.bot.sent[-1]
+            self.assertEqual(_button_urls(dial_paused), [])
+            self.assertIn("/voip", dial_paused.text)
 
             await bw.handle_call_event(
                 {
                     "type": "call.offered",
                     "offer": {
-                        "callId": "web-in-voice",
+                        "callId": "paused-in-voice",
                         "revision": 1,
                         "kind": "direct",
                         "callType": "voice",
@@ -2370,16 +2331,16 @@ class VoipSignalingAndMediaBridgeTests(unittest.IsolatedAsyncioTestCase):
                     },
                 }
             )
-            web_in_card = bw.bot.sent[-1]
-            self.assertEqual(len(_button_urls(web_in_card)), 1)
-            self.assertEqual([label for label, _ in _callback_buttons(web_in_card)], ["📵 拒接"])
+            paused_in_card = bw.bot.sent[-1]
+            self.assertEqual(_button_urls(paused_in_card), [])
+            self.assertEqual([label for label, _ in _callback_buttons(paused_in_card)], ["📵 拒接"])
 
             await bw.handle_call_event(
                 {
                     "type": "conference.invitations",
                     "invitations": [
                         {
-                            "invitationId": "inv-web-1",
+                            "invitationId": "inv-paused-1",
                             "revision": 1,
                             "callType": "voice",
                             "groupId": "room1@chatroom",
@@ -2388,8 +2349,8 @@ class VoipSignalingAndMediaBridgeTests(unittest.IsolatedAsyncioTestCase):
                     ],
                 }
             )
-            inv_web_card = bw.bot.sent[-1]
-            self.assertEqual(len(_button_urls(inv_web_card)), 1)
+            inv_paused_card = bw.bot.sent[-1]
+            self.assertEqual(_button_urls(inv_paused_card), [])
         finally:
             await bw.close()
             bw.store.db.close()
@@ -3952,102 +3913,7 @@ class VoipReviewRegressionTests(unittest.IsolatedAsyncioTestCase):
         card = self.b.bot.sent[-1]
         self.assertTrue(any(d.startswith(b"callhup:") for _, d in _callback_buttons(card)))
 
-    async def test_pass2_webapp_midflight_lock_not_clobbered_by_voip_teardown(self):
-        cfg_w = Config(
-            WeChatConfig(token="secret-token"),
-            TelegramConfig(api_id=12345, api_hash="hash123", bot_token="123:bot"),
-            BridgeConfig(
-                create_interval_seconds=0,
-                sync_avatar=False,
-                web_app_url="http://127.0.0.1/wxcall",
-                web_app_listen="127.0.0.1:0",
-            ),
-            Path(self.tmp.name) / "w2.toml",
-        )
-        voip_c = FakeVoipClient(authorized=True, me_id=777, need_2fa=False)
-        voip_c.entities[999] = types.InputPeerUser(user_id=999, access_hash=555000999)
-        ntg_mod, _ = make_fake_ntgcalls_module()
-        bw = Bridge(cfg_w, user_client=FakeUser(), bot_client=FakeBot(), voip_client=voip_c, ntg_module=ntg_mod)
-        await bw.wx.http.aclose()
-        bw.wx.http = httpx.AsyncClient(
-            transport=httpx.MockTransport(self.daemon.handler),
-            headers={"Authorization": "Bearer secret-token"},
-        )
-        bw.bot_input = object()
-        bw.bot_me = SimpleNamespace(username="mybot", id=10)
-        bw.tg_ready.set()
-        bw.wx_ready = True
-        bw.owner_id = 999
-        await bw.wx.resolve_account()
-        await bw.start_voip_if_authorized()
-        sock = _FakeCallsSocket()
-        bw._calls_sock = sock
-        answer_gate = asyncio.Event()
-
-        async def slow_cmd(cmd: dict):
-            if cmd["type"] == "call.answer":
-                await answer_gate.wait()
-                return {"type": "command.result", "status": "accepted", "ownerToken": "ot-w"}
-            return {"type": "command.result", "status": "accepted"}
-
-        sock.on_command = slow_cmd
-        await bw.handle_call_event(
-            {
-                "type": "hello",
-                "protocolVersion": 4,
-                "clientId": "c-w2",
-                "conferenceInvitations": [],
-                "capabilities": {"directAudio": True},
-            }
-        )
-        try:
-            await bw.handle_call_event(
-                {
-                    "type": "call.offered",
-                    "offer": {
-                        "callId": "race-1",
-                        "revision": 1,
-                        "kind": "direct",
-                        "callType": "voice",
-                        "callerId": "wxid_alice",
-                    },
-                }
-            )
-            for _ in range(40):
-                if (bw._active_voip_call or {}).get("tg_call_id") is not None:
-                    break
-                await asyncio.sleep(0.01)
-            entry = bw._active_calls["race-1"]
-            ans_task = asyncio.create_task(bw.web_app.answer(entry, None))
-            await asyncio.sleep(0.02)
-            self.assertTrue(entry["answering"])
-
-            # VoIP receives PhoneCallAccepted while WebApp.answer is mid-flight -> tears down VoIP
-            # WITHOUT clobbering WebApp's entry["answering"] lock!
-            req_c = [r for r in voip_c.requests if type(r).__name__ == "RequestCallRequest"][-1]
-            await voip_c.fire_raw(
-                types.UpdatePhoneCall(
-                    phone_call=types.PhoneCallAccepted(
-                        id=bw._active_voip_call["tg_call_id"],
-                        access_hash=888000111,
-                        date=1700000000,
-                        admin_id=777,
-                        participant_id=999,
-                        g_b=b"\xcc" * 256,
-                        protocol=req_c.protocol,
-                    )
-                )
-            )
-            self.assertTrue(entry["answering"], "VoIP teardown must not clear WebApp's in-flight answering lock")
-            answer_gate.set()
-            await ans_task
-            self.assertEqual(entry.get("claimed_by"), "webapp")
-        finally:
-            answer_gate.set()
-            await bw.close()
-            bw.store.db.close()
-
-    async def test_pass2_retry_login_after_self_owner_rejection_and_voip_calls_killswitch(self):
+    async def test_pass2_retry_login_after_self_owner_rejection_and_voip_store_pause(self):
         # 1) Non-injected voip_user recreated cleanly after self-owner rejection log_out() sets session=None
         created_clients: list[FakeVoipClient] = []
 
@@ -4102,10 +3968,11 @@ class VoipReviewRegressionTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(created_clients), 2)
             self.assertTrue(b2.voip_ready)
 
-            # 2) VOIP_CALLS=false config kill-switch overrides persisted store["voip_enabled"] == "1"
-            b2.store.set("voip_enabled", "1")
-            b2.cfg.bridge.voip_calls = False
+            # 2) Persisted store["voip_enabled"] == "0" pauses VoIP until re-enabled
+            b2.store.set("voip_enabled", "0")
             self.assertFalse(b2.voip_enabled)
+            b2.store.set("voip_enabled", "1")
+            self.assertTrue(b2.voip_enabled)
         finally:
             b2._ensure_voip_client = orig_ensure
             await b2.close()

@@ -707,9 +707,11 @@ class ContactMiniAppTests(unittest.IsolatedAsyncioTestCase):
     async def test_contact_open_chat_and_start_voice_video_call(self):
         from bridge.web import load_text
 
+        from tests.fakes import _FakeCallsSocket
+
         owner_init = _make_init_data(self.bot_token, 999)
         self.daemon.add_thread(BOB, "老王")
-        self.b._calls_sock = SimpleNamespace(closed=False)
+        self.b._calls_sock = _FakeCallsSocket()
         self.b._calls_caps = {"directAudio": True, "directVideo": True}
 
         # 1) Profile exposes canMessage, canCall, canVideoCall for friends
@@ -733,52 +735,16 @@ class ContactMiniAppTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(oc["existed"])
         self.assertIn("title", oc)
 
-        # 3) start_call creates voice & video dial requests with valid /call/<token>?h=... pageUrl
+        # 3) Without native VoIP account bound, start_call rejects with /voip setup instruction, and /call/* is 404
         async with self.http.post(
             f"{self.base}/contact/u_{BOB}/data",
             json={"ticket": oc["ticket"], "action": "start_call", "callType": "voice", "name": "老王"},
         ) as r:
-            self.assertEqual(r.status, 200)
-            vc = await r.json()
-        self.assertEqual(vc["callType"], "voice")
-        self.assertIn("/wxcall/call/", vc["pageUrl"])
-        self.assertIn("?h=", vc["pageUrl"])
-        v_token = vc["pageUrl"].split("/wxcall/call/", 1)[1].split("?", 1)[0]
-        self.assertEqual(self.b.web_app.tokens[v_token][0], "dial")
-
-        # Video call replaces previous idle dial request cleanly (no Telegram edit_message error when chat_id is None)
-        async with self.http.post(
-            f"{self.base}/contact/u_{BOB}/data",
-            json={"ticket": vc["ticket"], "action": "start_call", "callType": "video", "name": "老王"},
-        ) as r:
-            self.assertEqual(r.status, 200)
-            vid = await r.json()
-        self.assertEqual(vid["callType"], "video")
-        vid_token = vid["pageUrl"].split("/wxcall/call/", 1)[1].split("?", 1)[0]
-        self.assertEqual(self.b.web_app.tokens[vid_token][0], "vdial")
-
-        # Served /call/<token> shell responds 200 with Call page
-        async with self.http.get(f"{self.base}/call/{vid_token}") as r:
-            self.assertEqual(r.status, 200)
-            call_html = await r.text()
-        self.assertIn("web_app_setup_back_button", call_html)
-
-        # 4) Rejects video call when daemon only supports voice; rejects calls when socket offline
-        self.b._calls_caps = {"directAudio": True, "directVideo": False}
-        async with self.http.post(
-            f"{self.base}/contact/u_{BOB}/data",
-            json={"ticket": vid["ticket"], "action": "start_call", "callType": "video"},
-        ) as r:
             self.assertEqual(r.status, 400)
-            self.assertIn("视频通话", (await r.json())["error"])
+            self.assertIn("/voip", (await r.json())["error"])
 
-        self.b._calls_sock = None
-        async with self.http.post(
-            f"{self.base}/contact/u_{BOB}/data",
-            json={"ticket": vid["ticket"], "action": "start_call", "callType": "voice"},
-        ) as r:
-            self.assertEqual(r.status, 400)
-            self.assertIn("通话信令未连接", (await r.json())["error"])
+        async with self.http.get(f"{self.base}/call/anytoken") as r:
+            self.assertEqual(r.status, 404)
 
         # 5) Official Account hides canCall while keeping canMessage; non_contact hides both
         oa = "gh_demo_oa"
@@ -894,17 +860,15 @@ class ContactMiniAppTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("视频通话", (await r.json())["error"])
         self.b.cfg.bridge.voip_video_codec = "h264"
 
-        # 5) Pausing VoIP restores web pageUrl fallback
+        # 5) Pausing VoIP rejects start_call with /voip instruction (no web pageUrl fallback)
         self.b.store.set("voip_enabled", "0")
         self.assertFalse(self.b.voip_ready)
         async with self.http.post(
             f"{self.base}/contact/u_{BOB}/data",
             json={"ticket": bob_off["ticket"], "action": "start_call", "callType": "voice"},
         ) as r:
-            self.assertEqual(r.status, 200)
-            web_res = await r.json()
-        self.assertFalse(web_res.get("nativeVoip", False))
-        self.assertIn("/wxcall/call/", web_res["pageUrl"])
+            self.assertEqual(r.status, 400)
+            self.assertIn("/voip", (await r.json())["error"])
 
         # 6) Contact Mini App frontend handles nativeVoip + web_app_close
         html_src = load_text("contact.html")
