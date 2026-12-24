@@ -22,6 +22,7 @@ WeChat -> Telegram:
 from __future__ import annotations
 
 import asyncio
+from dataclasses import dataclass
 import io
 import logging
 import secrets
@@ -32,7 +33,6 @@ from typing import Any
 from telethon import Button, TelegramClient, errors, types
 
 from . import stickers, tgtransfer
-from .botapi import AlbumMediaItem, BotApiFileTooBigError
 from .formatting import MEDIA_REASONS, TG_CAPTION_LIMIT, _chunks, _esc
 from .mem import maybe_trim_memory
 from .outbox import SessionDeferredError, is_transient_tg_error
@@ -51,6 +51,21 @@ from .wechat import (
 )
 
 log = logging.getLogger("media_groups")
+
+
+@dataclass
+class AlbumMediaItem:
+    """One photo or video item inside a Telegram album (used by FakeBot in tests)."""
+
+    file: Any
+    kind: str = "photo"  # "photo" | "video"
+    mime_type: str | None = None
+    width: int | None = None
+    height: int | None = None
+    duration: int | None = None
+    supports_streaming: bool = True
+    thumb: Any = None
+    cover: Any = None
 
 TG_ALBUM_DEBOUNCE_SECONDS = 0.6
 TG_ALBUM_MAX_WAIT_SECONDS = 2.5
@@ -965,7 +980,7 @@ class MediaGroupsMixin:
                 extra_bufs,
             )
 
-        # BotApiClient (and FakeBot): pass structured AlbumMediaItem so mixed photo+video albums carry full metadata.
+        # FakeBot: pass structured AlbumMediaItem so mixed photo+video albums carry full metadata.
         f = media.tg_file()
         if not is_video:
             return AlbumMediaItem(file=f, kind="photo", mime_type=media.mime or "image/jpeg"), extra_bufs
@@ -1188,9 +1203,6 @@ class MediaGroupsMixin:
                     supports_streaming=True,
                 )
                 return list(res) if isinstance(res, list) else [res]
-            except BotApiFileTooBigError:
-                log.info("Grouped WeChat media chunk exceeded Bot API size limit; falling back to individual sends")
-                return None
             except errors.RPCError as e:
                 if _dead_chat(e) or _topic_gone(e) or is_transient_tg_error(e):
                     raise

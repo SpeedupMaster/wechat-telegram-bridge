@@ -14,7 +14,7 @@ from urllib.parse import quote
 
 from aiohttp import web
 
-from ..contacts import CHATS_ONLY, _CARD_SYSTEM_IDS, _digest, _esc, ago, friendly, one_line, op_error
+from ..contacts import CHATS_ONLY, _CARD_SYSTEM_IDS, _digest, ago, friendly, one_line, op_error
 from ..emojis import replace_wx_emojis
 from ..formatting import _is_official_account, _is_openim
 from ..groups import NAME_MAX_BYTES, PICK_MAX, _SYSTEM_IDS, _api_error, op_outcome
@@ -2441,26 +2441,6 @@ class DirectoryWebMixin:
                             thread["classification"] = {"category": "business"}
                     chat = await self.bridge.ensure_chat(thread)
                     if chat is None:
-                        if getattr(self.bridge, "_needs_manual_group_bind", lambda _t: False)(thread):
-                            owner_id = self.bridge.owner_id
-                            title_hint = self.bridge._title(await self.bridge._named_thread(thread))
-                            if owner_id is not None:
-                                bind_text = (
-                                    f"➕ <b>为「{_esc(title_hint)}」绑定 Telegram 群</b>\n<code>{_esc(wx_id)}</code>\n\n"
-                                    "请点击下方按钮新建或选择一个 Telegram 群（选定后会自动改群名并同步微信头像）："
-                                )
-                                await self.bridge.bot.send_message(
-                                    owner_id,
-                                    bind_text,
-                                    parse_mode="html",
-                                    buttons=self.bridge._bind_group_buttons(wx_id, title_hint),
-                                )
-                                await self.bridge._prompt_request_chat(owner_id, wx_id, title_hint, thread)
-                            return web.json_response({
-                                "ticket": ticket,
-                                "needsBind": True,
-                                "message": "已把建群/绑群按钮发到机器人私聊，请返回私聊选择群组",
-                            })
                         noun = self.bridge._thread_noun(wx_id, thread)
                         return web.json_response({"error": f"暂时无法自动建立 Telegram {noun}"}, status=502)
                 jump = await self.bridge._chat_jump_url(wx_id)

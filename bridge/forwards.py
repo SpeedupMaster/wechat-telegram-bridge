@@ -24,7 +24,6 @@ import time
 from telethon import errors, types, utils
 
 from . import cards
-from .botapi import BotApiFileTooBigError
 from .contacts import CONTACT_ERRORS
 from .emojis import replace_wx_emojis
 from .formatting import (
@@ -656,8 +655,6 @@ class ForwardsMixin:
                     )
                     try:
                         sent_msgs.append(await self.bot.send_file(chat_id, card_media.tg_file(), **kw_b))
-                    except BotApiFileTooBigError:
-                        log.info("Chat-history card photo exceeded Bot API size limit; falling back to text")
                     except errors.RPCError as e:
                         if _dead_chat(e) or _topic_gone(e):
                             raise

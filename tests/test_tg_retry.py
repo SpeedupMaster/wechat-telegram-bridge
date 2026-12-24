@@ -12,7 +12,6 @@ from unittest.mock import patch
 import httpx
 from telethon import errors
 
-from bridge.botapi import BotApiClient, BotApiFileTooBigError
 from bridge.config import BridgeConfig, Config, TelegramConfig, WeChatConfig, load_config
 from bridge.core import Bridge
 from bridge.outbox import (
@@ -65,7 +64,6 @@ class Task1ClassifierAndConfigTests(unittest.TestCase):
             wx_httpx,
             WeChatError(503, "temporarily_unavailable", True),
             WeChatError(404, "not_found", False),
-            BotApiFileTooBigError("too big"),
             errors.BadRequestError(request=None, message="Bad Request"),
             errors.ChatWriteForbiddenError(request=None),
             errors.ChatAdminRequiredError(request=None),
@@ -167,6 +165,8 @@ class Task1ClassifierAndConfigTests(unittest.TestCase):
             loaded = load_config(
                 Path(td) / "config.toml",
                 environ={
+                    "TG_API_ID": "1",
+                    "TG_API_HASH": "h",
                     "TG_BOT_TOKEN": "123:tok",
                     "WECHAT_TOKEN": "wx-tok",
                     "TG_RETRY_MAX_AGE_HOURS": "48.5",
@@ -180,6 +180,8 @@ class Task1ClassifierAndConfigTests(unittest.TestCase):
             disabled = load_config(
                 Path(td) / "config.toml",
                 environ={
+                    "TG_API_ID": "1",
+                    "TG_API_HASH": "h",
                     "TG_BOT_TOKEN": "123:tok",
                     "WECHAT_TOKEN": "wx-tok",
                     "TG_RETRY_MAX_ITEMS": "0",
@@ -202,21 +204,7 @@ class Task1ClassifierAndConfigTests(unittest.TestCase):
 
 
 class Task1OriginTaggingTests(unittest.IsolatedAsyncioTestCase):
-    async def test_botapi_tags_tg_origin_true_and_wechat_tags_false(self) -> None:
-        def bot_handler(_req: httpx.Request) -> httpx.Response:
-            raise httpx.ConnectError("tg blocked")
-
-        bot = BotApiClient("123:tok")
-        bot._http = httpx.AsyncClient(transport=httpx.MockTransport(bot_handler))
-        try:
-            with patch("bridge.botapi.asyncio.sleep", return_value=None):
-                with self.assertRaises(httpx.ConnectError) as cm_bot:
-                    await bot._api("sendMessage", json_body={"chat_id": 1, "text": "hi"})
-            self.assertIs(getattr(cm_bot.exception, "_tg_origin", None), True)
-            self.assertTrue(is_transient_tg_error(cm_bot.exception))
-        finally:
-            await bot.disconnect()
-
+    async def test_wechat_tags_tg_origin_false(self) -> None:
         def wx_handler(_req: httpx.Request) -> httpx.Response:
             raise httpx.ConnectError("wx daemon restarting")
 
@@ -1402,30 +1390,6 @@ class Task6ReviewFixesTests(BridgeTestMixin, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.b.bot.sent), 1)
         self.assertIn("退出登录", self.b.bot.sent[0].text)
         self.assertTrue(self.b._wx_signed_out_notified)
-
-    async def test_finding8_pending_group_card_refresh_and_remove_propagate_transient_errors(self) -> None:
-        self.b._pending_group_msgs["wxid_unbound"] = [
-            {"id": "u1", "threadId": "wxid_unbound", "serverId": "11", "type": 1, "body": "hi"},
-            {"id": "u2", "threadId": "wxid_unbound", "serverId": "12", "type": 1, "body": "yo"},
-        ]
-        self.b._pending_group_cards["wxid_unbound"] = 444
-        self.daemon.threads["wxid_unbound"] = {"id": "wxid_unbound", "kind": "direct", "displayName": "Unbound"}
-
-        async def down_edit(*a, **kw):
-            raise httpx.ConnectError("down")
-
-        self.b.bot.edit_message = down_edit
-
-        with self.assertRaises(httpx.ConnectError):
-            await self.b._refresh_pending_group_msg(
-                "wxid_unbound", {"id": "u1", "threadId": "wxid_unbound", "serverId": "11", "type": 1, "body": "hi2"},
-            )
-        # Card ID must NOT be discarded on transient error!
-        self.assertEqual(self.b._pending_group_cards.get("wxid_unbound"), 444)
-
-        with self.assertRaises(httpx.ConnectError):
-            await self.b._remove_pending_group_msg("wxid_unbound", "u1")
-        self.assertEqual(self.b._pending_group_cards.get("wxid_unbound"), 444)
 
     async def test_finding9_group_updated_coalescing_preserves_members_refreshed_and_non_silent(self) -> None:
         self.b._save_group_snapshot(

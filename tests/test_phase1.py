@@ -592,6 +592,30 @@ class CardsAndConfigPhase1Tests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "unknown keys"):
                     load_config(p, base_env)
 
+    def test_mtproto_credentials_required_and_bot_api_url_rejected(self):
+        from bridge.config import ENV, load_config
+
+        self.assertNotIn("TG_BOT_API_URL", ENV)
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            cfg_path = Path(tmp) / "missing.toml"
+            with self.assertRaisesRegex(ValueError, "TG_API_ID"):
+                load_config(cfg_path, {"TG_BOT_TOKEN": "123:tok", "WECHAT_TOKEN": "wx-tok"})
+            with self.assertRaisesRegex(ValueError, "TG_API_ID"):
+                load_config(cfg_path, {
+                    "TG_API_ID": "0", "TG_API_HASH": "hash", "TG_BOT_TOKEN": "123:tok", "WECHAT_TOKEN": "wx-tok",
+                })
+            with self.assertRaisesRegex(ValueError, "TG_API_HASH"):
+                load_config(cfg_path, {"TG_API_ID": "123", "TG_BOT_TOKEN": "123:tok", "WECHAT_TOKEN": "wx-tok"})
+            with self.assertRaisesRegex(ValueError, "TG_API_ID"):
+                load_config(cfg_path, {"TG_API_HASH": "hash", "TG_BOT_TOKEN": "123:tok", "WECHAT_TOKEN": "wx-tok"})
+
+            bad_toml = Path(tmp) / "bad_tg.toml"
+            bad_toml.write_text('[telegram]\napi_url = "http://127.0.0.1:8081"\n', encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "unknown keys"):
+                load_config(bad_toml, {
+                    "TG_API_ID": "123", "TG_API_HASH": "hash", "TG_BOT_TOKEN": "123:tok", "WECHAT_TOKEN": "wx-tok",
+                })
+
     def test_article_fetcher_httpx_fallback_sets_trust_env_false(self):
         created_kw = []
 

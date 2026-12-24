@@ -1191,14 +1191,6 @@ class BridgeTests(BridgeTestMixin, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(bq_ents), 1)
         self.assertTrue(bq_ents[0].collapsed)
 
-        # Pending group card flattens Channels blockquote cleanly without nested <blockquote>
-        pending_html, _ = await self.b._render_pending_group_card(
-            {"id": "wxid_alice", "kind": "direct", "displayName": "Alice"},
-            [self.daemon.messages["m1"]],
-        )
-        self.assertEqual(pending_html.count("<blockquote>"), 1)
-        self.assertEqual(pending_html.count("</blockquote>"), 1)
-
         self.daemon.add_message("m2", "wxid_alice", "看看#日常##搞笑#还挺好[破涕为笑] https://a.b/#x#1 <tag>")
         await self.event("m2", "wxid_alice")
         sent2 = self.b.bot.sent[-1].text

@@ -214,8 +214,6 @@ class VoipMixin:
 
     @property
     def voip_enabled(self) -> bool:
-        if not self.cfg.telegram.has_mtproto:
-            return False
         saved = self.store.get("voip_enabled")
         if saved == "0":
             return False
@@ -253,8 +251,6 @@ class VoipMixin:
         if self.voip_user is not None:
             return self.voip_user
         tg = self.cfg.telegram
-        if not tg.has_mtproto:
-            return None
         client = TelegramClient(
             self._voip_session_base(),
             tg.api_id,
@@ -343,8 +339,7 @@ class VoipMixin:
     # ------------------------------------------------------------------ startup & teardown
     async def start_voip_if_authorized(self) -> None:
         if (
-            not self.cfg.telegram.has_mtproto
-            or not self._voip_ntg_available()
+            not self._voip_ntg_available()
             or not self._voip_session_exists()
         ):
             return
@@ -774,14 +769,6 @@ class VoipMixin:
         ]]
 
     def _voip_panel_view(self) -> tuple[str, list[list] | None]:
-        if not self.cfg.telegram.has_mtproto:
-            return (
-                "📞 <b>原生 Telegram VoIP 话务桥接</b>\n\n"
-                "⚠️ 当前运行在纯 Bot API 模式（未配置 <code>TG_API_ID</code> 与 <code>TG_API_HASH</code>）。\n"
-                "原生 VoIP 需要登录第二个 Telegram 用户账号作为话务小号，请先在 <code>.env</code> 中填写 "
-                "<code>TG_API_ID</code> 与 <code>TG_API_HASH</code> 后重启。",
-                None,
-            )
         if not self._voip_ntg_available():
             return (
                 "📞 <b>原生 Telegram VoIP 话务桥接</b>\n\n"
@@ -932,7 +919,7 @@ class VoipMixin:
             await self.start_voip_test_ring()
             return
         if action == "phone":
-            if not self.cfg.telegram.has_mtproto or not self._voip_ntg_available():
+            if not self._voip_ntg_available():
                 await event.answer("当前环境未满足原生 VoIP 依赖", alert=True)
                 return
             self._cancel_voip_qr_task()
@@ -953,7 +940,7 @@ class VoipMixin:
             )
             return
         if action == "qr":
-            if not self.cfg.telegram.has_mtproto or not self._voip_ntg_available():
+            if not self._voip_ntg_available():
                 await event.answer("当前环境未满足原生 VoIP 依赖", alert=True)
                 return
             await event.answer("正在生成话务小号登录二维码…")

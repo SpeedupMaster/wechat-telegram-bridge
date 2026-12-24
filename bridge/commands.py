@@ -106,30 +106,6 @@ class CommandsMixin:
         is_forum = self._is_forum_chat(event.chat_id)
         if not is_forum and not self.bot_only:
             return
-        if not is_forum and cmd_name == "/start" and arg.strip().startswith("wx_"):
-            tok = arg.strip()[3:]
-            wx_id = self.store.get(f"sg:{tok}")
-            if wx_id:
-                try:
-                    chat = await event.get_chat() if hasattr(event, "get_chat") else getattr(event, "chat", None)
-                except Exception:
-                    chat = None
-                if getattr(chat, "forum", False):
-                    await self._send_group_notice(
-                        event.chat_id, msg.id,
-                        "⚠️ 这个群开启了「话题」，不能绑定为普通单会话群；请选择未开启话题的普通群。")
-                    return
-                if hasattr(event, "delete"):
-                    try:
-                        await event.delete()
-                    except Exception:
-                        pass
-                title, flushed = await self._finish_bot_group_bind(wx_id, event.chat_id)
-                extra = f"\n📨 已补发暂存的 {flushed} 条消息。" if flushed else ""
-                extra += await self._bot_group_read_warning(event.chat_id)
-                if extra.strip():
-                    await self._send_group_bot_message(event.chat_id, extra.strip(), silent=True)
-                return
         if self._thread_for_event(event) is not None:
             await self.on_tg_message(event)
             return
@@ -638,28 +614,6 @@ class CommandsMixin:
                 f"🔗 已将此群绑定到微信会话：<b>{_esc(title)}</b>\n<code>{_esc(wx_id)}</code>",
                 silent=True)
             bot_ok = sent is not None
-        if not self.topics and self.bot_only and not tg_topic and bot_ok:
-            if (card_id := self._pending_group_cards.pop(wx_id, None)) and self.owner_id:
-                try:
-                    await self.bot.edit_message(
-                        self.owner_id, card_id,
-                        f"✅ 已将 <b>{_esc(title)}</b>（<code>{_esc(wx_id)}</code>）绑定到群组 <code>{tg_chat}</code>。",
-                        parse_mode="html", buttons=None)
-                except Exception:
-                    pass
-            if queued := [m for m in self._pending_group_msgs.pop(wx_id, []) if not m.get("recall")]:
-                try:
-                    th = await self.wx.thread(wx_id) if self.wx_ready else {
-                        "id": wx_id, "kind": "group" if is_group_id(wx_id) else "direct", "displayName": title
-                    }
-                except WeChatError:
-                    th = {"id": wx_id, "kind": "group" if is_group_id(wx_id) else "direct", "displayName": title}
-                for m in queued:
-                    if not self.store.seen_wx_msg(m["id"]):
-                        try:
-                            await self.forward_to_tg(tg_chat, th, m)
-                        except Exception:
-                            log.exception("Failed to flush buffered message %s into %s", m.get("id"), tg_chat)
         return title, bot_ok
 
     async def _edit_ui_msg(self, event, text: str, buttons=None) -> None:
@@ -795,19 +749,6 @@ class CommandsMixin:
             )
             await event.answer("请直接发送接龙内容")
             return
-        if action == "bind_req_chat":
-            wx_id = payload["wx_id"]
-            wx_name = payload.get("wx_name") or wx_id
-            await event.answer("请在底部按钮新建或选择群组")
-            await self._prompt_request_chat(event.chat_id, wx_id, wx_name)
-            return
-        if action == "bind_dismiss":
-            wx_id = payload["wx_id"]
-            self._pending_group_msgs.pop(wx_id, None)
-            self._pending_group_cards.pop(wx_id, None)
-            await self._edit_ui_msg(event, "🔕 已忽略本次提醒（需要时可随时用 <code>/open</code> 建立群组）。")
-            await event.answer("已忽略")
-            return
         if action == "open_wx":
             if not self.wx_ready:
                 await event.answer("微信还没有登录，请先 /wxlogin", alert=True)
@@ -823,25 +764,6 @@ class CommandsMixin:
                           "classification": payload.get("classification")}
             noun = self._thread_noun(wx_id, thread)
             if await self.ensure_chat(thread) is None:
-                if self._needs_manual_group_bind(thread):
-                    title_hint = self._title(await self._named_thread(thread))
-                    bind_text = (
-                        f"➕ <b>为「{_esc(title_hint)}」绑定 Telegram 群</b>\n<code>{_esc(wx_id)}</code>\n\n"
-                        "请点击下方按钮新建或选择一个 Telegram 群（选定后会自动改群名并同步微信头像）："
-                    )
-                    bind_btns = self._bind_group_buttons(wx_id, title_hint)
-                    if preserve_text:
-                        target_chat = self.owner_id or event.chat_id
-                        await self.bot.send_message(target_chat, bind_text, parse_mode="html", buttons=bind_btns)
-                        await event.answer(
-                            "请到机器人私聊新建或选择群组" if target_chat != event.chat_id else "请新建或选择群组"
-                        )
-                        await self._prompt_request_chat(target_chat, wx_id, title_hint, thread)
-                    else:
-                        await self._edit_ui_msg(event, bind_text, buttons=bind_btns)
-                        await event.answer("请新建或选择群组")
-                        await self._prompt_request_chat(event.chat_id, wx_id, title_hint, thread)
-                    return
                 if preserve_text:
                     await event.answer(f"⚠️ 无法建立 Telegram {noun}，请查看机器人私聊提示", alert=True)
                 else:
@@ -896,16 +818,6 @@ class CommandsMixin:
             wx_id, wx_name = payload["wx_id"], payload["wx_name"]
             groups = await self._list_tg_groups(limit=12)
             if not groups:
-                if self.bot_only and not self.topics:
-                    await self._edit_ui_msg(
-                        event,
-                        f"已选微信会话：<b>{_esc(wx_name)}</b>（<code>{_esc(wx_id)}</code>）\n\n"
-                        "请点击下方按钮新建或选择要绑定的 Telegram 群：",
-                        buttons=self._bind_group_buttons(wx_id, wx_name),
-                    )
-                    await event.answer("请新建或选择群组")
-                    await self._prompt_request_chat(event.chat_id, wx_id, wx_name)
-                    return
                 await self._edit_ui_msg(
                     event,
                     f"已选微信会话：<b>{_esc(wx_name)}</b>\n\n"
@@ -1002,16 +914,10 @@ class CommandsMixin:
                 mode = ""
                 if self.topics:
                     forum = f"<code>{self.forum_chat}</code>" if self.forum_chat else "未设置（在群里发 /forum）"
-                    proto = "" if self.cfg.telegram.has_mtproto else " · Bot API"
-                    mode = f"\n模式：话题群 {forum}{proto}"
+                    mode = f"\n模式：话题群 {forum}"
                     standalone = sum(1 for _, c, _, _ in self.store.list_topic_groups() if not self._is_forum_chat(c))
                     if standalone:
                         mode += f"（另含 {standalone} 个独立群）"
-                elif self.bot_only:
-                    proto = "MTProto" if self.cfg.telegram.has_mtproto else "Bot API"
-                    mode = f"\n模式：群组（仅机器人 · {proto}）"
-                    if self._pending_group_msgs:
-                        mode += f"（{len(self._pending_group_msgs)} 个会话待绑群）"
                 if self.oa_forum_chat:
                     oa_note = "" if self.cfg.bridge.bridge_official_accounts else "（未开启 bridge_official_accounts）"
                     mode += f"\n公众号话题群：<code>{self.oa_forum_chat}</code>{oa_note}"
@@ -1144,14 +1050,6 @@ class CommandsMixin:
                         parse_mode="html", buttons=buttons)
                 groups = await self._list_tg_groups(limit=12)
                 if not groups:
-                    if self.bot_only:
-                        cands = await self._wx_search_candidates("", limit=8)
-                        buttons = self._wx_picker_buttons(cands, action="link_pick_wx") if cands else None
-                        return await event.reply(
-                            "<b>绑定 Telegram 群与微信会话</b>\n\n"
-                            "• <b>一键新建/选群绑定</b>：点选下方微信会话（或发 <code>/open 关键词</code>），即可弹出 Telegram 原生选群/建群界面。\n"
-                            "• <b>在已有群里绑定</b>：把机器人拉进群并设为管理员，在群里发送 <code>/link</code>。",
-                            parse_mode="html", buttons=buttons)
                     return await event.reply(
                         "没有检测到可选择的 Telegram 群。\n\n"
                         "💡 <b>最简单的绑定方式</b>：直接到你要绑定的 Telegram 群里发送 <code>/link</code>。\n"
@@ -1279,16 +1177,6 @@ class CommandsMixin:
                 target_noun = self._thread_noun(thread["id"], thread)
                 existed = self._dest_for_thread(thread["id"]) is not None
                 if await self.ensure_chat(thread) is None:
-                    if self._needs_manual_group_bind(thread):
-                        title_hint = self._title(await self._named_thread(thread))
-                        await event.reply(
-                            f"➕ <b>为「{_esc(title_hint)}」绑定 Telegram 群</b>\n<code>{_esc(thread['id'])}</code>\n\n"
-                            "请点击下方按钮新建或选择一个 Telegram 群（选定后会自动改群名并同步微信头像）：",
-                            parse_mode="html",
-                            buttons=self._bind_group_buttons(thread["id"], title_hint),
-                        )
-                        await self._prompt_request_chat(event.chat_id, thread["id"], title_hint, thread)
-                        return
                     return await event.reply(f"⚠️ 无法建立 Telegram {target_noun}，请查看我刚发的提示。")
                 title = self._link_title(thread["id"]) or self._title(thread)
                 jump = await self._chat_jump_url(thread["id"])

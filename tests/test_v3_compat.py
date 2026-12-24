@@ -1606,60 +1606,6 @@ class PaymentExpiryV370Tests(unittest.IsolatedAsyncioTestCase):
         finally:
             self.b.pending_sends.pop("wxid_bob", None)
 
-    async def test_pending_group_buffer_refreshes_on_message_updated_before_bind(self):
-        self.b.bot_only = True
-        self.b.topics = False
-        self.daemon.add_thread("wxid_new", "Charlie")
-
-        self.daemon.add_message(
-            "tx_buf", "wxid_new", "[Transfer]\n￥88.00 · Pending",
-            type_=49, appMessageType=2000, direction="incoming", sender="wxid_new", server="201",
-            summary={"kind": "transfer", "status": "pending", "amountText": "￥88.00", "isGroup": False},
-        )
-        self.daemon.add_message(
-            "rem_buf", "wxid_new", "你有一笔待接收的转账",
-            type_=10000, direction="incoming", sender=None, server="202",
-        )
-        await self.b.handle_event({
-            "cursor": "1", "kind": "message.committed",
-            "data": {"messageId": "tx_buf", "threadId": "wxid_new", "origin": "live", "direction": "incoming"},
-        })
-        await self.b.handle_event({
-            "cursor": "2", "kind": "message.committed",
-            "data": {"messageId": "rem_buf", "threadId": "wxid_new", "origin": "live", "direction": "incoming"},
-        })
-        priv_cards = [m for m in self.b.bot.sent if m.chat == 999]
-        self.assertEqual(len(priv_cards), 1)
-        self.assertIn("待收款", priv_cards[0].text)
-        self.assertIn("你有一笔待接收的转账", priv_cards[0].text)
-
-        # Transfer expires before the user binds a Telegram group -> updates buffered messages & card in place
-        self.daemon.messages["tx_buf"]["summary"]["status"] = "expired"
-        self.daemon.messages["tx_buf"]["body"] = "[Transfer]\n￥88.00 · Expired"
-        self.daemon.messages["rem_buf"]["body"] = "转账已过期"
-        await self.b.handle_event({
-            "cursor": "3", "kind": "message.updated",
-            "data": {"messageId": "tx_buf", "threadId": "wxid_new", "origin": "live", "direction": "incoming"},
-        })
-        await self.b.handle_event({
-            "cursor": "4", "kind": "message.updated",
-            "data": {"messageId": "rem_buf", "threadId": "wxid_new", "origin": "live", "direction": "incoming"},
-        })
-        priv_cards_after = [m for m in self.b.bot.sent if m.chat == 999]
-        self.assertEqual(len(priv_cards_after), 1)
-        self.assertIn("已过期", priv_cards[0].text)
-        self.assertIn("转账已过期", priv_cards[0].text)
-        self.assertNotIn("待收款", priv_cards[0].text)
-
-        # Binding the group flushes the updated messages rather than stale pending ones
-        _, flushed = await self.b._finish_bot_group_bind("wxid_new", -5001, init_chat=False)
-        self.assertEqual(flushed, 2)
-        group_msgs = [m.text for m in self.b.bot.sent if m.chat == -5001]
-        self.assertEqual(group_msgs, [
-            "💸 <b>微信转账 · ￥88.00</b>（已过期）",
-            "<i>转账已过期</i>",
-        ])
-
     def test_red_packet_summary_quote_includes_status(self):
         from bridge.formatting import quote_inline_text, quote_msg_summary
 

@@ -9,7 +9,6 @@ from types import SimpleNamespace
 
 import httpx
 
-from bridge.botapi import BotIncomingMessage
 from bridge.config import BridgeConfig, Config, TelegramConfig, WeChatConfig
 from bridge.core import Bridge
 from bridge.formatting import (
@@ -316,41 +315,6 @@ class FormattingMediaQuoteTests(unittest.TestCase):
         self.assertIsNone(resolve_partial_quote_selection({"type": 1, "body": "a\x00bc"}, "a\x00b"))
         huge = "中" * 6000  # 18000 UTF-8 bytes
         self.assertIsNone(resolve_partial_quote_selection({"type": 1, "body": huge + "x"}, huge))
-
-    def test_bot_message_parses_partial_quote_in_groups_and_topics(self):
-        # Regular group reply with Bot API `quote`
-        m = BotIncomingMessage(None, {
-            "message_id": 200,
-            "chat": {"id": -1001, "type": "supergroup"},
-            "from": {"id": 42},
-            "text": "同意这一点",
-            "reply_to_message": {"message_id": 50, "text": "Alice：\n第一句，第二句，第二句"},
-            "quote": {"text": "第二句", "position": 15, "is_manual": True},
-        })
-        self.assertEqual(m.reply_to.reply_to_msg_id, 50)
-        self.assertTrue(m.reply_to.quote)
-        self.assertEqual(m.reply_to.quote_text, "第二句")
-        self.assertEqual(m.reply_to.quote_offset, 15)
-        self.assertEqual(m._reply_to_text, "Alice：\n第一句，第二句，第二句")
-
-        # Forum topic reply with Bot API `quote`
-        tm = BotIncomingMessage(None, {
-            "message_id": 201,
-            "chat": {"id": -1002, "type": "supergroup"},
-            "from": {"id": 42},
-            "is_topic_message": True,
-            "message_thread_id": 10,
-            "text": "回复局部",
-            "reply_to_message": {"message_id": 55, "caption": "图片说明文字"},
-            "quote": {"text": "说明", "position": 2},
-        })
-        self.assertTrue(tm.reply_to.forum_topic)
-        self.assertEqual(tm.reply_to.reply_to_msg_id, 55)
-        self.assertEqual(tm.reply_to.reply_to_top_id, 10)
-        self.assertEqual(tm.reply_to.quote_text, "说明")
-        self.assertEqual(tm.reply_to.quote_offset, 2)
-        self.assertEqual(tm._reply_to_text, "图片说明文字")
-
 
 
 class BidirectionalMediaQuoteBridgeTests(unittest.IsolatedAsyncioTestCase):

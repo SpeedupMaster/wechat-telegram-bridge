@@ -15,7 +15,6 @@ from ..contacts import (
     CHATS_ONLY,
     PRIVACY_FIELDS,
     _digest,
-    _esc,
     ago,
     extract_wecom_profile,
     format_contact_added_at,
@@ -1083,29 +1082,6 @@ class ContactsWebMixin:
                             thread["classification"] = {"category": "business"}
                     chat = await self.bridge.ensure_chat(thread)
                     if chat is None:
-                        if getattr(self.bridge, "_needs_manual_group_bind", lambda _t: False)(thread):
-                            owner_id = self.bridge.owner_id
-                            title_hint = self.bridge._title(await self.bridge._named_thread(thread))
-                            if owner_id is not None:
-                                bind_text = (
-                                    f"➕ <b>为「{_esc(title_hint)}」绑定 Telegram 群</b>\n<code>{_esc(wx_id)}</code>\n\n"
-                                    "请点击下方按钮新建或选择一个 Telegram 群（选定后会自动改群名并同步微信头像）："
-                                )
-                                await self.bridge.bot.send_message(
-                                    owner_id,
-                                    bind_text,
-                                    parse_mode="html",
-                                    buttons=self.bridge._bind_group_buttons(wx_id, title_hint),
-                                )
-                                await self.bridge._prompt_request_chat(owner_id, wx_id, title_hint, thread)
-                            return web.json_response(
-                                {
-                                    "ticket": ticket,
-                                    "needsBind": True,
-                                    "message": "已把建群/绑群按钮发到机器人私聊，请返回私聊选择群组",
-                                },
-                                headers={"Cache-Control": "no-store"},
-                            )
                         noun = self.bridge._thread_noun(wx_id, thread)
                         return web.json_response(
                             {"error": f"暂时无法自动建立 Telegram {noun}"},

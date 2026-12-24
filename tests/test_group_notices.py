@@ -107,6 +107,8 @@ class PlanBSystemNoticeFormattingTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             cfg_path = os.path.join(tmp, "config.toml")
             env = {
+                "TG_API_ID": "1",
+                "TG_API_HASH": "h",
                 "TG_BOT_TOKEN": "123:ABC",
                 "WECHAT_TOKEN": "tok",
                 "GROUP_SYSTEM_NOTICES": "false",

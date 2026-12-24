@@ -11,7 +11,6 @@ import httpcore
 import httpx
 from telethon import TelegramClient, errors
 
-from .botapi import BotApiFileTooBigError
 from .wechat import WeChatError
 
 log = logging.getLogger("bridge.outbox")
@@ -64,7 +63,6 @@ _NON_TRANSIENT_TG_ERRORS: tuple[type[BaseException], ...] = tuple(
     cls for cls in (
         asyncio.CancelledError,
         WeChatError,
-        BotApiFileTooBigError,
         getattr(errors, "BadRequestError", None),
         getattr(errors, "ChatWriteForbiddenError", None),
         getattr(errors, "ChatAdminRequiredError", None),

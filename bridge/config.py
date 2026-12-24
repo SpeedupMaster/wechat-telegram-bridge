@@ -30,7 +30,6 @@ class TelegramConfig:
     api_hash: str = ""
     bot_token: str = ""
     proxy: str = ""  # e.g. socks5://127.0.0.1:7890 or http://127.0.0.1:7890
-    api_url: str = "https://api.telegram.org"  # optional self-hosted Telegram Bot API server URL
 
     def __post_init__(self) -> None:
         if isinstance(self.api_id, bool):
@@ -44,13 +43,6 @@ class TelegramConfig:
         self.api_hash = str(self.api_hash or "").strip()
         self.bot_token = str(self.bot_token or "").strip()
         self.proxy = str(self.proxy or "").strip()
-        self.api_url = str(self.api_url or "").strip().rstrip("/") or "https://api.telegram.org"
-        if not self.api_url.lower().startswith(("https://", "http://")):
-            raise ValueError(f"[telegram] api_url must start with https:// or http://, not {self.api_url!r}")
-
-    @property
-    def has_mtproto(self) -> bool:
-        return bool(self.api_id and self.api_hash)
 
 
 MODES = {"groups": "groups", "group": "groups", "topics": "topics", "topic": "topics", "forum": "topics"}
@@ -323,7 +315,6 @@ ENV = {
     "TG_API_HASH": ("telegram", "api_hash"),
     "TG_BOT_TOKEN": ("telegram", "bot_token"),
     "TG_PROXY": ("telegram", "proxy"),
-    "TG_BOT_API_URL": ("telegram", "api_url"),
     "WECHAT_URL": ("wechat", "base_url"),
     "WECHAT_TOKEN": ("wechat", "token"),
     "WECHAT_TOKEN_FILE": ("wechat", "token_file"),
@@ -415,16 +406,12 @@ def load_config(path: str | Path, environ: dict | None = None) -> Config:
         path=path,
     )
     missing = [name for name, value in (
+        ("TG_API_ID", cfg.telegram.api_id),
+        ("TG_API_HASH", cfg.telegram.api_hash),
         ("TG_BOT_TOKEN", cfg.telegram.bot_token),
         ("WECHAT_TOKEN or WECHAT_TOKEN_FILE", cfg.wechat.token or cfg.wechat.token_file),
     ) if not value]
     if missing:
         raise ValueError(f"Missing settings: {', '.join(missing)} "
                          f"(set them as environment variables / in .env, or in {path.name})")
-    if bool(cfg.telegram.api_id) != bool(cfg.telegram.api_hash):
-        which = "TG_API_HASH" if cfg.telegram.api_id else "TG_API_ID"
-        raise ValueError(
-            f"Missing settings: {which} (set both TG_API_ID and TG_API_HASH for MTProto, "
-            "or leave both empty to run with TG_BOT_TOKEN alone)"
-        )
     return cfg

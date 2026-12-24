@@ -1734,12 +1734,12 @@ class MomentsMiniAppTests(unittest.IsolatedAsyncioTestCase):
         # 7) Config env var MOMENT_NOTIFICATIONS parses boolean cleanly
         cfg_off = load_config(
             Path(self.tmp.name) / "missing.toml",
-            {"TG_BOT_TOKEN": "1:tok", "WECHAT_TOKEN": "wx", "MOMENT_NOTIFICATIONS": "false"},
+            {"TG_API_ID": "1", "TG_API_HASH": "h", "TG_BOT_TOKEN": "1:tok", "WECHAT_TOKEN": "wx", "MOMENT_NOTIFICATIONS": "false"},
         )
         self.assertFalse(cfg_off.bridge.moment_notifications)
         cfg_def = load_config(
             Path(self.tmp.name) / "missing.toml",
-            {"TG_BOT_TOKEN": "1:tok", "WECHAT_TOKEN": "wx"},
+            {"TG_API_ID": "1", "TG_API_HASH": "h", "TG_BOT_TOKEN": "1:tok", "WECHAT_TOKEN": "wx"},
         )
         self.assertTrue(cfg_def.bridge.moment_notifications)
 

@@ -751,109 +751,10 @@ class TelethonStubAndSlimmerTests(unittest.TestCase):
             raise AssertionError(f"Subprocess failed ({res.returncode}):\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}")
         return json.loads(res.stdout.strip().splitlines()[-1])
 
-    def test_botonly_telethon_stub_skips_real_telethon_forwards_message_and_reduces_heap(self):
-        stock = self._run_py_json(
-            "import gc, json, tracemalloc\n"
-            "tracemalloc.start()\n"
-            "import bridge.core\n"
-            "gc.collect()\n"
-            "cur, _ = tracemalloc.get_traced_memory()\n"
-            "print(json.dumps({'cur': cur}))\n"
-        )
-        botonly = self._run_py_json(
-            "import asyncio, gc, json, sys, tempfile, tracemalloc\n"
-            "from pathlib import Path\n"
-            "import httpx\n"
-            "tracemalloc.start()\n"
-            "from bridge.tgstub import install_botonly_telethon_stub\n"
-            "installed = install_botonly_telethon_stub()\n"
-            "import bridge.core as core\n"
-            "from bridge import botapi, tghtml\n"
-            "from bridge.config import BridgeConfig, Config, TelegramConfig, WeChatConfig\n"
-            "from telethon import Button, errors, types\n"
-            "gc.collect()\n"
-            "cur, _ = tracemalloc.get_traced_memory()\n"
-            "plain, ents = tghtml.HTML.parse('<b>Hi</b> <a href=\"https://example.com\">url</a> <tg-time unix=\"1700000000\" format=\"t\">now</tg-time>')\n"
-            "rendered = tghtml.HTML.unparse(plain, ents)\n"
-            "chunks = tghtml.split_html('<b>Hello</b> world', limit=100)\n"
-            "kb = botapi.serialize_buttons([[Button.inline('OK', b'ok'), Button.url('Link', 'https://example.com')]])\n"
-            "# Dynamic fallback attributes on stub types & errors must never raise AttributeError.\n"
-            "dyn_t = types.FutureUnseenType(foo=123)\n"
-            "dyn_e = errors.FutureUnseenError(request=None, message='FUTURE')\n"
-            "sent_calls = []\n"
-            "def handler(req: httpx.Request) -> httpx.Response:\n"
-            "    if req.url.path.endswith('/sendMessage'):\n"
-            "        body = json.loads(req.content.decode('utf-8'))\n"
-            "        sent_calls.append(body)\n"
-            "        return httpx.Response(200, json={'ok': True, 'result': {'message_id': 77, 'date': 1700000000, 'chat': {'id': body['chat_id'], 'type': 'supergroup'}, 'text': body['text']}})\n"
-            "    return httpx.Response(200, json={'ok': True, 'result': {}})\n"
-            "async def run_fwd():\n"
-            "    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:\n"
-            "        cfg = Config(\n"
-            "            WeChatConfig(token='tok'),\n"
-            "            TelegramConfig(api_id=0, api_hash='', bot_token='1:abc'),\n"
-            "            BridgeConfig(mode='topics', forum_chat=-1001234567890),\n"
-            "            Path(tmp) / 'config.toml',\n"
-            "        )\n"
-            "        b = core.Bridge(cfg)\n"
-            "        try:\n"
-            "            b.owner_id = 12345\n"
-            "            b.tg_ready.set()\n"
-            "            b.wx_ready = True\n"
-            "            b.forum_chat = -1001234567890\n"
-            "            b.bot._http = httpx.AsyncClient(transport=httpx.MockTransport(handler))\n"
-            "            b.bot._external_http = False\n"
-            "            b.store.link_topic('wxid_alice', -1001234567890, 5, 'Alice')\n"
-            "            msg_obj = {'threadId': 'wxid_alice', 'id': 'm1', 'serverId': 's1', 'type': 1, 'direction': 'incoming', 'senderId': 'wxid_alice', 'body': 'hello botonly', 'timestamp': 1700000000}\n"
-            "            async def fake_message(_mid): return msg_obj\n"
-            "            async def fake_thread(_tid): return {'id': _tid, 'kind': 'direct', 'name': 'Alice'}\n"
-            "            async def fake_contact(_cid): return {'remark': 'Alice', 'nickname': 'Alice'}\n"
-            "            b.wx.message = fake_message\n"
-            "            b.wx.thread = fake_thread\n"
-            "            b.wx.contact = fake_contact\n"
-            "            await b.on_wx_message('m1', 'live')\n"
-            "        finally:\n"
-            "            await b.bot.disconnect()\n"
-            "            await b.close()\n"
-            "asyncio.run(run_fwd())\n"
-            "print(json.dumps({\n"
-            "    'installed': installed,\n"
-            "    'cur': cur,\n"
-            "    'alltlobjects_loaded': 'telethon.tl.alltlobjects' in sys.modules,\n"
-            "    'aiohttp_loaded': 'aiohttp' in sys.modules,\n"
-            "    'pil_loaded': 'PIL' in sys.modules,\n"
-            "    'cryptg_loaded': 'cryptg' in sys.modules,\n"
-            "    'plain': plain,\n"
-            "    'ents_len': len(ents),\n"
-            "    'rendered_has_time': '<tg-time' in rendered,\n"
-            "    'chunks': chunks,\n"
-            "    'kb_ok': kb == {'inline_keyboard': [[{'text': 'OK', 'callback_data': 'ok'}, {'text': 'Link', 'url': 'https://example.com'}]]},\n"
-            "    'dyn_ok': dyn_t.foo == 123 and isinstance(dyn_e, errors.RPCError),\n"
-            "    'sent_count': len(sent_calls),\n"
-            "    'sent_text': sent_calls[0]['text'] if sent_calls else '',\n"
-            "}))\n"
-        )
-        self.assertTrue(botonly["installed"])
-        self.assertFalse(botonly["alltlobjects_loaded"])
-        self.assertFalse(botonly["aiohttp_loaded"])
-        self.assertFalse(botonly["pil_loaded"])
-        self.assertFalse(botonly["cryptg_loaded"])
-        self.assertEqual(botonly["plain"], "Hi url now")
-        self.assertEqual(botonly["ents_len"], 3)
-        self.assertTrue(botonly["rendered_has_time"])
-        self.assertEqual(botonly["chunks"], ["<b>Hello</b> world"])
-        self.assertTrue(botonly["kb_ok"])
-        self.assertTrue(botonly["dyn_ok"])
-        self.assertEqual(botonly["sent_count"], 1)
-        self.assertIn("hello botonly", botonly["sent_text"])
-        # Bot-only stub saves well over 15 MiB of traced Python heap compared to stock Telethon.
-        saved_mib = (stock["cur"] - botonly["cur"]) / (1024 * 1024)
-        self.assertGreater(saved_mib, 15.0, f"Expected >15 MiB savings, got {saved_mib:.2f} MiB")
-
     def test_mtproto_optional_import_suppressor_defers_aiohttp_and_pil(self):
         out = self._run_py_json(
             "import io, json, sys\n"
-            "from bridge.tgstub import suppress_telethon_optional_imports\n"
+            "from bridge.mem import suppress_telethon_optional_imports\n"
             "with suppress_telethon_optional_imports(allow_aiohttp=False):\n"
             "    import telethon\n"
             "    import bridge.core\n"
@@ -984,11 +885,9 @@ class TelethonStubAndSlimmerTests(unittest.TestCase):
             "core.py",
             "store.py",
             "mem.py",
-            "tgstub.py",
             "_slim_telethon.py",
             "_article_worker.py",
             "article.py",
-            "botapi.py",
             "wechat.py",
             "tgtransfer.py",
             "stickers.py",

@@ -37,6 +37,8 @@ class TypingFilterAndClientTests(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp) / "config.toml"
             cfg_default = load_config(p, environ={
+                "TG_API_ID": "1",
+                "TG_API_HASH": "h",
                 "WECHAT_TOKEN": "tok",
                 "TG_BOT_TOKEN": "1:b",
             })
@@ -44,6 +46,8 @@ class TypingFilterAndClientTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(cfg_default.bridge.max_media_mb, 512)
 
             cfg_off = load_config(p, environ={
+                "TG_API_ID": "1",
+                "TG_API_HASH": "h",
                 "WECHAT_TOKEN": "tok",
                 "TG_BOT_TOKEN": "1:b",
                 "TYPING_INDICATOR": "false",

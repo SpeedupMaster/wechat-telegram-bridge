@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import ctypes
+import functools
 import gc
 import sys
 import threading
 import time
-from typing import Any
+from typing import Any, Iterator
 
 _TRIM_LOCK = threading.Lock()
 _LAST_TRIM: float | None = None
@@ -135,3 +137,96 @@ def schedule_trim_memory(*, min_interval: float = 15.0, collect: bool = True) ->
         return False
     fut.add_done_callback(_consume_trim_future)
     return True
+
+
+# ---------------------------------------------------------------------------
+# Suppress eager optional imports (PIL / aiohttp) in Telethon
+# ---------------------------------------------------------------------------
+def _patch_telethon_uploads_pil() -> None:
+    uploads = sys.modules.get("telethon.client.uploads")
+    if uploads is None:
+        return
+    orig = getattr(uploads, "_resize_photo_if_needed", None)
+    if orig is None or getattr(orig, "_bridge_lazy_pil", False):
+        return
+
+    @functools.wraps(orig)
+    def _lazy_resize_photo_if_needed(
+        file: Any,
+        is_image: Any,
+        width: int = 2560,
+        height: int = 2560,
+        background: tuple[int, int, int] = (255, 255, 255),
+    ) -> Any:
+        if is_image and getattr(uploads, "PIL", None) is None:
+            try:
+                import PIL
+                import PIL.Image
+
+                configure_pil_plugins()
+                uploads.PIL = PIL
+            except ImportError:
+                pass
+        return orig(file, is_image, width=width, height=height, background=background)
+
+    _lazy_resize_photo_if_needed._bridge_lazy_pil = True  # type: ignore[attr-defined]
+    uploads._resize_photo_if_needed = _lazy_resize_photo_if_needed
+
+
+def _patch_telethon_downloads_aiohttp() -> None:
+    downloads = sys.modules.get("telethon.client.downloads")
+    if downloads is None:
+        return
+    cls = getattr(downloads, "DownloadMethods", None)
+    if cls is None:
+        return
+    raw = cls.__dict__.get("_download_web_document")
+    if raw is None:
+        return
+    func = raw.__func__ if isinstance(raw, classmethod) else raw
+    if getattr(func, "_bridge_lazy_aiohttp", False):
+        return
+
+    @functools.wraps(func)
+    async def _lazy_download_web_document(cls_arg: Any, web: Any, file: Any, progress_callback: Any) -> Any:
+        if getattr(downloads, "aiohttp", None) is None:
+            try:
+                import aiohttp
+
+                downloads.aiohttp = aiohttp
+            except ImportError:
+                pass
+        return await func(cls_arg, web, file, progress_callback)
+
+    _lazy_download_web_document._bridge_lazy_aiohttp = True  # type: ignore[attr-defined]
+    cls._download_web_document = classmethod(_lazy_download_web_document)
+
+
+@contextlib.contextmanager
+def suppress_telethon_optional_imports(*, allow_aiohttp: bool = False) -> Iterator[None]:
+    """Suppress Telethon's eager `PIL` (and optionally `aiohttp`) imports during import."""
+    if "telethon" in sys.modules:
+        _patch_telethon_uploads_pil()
+        if not allow_aiohttp:
+            _patch_telethon_downloads_aiohttp()
+        yield
+        return
+
+    blocked = ["PIL", "PIL.Image"]
+    if not allow_aiohttp:
+        blocked.append("aiohttp")
+
+    injected: list[str] = []
+    for name in blocked:
+        if name not in sys.modules:
+            sys.modules[name] = None  # type: ignore[assignment]
+            injected.append(name)
+    try:
+        yield
+    finally:
+        for name in injected:
+            if sys.modules.get(name) is None:
+                sys.modules.pop(name, None)
+        _patch_telethon_uploads_pil()
+        if not allow_aiohttp:
+            _patch_telethon_downloads_aiohttp()

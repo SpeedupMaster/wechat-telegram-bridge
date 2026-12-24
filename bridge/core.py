@@ -23,7 +23,6 @@ import httpx
 from telethon import Button, TelegramClient, errors, events, functions, types, utils
 
 from . import cards, stickers, tghtml, tgtransfer, wechat
-from .botapi import BotApiClient, BotApiFileTooBigError, RequestChatButton
 from .calls import CallsMixin, _webapp
 from .commands import CommandsMixin, _callback_msg_id, _split_command
 from .config import Config
@@ -504,30 +503,20 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
                 flood_sleep_threshold=120, entity_cache_limit=TG_ENTITY_CACHE_LIMIT,
                 connection_retries=None, retry_delay=5, auto_reconnect=True,
                 raise_last_call_error=True,
-            ) if (not self.topics and tg.has_mtproto) else None
+            ) if not self.topics else None
             _tune_tg_session(self.user)
         else:
             self.user = user_client
-        # True when running with the bot alone (topics mode, or groups mode without TG_API_ID/TG_API_HASH).
-        self.bot_only: bool = self.topics or not tg.has_mtproto
+        # True when running with the bot alone (topics mode).
+        self.bot_only: bool = self.topics
         if bot_client is _UNSET:
-            if tg.has_mtproto:
-                self.bot = TelegramClient(
-                    str(data / "bot"), tg.api_id, tg.api_hash, proxy=proxy,
-                    flood_sleep_threshold=60, entity_cache_limit=TG_ENTITY_CACHE_LIMIT,
-                    connection_retries=None, retry_delay=5, auto_reconnect=True,
-                    raise_last_call_error=True,
-                )
-                _tune_tg_session(self.bot)
-            else:
-                self.bot = BotApiClient(
-                    tg.bot_token,
-                    proxy=tg.proxy,
-                    base_url=tg.api_url,
-                    state_dir=data,
-                    flood_sleep_threshold=60,
-                    resolve_reply=self._resolve_bot_api_reply,
-                )
+            self.bot = TelegramClient(
+                str(data / "bot"), tg.api_id, tg.api_hash, proxy=proxy,
+                flood_sleep_threshold=60, entity_cache_limit=TG_ENTITY_CACHE_LIMIT,
+                connection_retries=None, retry_delay=5, auto_reconnect=True,
+                raise_last_call_error=True,
+            )
+            _tune_tg_session(self.bot)
         else:
             self.bot = bot_client
         self.max_media = cfg.bridge.max_media_mb * 1024 * 1024
@@ -599,10 +588,6 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
         self._card_add_tokens: OrderedDict[str, tuple[str, str, str]] = OrderedDict()
         self._link_wait: dict | None = None
         self._jielong_wait: dict[tuple[int, int], dict] = {}
-        self._pending_group_msgs: OrderedDict[str, list[dict]] = OrderedDict()
-        self._pending_group_cards: dict[str, int] = {}
-        self._chat_share_reqs: OrderedDict[int, dict] = OrderedDict()
-        self._next_chat_req_id: int = (int(time.time() * 1000) & 0x3FFFFFFF) or 1
         self._recall_notice_ttl: float = 5.0
         self._cmd_notice_ttl: float = 5.0
         self._panel_notice_ttl: float = 60.0
@@ -744,12 +729,11 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
             self.start_pairing()
             await self.tg_ready.wait()
         self.store.set("owner", str(self.owner_id))
-        transport = "MTProto" if self.cfg.telegram.has_mtproto else "Bot API"
         if self.topics:
-            log.info("Topics mode: bot @%s (%s), owner %s, forum group %s", self.bot_me.username, transport,
+            log.info("Topics mode: bot @%s (MTProto), owner %s, forum group %s", self.bot_me.username,
                      self.owner_id, self.forum_chat or "not set yet (send /forum in the group)")
         else:
-            log.info("Groups mode (bot-only, %s): bot @%s, owner %s", transport, self.bot_me.username, self.owner_id)
+            log.info("Groups mode (MTProto): bot @%s, owner %s", self.bot_me.username, self.owner_id)
         self.bot.add_event_handler(self.on_forum_message, events.NewMessage(
             incoming=True, func=lambda e: not e.is_private and e.sender_id == self.owner_id))
         self.bot.add_event_handler(self.on_tg_delete, events.MessageDeleted())
@@ -895,14 +879,8 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
             return
         if event.sender_id != self.owner_id:
             return
-        if chat_shared := getattr(getattr(event, "message", None), "chat_shared", None):
-            await self._on_bot_chat_shared(event, chat_shared)
-            return
         raw = event.raw_text or ""
         raw_s = raw.strip()
-        if raw_s == "❌ 取消选群":
-            await self.bot.send_message(event.chat_id, "已取消选群。", buttons=self._private_keyboard())
-            return
         if raw_s == "朋友圈":
             self._link_wait = None
             await self.cmd_moments(event, "")
@@ -1424,8 +1402,6 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
                 return False
             chat = await self.ensure_chat(thread)
             if chat is None:
-                if self._needs_manual_group_bind(thread):
-                    await self._queue_pending_group_msg(thread, msg)
                 return False
             if await self._maybe_buffer_wx_media_group(chat, thread, msg):
                 return True
@@ -1501,285 +1477,6 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
     def _uses_topic_for_thread(self, thread: dict | str | None) -> bool:
         """True when this WeChat thread should be created/resolved as a forum topic."""
         return self.topics or (_is_official_account(thread) and bool(self.oa_forum_chat))
-
-    def _needs_manual_group_bind(self, thread: dict | str | None) -> bool:
-        """True in bot-only groups mode: bots cannot call CreateChatRequest without a user tap."""
-        return not self.topics and self.bot_only and not self._uses_topic_for_thread(thread)
-
-    def _startgroup_url(self, tid: str) -> str:
-        tok = self.store.get(f"sg_for:{tid}")
-        if not tok:
-            tok = secrets.token_hex(8)
-            self.store.set(f"sg:{tok}", tid)
-            self.store.set(f"sg_for:{tid}", tok)
-        return f"https://t.me/{self.bot_me.username}?startgroup=wx_{tok}"
-
-    def _bind_group_buttons(self, tid: str, name: str, *, include_dismiss: bool = False) -> list[list]:
-        short_name = name[:18]
-        rows: list[list] = [[
-            Button.inline(
-                f"📂 新建 / 选择群组绑定「{short_name}」",
-                self._make_ui_token({"action": "bind_req_chat", "wx_id": tid, "wx_name": name}),
-            )
-        ]]
-        second = [Button.url("🔗 拉入已有群绑定", self._startgroup_url(tid))]
-        if include_dismiss:
-            second.append(Button.inline("🔕 暂不提醒", self._make_ui_token({"action": "bind_dismiss", "wx_id": tid})))
-        rows.append(second)
-        return rows
-
-    async def _prompt_request_chat(self, chat_id: int, tid: str, name: str,
-                                   thread: dict | None = None) -> None:
-        req_id = (self._next_chat_req_id % 0x70000000) + 1
-        self._next_chat_req_id = req_id
-        self._chat_share_reqs[req_id] = {"wx_id": tid, "wx_name": name, "thread": thread}
-        while len(self._chat_share_reqs) > 100:
-            self._chat_share_reqs.popitem(last=False)
-        await self.bot.send_message(
-            chat_id,
-            f"👇 请点击屏幕底部的「<b>📂 点此新建或选择群组</b>」为 <b>{_esc(name)}</b> 指定群组：\n"
-            "• 新建群组时<b>群名随便填 1 个字即可</b>，选定后我会自动进群并把群名改为对应微信名称、同步微信头像。",
-            parse_mode="html",
-            buttons=[
-                [RequestChatButton(f"📂 点此新建或选择群组 → {name[:18]}", req_id)],
-                [Button.text("❌ 取消选群", resize=True, single_use=True)],
-            ],
-        )
-
-    async def _render_pending_group_card(self, thread: dict, q: list[dict]) -> tuple[str, list[list]]:
-        tid = thread["id"]
-        named = await self._named_thread(thread)
-        title = self._title(named)
-        previews: list[str] = []
-        for m in q[-4:]:
-            if m.get("recall"):
-                continue
-            await self._warm_summary_names(m)
-            sender_prefix = ""
-            if thread.get("kind") == "group" and m.get("senderId") and not self._is_user_outgoing(m):
-                sender_prefix = f"{_esc(await self._sender_name(m))}："
-            plain_body, _ = tghtml.HTML.parse(self._body(m))
-            snippet = _esc(_clip_text(plain_body.replace("\n", " "), 80))
-            previews.append(f"{sender_prefix}{snippet}")
-        quote_block = "\n<blockquote>" + "\n".join(previews) + "</blockquote>" if previews else ""
-        card_text = (
-            f"💬 <b>新微信会话待绑群：{_esc(title)}</b>（已暂存 {len(q)} 条消息）\n"
-            f"<code>{_esc(tid)}</code>{quote_block}\n"
-            "点下方按钮新建或选择一个 Telegram 群，绑定后会自动改群名、同步微信头像并补发暂存消息："
-        )
-        return card_text, self._bind_group_buttons(tid, title, include_dismiss=True)
-
-    async def _queue_pending_group_msg(self, thread: dict, msg: dict) -> None:
-        tid = thread["id"]
-        q = self._pending_group_msgs.get(tid)
-        if q is None:
-            q = []
-            self._pending_group_msgs[tid] = q
-            while len(self._pending_group_msgs) > 100:
-                dropped_tid, _ = self._pending_group_msgs.popitem(last=False)
-                self._pending_group_cards.pop(dropped_tid, None)
-        else:
-            self._pending_group_msgs.move_to_end(tid)
-        if all(m.get("id") != msg.get("id") for m in q):
-            q.append(msg)
-            if len(q) > 50:
-                del q[0]
-        if not self.owner_id:
-            return
-        card_text, btns = await self._render_pending_group_card(thread, q)
-        if card_id := self._pending_group_cards.get(tid):
-            try:
-                await self.bot.edit_message(
-                    self.owner_id, card_id, card_text, parse_mode="html", buttons=btns, link_preview=False
-                )
-                return
-            except errors.MessageNotModifiedError:
-                return
-            except Exception as e:
-                if is_transient_tg_error(e):
-                    raise
-                self._pending_group_cards.pop(tid, None)
-        sent = await self.notify(
-            card_text, parse_mode="html", buttons=btns, link_preview=False, raise_transient=True,
-        )
-        if sent is not None and getattr(sent, "id", None) is not None:
-            self._pending_group_cards[tid] = sent.id
-
-    async def _refresh_pending_group_msg(self, thread_id: str, msg: dict) -> bool:
-        """Replace a buffered unbound-group message in place on `message.updated` and edit its pending bind card."""
-        q = self._pending_group_msgs.get(thread_id)
-        if not q:
-            return False
-        mid = Store._norm_id(msg.get("id"))
-        sid = Store._norm_id(msg.get("serverId"))
-        matched = False
-        for i, qm in enumerate(q):
-            if (mid and Store._norm_id(qm.get("id")) == mid) or (sid and Store._norm_id(qm.get("serverId")) == sid):
-                if qm.get("recall"):
-                    msg = {**msg, "recall": True}
-                q[i] = msg
-                matched = True
-        if not matched:
-            return False
-        card_id = self._pending_group_cards.get(thread_id)
-        if not (card_id and self.owner_id):
-            return True
-        try:
-            thread = await self.wx.thread(thread_id)
-        except WeChatError:
-            thread = {"id": thread_id, "kind": "group" if is_group_id(thread_id) else "direct"}
-        card_text, btns = await self._render_pending_group_card(thread, q)
-        try:
-            await self.bot.edit_message(
-                self.owner_id, card_id, card_text, parse_mode="html", buttons=btns, link_preview=False
-            )
-        except errors.MessageNotModifiedError:
-            pass
-        except Exception as e:
-            if is_transient_tg_error(e):
-                raise
-            self._pending_group_cards.pop(thread_id, None)
-        return True
-
-    async def _remove_pending_group_msg(
-        self, thread_id: str, message_id: str | None, *, server_id: str | None = None,
-    ) -> bool:
-        """Drop a deleted message (e.g. `file_upload_removed` or recalled pat) from the unbound-group queue."""
-        q = self._pending_group_msgs.get(thread_id)
-        if not q:
-            return False
-        mid = Store._norm_id(message_id)
-        sid = Store._norm_id(server_id)
-        if not (mid or sid):
-            return False
-        before = len(q)
-        q[:] = [
-            qm for qm in q
-            if not (
-                (mid and Store._norm_id(qm.get("id")) == mid)
-                or (sid and Store._norm_id(qm.get("serverId")) == sid)
-            )
-        ]
-        if len(q) == before:
-            return False
-        if not q:
-            self._pending_group_msgs.pop(thread_id, None)
-            self._pending_group_cards.pop(thread_id, None)
-            return True
-        card_id = self._pending_group_cards.get(thread_id)
-        if not (card_id and self.owner_id):
-            return True
-        try:
-            thread = await self.wx.thread(thread_id)
-        except WeChatError:
-            thread = {"id": thread_id, "kind": "group" if is_group_id(thread_id) else "direct"}
-        card_text, btns = await self._render_pending_group_card(thread, q)
-        try:
-            await self.bot.edit_message(
-                self.owner_id, card_id, card_text, parse_mode="html", buttons=btns, link_preview=False
-            )
-        except errors.MessageNotModifiedError:
-            pass
-        except Exception as e:
-            if is_transient_tg_error(e):
-                raise
-            self._pending_group_cards.pop(thread_id, None)
-        return True
-
-    async def _finish_bot_group_bind(
-        self,
-        tid: str,
-        chat_id: int,
-        *,
-        wx_name: str = "",
-        thread: dict | None = None,
-        init_chat: bool = True,
-    ) -> tuple[str, int]:
-        if thread is None:
-            if self.wx_ready:
-                try:
-                    thread = await self.wx.thread(tid)
-                except WeChatError:
-                    thread = None
-            if thread is None:
-                thread = {
-                    "id": tid,
-                    "kind": "group" if is_group_id(tid) else "direct",
-                    "displayName": wx_name or tid,
-                }
-        named = await self._named_thread(thread)
-        title = self._title(named)
-        self.store.link(tid, chat_id, title)
-        await self.sync_title(chat_id, tid)
-        if init_chat:
-            try:
-                await self._init_chat(chat_id, None, named)
-            except Exception as e:
-                log.info("Could not initialize bound group %s for %s: %s", chat_id, tid, e)
-        if (card_id := self._pending_group_cards.pop(tid, None)) and self.owner_id:
-            try:
-                await self.bot.edit_message(
-                    self.owner_id,
-                    card_id,
-                    f"✅ 已将 <b>{_esc(title)}</b>（<code>{_esc(tid)}</code>）绑定到群组 <code>{chat_id}</code>。",
-                    parse_mode="html",
-                    buttons=None,
-                )
-            except Exception:
-                pass
-        queued = [m for m in self._pending_group_msgs.pop(tid, []) if not m.get("recall")]
-        flushed = 0
-        for m in queued:
-            if self.store.seen_wx_msg(m["id"]):
-                continue
-            try:
-                await self.forward_to_tg(chat_id, named, m)
-                flushed += 1
-            except Exception:
-                log.exception("Failed to flush buffered WeChat message %s into %s", m.get("id"), chat_id)
-        return title, flushed
-
-    async def _on_bot_chat_shared(self, event, chat_shared) -> None:
-        info = self._chat_share_reqs.pop(chat_shared.request_id, None)
-        chat_id = int(chat_shared.chat_id)
-        kb = self._private_keyboard()
-        if not info:
-            await self.bot.send_message(event.chat_id, "这个选群请求已过期，请重新操作。", buttons=kb)
-            return
-        if self._is_forum_chat(chat_id):
-            await self.bot.send_message(
-                event.chat_id,
-                f"⚠️ <code>{chat_id}</code> 是当前话题群，请选择或新建一个未开启话题的普通群。",
-                parse_mode="html",
-                buttons=kb,
-            )
-            return
-        get_entity = getattr(self.bot, "get_entity", None)
-        if callable(get_entity):
-            try:
-                ent = await get_entity(chat_id)
-            except Exception:
-                ent = None
-            if getattr(ent, "forum", False):
-                await self.bot.send_message(
-                    event.chat_id,
-                    f"⚠️ 群组 <code>{chat_id}</code> 开启了「话题」，群组模式请选择未开启话题的普通群。",
-                    parse_mode="html",
-                    buttons=kb,
-                )
-                return
-        tid = info["wx_id"]
-        title, flushed = await self._finish_bot_group_bind(
-            tid, chat_id, wx_name=info.get("wx_name") or "", thread=info.get("thread")
-        )
-        extra = f"\n📨 已补发暂存的 {flushed} 条消息。" if flushed else ""
-        extra += await self._bot_group_read_warning(chat_id)
-        await self.bot.send_message(
-            event.chat_id,
-            f"✅ 已绑定群组：<b>{_esc(title)}</b>\n<code>{_esc(tid)}</code> ↔ <code>{chat_id}</code>{extra}",
-            parse_mode="html",
-            buttons=kb,
-        )
 
     def _thread_noun(self, tid: str, thread: dict | str | None = None) -> str:
         """'话题' or '群' for this WeChat thread (follows its active binding if linked, else default)."""
@@ -1896,29 +1593,11 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
         dest = self.store.topic_for_thread(tid)
         return dest[1] if dest and dest[0] == chat and dest[1] > 0 else None
 
-    def _resolve_bot_api_reply(self, chat_id: int, reply_to: int) -> tuple[int | None, int | None]:
-        """Translate Telethon-style `reply_to` into Bot API `(message_thread_id, reply_to_message_id)`."""
-        if not self._is_forum_chat(chat_id):
-            return None, reply_to
-        if self.store.thread_for_topic(chat_id, reply_to) is not None:
-            return reply_to, None
-        msg_threads = getattr(self.bot, "_msg_threads", None)
-        if isinstance(msg_threads, dict) and (top := msg_threads.get((chat_id, reply_to))):
-            return top, reply_to
-        if entry := self.store.wx_entry_for_tg(chat_id, reply_to, side="bot"):
-            if top := self._topic_for(chat_id, entry[0]):
-                return top, reply_to
-        return None, reply_to
-
     @property
     def _wx_to_tg_max_media(self) -> int:
-        bot_up = getattr(getattr(self, "bot", None), "max_upload_bytes", None)
-        return min(self.max_media, bot_up) if bot_up else self.max_media
+        return self.max_media
 
-    def _format_dl_too_big(self, reason: str, cap: int) -> str:
-        if reason == "文件太大" and cap < self.max_media:
-            return (f"超过 Telegram Bot API {cap // 1048576} MB 上传上限"
-                    f"（配置 TG_API_ID 和 TG_API_HASH 可提升至 {self.cfg.bridge.max_media_mb} MB）")
+    def _format_dl_too_big(self, reason: str, _cap: int) -> str:
         return reason
 
     def _thread_for_event(self, event) -> str | None:
@@ -3266,8 +2945,6 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
                                 sent_xhs = [res_one]
                                 xhs_parts = fb_parts
                                 xhs_buttons = None
-                    except BotApiFileTooBigError:
-                        log.info("Xiaohongshu photo/album exceeded Bot API size limit; falling back to link")
                     except errors.RPCError as e:
                         if _dead_chat(e) or _topic_gone(e) or is_transient_tg_error(e):
                             raise
@@ -3333,8 +3010,6 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
                     try:
                         first_card = await self.bot.send_file(chat_id, f, **kw)
                         cont_parts = cap_parts[1:]
-                    except BotApiFileTooBigError:
-                        log.info("Card photo exceeded Bot API size limit; falling back to text")
                     except errors.RPCError as e:
                         if _dead_chat(e) or _topic_gone(e) or is_transient_tg_error(e):
                             raise
@@ -3637,14 +3312,6 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
                     first_media = None
                     try:
                         first_media = await self.bot.send_file(chat_id, send_file_obj, **send_kwargs)
-                    except BotApiFileTooBigError:
-                        if is_contact_card or is_xhs_video:
-                            send_media = None
-                        else:
-                            send_media = (
-                                f"超过 Telegram Bot API 上传大小限制"
-                                f"（配置 TG_API_ID 和 TG_API_HASH 可提升至 {self.cfg.bridge.max_media_mb} MB）"
-                            )
                     except errors.RPCError as e:
                         if _dead_chat(e) or _topic_gone(e) or is_transient_tg_error(e) or kwargs["force_document"]:
                             raise
@@ -3677,13 +3344,7 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
                             kwargs.pop("attributes", None)
                             kwargs.pop("thumb", None)
                             kwargs.pop("cover", None)
-                            try:
-                                first_media = await self.bot.send_file(chat_id, f, **kwargs)
-                            except BotApiFileTooBigError:
-                                send_media = (
-                                    f"超过 Telegram Bot API 上传大小限制"
-                                    f"（配置 TG_API_ID 和 TG_API_HASH 可提升至 {self.cfg.bridge.max_media_mb} MB）"
-                                )
+                            first_media = await self.bot.send_file(chat_id, f, **kwargs)
                     if first_media is not None:
                         out.append(first_media)
                         cont_reply = getattr(first_media, "id", None) or top
@@ -3802,8 +3463,6 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
                 raise
             new_chat = await self.ensure_chat(thread)
             if not new_chat:
-                if self._needs_manual_group_bind(thread):
-                    await self._queue_pending_group_msg(thread, msg)
                 return []
             reply_to = None  # the message it replied to went away with the old group/topic
             return await go(new_chat)
@@ -3822,9 +3481,6 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
             return
         change = data.get("change")
         if change == "file_upload_removed":
-            tid = str(data.get("threadId") or "")
-            if tid and tid in self._pending_group_msgs:
-                await self._remove_pending_group_msg(tid, str(message_id))
             return
         if change == "file_upload_completed":
             origin = data.get("origin")
@@ -3853,8 +3509,6 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
             self._failed_voice_msgs.pop(message_id, None)
             return
         thread_id = msg.get("threadId") or data.get("threadId") or ""
-        if thread_id and thread_id in self._pending_group_msgs:
-            await self._refresh_pending_group_msg(thread_id, msg)
         t = msg.get("type")
         if t == VOICE:
             await self._on_wx_voice_updated(msg, data)
@@ -4067,13 +3721,6 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
         if tid:
             await self._flush_wx_media_groups_for_thread(tid, propagate_deferred=True)
         removed = data.get("removed") is True
-        if queued := self._pending_group_msgs.get(tid):
-            if removed:
-                await self._remove_pending_group_msg(tid, mid, server_id=sid)
-            else:
-                for qm in queued:
-                    if (mid and qm.get("id") == mid) or (sid and str(qm.get("serverId")) == str(sid)):
-                        qm["recall"] = True
         dest = self._dest_for_thread(tid)
         if removed:
             # v4.0.0 #1000: recalling a pat deletes the row without leaving a recall notice.
@@ -4736,9 +4383,6 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
                         saved = dst
                 if not saved:
                     saved = await msg.download_media(file=dst)
-            except BotApiFileTooBigError:
-                shutil.rmtree(tmp_dir, ignore_errors=True)
-                return None, "文件超过 Telegram Bot API 的 20 MB 下载上限（配置 TG_API_ID 和 TG_API_HASH 可突破限制）"
             except BaseException:
                 shutil.rmtree(tmp_dir, ignore_errors=True)
                 raise
@@ -4756,10 +4400,7 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
                 data = b""
                 media_path = saved_path
         else:
-            try:
-                raw = await msg.download_media(file=bytes)
-            except BotApiFileTooBigError:
-                return None, "文件超过 Telegram Bot API 的 20 MB 下载上限（配置 TG_API_ID 和 TG_API_HASH 可突破限制）"
+            raw = await msg.download_media(file=bytes)
             if not raw:
                 return None, "无法下载这条 Telegram 媒体"
             data = bytes(raw)
