@@ -641,8 +641,7 @@ class MomentsWebMixin:
 
     async def resolve_share_link(self, raw_url: str, *, eid: str = "", ticket: str = "") -> dict:
         """Fetch page title, OA account name, and optional cover thumbnail for a public HTTP(S) URL."""
-        proxy = str(getattr(self.bridge.cfg.bridge, "article_proxy", "") or "").strip()
-        clean_url, err = await _validate_public_url(raw_url, via_proxy=bool(proxy))
+        clean_url, err = await _validate_public_url(raw_url, via_proxy=False)
         if err:
             raise ValueError(err)
 
@@ -654,7 +653,7 @@ class MomentsWebMixin:
         warning = ""
         try:
             body, ct, final_url = await _fetch_public_bytes(
-                clean_url, proxy=proxy, max_bytes=_MOMENT_SHARE_HTML_MAX_BYTES,
+                clean_url, max_bytes=_MOMENT_SHARE_HTML_MAX_BYTES,
             )
             if not ct or "html" in ct or "xml" in ct or "text/" in ct:
                 html_text = body.decode("utf-8", errors="replace")
@@ -676,7 +675,6 @@ class MomentsWebMixin:
             try:
                 img_raw, img_ct, _ = await _fetch_public_bytes(
                     cover_url,
-                    proxy=proxy,
                     max_bytes=_MOMENT_SHARE_COVER_MAX_BYTES,
                     referer=final_url,
                     accept="image/*,*/*;q=0.5",
@@ -1632,9 +1630,8 @@ class MomentsWebMixin:
                                 )
                             cover_obj = {"source": up_id}
                     elif raw_cover_url:
-                        proxy = str(getattr(self.bridge.cfg.bridge, "article_proxy", "") or "").strip()
                         clean_cover_url, cover_err = await _validate_public_url(
-                            cover_url or raw_cover_url, via_proxy=bool(proxy),
+                            cover_url or raw_cover_url, via_proxy=False,
                         )
                         if cover_err:
                             return web.json_response(

@@ -130,7 +130,6 @@ from .moments import MomentsMixin
 from .outbox import OutboxMixin, SessionDeferredError, is_event_queueable, is_transient_tg_error
 from .red_packets import SETTLED_RED_PACKET_STATUSES, RedPacketsMixin
 from .store import Store
-from .stt import CloudflareWhisperClient, STTError
 from .transfers import TransfersMixin
 from .typing import TypingMixin
 from .voip import VoipMixin
@@ -177,7 +176,6 @@ if TYPE_CHECKING:  # pragma: no cover
 log = logging.getLogger("bridge")
 
 TG_ENTITY_CACHE_LIMIT = 500
-TG_VOICE_CAPTION_MAX = 1024
 NAMES_CACHE_MAX = 4000
 CARD_CACHE_IDLE_SECONDS = 600.0
 TRIM_MEDIA_BYTES = 1 * 1024 * 1024
@@ -586,17 +584,6 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
             _webapp().WebApp(self, b.web_app_url, b.web_app_listen, b.web_app_name)
             if b.web_app_url else None)
         self._xhs_fetcher = None
-        self.stt: CloudflareWhisperClient | None = (
-            CloudflareWhisperClient(
-                b.cf_account_id,
-                b.cf_api_token,
-                model=b.voice_stt_model,
-                language=b.voice_stt_language,
-                prompt=b.voice_stt_prompt,
-                proxy=b.voice_stt_proxy,
-            )
-            if b.voice_stt_enabled else None)
-        self._transcribing_voices: set[tuple[int, int]] = set()
         self._transfer_busy: set[str] = set()
         self._red_packet_busy: set[str] = set()
         self._red_packet_uncertain: set[str] = set()
@@ -971,9 +958,6 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
         if data.startswith(b"gnjoin:"):
             await self._on_group_note_join_callback(event, data[7:].decode("utf-8", errors="ignore"))
             return
-        if data.startswith(b"vtt:"):
-            await self._on_voice_transcribe_callback(event, data[4:].decode("utf-8", errors="ignore"))
-            return
         if data.startswith(b"mbretry:"):
             await self._on_media_batch_retry_callback(event, data[8:].decode("utf-8", errors="ignore"))
             return
@@ -1069,8 +1053,6 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
         if self._xhs_fetcher is not None:
             await self._xhs_fetcher.close()
             self._xhs_fetcher = None
-        if self.stt is not None:
-            await self.stt.close()
         if self._calls_sock is not None:
             await self._calls_sock.close()
             self._calls_sock = None
@@ -2554,153 +2536,13 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
         while len(self._failed_voice_msgs) > 500:
             self._failed_voice_msgs.pop(next(iter(self._failed_voice_msgs)))
 
-    def _voice_stt_buttons(self) -> list | None:
-        if self.stt is None:
-            return None
-        return [[Button.inline("📝 转文字", b"vtt:run")]]
-
-    async def _edit_voice_buttons(self, chat_id: int, msg_id: int, buttons) -> None:
-        try:
-            await self.bot.edit_message(chat_id, msg_id, None, buttons=buttons)
-        except errors.MessageNotModifiedError:
-            pass
-        except Exception as e:
-            log.debug("Could not update voice transcribe buttons %s/%s: %s", chat_id, msg_id, e)
-
-    async def _edit_voice_caption(self, chat_id: int, msg_id: int, caption_html: str, *, buttons=None):
-        if hasattr(self.bot, "edit_caption"):
-            return await self.bot.edit_caption(chat_id, msg_id, caption_html, parse_mode="html", buttons=buttons)
-        return await self.bot.edit_message(chat_id, msg_id, caption_html, parse_mode="html", buttons=buttons)
-
-    async def _download_voice_callback_audio(self, msg) -> bytes | None:
-        if msg is None:
-            return None
-        if hasattr(msg, "download_media"):
-            data = await msg.download_media(bytes)
-            if isinstance(data, (bytes, bytearray)) and data:
-                return bytes(data)
-        if hasattr(self.bot, "download_media"):
-            data = await self.bot.download_media(msg, bytes)
-            if isinstance(data, (bytes, bytearray)) and data:
-                return bytes(data)
-        return None
-
-    async def _send_voice_transcript_reply(self, chat_id: int, msg_id: int, transcript: str) -> None:
-        reply_html = f"📝 <b>语音转文字：</b>\n{_esc(transcript)}"
-        for part in _chunks(reply_html):
-            await self.bot.send_message(
-                chat_id, part, parse_mode="html", reply_to=msg_id, silent=True, link_preview=False,
-            )
-
-    async def _on_voice_transcribe_callback(self, event, action: str) -> None:
-        if event.sender_id != self.owner_id:
-            await event.answer("只有桥接账号本人可以操作", alert=True)
-            return
-        if action == "busy":
-            await event.answer("正在转写中，请稍候…")
-            return
-        if self.stt is None:
-            await event.answer("未配置语音转文字（需设置 CF_ACCOUNT_ID 和 CF_API_TOKEN）", alert=True)
-            return
-        chat_id = event.chat_id
-        msg_id = _callback_msg_id(event)
-        if chat_id is None or msg_id is None:
-            await event.answer("无法定位该语音消息", alert=True)
-            return
-        key = (int(chat_id), int(msg_id))
-        if key in self._transcribing_voices:
-            await event.answer("正在转写中，请稍候…")
-            return
-        self._transcribing_voices.add(key)
-        started = time.monotonic()
-        busy_btn = [[Button.inline("⏳ 转写中…", b"vtt:busy")]]
-        ready_btn = self._voice_stt_buttons()
-
-        async def _notify(text: str | None = None, *, alert: bool = False, fallback_chat: bool = False) -> None:
-            answered = True
-            try:
-                await event.answer(text, alert=alert)
-            except Exception:
-                answered = False
-            if fallback_chat and text and (not answered or time.monotonic() - started >= 15.0):
-                try:
-                    notice = await self.bot.send_message(chat_id, text, reply_to=msg_id, silent=True)
-                except Exception as e:
-                    log.debug("Could not send voice stt fallback notice %s/%s: %s", chat_id, msg_id, e)
-                else:
-                    if notice is not None and getattr(notice, "id", None) is not None:
-                        self._schedule_delete_notice(chat_id, notice.id, 8.0, label="voice stt notice")
-
-        try:
-            await self._edit_voice_buttons(chat_id, msg_id, busy_btn)
-            msg = await event.get_message() if hasattr(event, "get_message") else None
-            if msg is None:
-                await self._edit_voice_buttons(chat_id, msg_id, ready_btn)
-                await _notify("无法读取该语音消息，可能已被删除", alert=True)
-                return
-            try:
-                audio = await self._download_voice_callback_audio(msg)
-            except BotApiFileTooBigError:
-                await self._edit_voice_buttons(chat_id, msg_id, ready_btn)
-                await _notify("语音文件超过 Bot API 下载限制", alert=True)
-                return
-            except Exception as e:
-                log.info("Could not download voice audio %s/%s for STT: %s", chat_id, msg_id, e)
-                await self._edit_voice_buttons(chat_id, msg_id, ready_btn)
-                await _notify("下载语音文件失败，请稍后重试", alert=True)
-                return
-            if not audio:
-                await self._edit_voice_buttons(chat_id, msg_id, ready_btn)
-                await _notify("无法下载该语音音频", alert=True)
-                return
-            try:
-                transcript = (await self.stt.transcribe(audio)).strip()
-            except STTError as e:
-                await self._edit_voice_buttons(chat_id, msg_id, ready_btn)
-                await _notify(f"⚠️ {e}", alert=True, fallback_chat=True)
-                return
-            except Exception:
-                log.exception("Unexpected error during voice transcription for %s/%s", chat_id, msg_id)
-                await self._edit_voice_buttons(chat_id, msg_id, ready_btn)
-                await _notify("⚠️ 语音转文字失败，请稍后重试", alert=True, fallback_chat=True)
-                return
-            if not transcript:
-                await self._edit_voice_buttons(chat_id, msg_id, ready_btn)
-                await _notify("未识别到有效语音内容")
-                return
-
-            orig_plain = getattr(msg, "message", "") or ""
-            orig_entities = getattr(msg, "entities", None)
-            orig_html = tghtml.HTML.unparse(orig_plain, orig_entities).rstrip("\n") if orig_plain else ""
-            transcript_block = f"<blockquote>📝 {_esc(transcript)}</blockquote>"
-            candidate_html = f"{orig_html}\n{transcript_block}" if orig_html else transcript_block
-            plain_candidate, _ = tghtml.HTML.parse(candidate_html)
-            fits_caption = tghtml.utf16_len(plain_candidate) <= TG_VOICE_CAPTION_MAX
-
-            if fits_caption:
-                try:
-                    await self._edit_voice_caption(chat_id, msg_id, candidate_html, buttons=None)
-                except errors.MessageNotModifiedError:
-                    pass
-                except errors.MediaCaptionTooLongError:
-                    fits_caption = False
-                except errors.BadRequestError as e:
-                    log.info("Could not edit voice caption %s/%s (%s); falling back to reply", chat_id, msg_id, e)
-                    fits_caption = False
-            if not fits_caption:
-                await self._edit_voice_buttons(chat_id, msg_id, None)
-                await self._send_voice_transcript_reply(chat_id, msg_id, transcript)
-            await _notify()
-        finally:
-            self._transcribing_voices.discard(key)
-
     def _get_article_fetcher(self):
         if self.web_app is not None:
             return self.web_app.article_fetcher
         if self._xhs_fetcher is None:
             from . import article as articles
 
-            self._xhs_fetcher = articles.ArticleFetcher(proxy=self.cfg.bridge.article_proxy)
+            self._xhs_fetcher = articles.ArticleFetcher()
         return self._xhs_fetcher
 
     async def _prepare_xhs_direct_media(self, url: str, dl_cap: int) -> dict | None:
@@ -2743,14 +2585,13 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
                 except Exception:
                     pass
 
-        proxy = self.cfg.bridge.article_proxy
         if art.media_kind == "video" and art.video_urls:
             async with self._media_dl_slot():
-                vid = await xhs.download_video(art.video_urls, dl_cap, proxy=proxy)
+                vid = await xhs.download_video(art.video_urls, dl_cap)
             if vid is None:
                 log.info("Xiaohongshu video download failed or exceeded limit for %s; falling back to card", url)
                 return None
-            cov = await xhs.download_image(art.cover, proxy=proxy) if art.cover else None
+            cov = await xhs.download_image(art.cover) if art.cover else None
             return {
                 "kind": "video",
                 "article": art,
@@ -2763,7 +2604,7 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
             img_cap = min(dl_cap, xhs.MAX_IMAGE_BYTES) if dl_cap > 0 else xhs.MAX_IMAGE_BYTES
             async with self._media_dl_slot():
                 imgs = await xhs.download_images(
-                    art.image_urls, limit=xhs.MAX_DIRECT_IMAGES, max_bytes=img_cap, proxy=proxy,
+                    art.image_urls, limit=xhs.MAX_DIRECT_IMAGES, max_bytes=img_cap,
                 )
             if not imgs:
                 log.info("Xiaohongshu image download failed for %s; falling back to card", url)
@@ -3679,10 +3520,6 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
                     f = send_media.tg_file()
                     send_size = send_media.size
                     is_voice = t == VOICE and send_media.mime in ("audio/ogg", "audio/opus")
-                    voice_buttons = (
-                        self._voice_stt_buttons()
-                        if (t == VOICE and send_media.mime.startswith("audio/")) else None
-                    )
                     is_video = (
                         t == VIDEO
                         or ((is_channels or is_xhs_video) and send_media.mime.startswith("video/"))
@@ -3690,10 +3527,7 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
                     cap_parts = _chunks(caption, TG_CAPTION_LIMIT, rest_size=TG_TEXT_LIMIT) if caption else [""]
                     media_buttons = (
                         card_buttons if (is_contact_card and len(cap_parts) == 1 and card_buttons)
-                        else (
-                            xhs_buttons if (is_xhs_video and len(cap_parts) == 1 and xhs_buttons)
-                            else (voice_buttons if (len(cap_parts) == 1 and voice_buttons) else None)
-                        )
+                        else (xhs_buttons if (is_xhs_video and len(cap_parts) == 1 and xhs_buttons) else None)
                     )
                     kwargs = dict(
                         caption=cap_parts[0] or None, parse_mode="html", reply_to=reply,

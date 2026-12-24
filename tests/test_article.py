@@ -148,16 +148,34 @@ class FetchTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(created_kwargs.get("allow_redirects"))
             await fetcher.close()
 
-    def test_article_proxy_config_validation(self):
-        from bridge.config import load_config
+    def test_removed_article_proxy_and_stt_keys_are_rejected(self):
+        from bridge.config import ENV, load_config
+        for removed_env in (
+            "ARTICLE_PROXY",
+            "CF_ACCOUNT_ID",
+            "CF_API_TOKEN",
+            "VOICE_STT_MODEL",
+            "VOICE_STT_LANGUAGE",
+            "VOICE_STT_PROMPT",
+            "VOICE_STT_PROXY",
+        ):
+            self.assertNotIn(removed_env, ENV)
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
-            cfg = load_config(Path(tmp) / "missing.toml", environ={
-                "TG_API_ID": "1", "TG_API_HASH": "h", "TG_BOT_TOKEN": "1:a", "WECHAT_TOKEN": "t",
-                "ARTICLE_PROXY": "http://127.0.0.1:8080",
-            })
-            self.assertEqual(cfg.bridge.article_proxy, "http://127.0.0.1:8080")
-            with self.assertRaises(ValueError):
-                BridgeConfig(article_proxy="ftp://bad.example:21")
+            for key, val in (
+                ("article_proxy", '"http://127.0.0.1:8080"'),
+                ("cf_account_id", '"acc123"'),
+                ("cf_api_token", '"tok123"'),
+                ("voice_stt_model", '"@cf/openai/whisper"'),
+                ("voice_stt_language", '"zh"'),
+                ("voice_stt_prompt", '"prompt"'),
+                ("voice_stt_proxy", '"http://127.0.0.1:8080"'),
+            ):
+                p = Path(tmp) / f"{key}.toml"
+                p.write_text(f"[bridge]\n{key} = {val}\n", encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "unknown keys"):
+                    load_config(p, environ={
+                        "TG_API_ID": "1", "TG_API_HASH": "h", "TG_BOT_TOKEN": "1:a", "WECHAT_TOKEN": "t",
+                    })
 
 
 class StoreTests(unittest.TestCase):

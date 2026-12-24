@@ -139,7 +139,7 @@ class WebApp(
         self._runner: web.AppRunner | None = None
         self.bound_port = self.port
         self.article_cache = articles.ArticleCache()
-        self.article_fetcher = articles.ArticleFetcher(proxy=bridge.cfg.bridge.article_proxy)
+        self.article_fetcher = articles.ArticleFetcher()
         self._article_fetches: dict[str, asyncio.Task] = {}
         self._article_retry_at: OrderedDict[str, float] = OrderedDict()
         self._article_fetch_sem = asyncio.Semaphore(4)

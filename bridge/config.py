@@ -124,16 +124,6 @@ class BridgeConfig:
     # Every other link card opens its page in place inside the Mini App (no "Open this link?" prompt);
     # a second "原链接" button keeps the plain URL for pages that need a real browser.
     links_in_app: bool = True
-    # Optional proxy used only for reader fetches (Xiaohongshu notes, Douyin / Bilibili short links); independent of
-    # telegram.proxy.
-    article_proxy: str = ""
-    # Optional on-demand voice-to-text transcription via Cloudflare Workers AI (both account_id and api_token needed).
-    cf_account_id: str = ""
-    cf_api_token: str = ""
-    voice_stt_model: str = "@cf/openai/whisper-large-v3-turbo"
-    voice_stt_language: str = ""  # empty = auto-detect (supports mixed Chinese/English)
-    voice_stt_prompt: str = "以下是普通话简体中文语音转写，请使用规范简体中文和标点。"
-    voice_stt_proxy: str = ""  # optional independent proxy for Cloudflare Workers AI; empty = direct
     friend_requests: bool = True  # push incoming WeChat friend requests to the bot chat
     moment_notifications: bool = True  # push real-time Moments likes/comments/replies/mentions (agent-wechat >= 4.4.0)
     group_system_notices: bool = True  # send silent Telegram notices on group member join/leave/rename (group.updated)
@@ -260,27 +250,6 @@ class BridgeConfig:
         self.call_web_url = self.web_app_url
         self.call_web_listen = self.web_app_listen
         self.call_web_app = self.web_app_name
-        self.article_proxy = str(self.article_proxy or "").strip()
-        if self.article_proxy and not self.article_proxy.lower().startswith(
-                ("http://", "https://", "socks5://", "socks5h://")):
-            raise ValueError(
-                f"[bridge] article_proxy must start with http://, https://, socks5:// or socks5h://, "
-                f"not {self.article_proxy!r}"
-            )
-        self.cf_account_id = str(self.cf_account_id or "").strip()
-        if self.cf_account_id and ("/" in self.cf_account_id or any(c.isspace() for c in self.cf_account_id)):
-            raise ValueError(f"[bridge] cf_account_id must not contain '/' or whitespace, not {self.cf_account_id!r}")
-        self.cf_api_token = str(self.cf_api_token or "").strip()
-        self.voice_stt_model = str(self.voice_stt_model or "").strip() or "@cf/openai/whisper-large-v3-turbo"
-        self.voice_stt_language = str(self.voice_stt_language or "").strip()
-        self.voice_stt_prompt = str(self.voice_stt_prompt or "").strip()
-        self.voice_stt_proxy = str(self.voice_stt_proxy or "").strip()
-        if self.voice_stt_proxy and not self.voice_stt_proxy.lower().startswith(
-                ("http://", "https://", "socks5://", "socks5h://")):
-            raise ValueError(
-                f"[bridge] voice_stt_proxy must start with http://, https://, socks5:// or socks5h://, "
-                f"not {self.voice_stt_proxy!r}"
-            )
         for name in (
             "auto_relogin_delay_min",
             "auto_relogin_delay_max",
@@ -350,10 +319,6 @@ class BridgeConfig:
             raise ValueError(f"[bridge] tg_retry_max_items must be >= 0, not {retry_items!r}")
         self.tg_retry_max_items = retry_items
 
-    @property
-    def voice_stt_enabled(self) -> bool:
-        return bool(self.cf_account_id and self.cf_api_token)
-
 
 @dataclass
 class Config:
@@ -400,14 +365,7 @@ ENV = {
     "VOIP_VIDEO_QUALITY": ("bridge", "voip_video_quality"),
     "VOIP_DYNAMIC_NAME": ("bridge", "voip_dynamic_name"),
     "VOIP_RESTORE_NAME": ("bridge", "voip_restore_name"),
-    "ARTICLE_PROXY": ("bridge", "article_proxy"),
     "XHS_DIRECT_MEDIA": ("bridge", "xhs_direct_media"),
-    "CF_ACCOUNT_ID": ("bridge", "cf_account_id"),
-    "CF_API_TOKEN": ("bridge", "cf_api_token"),
-    "VOICE_STT_MODEL": ("bridge", "voice_stt_model"),
-    "VOICE_STT_LANGUAGE": ("bridge", "voice_stt_language"),
-    "VOICE_STT_PROMPT": ("bridge", "voice_stt_prompt"),
-    "VOICE_STT_PROXY": ("bridge", "voice_stt_proxy"),
     "EMOJI_TO_WECHAT": ("bridge", "emoji_to_wechat"),
     "MOMENT_NOTIFICATIONS": ("bridge", "moment_notifications"),
     "GROUP_SYSTEM_NOTICES": ("bridge", "group_system_notices"),
@@ -507,11 +465,5 @@ def load_config(path: str | Path, environ: dict | None = None) -> Config:
         raise ValueError(
             f"Missing settings: {which} (set both TG_API_ID and TG_API_HASH for MTProto, "
             "or leave both empty to run with TG_BOT_TOKEN alone)"
-        )
-    if bool(cfg.bridge.cf_account_id) != bool(cfg.bridge.cf_api_token):
-        which = "CF_API_TOKEN" if cfg.bridge.cf_account_id else "CF_ACCOUNT_ID"
-        raise ValueError(
-            f"Missing settings: {which} (set both CF_ACCOUNT_ID and CF_API_TOKEN to enable voice transcription, "
-            "or leave both empty to disable it)"
         )
     return cfg
