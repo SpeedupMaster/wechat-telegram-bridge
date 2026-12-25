@@ -69,6 +69,7 @@ from .formatting import (
     _link_body,
     _link_buttons,
     _link_url,
+    _extract_tg_location,
     _location_venue,
     _match_mentions,  # noqa: F401
     _match_mentions_with_spans,
@@ -169,6 +170,7 @@ if TYPE_CHECKING:  # pragma: no cover
 log = logging.getLogger("bridge")
 
 TG_ENTITY_CACHE_LIMIT = 500
+TG_VOICE_CAPTION_MAX = 1024
 NAMES_CACHE_MAX = 4000
 CARD_CACHE_IDLE_SECONDS = 600.0
 TRIM_MEDIA_BYTES = 1 * 1024 * 1024
@@ -563,6 +565,7 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
             _webapp().WebApp(self, b.web_app_url, b.web_app_listen, b.web_app_name)
             if b.web_app_url else None)
         self._xhs_fetcher = None
+        self._transcribing_voices: set[tuple[int, int]] = set()
         self._transfer_busy: set[str] = set()
         self._red_packet_busy: set[str] = set()
         self._red_packet_uncertain: set[str] = set()
@@ -861,6 +864,9 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
             return
         if data.startswith(b"gnjoin:"):
             await self._on_group_note_join_callback(event, data[7:].decode("utf-8", errors="ignore"))
+            return
+        if data.startswith(b"vtt:"):
+            await self._on_voice_transcribe_callback(event, data[4:].decode("utf-8", errors="ignore"))
             return
         if data.startswith(b"mbretry:"):
             await self._on_media_batch_retry_callback(event, data[8:].decode("utf-8", errors="ignore"))
@@ -2102,6 +2108,141 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
         while len(self._failed_voice_msgs) > 500:
             self._failed_voice_msgs.pop(next(iter(self._failed_voice_msgs)))
 
+    @staticmethod
+    def _saved_voice_transcript(msg: dict) -> str:
+        tr = msg.get("transcript")
+        if not isinstance(tr, dict):
+            return ""
+        if str(tr.get("status") or "").strip().lower() != "done":
+            return ""
+        return str(tr.get("text") or "").strip()
+
+    def _voice_stt_buttons(self) -> list:
+        return [[Button.inline("📝 转文字", b"vtt:run")]]
+
+    async def _edit_voice_buttons(self, chat_id: int, msg_id: int, buttons) -> None:
+        try:
+            await self.bot.edit_message(chat_id, msg_id, None, buttons=buttons)
+        except errors.MessageNotModifiedError:
+            pass
+        except Exception as e:
+            log.debug("Could not update voice transcribe buttons %s/%s: %s", chat_id, msg_id, e)
+
+    async def _edit_voice_caption(self, chat_id: int, msg_id: int, caption_html: str, *, buttons=None):
+        if hasattr(self.bot, "edit_caption"):
+            return await self.bot.edit_caption(chat_id, msg_id, caption_html, parse_mode="html", buttons=buttons)
+        return await self.bot.edit_message(chat_id, msg_id, caption_html, parse_mode="html", buttons=buttons)
+
+    async def _send_voice_transcript_reply(self, chat_id: int, msg_id: int, transcript: str) -> list:
+        reply_html = f"📝 <b>语音转文字：</b>\n{_esc(transcript)}"
+        sent: list = []
+        for part in _chunks(reply_html):
+            sent.append(await self.bot.send_message(
+                chat_id, part, parse_mode="html", reply_to=msg_id, silent=True, link_preview=False,
+            ))
+        return sent
+
+    async def _on_voice_transcribe_callback(self, event, action: str) -> None:
+        if event.sender_id != self.owner_id:
+            await event.answer("只有桥接账号本人可以操作", alert=True)
+            return
+        if action == "busy":
+            await event.answer("正在转写中，请稍候…")
+            return
+        chat_id = event.chat_id
+        msg_id = _callback_msg_id(event)
+        if chat_id is None or msg_id is None:
+            await event.answer("无法定位该语音消息", alert=True)
+            return
+        key = (int(chat_id), int(msg_id))
+        if key in self._transcribing_voices:
+            await event.answer("正在转写中，请稍候…")
+            return
+        entry = self.store.wx_entry_for_tg(chat_id, msg_id, side="bot")
+        if not entry:
+            entry = self.store.wx_entry_for_tg(chat_id, msg_id, side="user")
+        wx_msg_id: str | None = None
+        if entry:
+            wx_thread, wx_msg, wx_server = entry
+            wx_msg_id = await self._resolve_wx_msg_id(chat_id, msg_id, wx_thread, wx_msg, wx_server)
+        if not wx_msg_id:
+            await event.answer("找不到该语音对应的微信消息，无法转文字", alert=True)
+            return
+        self._transcribing_voices.add(key)
+        started = time.monotonic()
+        busy_btn = [[Button.inline("⏳ 转写中…", b"vtt:busy")]]
+        ready_btn = self._voice_stt_buttons()
+
+        async def _notify(text: str | None = None, *, alert: bool = False, fallback_chat: bool = False) -> None:
+            answered = True
+            try:
+                await event.answer(text, alert=alert)
+            except Exception:
+                answered = False
+            if fallback_chat and text and (not answered or time.monotonic() - started >= 15.0):
+                try:
+                    notice = await self.bot.send_message(chat_id, text, reply_to=msg_id, silent=True)
+                except Exception as e:
+                    log.debug("Could not send voice stt fallback notice %s/%s: %s", chat_id, msg_id, e)
+                else:
+                    if notice is not None and getattr(notice, "id", None) is not None:
+                        self._schedule_delete_notice(chat_id, notice.id, 8.0, label="voice stt notice")
+
+        try:
+            await self._edit_voice_buttons(chat_id, msg_id, busy_btn)
+            try:
+                res = await self.wx.transcribe_voice(wx_msg_id)
+            except WeChatError as e:
+                await self._edit_voice_buttons(chat_id, msg_id, ready_btn)
+                if e.status == 404 and e.code in ("request_failed", "route_not_found"):
+                    err_text = "当前 agent-wechat 版本不支持原生语音转文字，请升级至 v4.15.0 及以上"
+                else:
+                    err_text = MEDIA_REASONS.get(e.code, f"微信语音转文字失败（{e.code}）")
+                await _notify(f"⚠️ {err_text}", alert=True, fallback_chat=True)
+                return
+            except httpx.TimeoutException:
+                await self._edit_voice_buttons(chat_id, msg_id, ready_btn)
+                await _notify("⚠️ 微信语音转文字超时，请稍后重试", alert=True, fallback_chat=True)
+                return
+            except Exception:
+                log.exception("Unexpected error during voice transcription for %s/%s", chat_id, msg_id)
+                await self._edit_voice_buttons(chat_id, msg_id, ready_btn)
+                await _notify("⚠️ 语音转文字失败，请稍后重试", alert=True, fallback_chat=True)
+                return
+
+            status = str((res or {}).get("status") or "").strip().lower()
+            transcript = str((res or {}).get("text") or "").strip()
+            if status == "failed" or not transcript:
+                await self._edit_voice_buttons(chat_id, msg_id, ready_btn)
+                await _notify("未识别到有效语音内容")
+                return
+
+            msg = await event.get_message() if hasattr(event, "get_message") else None
+            orig_plain = getattr(msg, "message", "") or ""
+            orig_entities = getattr(msg, "entities", None)
+            orig_html = tghtml.HTML.unparse(orig_plain, orig_entities).rstrip("\n") if orig_plain else ""
+            transcript_block = f"<blockquote>📝 {_esc(transcript)}</blockquote>"
+            candidate_html = f"{orig_html}\n{transcript_block}" if orig_html else transcript_block
+            plain_candidate, _ = tghtml.HTML.parse(candidate_html)
+            fits_caption = tghtml.utf16_len(plain_candidate) <= TG_VOICE_CAPTION_MAX
+
+            if fits_caption:
+                try:
+                    await self._edit_voice_caption(chat_id, msg_id, candidate_html, buttons=None)
+                except errors.MessageNotModifiedError:
+                    pass
+                except errors.MediaCaptionTooLongError:
+                    fits_caption = False
+                except errors.BadRequestError as e:
+                    log.info("Could not edit voice caption %s/%s (%s); falling back to reply", chat_id, msg_id, e)
+                    fits_caption = False
+            if not fits_caption:
+                await self._edit_voice_buttons(chat_id, msg_id, None)
+                await self._send_voice_transcript_reply(chat_id, msg_id, transcript)
+            await _notify()
+        finally:
+            self._transcribing_voices.discard(key)
+
     def _get_article_fetcher(self):
         if self.web_app is not None:
             return self.web_app.article_fetcher
@@ -3082,6 +3223,25 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
                     f = send_media.tg_file()
                     send_size = send_media.size
                     is_voice = t == VOICE and send_media.mime in ("audio/ogg", "audio/opus")
+                    saved_voice_transcript = (
+                        self._saved_voice_transcript(msg)
+                        if (t == VOICE and send_media.mime.startswith("audio/")) else ""
+                    )
+                    deferred_voice_transcript = ""
+                    if saved_voice_transcript:
+                        transcript_block = f"<blockquote>📝 {_esc(saved_voice_transcript)}</blockquote>"
+                        base_cap = caption.rstrip("\n")
+                        cand_cap = f"{base_cap}\n{transcript_block}" if base_cap else transcript_block
+                        plain_cand, _ = tghtml.HTML.parse(cand_cap)
+                        if tghtml.utf16_len(plain_cand) <= TG_VOICE_CAPTION_MAX:
+                            caption = cand_cap
+                        else:
+                            deferred_voice_transcript = saved_voice_transcript
+                    voice_buttons = (
+                        self._voice_stt_buttons()
+                        if (t == VOICE and send_media.mime.startswith("audio/") and not saved_voice_transcript)
+                        else None
+                    )
                     is_video = (
                         t == VIDEO
                         or ((is_channels or is_xhs_video) and send_media.mime.startswith("video/"))
@@ -3089,7 +3249,10 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
                     cap_parts = _chunks(caption, TG_CAPTION_LIMIT, rest_size=TG_TEXT_LIMIT) if caption else [""]
                     media_buttons = (
                         card_buttons if (is_contact_card and len(cap_parts) == 1 and card_buttons)
-                        else (xhs_buttons if (is_xhs_video and len(cap_parts) == 1 and xhs_buttons) else None)
+                        else (
+                            xhs_buttons if (is_xhs_video and len(cap_parts) == 1 and xhs_buttons)
+                            else (voice_buttons if (len(cap_parts) == 1 and voice_buttons) else None)
+                        )
                     )
                     kwargs = dict(
                         caption=cap_parts[0] or None, parse_mode="html", reply_to=reply,
@@ -3235,6 +3398,10 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
                     if first_media is not None:
                         out.append(first_media)
                         cont_reply = getattr(first_media, "id", None) or top
+                        if deferred_voice_transcript and getattr(first_media, "id", None) is not None:
+                            out.extend(await self._send_voice_transcript_reply(
+                                chat_id, first_media.id, deferred_voice_transcript,
+                            ))
                         rest_caps = cap_parts[1:]
                         for idx, extra in enumerate(rest_caps):
                             extra_btns = (
@@ -3803,6 +3970,7 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
                 await self.on_group_command(
                     chat_id, await self._bot_reply_id(chat_id, msg.id), thread_id,
                     cmd_name, arg.strip(), cmd_msg_id=msg.id,
+                    reply_msg_id=_reply_target(msg), tg_side=tg_side,
                 )
                 return
             if cmd_name in ("/members", "/at"):
@@ -4056,7 +4224,26 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
         self._clear_wx_typing_on_send(thread_id, is_text=not has_send_media)
         try:
             result = None
-            if has_send_media:
+            tg_loc = _extract_tg_location(msg.media) if has_send_media else None
+            if tg_loc is not None:
+                if isinstance(tg_loc, str):
+                    await self._report(chat_id, await self._bot_reply_id(chat_id, msg.id), f"{fail_prefix}{tg_loc}")
+                else:
+                    lat, lon, loc_name, loc_addr = tg_loc
+                    try:
+                        result = await self.wx.send_location(
+                            thread_id, lat, lon, loc_name, key, address=loc_addr,
+                        )
+                    except WeChatError as e:
+                        if e.status == 400 and e.code == "invalid_request":
+                            await self._report(
+                                chat_id, await self._bot_reply_id(chat_id, msg.id),
+                                f"{fail_prefix}当前 agent-wechat 版本不支持发送位置消息，请升级至 v4.15.0 及以上",
+                            )
+                            return
+                        raise
+                    self._record_send(chat_id, msg.id, thread_id, result, tg_msg_obj=msg)
+            elif has_send_media:
                 t_m0 = time.monotonic()
                 kind, media = await self._tg_media(msg)
                 t_dl = time.monotonic() - t_m0
@@ -4355,8 +4542,14 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
     @staticmethod
     def _recall_expired_msg(key_prefix: str) -> str:
         if key_prefix == "recall-del":
-            return "已超过微信 2 分钟撤回时限，微信端未撤回（仅从 Telegram 删除）"
-        return "已超过微信 2 分钟撤回时限，无法从微信撤回"
+            return "已超过微信撤回时限（普通消息 2 分钟、文件 3 小时），微信端未撤回（仅从 Telegram 删除）"
+        return "已超过微信撤回时限（普通消息 2 分钟、文件 3 小时），无法从微信撤回"
+
+    @staticmethod
+    def _recall_not_eligible_msg(key_prefix: str) -> str:
+        if key_prefix == "recall-del":
+            return "该类消息或会话不支持微信撤回，微信端未撤回（仅从 Telegram 删除）"
+        return "该类消息或会话不支持微信撤回"
 
     async def _resolve_wx_msg_id(self, chat_id: int, tg_msg: int, thread_id: str, wx_msg: str | None,
                                    wx_server: str | None) -> str | None:
@@ -4403,6 +4596,8 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
             self.tg_recalls.discard(tag)
             if e.code == "recall_window_expired":
                 return False, self._recall_expired_msg(key_prefix)
+            if e.code == "not_eligible":
+                return False, self._recall_not_eligible_msg(key_prefix)
             return False, f"微信拒绝撤回（{e.code}）"
         state = op.get("state")
         if state in ("succeeded", "completed"):
@@ -4413,6 +4608,8 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
             code = err.get("code") if isinstance(err, dict) else None
             if code == "recall_window_expired":
                 return False, self._recall_expired_msg(key_prefix)
+            if code == "not_eligible":
+                return False, self._recall_not_eligible_msg(key_prefix)
             return False, f"微信撤回失败（{code or state}）"
         if state == "needs_review":
             return False, "撤回结果未确认（needs_review），请在手机微信确认"

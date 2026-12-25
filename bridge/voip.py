@@ -258,7 +258,7 @@ class VoipMixin:
             proxy=self._voip_proxy,
             device_model="WeChat VoIP Bridge",
             system_version="Linux",
-            app_version="1.21",
+            app_version="1.22",
             flood_sleep_threshold=60,
             entity_cache_limit=128,
             connection_retries=None,
@@ -1838,6 +1838,9 @@ class VoipMixin:
                     _VOIP_H264_QUALITY_TIERS["720p"],
                 )
             send_codecs = ["h264", "jpeg"]
+            # Native VoIP always software-decodes incoming frames into raw I420 for ntgcalls, so keep
+            # receiveCodecs on H.264/JPEG and avoid triggering a lossy H.264 -> libx265(ultrafast)
+            # server re-encode when the WeChat peer sends H.264.
             rx_codecs = ["h264", "jpeg"]
             raw_w = _clamp(hc.get("maxWidth"), 64, 1920, long_cap)
             raw_h = _clamp(hc.get("maxHeight"), 64, 1920, short_cap)

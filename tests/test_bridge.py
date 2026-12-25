@@ -197,6 +197,29 @@ class BridgeTests(BridgeTestMixin, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.b.bot.sent), n_sent, "echo of our own send must not be forwarded")
         self.assertEqual(self.b.store.wx_for_tg(chat, 9001), ("echo", "902"))
 
+    async def test_mark_read_clears_marked_unread_and_badge_count(self):
+        # agent-wechat v4.15.0 (#1410): manually marked-unread chats can have unreadCount == 0
+        # while markedUnread == True and/or badgeCount > 0.
+        self.daemon.add_thread("wxid_clean", "Clean")
+        self.daemon.threads["wxid_clean"]["unreadCount"] = 0
+        await self.b.wx.mark_read("wxid_clean")
+        self.assertEqual(self.daemon.marked_read, [])
+
+        self.daemon.threads["wxid_clean"]["markedUnread"] = False
+        self.daemon.threads["wxid_clean"]["badgeCount"] = 0
+        await self.b.wx.mark_read("wxid_clean")
+        self.assertEqual(self.daemon.marked_read, [])
+
+        self.daemon.add_thread("wxid_marked", "Marked")
+        self.daemon.threads["wxid_marked"].update({"unreadCount": 0, "markedUnread": True, "badgeCount": 1})
+        await self.b.wx.mark_read("wxid_marked")
+        self.assertEqual(self.daemon.marked_read, ["wxid_marked"])
+
+        self.daemon.add_thread("wxid_badge", "Badge")
+        self.daemon.threads["wxid_badge"].update({"unreadCount": 0, "markedUnread": False, "badgeCount": 2})
+        await self.b.wx.mark_read("wxid_badge")
+        self.assertEqual(self.daemon.marked_read, ["wxid_marked", "wxid_badge"])
+
     async def test_wechat_quote_of_tg_sent_messages_basic_group(self):
         self.daemon.add_thread("wxid_bob", "Bob")
         self.daemon.add_message("m0", "wxid_bob", "hi", server="700")
@@ -1413,19 +1436,34 @@ class BridgeTests(BridgeTestMixin, unittest.IsolatedAsyncioTestCase):
         self.daemon.recall_error = (409, "recall_window_expired")
         deleted_before = list(self.b.user.deleted)
         await self.b.on_tg_message(tg_event(chat, 21, "/recall", reply_to=20))
-        self.assertIn("已超过微信 2 分钟撤回时限，无法从微信撤回", self.b.bot.sent[-1].text)
+        self.assertIn("已超过微信撤回时限（普通消息 2 分钟、文件 3 小时），无法从微信撤回", self.b.bot.sent[-1].text)
         self.assertEqual(self.b.user.deleted, deleted_before)
         await self.b.on_tg_delete(SimpleNamespace(chat_id=chat, deleted_ids=[20]))
         err_msg = self.b.bot.sent[-1]
-        self.assertIn("已超过微信 2 分钟撤回时限，微信端未撤回（仅从 Telegram 删除）", err_msg.text)
+        self.assertIn("已超过微信撤回时限（普通消息 2 分钟、文件 3 小时），微信端未撤回（仅从 Telegram 删除）", err_msg.text)
         await asyncio.sleep(0.05)
         self.assertNotIn(err_msg.id, self.b.bot.deleted)
 
-        # Async operation recall_window_expired and unconfirmed states must NOT report success or delete messages
+        # Ineligible recall (v4.15.0 #1412: calls, transfers, red packets, OA/filehelper) reports friendly message
+        self.daemon.recall_error = (409, "not_eligible")
+        await self.b.on_tg_message(tg_event(chat, 27, "/recall", reply_to=20))
+        self.assertIn("该类消息或会话不支持微信撤回", self.b.bot.sent[-1].text)
+        self.assertNotIn("not_eligible", self.b.bot.sent[-1].text)
+        self.assertEqual(self.b.user.deleted, deleted_before)
+        await self.b.on_tg_delete(SimpleNamespace(chat_id=chat, deleted_ids=[20]))
+        self.assertIn("该类消息或会话不支持微信撤回，微信端未撤回（仅从 Telegram 删除）", self.b.bot.sent[-1].text)
+
+        # Async operation recall_window_expired / not_eligible / unconfirmed states must NOT report success or delete messages
         self.daemon.recall_error = None
         self.daemon.recall_op = {"id": "rcop", "state": "failed", "error": {"code": "recall_window_expired"}}
         await self.b.on_tg_message(tg_event(chat, 24, "/recall", reply_to=22))
-        self.assertIn("已超过微信 2 分钟撤回时限，无法从微信撤回", self.b.bot.sent[-1].text)
+        self.assertIn("已超过微信撤回时限（普通消息 2 分钟、文件 3 小时），无法从微信撤回", self.b.bot.sent[-1].text)
+        self.assertEqual(self.b.user.deleted, deleted_before)
+
+        self.daemon.recall_op = {"id": "rcop", "state": "failed", "error": {"code": "not_eligible"}}
+        await self.b.on_tg_message(tg_event(chat, 28, "/recall", reply_to=22))
+        self.assertIn("该类消息或会话不支持微信撤回", self.b.bot.sent[-1].text)
+        self.assertNotIn("not_eligible", self.b.bot.sent[-1].text)
         self.assertEqual(self.b.user.deleted, deleted_before)
 
         self.daemon.recall_op = {"id": "rcop", "state": "running"}
@@ -1700,6 +1738,103 @@ class BridgeTests(BridgeTestMixin, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.b.bot.sent) - before, 2)
         self.assertEqual(self.b.bot.sent[-2].text, "📍 备选地点 备选地址")
         self.assertIsInstance(self.b.bot.sent[-1].file, types.InputMediaGeoPoint)
+
+    async def test_telegram_location_and_venue_send_to_wechat(self):
+        from bridge.formatting import _describe_tg_msg, _tg_msg_fingerprint
+
+        self.daemon.add_thread("wxid_alice", "Alice")
+        self.b.store.link("wxid_alice", -1001, "Alice")
+        self.b.store.map_message(-1001, "user", 500, "wxid_alice", "m_quote", "700")
+
+        # 1) Venue with title + multiline address (replying to another message must NOT attach unsupported quote)
+        venue_media = types.MessageMediaVenue(
+            geo=types.GeoPoint(long=120.456, lat=30.123, access_hash=0),
+            title="示例餐厅\n二楼",
+            address="示例大道 100 号\nF3-301",
+            provider="", venue_id="", venue_type="",
+        )
+        venue_msg = SimpleNamespace(
+            id=601, message="", action=None, via_bot_id=None,
+            reply_to=SimpleNamespace(reply_to_msg_id=500, forum_topic=False),
+            photo=None, voice=None, video_note=None, gif=None, video=None, sticker=None,
+            media=venue_media, file=None,
+        )
+        await self.b.on_tg_message(SimpleNamespace(chat_id=-1001, message=venue_msg))
+        body, key = self.daemon.sends[-1]
+        self.assertEqual(key, "tg--1001-601")
+        self.assertEqual(body, {
+            "kind": "location",
+            "threadId": "wxid_alice",
+            "latitude": 30.123,
+            "longitude": 120.456,
+            "name": "示例餐厅 二楼",
+            "address": "示例大道 100 号 F3-301",
+        })
+        self.assertNotIn("quote", body)
+        self.assertIsNotNone(self.b.store.wx_for_tg(-1001, 601))
+        self.assertEqual(_describe_tg_msg(venue_msg), "位置「示例餐厅 二楼」")
+
+        # Echo of our sent location is suppressed
+        sent_srv = self.b.store.wx_for_tg(-1001, 601)[1]
+        n_before = len(self.b.bot.sent)
+        self.daemon.add_message("wx_loc_echo", "wxid_alice", "", type_=48, direction="outgoing", server=sent_srv,
+                                location={"name": "示例餐厅 二楼", "address": "示例大道 100 号 F3-301",
+                                          "latitude": 30.123, "longitude": 120.456})
+        await self.event("wx_loc_echo", "wxid_alice", direction="outgoing")
+        self.assertEqual(len(self.b.bot.sent), n_before)
+
+        # 2) Plain Telegram Geo pin (no title/address -> coordinate fallback name, no address field)
+        geo_media = types.MessageMediaGeo(geo=types.GeoPoint(long=-122.3937, lat=37.7955, access_hash=0))
+        geo_msg = SimpleNamespace(
+            id=602, message="", action=None, via_bot_id=None, reply_to=None,
+            photo=None, voice=None, video_note=None, gif=None, video=None, sticker=None,
+            media=geo_media, file=None,
+        )
+        await self.b.on_tg_message(SimpleNamespace(chat_id=-1001, message=geo_msg))
+        body2, key2 = self.daemon.sends[-1]
+        self.assertEqual(key2, "tg--1001-602")
+        self.assertEqual(body2, {
+            "kind": "location",
+            "threadId": "wxid_alice",
+            "latitude": 37.7955,
+            "longitude": -122.3937,
+            "name": "37.795500, -122.393700",
+        })
+        self.assertEqual(_describe_tg_msg(geo_msg), "位置")
+
+        # 3) Live location pin -> sent as static location point
+        live_media = types.MessageMediaGeoLive(
+            geo=types.GeoPoint(long=116.377817, lat=39.911954, access_hash=0), period=900,
+        )
+        live_msg = SimpleNamespace(
+            id=603, message="", action=None, via_bot_id=None, reply_to=None,
+            photo=None, voice=None, video_note=None, gif=None, video=None, sticker=None,
+            media=live_media, file=None,
+        )
+        await self.b.on_tg_message(SimpleNamespace(chat_id=-1001, message=live_msg))
+        body3, _ = self.daemon.sends[-1]
+        self.assertEqual(body3["kind"], "location")
+        self.assertEqual((body3["latitude"], body3["longitude"]), (39.911954, 116.377817))
+
+        # Fingerprints distinguish different locations in basic groups
+        self.assertNotEqual(_tg_msg_fingerprint(geo_msg), _tg_msg_fingerprint(live_msg))
+
+        # 4) Empty/invalid geo reports friendly failure without calling daemon
+        sends_before = len(self.daemon.sends)
+        bad_geo_msg = SimpleNamespace(
+            id=604, message="", action=None, via_bot_id=None, reply_to=None,
+            photo=None, voice=None, video_note=None, gif=None, video=None, sticker=None,
+            media=types.MessageMediaGeo(geo=SimpleNamespace()), file=None,
+        )
+        await self.b.on_tg_message(SimpleNamespace(chat_id=-1001, message=bad_geo_msg))
+        self.assertEqual(len(self.daemon.sends), sends_before)
+        self.assertIn("发送[位置]到微信失败", self.b.bot.sent[-1].text)
+
+        # 5) Older agent-wechat (< 4.15.0) returning invalid_request reports friendly upgrade hint
+        self.daemon.send_error = (400, "invalid_request")
+        await self.b.on_tg_message(SimpleNamespace(chat_id=-1001, message=geo_msg))
+        self.assertIn("v4.15.0", self.b.bot.sent[-1].text)
+        self.daemon.send_error = None
 
     async def test_v400_pat_rendering_silence_404_and_removed_recall(self):
         self.b.cfg.bridge.forward_outgoing = True

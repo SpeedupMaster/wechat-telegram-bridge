@@ -75,3 +75,6 @@
 ### 实施过程中的坑与解决记录
 1. **构建期 `_slim_telethon.py` 树摇误删话题请求类**：删除 `bridge/botapi.py` 与 `bridge/tgstub.py` 后，`bridge/core.py` 原先仅通过字符串字面量调用 `_forum_call("CreateForumTopicRequest" / "EditForumTopicRequest", ...)`，导致 AST 标识符收集器未扫描到这两个 `TLRequest` 并在裁剪 Telethon 时将其移除。已在 `_forum_call` 中改为直接属性引用 `functions.messages.CreateForumTopicRequest` 与 `functions.messages.EditForumTopicRequest`，并在 `tests/test_memory.py` 裁剪子进程测试中补充留存断言。
 2. **原生 VoIP 残留 `WebApp.tokens` 写入**：删除 `CallsWebMixin` 后，`bridge/voip.py` 的 `_claim_wechat_for_voip_ctx` 仍残留对 `self.web_app.tokens` 的条件写入；已移除并补充回归测试。
+
+### 上游版本同步变更记录
+- **v1.22.0 同步（2026-12-25）**：同步上游 `v1.22.0` 的全部非裁剪特性与修复（原生 VoIP H.264 High-Profile / Lanczos 缩放优化、`agent-wechat v4.15.0` 撤回/已读兼容、Telegram 位置/地点发往微信、朋友圈置顶、收藏夹标星、联系人描述/备注图片、群管理员/入群确认/群置顶消息 `/pinmsg` & `/pins`），并经确认同步引入**零配置的微信原生语音转文字**（直接调用 `agent-wechat >= 4.15.0` 原生转写接口与「📝 转文字」按钮）；继续保持不引入 `bridge/stt.py` 与任何 Cloudflare STT 环境变量/配置兼容别名。

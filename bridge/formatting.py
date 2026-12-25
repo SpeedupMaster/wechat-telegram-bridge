@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 import html
 import io
 import logging
+import math
 import os
 import re
 import sys
@@ -245,8 +246,9 @@ HELP = (
     "• <code>/card</code>（<code>/sharecard</code>）[关键词 | me] — 发送微信名片\n"
     "• <code>/jielong</code> 标题 | 第一条 — 发起或参与微信群接龙\n"
     "• <code>/fav</code> — 回复消息收藏（或 <code>/fav add 文字</code> 新建）\n"
+    "• <code>/pinmsg</code> — 回复群消息置顶到微信群顶部（<code>/pins</code> 查看置顶）\n"
     "• <code>/transfers</code> [in | out | all] — 查看当前会话待处理转账\n"
-    "• <code>/recall</code> — 回复自己发的消息撤回（2 分钟内）\n\n"
+    "• <code>/recall</code> — 回复自己发的消息撤回（普通消息 2 分钟、文件 3 小时）\n\n"
     "<b>微信群与会话设置</b>\n"
     "• <code>/group</code> — 群资料与管理面板（免打扰、二维码、邀人/踢人、退群等）\n"
     "• <code>/announce</code> 内容 — 发布或清空群公告（<code>-</code> 清空，仅群主/管理员）\n"
@@ -280,8 +282,9 @@ GROUP_HELP = (
     "• <code>/card</code>（<code>/sharecard</code>）[关键词 | me] — 发送微信名片\n"
     "• <code>/jielong</code> 标题 | 第一条 — 发起或参与微信群接龙\n"
     "• <code>/fav</code> — 回复消息收藏（或 <code>/fav add 文字</code> 新建）\n"
+    "• <code>/pinmsg</code> — 回复群消息置顶到微信群顶部（<code>/pins</code> 查看置顶）\n"
     "• <code>/transfers</code> [in | out | all] — 查看当前会话待处理转账\n"
-    "• <code>/recall</code> — 回复自己发的消息撤回（2 分钟内）\n\n"
+    "• <code>/recall</code> — 回复自己发的消息撤回（普通消息 2 分钟、文件 3 小时）\n\n"
     "<b>微信群与会话设置</b>\n"
     "• <code>/group</code> — 群资料与管理（免打扰、二维码、邀人/踢人、退群等）\n"
     "• <code>/announce</code> 内容 — 发布或清空群公告（<code>-</code> 清空，仅群主/管理员）\n"
@@ -326,8 +329,9 @@ WEBAPP_HELP = (
     "• <code>/card</code>（<code>/sharecard</code>）[关键词 | me] — 发送微信名片\n"
     "• <code>/jielong</code> 标题 | 第一条 — 发起或参与微信群接龙\n"
     "• <code>/fav</code> — 回复消息收藏（或 <code>/fav add 文字</code> 新建）\n"
+    "• <code>/pinmsg</code> — 回复群消息置顶到微信群顶部（<code>/pins</code> 查看置顶）\n"
     "• <code>/transfers</code> [in | out | all] — 查看当前会话待处理转账\n"
-    "• <code>/recall</code> — 回复自己发的消息撤回（2 分钟内）\n\n"
+    "• <code>/recall</code> — 回复自己发的消息撤回（普通消息 2 分钟、文件 3 小时）\n\n"
     "<b>绑定与同步</b>\n"
     "• <code>/rename</code>（<code>/title</code>）· <code>/avatar</code> — 同步微信名称 / 头像到群\n"
     "• <code>/link</code> [关键词] · <code>/unlink</code> — 绑定、改绑或解绑会话\n"
@@ -351,8 +355,9 @@ WEBAPP_GROUP_HELP = (
     "• <code>/card</code>（<code>/sharecard</code>）[关键词 | me] — 发送微信名片\n"
     "• <code>/jielong</code> 标题 | 第一条 — 发起或参与微信群接龙\n"
     "• <code>/fav</code> — 回复消息收藏（或 <code>/fav add 文字</code> 新建）\n"
+    "• <code>/pinmsg</code> — 回复群消息置顶到微信群顶部（<code>/pins</code> 查看置顶）\n"
     "• <code>/transfers</code> [in | out | all] — 查看当前会话待处理转账\n"
-    "• <code>/recall</code> — 回复自己发的消息撤回（2 分钟内）\n\n"
+    "• <code>/recall</code> — 回复自己发的消息撤回（普通消息 2 分钟、文件 3 小时）\n\n"
     "<b>绑定与同步</b>\n"
     "• <code>/rename</code>（<code>/title</code>）· <code>/avatar</code> — 同步微信名称 / 头像到群\n"
     "• <code>/link</code> [关键词] · <code>/unlink</code> — 改绑或解除当前群与微信的绑定\n"
@@ -366,7 +371,7 @@ OA_TOPIC_HELP = (
     "• 直接在已绑定的话题内发消息或<b>回复</b>消息，即可发送到对应公众号/服务号\n"
     "• <code>/wx</code> — 查看当前话题对应的公众号/服务号名称与会话 ID\n"
     "• <code>/fav</code> — 回复公众号消息收藏到微信收藏夹（或 <code>/fav add 文字</code> 新建）\n"
-    "• <code>/recall</code> — 回复自己发出的消息撤回（2 分钟内）\n"
+    "• <code>/recall</code> — 回复自己发出的消息撤回（普通消息 2 分钟、文件 3 小时）\n"
     "• <code>/rename</code>（<code>/title</code>）— 同步公众号最新微信名称为当前话题标题\n"
     "• <code>/link</code> [关键词] · <code>/unlink</code> — 绑定、改绑或解除当前话题的公众号会话\n"
     "• <code>/oaforum off</code> — 取消当前群的公众号/服务号专用话题群设置\n\n"
@@ -477,6 +482,8 @@ GROUP_BOT_COMMANDS = [
     ("members", "查看群成员（点按复制 @名字）"),
     ("group", "微信群资料与管理"),
     ("announce", "发布或清空微信群公告"),
+    ("pinmsg", "回复消息以置顶到微信群顶部"),
+    ("pins", "查看或管理微信群置顶消息"),
     ("groupqr", "获取微信群邀请二维码"),
     ("invite", "邀请好友进微信群"),
     ("kick", "把成员移出微信群"),
@@ -521,6 +528,7 @@ WEBAPP_GROUP_BOT_COMMANDS = [
     ("members", "查看群成员（点按复制 @名字）"),
     ("call", "发起微信语音/视频通话或群通话"),
     ("recall", "回复消息以撤回微信消息"),
+    ("pinmsg", "回复消息以置顶到微信群顶部"),
     ("pat", "拍一拍好友或群成员"),
     ("card", "发送微信名片（好友、公众号或本人）"),
     ("jielong", "发起或参与微信群接龙"),
@@ -1235,6 +1243,31 @@ MEDIA_REASONS = {
     "quote_partial_text_ambiguous": "部分引用文本在原消息中出现多次，无法唯一定位",
     "quote_partial_text_not_found": "原消息中未找到该部分引用文本",
     "quote_partial_text_unsupported": "当前被引用消息或回复类型不支持部分文本引用",
+    # agent-wechat v4.15.0: recall eligibility/window, article blocked, idempotency expiry & native voice transcription
+    "recall_window_expired": "已超过微信撤回时限（普通消息 2 分钟、文件 3 小时）",
+    "not_eligible": "该类消息或会话不支持微信撤回",
+    "idempotency_key_expired": "操作幂等键已过期，请重新操作",
+    "article_blocked": "微信拦截了该文章页面，无法打开",
+    "voice_audio_unavailable": "语音音频暂不可用，无法转文字",
+    "voice_message_required": "该消息不是语音消息，无法转文字",
+    "voice_transcription_failed": "微信语音转文字失败，请稍后重试",
+    "voice_transcription_timeout": "微信语音转文字超时，请稍后重试",
+    "message_not_found": "找不到对应的微信消息",
+    "invalid_location_request": "位置消息参数无效（坐标超范围或地点名称无效）",
+    "contact_remark_image_not_set": "该联系人尚未设置备注图片",
+    "contact_remark_image_unavailable": "暂时无法获取备注图片，请稍后重试",
+    "contact_remark_image_update_failed": "更新备注图片失败，请稍后重试",
+    "invalid_contact_remark_image": "备注图片格式无效或超过 10 MB 大小限制",
+    "group_change_rejected": "微信拒绝了此群管理操作（通常仅群主可操作）",
+    "group_change_uncertain": "群管理操作未收到微信确认，请重试",
+    "group_member_not_found": "该成员不在当前群聊中",
+    "group_pin_id_invalid": "群置顶 ID 无效",
+    "group_pin_limit_reached": "当前群置顶已达 5 条上限",
+    "group_pin_not_found": "找不到该条群置顶",
+    "group_pin_rejected": "微信拒绝了此次群置顶操作",
+    "group_pin_uncertain": "群置顶操作未收到微信确认，请重试",
+    "group_pin_unsupported_message": "该消息类型暂不支持群置顶",
+    "group_pins_unavailable": "暂时无法获取群置顶列表，请稍后重试",
 }
 
 WX_TYPE_NAMES = {
@@ -1982,6 +2015,52 @@ def _dice_text(media) -> str:
     return emo
 
 
+_LOCATION_TEXT_MAX_BYTES = 4096
+
+
+def _sanitize_location_line(text: str | None, *, max_bytes: int = _LOCATION_TEXT_MAX_BYTES) -> str:
+    """Normalize a location title/address into one control-char-free UTF-8 line within `max_bytes`."""
+    cleaned = " ".join("".join(" " if (ord(c) < 32 or ord(c) == 127) else c for c in str(text or "")).split())
+    if not cleaned:
+        return ""
+    raw = cleaned.encode("utf-8")
+    if len(raw) <= max_bytes:
+        return cleaned
+    return raw[:max_bytes].decode("utf-8", errors="ignore").rstrip()
+
+
+def _extract_tg_location(media) -> tuple[float, float, str, str | None] | str | None:
+    """Extract `(latitude, longitude, name, address)` from a Telegram Geo/Venue media, error string, or None."""
+    geo_types = tuple(
+        cls for cls in (
+            getattr(types, "MessageMediaGeo", None),
+            getattr(types, "MessageMediaVenue", None),
+            getattr(types, "MessageMediaGeoLive", None),
+        )
+        if cls is not None
+    )
+    if not geo_types or not isinstance(media, geo_types):
+        return None
+    geo = getattr(media, "geo", None)
+    lat = getattr(geo, "lat", None)
+    lon = getattr(geo, "long", None)
+    if (
+        not isinstance(lat, (int, float)) or isinstance(lat, bool)
+        or not isinstance(lon, (int, float)) or isinstance(lon, bool)
+        or not (math.isfinite(lat) and math.isfinite(lon))
+        or not (-90.0 <= float(lat) <= 90.0 and -180.0 <= float(lon) <= 180.0)
+    ):
+        return "缺少有效的位置坐标"
+    lat_f, lon_f = float(lat), float(lon)
+    title = _sanitize_location_line(getattr(media, "title", None))
+    address = _sanitize_location_line(getattr(media, "address", None))
+    if not title:
+        title = address or f"{lat_f:.6f}, {lon_f:.6f}"
+        if title == address:
+            address = ""
+    return lat_f, lon_f, title, (address or None)
+
+
 def _tg_msg_fingerprint(m) -> tuple:
     """Fingerprint a user-sent message across user and bot sessions, including Telegram media IDs."""
     media = getattr(m, "media", None)
@@ -1990,6 +2069,8 @@ def _tg_msg_fingerprint(m) -> tuple:
     media_id = None
     if isinstance(media, types.MessageMediaDice):
         media_id = (getattr(media, "emoticon", None), getattr(media, "value", None))
+    elif (loc := _extract_tg_location(media)) and isinstance(loc, tuple):
+        media_id = (round(loc[0], 5), round(loc[1], 5))
     elif media is not None:
         media_id = getattr(getattr(media, "document", None), "id", None) or getattr(
             getattr(media, "photo", None), "id", None)
@@ -2016,6 +2097,13 @@ def _describe_tg_msg(msg) -> str:
     if isinstance(media, types.MessageMediaDice):
         emo = (getattr(media, "emoticon", None) or "").strip()
         return f"「{emo}」" if emo else "表情"
+    if isinstance(media, types.MessageMediaVenue):
+        vtitle = _sanitize_location_line(getattr(media, "title", None))
+        vsnip = (vtitle[:24] + "…") if len(vtitle) > 25 else vtitle
+        return f"位置「{vsnip}」" if vsnip else "位置"
+    geo_live = getattr(types, "MessageMediaGeoLive", None)
+    if isinstance(media, types.MessageMediaGeo) or (geo_live is not None and isinstance(media, geo_live)):
+        return "位置"
     if media and not isinstance(media, (types.MessageMediaWebPage, types.MessageMediaEmpty)):
         f = getattr(msg, "file", None)
         name = (getattr(f, "name", None) or "").strip()
