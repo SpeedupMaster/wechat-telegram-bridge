@@ -184,7 +184,6 @@ class MeMiniAppServerTests(unittest.IsolatedAsyncioTestCase):
             telegram=TelegramConfig(api_id=12345, api_hash="hash", bot_token=BOT_TOKEN),
             bridge=BridgeConfig(
                 data_dir=self.tmp.name,
-                sync_avatar=False,
                 web_app_url="https://bridge.example",
                 web_app_listen="127.0.0.1:0",
                 web_app_name="app",
@@ -513,7 +512,7 @@ class MeBotCommandTests(unittest.IsolatedAsyncioTestCase):
         cfg = Config(
             wechat=WeChatConfig(base_url="http://daemon", token="secret-token", account=ACC),
             telegram=TelegramConfig(api_id=12345, api_hash="hash", bot_token=BOT_TOKEN),
-            bridge=BridgeConfig(data_dir=self.tmp.name, sync_avatar=False),
+            bridge=BridgeConfig(data_dir=self.tmp.name),
             path=Path(self.tmp.name) / "config.toml",
         )
         self.b = Bridge(cfg, bot_client=FakeBot(), user_client=FakeUser())

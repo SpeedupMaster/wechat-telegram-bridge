@@ -63,7 +63,7 @@ flowchart LR
 
 - **512 MiB 多连接并发传输**：对齐 `agent-wechat` 文件/视频上限，大于 `2 MB` 的媒体自动启用 `512 KiB × 4–8` 并发 MTProto 连接，跨区 VPS 传大视频提速显著。
 - **零交互静默建群（不占超级群配额）**：收到新的 1:1 私聊或微信群消息时，个人号后台静默创建**普通群（Basic Group）**并同步微信头像与备注名，不占用 Telegram 账号 500 个超级群/频道配额（手动升级为超级群时自动跟踪迁移）。
-- **公众号/服务号严格话题隔离**：所有 `gh_*` 及公众号/服务号会话**只允许路由至专用话题群**（通过 `TG_OA_FORUM_CHAT` 或在话题超级群内发送 `/oaforum` 绑定）。即使尚未配置 `/oaforum`，收到公众号推送也绝不会退化创建普通群污染聊天列表，仅做低频私聊提醒。
+- **公众号/服务号严格话题隔离**：所有 `gh_*` 及公众号/服务号会话**只允许路由至专用话题群**（在开启了话题的超级群内发送 `/oaforum` 绑定，或在 `config/config.toml` 配置 `official_accounts_forum_chat`）。即使尚未配置 `/oaforum`，收到公众号推送也绝不会退化创建普通群污染聊天列表，仅做低频私聊提醒。
 - **原生交互零割裂**：在撤回时限内（普通消息 2 分钟、文件 3 小时）**直接删除单条 Telegram 消息**即同步撤回微信端（批量删除/清历史自动防误触）；直接用 Telegram 原生 `Forward` 单条原样转发、多选自动合并为微信 `49/19` 聊天记录，归属本人靠右发出。
 - **零明文安全登录**：内置**内联数字键盘零明文输验证码**与桌面扫码登录，避免在聊天中发送明文登录码触发 Telegram 安全注销。
 
@@ -79,7 +79,7 @@ flowchart LR
 2. **原生系统级接听体验**：
    - 支持 **iOS CallKit 系统级锁屏来电**、**Android 锁屏全屏响铃**、蓝牙耳机/车载按键直接接听与贴耳距离感应息屏。
    - **全场景覆盖**：支持 **1v1 语音**、**1v1 高清视频**（H.264 `480p` / `720p` / `1080p` 或 MJPEG 自动回退）、**微信群语音实时混音**，以及**最多 4 路自适应宫格同屏的原生群视频**，并支持 Telegram 原生画中画悬浮窗。
-   - **动态来电显示**：响铃前自动将话务小号昵称临时改为当前微信来电人或微信群名（`VOIP_DYNAMIC_NAME=true`），挂断后在防 FloodWait 冷却期后自动恢复原名（`VOIP_RESTORE_NAME=true`）。
+   - **动态来电显示**：响铃前自动将话务小号昵称临时改为当前微信来电人或微信群名（`config.toml` 默认 `voip_dynamic_name = true`），挂断后在防 FloodWait 冷却期后自动恢复原名（默认 `voip_restore_name = true`）。
 3. **主动发起与未绑定兜底**：
    - 在已桥接的 Telegram 群内发送 `/call`（群聊可勾选最多 100 名成员），或在「好友资料 Mini App」点击「音视频通话」，即可由话务小号反向呼入你的主号建立微信通话。
    - 未绑定 `/voip` 话务小号时，收到微信来电仍会实时推送来电通知卡片并提供一键「**📵 拒接**」按钮。
@@ -173,7 +173,7 @@ flowchart LR
 </table>
 
 - **公众号与常见网页**：点击「📄 阅读全文」在 Mini App 内原地打开原网页，免去「打开此链接？」确认；附带「🔗 原链接」按钮方便按需切外部浏览器。
-- **小红书笔记**：默认自动提取无水印视频或图文前 10 张原图直发 Telegram 聊天（`XHS_DIRECT_MEDIA=true`），并预抓取缓存供内置阅读页长期查看；遇拦截自动原地跳转原笔记。
+- **小红书笔记**：自动提取无水印视频或图文前 10 张原图直发 Telegram 聊天，并预抓取缓存供内置阅读页长期查看；遇拦截自动原地跳转原笔记。
 - **抖音 / 哔哩哔哩视频**：自动解析短链与口令文案，在 Mini App 内通过官方嵌入播放器（`open.douyin.com` / `player.bilibili.com`）全屏播放。
 
 ---
@@ -186,7 +186,7 @@ flowchart LR
 | :--- | :--- |
 | **原图、视频、媒体组与大文件** | 双向默认收发原图并原生对齐**多图/多视频合集**（需 `agent-wechat >= 4.8.0`，旧版自动降级逐条收发）：Telegram 相册自动按序批量发送至微信（≥ 3 项合并为一组，支持部分失败一键原组重试与附言引用），微信媒体组自动按序合并为 Telegram 混合图/视频相册（超 10 项自动分批）且保留单条撤回/引用映射；Telegram「作为文件发送」的静态图片（≤ 25 MB）自动按微信原图送达。微信侧超出 `1 MiB` 自动落盘临时文件并支持 HTTP `Range` 断点续传，发完即删不占内存。 |
 | **原生表情包、语音转文字与消息翻译** | 微信静态与 WXGF（v0–v5）动图表情自动转为透明通道 Telegram 贴纸（`.webp` / `.webm`）；Telegram 静态/动态贴纸（`.tgs` / `.webm`）与 GIF 自动转为微信原生表情并内置缓存；内置 `ffmpeg` 双向无损转码原生语音条（OGG/Opus），每条微信语音下方默认附带「**📝 转文字**」按钮，非中文文字/引用/已转文字语音默认附带「**🌐 翻译**」按钮，免额外配置直接调用微信原生转文字与消息翻译（需 `agent-wechat >= 4.15.0`），若微信端已有转写/译文则直接展示。 |
-| **聊天交互对齐** | 双向引用回复（支持整条与划词部分文本引用，后者需 `agent-wechat >= 4.14.0`）；群内 `@成员` / `@所有人` 触发真实微信强提醒（收到 `@` 自动加 `🔔@我` 标记）；自动将 Telegram「正在输入 / 录制语音」状态同步到微信 1:1 私聊（`TYPING_INDICATOR`，需 `agent-wechat >= 4.8.0`）；原生转发逐条/合并直达；手机端发出的消息静音同步，Telegram 回复自动标已读；`//` 开头仅留 Telegram 内部备注。 |
+| **聊天交互对齐** | 双向引用回复（支持整条与划词部分文本引用，后者需 `agent-wechat >= 4.14.0`）；群内 `@成员` / `@所有人` 触发真实微信强提醒（收到 `@` 自动加 `🔔@我` 标记）；自动将 Telegram「正在输入 / 录制语音」状态同步到微信 1:1 私聊（需 `agent-wechat >= 4.8.0`）；原生转发逐条/合并直达；手机端发出的消息静音同步，Telegram 回复自动标已读；`//` 开头仅留 Telegram 内部备注。 |
 | **微信特色消息与持久化队列** | 支持视频号（含视频下载）与直播、各类名片（陌生人名片一键加好友）、仿微信「收款前 / 收款后」原地变暗转账卡片（收入「💰 收款 / ↩️ 退还」二次确认）、仿微信红包卡片与一键「🧧 拆红包」及红金 Mini App 领取详情分页（需 `agent-wechat >= 4.7.0`）、群收款状态卡、群接龙发起与一键参与、拍一拍（含撤回同步）、双向地理位置收发（微信位置渲染原生 Venue 卡片；Telegram 发送位置/地点默认按 `GCJ-02` 直达微信防二次偏移，纯坐标自动逆地理编码补全中文地名与详细地址，免 Key 开箱即用并支持可选腾讯/高德 Key 增强，需 `agent-wechat >= 4.15.0`），以及 Telegram 短暂不可达期间的 SQLite 持久化待补发队列（Outbox）。 |
 
 ---
@@ -391,87 +391,46 @@ docker compose logs telegram-bridge | grep "PAIRING CODE"
 
 ## ⚙️ 配置说明
 
-配置分为两层：**`.env` 环境变量**（优先级更高，涵盖绝大部分常用设置）与可选的 **`config/config.toml`**（精细行为微调）。已移除的旧版兼容变量若写入 `config.toml` 会直接提示配置校验错误，避免静默失效。
+配置遵循极简分层、互不重叠：**`.env` 环境变量**负责部署凭证、代理、Mini App 入口与可选地图 Key；**`config/config.toml`** 仅负责精细化行为开关与参数调优（全部自带合理默认值），环境变量项不写入 `config.toml`。误将环境变量项或已移除的旧版配置写入 `config.toml` 会直接提示校验错误，避免静默失效。
 
-### 常用环境变量（`.env`）
+### 环境变量（`.env`）
 
 | 分类 | 变量名 | 默认值 | 说明 |
 | :--- | :--- | :--- | :--- |
 | **核心 MTProto（必填）** | `TG_BOT_TOKEN` | 必填 | `@BotFather` 获取的机器人 Token |
 | | `TG_API_ID` / `TG_API_HASH` | 必填 | `my.telegram.org` 获取的 MTProto 应用凭证 |
 | | `TG_PROXY` | 空 | 连接 Telegram 的代理地址，如 `socks5://127.0.0.1:7890`（海外 VPS 留空） |
-| | `TG_TRANSFER_WORKERS` | `0` | 大文件（≥ 2 MB）并发 MTProto 连接数（`0` = 自动 4–8 连接，`1` = 单连接，`2`–`16` = 指定上限） |
-| **公众号专用话题群** | `BRIDGE_OFFICIAL_ACCOUNTS` | `true` | 是否桥接微信公众号/服务号推送 |
-| | `TG_OA_FORUM_CHAT` | `0` | 公众号/服务号专用话题群 ID（`-100...`，也可直接在话题超级群发 `/oaforum` 绑定） |
-| **原生 VoIP 通话** | `VOIP_VIDEO_CODEC` | `h264` | 原生 1v1 / 群视频编码（`h264` 无 `libx264` 自动回退 `jpeg`；或 `jpeg` / `off`） |
-| | `VOIP_VIDEO_QUALITY` | `720p` | 1v1 原生 H.264 视频档位（`480p` @15fps / `720p` @20fps 默认 / `1080p` @24fps；群视频自动协商 `640×480` @15fps 最多 4 路宫格） |
-| | `VOIP_DYNAMIC_NAME` / `VOIP_RESTORE_NAME` | `true` / `true` | 呼叫前动态将话务小号昵称改为当前来电人/群名，挂断后延迟恢复原昵称 |
-| **Mini App 与隧道** | `WEB_APP_URL` | 空 | Mini App 服务的公网 HTTPS 地址 |
-| | `WEB_APP_LISTEN` | `127.0.0.1:8780` | Mini App 网页服务本机监听地址 |
+| **Mini App 与隧道（可选）** | `WEB_APP_URL` | 空 | Mini App 服务的公网 HTTPS 地址 |
 | | `WEB_APP_NAME` | 空 | `@BotFather` `/newapp` 注册的 Mini App 短名称 |
 | | `COMPOSE_PROFILES` / `CF_TUNNEL_TOKEN` | 空 | 设为 `cloudflare` 并填隧道 Token 即自动拉起内置 `cloudflared` |
-| **体验与防掉线** | `XHS_DIRECT_MEDIA` | `true` | 收到小红书笔记时直接提取无水印视频或前 10 张原图发至 Telegram |
-| | `TYPING_INDICATOR` | `true` | 将 Telegram「正在输入 / 录制语音」状态同步到微信 1:1 私聊（需 `agent-wechat >= 4.8.0`） |
-| | `MOMENT_NOTIFICATIONS` | `true` | 将朋友圈实时互动通知（点赞、评论、回复、@提醒）推送到机器人私聊（需 `agent-wechat >= 4.4.0`） |
-| | `GROUP_SYSTEM_NOTICES` | `true` | 在桥接群内静音提示微信群成员加入、离开、群名变更等系统事件 |
-| | `EMOJI_TO_WECHAT` | `false` | 将 Telegram 常见 Emoji 反向转为微信自带小黄脸代码（如 `😁` → `[呲牙]`） |
-| | `AUTO_RELOGIN` | `false` | 微信掉线后随机延迟自动重登一次（需手机开启「自动登录该设备」，内置冷却保护） |
+| **位置逆地理编码增强（可选）** | `TENCENT_MAP_KEY` / `AMAP_KEY` | 空 | 腾讯位置服务 WebService Key 或高德 Web服务 Key；配置后国内纯坐标位置优先返回微信级精细商户/写字楼 POI，海外自动回退免 Key OpenStreetMap |
+
+> Docker Compose 另有少量容器/镜像级覆盖变量（默认均无需设置）：`BRIDGE_IMAGE`（默认 `ghcr.io/speedupmaster/wechat-telegram-bridge:slim`）、`AGENT_WECHAT_VERSION`（默认 `latest`）、`AGENT_WECHAT_COMPUTER_NAME`（上报给微信的设备名，默认 `ubuntu-desktop`，需 `agent-wechat >= 4.14.0`）、`CLOUDFLARED_VERSION`（默认 `latest`）。
 
 <details>
-<summary><b>📑 展开查看其余环境变量与 <code>config/config.toml</code> 高级配置</b></summary>
-
-#### 其余环境变量（`.env`）
-
-| 变量名 | 默认值 | 说明 |
-| :--- | :--- | :--- |
-| `LOCATION_COORD_SYSTEM` | `gcj02` | Telegram → 微信发送位置时的输入坐标系（`gcj02` 适配 iOS Apple Maps 与国内地图选点防二次偏移；`wgs84` 供纯裸 GPS 客户端开启偏移转换） |
-| `LOCATION_REVERSE_GEOCODE` | `true` | Telegram 发送纯坐标位置时自动逆地理编码补全地点名称与详细地址（免 Key 默认使用 OpenStreetMap Nominatim） |
-| `TENCENT_MAP_KEY` / `AMAP_KEY` | 空 | 可选腾讯位置服务 WebService Key 或高德 Web服务 Key；配置后国内位置优先返回微信级精细商户/写字楼 POI，海外自动回退 OpenStreetMap |
-| `TG_RETRY_MAX_AGE_HOURS` | `72` | Telegram 暂时不可达期间待补发事件最多保留小时数 |
-| `TG_RETRY_MAX_ITEMS` | `2000` | 待补发队列最多保留事件条数（设为 `0` 关闭持久化队列） |
-| `BRIDGE_IMAGE` | `ghcr.io/speedupmaster/wechat-telegram-bridge:slim` | 自定义 `telegram-bridge` 容器镜像地址 |
-| `AGENT_WECHAT_VERSION` | `latest` | 上游 `agent-wechat` 镜像版本标签（如固定为 `v4.15.0`） |
-| `AGENT_WECHAT_COMPUTER_NAME` | `ubuntu-desktop` | 自定义上报给微信的已登录设备名称（限 1–100 UTF-8 字节，需 `agent-wechat >= 4.14.0`） |
-
-#### 高级配置（`config/config.toml`）
+<summary><b>📑 展开查看 <code>config/config.toml</code> 精细化配置项</b></summary>
 
 执行 `cp config.example.toml config/config.toml` 按需修改，随后 `docker compose restart telegram-bridge` 生效：
 
 | 配置项 (`[bridge]`) | 默认值 | 说明 |
 | :--- | :--- | :--- |
 | `title_direct` / `title_group` | `"{name}"` / `"👥 {name}"` | 私聊 / 群聊对应的 Telegram 标题模板 |
-| `bridge_groups` | `true` | 是否桥接微信群聊消息 |
-| `bridge_official_accounts` | `true` | 是否桥接公众号/服务号推送 |
-| `official_accounts_forum_chat` | `0` | 公众号专用话题群 ID（环境变量 `TG_OA_FORUM_CHAT`） |
-| `forward_outgoing` / `outgoing_silent` | `true` / `true` | 是否将手机端自发消息同步至 Telegram / 是否静音发送 |
-| `sync_avatar` | `true` | 自动建群时同步微信头像为群头像 |
-| `mark_read_on_reply` | `true` | 在 Telegram 回复后自动将对应微信会话标为已读 |
-| `create_interval_seconds` | `20` | 两次自动建群最小间隔秒数，防触发限流 |
-| `max_media_mb` | `512` | 单个媒体文件收发体积上限（MiB，默认对齐 `agent-wechat` 512 MiB 文件/视频上限） |
-| `tg_transfer_workers` | `0` | 大文件并发 MTProto 连接数（`0` 自动，`1` 单连接，`2`–`16` 指定上限） |
-| `call_notifications` | `true` | 是否推送微信音视频来电通知与一键拒接按钮 |
-| `voip_video_codec` / `voip_video_quality` | `"h264"` / `"720p"` | 原生 VoIP 视频编码与分辨率档位 |
-| `voip_dynamic_name` / `voip_restore_name` | `true` / `true` | 原生 VoIP 话务小号动态来电显示与挂断后昵称恢复 |
-| `link_card_images` | `true` | 是否将分享链接渲染为微信风横向图文卡片 |
-| `xhs_reader` / `xhs_direct_media` | `true` / `true` | 小红书内置阅读器开关 / 无水印视频与原图直发开关 |
-| `douyin_reader` / `bilibili_reader` | `true` / `true` | 是否在 Mini App 官方嵌入播放器中打开抖音 / B 站视频卡片 |
-| `links_in_app` | `true` | 其余网页卡片（含公众号）在 Mini App 内原地打开并附「🔗 原链接」 |
-| `friend_requests` | `true` | 是否将新的微信好友请求推送到机器人私聊 |
-| `moment_notifications` | `true` | 是否将朋友圈实时互动通知推送到机器人私聊 |
-| `group_system_notices` | `true` | 是否在桥接群内静音提示微信群成员变更与改名通知 |
-| `typing_indicator` | `true` | 是否将输入/录制语音状态同步到微信 1:1 私聊 |
-| `auto_rename` | `true` | 微信备注/群名变化后是否自动更新 Telegram 标题 |
-| `gif_as_sticker` | `true` | 是否将 Telegram 发送的 GIF 转为微信原生表情 |
-| `emoji_to_wechat` | `false` | 是否将常见 Emoji 反向转为微信自带小黄脸代码 |
-| `location_coord_system` | `"gcj02"` | Telegram → 微信位置输入坐标系（`"gcj02"` 或 `"wgs84"`，环境变量 `LOCATION_COORD_SYSTEM`） |
-| `location_reverse_geocode` | `true` | 纯坐标位置自动逆地理编码开关（环境变量 `LOCATION_REVERSE_GEOCODE`） |
-| `tencent_map_key` / `amap_key` | `""` / `""` | 可选腾讯位置服务 / 高德开放平台逆地理编码 Key（环境变量 `TENCENT_MAP_KEY` / `AMAP_KEY`） |
-| `auto_relogin` | `false` | 掉线后自动重登开关（防顶号 `-100` 跳过，失败提醒手动登录） |
+| `official_accounts_forum_chat` | `0` | 公众号专用话题群 ID（`-100...`，留 `0` 可直接在话题超级群发 `/oaforum` 绑定） |
+| `tg_transfer_workers` | `0` | 大文件（≥ 2 MB）并发 MTProto 连接数（`0` 自动 4–8 连接，`1` 单连接，`2`–`16` 指定上限） |
+| `voip_video_codec` / `voip_video_quality` | `"h264"` / `"720p"` | 原生 1v1 / 群视频编码（`h264` / `jpeg` / `off`）与 1v1 分辨率档位（`480p` / `720p` / `1080p`） |
+| `voip_dynamic_name` / `voip_restore_name` | `true` / `true` | 原生 VoIP 话务小号动态来电显示与挂断后延迟恢复原昵称 |
+| `web_app_listen` | `"127.0.0.1:8780"` | Mini App 网页服务本机监听地址 |
+| `emoji_to_wechat` | `false` | 是否将常见 Emoji 反向转为微信自带小黄脸代码（如 `😁` → `[呲牙]`） |
+| `location_coord_system` | `"gcj02"` | Telegram → 微信位置输入坐标系（`"gcj02"` 适配 iOS/国内地图防二次偏移，`"wgs84"` 适配纯裸 GPS） |
+| `location_reverse_geocode` | `true` | 纯坐标位置自动逆地理编码开关（免 Key 默认使用 OpenStreetMap Nominatim） |
+| `auto_relogin` | `false` | 掉线后随机延迟自动重登一次（需手机开启「自动登录该设备」，防顶号 `-100` 跳过，失败提醒手动登录） |
 | `auto_relogin_delay_min` / `max` | `45` / `180` | 掉线后发起自动重登前的随机延迟区间（秒） |
 | `auto_relogin_timeout_seconds` | `60` | 单次静默重登超时秒数 |
 | `auto_relogin_cooldown_seconds` | `3600` | 两次自动重登之间的最小冷却秒数（持久化） |
-| `tg_retry_max_age_hours` / `tg_retry_max_items` | `72` / `2000` | Telegram 不可达期间本地 SQLite 待补发队列保留策略 |
+| `tg_retry_max_age_hours` / `tg_retry_max_items` | `72` / `2000` | Telegram 不可达期间本地 SQLite 待补发队列保留策略（`tg_retry_max_items = 0` 关闭队列） |
 | `skip_threads` | `["weixin"]` | 忽略不桥接的微信会话 ID 列表 |
+
+> `[wechat]` 节还可按需配置 `account`（守护进程存在多个微信账号时指定账号 ID/别名）与 `consumer`（默认 `"telegram-bridge"`）。
 </details>
 
 ---
@@ -627,7 +586,7 @@ python -m unittest discover -s tests -t . -v   # 运行离线单元测试套件
 <details>
 <summary><b>3. 自动建群会触发 Telegram 频率限制或占满群上限吗？</b></summary>
 
-- **频率限制**：内置自动等待重试与 `create_interval_seconds = 20` 限速保护。
+- **频率限制**：内置自动等待重试与 20 秒自动建群最小间隔限速保护。
 - **数量上限**：1:1 私聊与微信群默认创建**普通群（Basic Group）**，不占用账号 500 个超级群/频道配额；手动升级为超级群时桥接会自动跟踪迁移并更新群 ID。
 - **公众号分流**：所有公众号/服务号统一进入 `/oaforum` 专用话题群（只占 1 个超级群配额，群内按话题区分各公众号），不会消耗建群额度。
 </details>

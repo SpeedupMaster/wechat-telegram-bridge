@@ -532,7 +532,7 @@ class ForwardsMixin:
         link_html = f'<a href="{_esc(history_url)}"><b>{_esc(label)}</b></a>' if history_url else ""
 
         card_png: bytes | None = None
-        if history_url and self.cfg.bridge.link_card_images and not parsed_hist.unavailable:
+        if history_url and not parsed_hist.unavailable:
             card_png = await asyncio.to_thread(
                 cards.render_chat_history_card,
                 title=replace_wx_emojis(parsed_hist.title),
@@ -545,7 +545,7 @@ class ForwardsMixin:
             await self._delete_tg_msgs(chat_id, delete_items)
 
         top = self._topic_for(chat_id, dest_id)
-        silent = self.cfg.bridge.outgoing_silent
+        silent = True
         user_client = getattr(self, "user", None)
         use_user = (
             user_client is not None
@@ -1534,8 +1534,7 @@ class ForwardsMixin:
             return
 
         if settled_ok:
-            if self.cfg.bridge.mark_read_on_reply:
-                self._spawn_mark_read(dest_id)
+            self._spawn_mark_read(dest_id)
             return
 
         if err_report:

@@ -27,16 +27,17 @@ class OfficialAccountConfigAndIsolationTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.daemon = FakeDaemon()
-        self.b = await self.make_bridge(bridge_official_accounts=True, official_accounts_forum_chat=OA_FORUM)
+        self.b = await self.make_bridge(official_accounts_forum_chat=OA_FORUM)
 
     async def make_bridge(self, **bridge_kw):
         cfg = Config(
             WeChatConfig(token="secret-token"),
             TelegramConfig(api_id=1, api_hash="x", bot_token="y"),
-            BridgeConfig(create_interval_seconds=0, sync_avatar=True, **bridge_kw),
+            BridgeConfig(**bridge_kw),
             Path(self.tmp.name) / "config.toml",
         )
         b = Bridge(cfg, user_client=FakeUser(), bot_client=FakeForumBot())
+        b._create_interval_seconds = 0.0
         await b.wx.http.aclose()
         b.wx.http = httpx.AsyncClient(
             transport=httpx.MockTransport(self.daemon.handler),
@@ -80,7 +81,7 @@ class OfficialAccountConfigAndIsolationTests(unittest.IsolatedAsyncioTestCase):
     async def test_unset_oa_forum_never_falls_back_to_normal_groups(self):
         await self.b.close()
         self.b.store.db.close()
-        self.b = await self.make_bridge(bridge_official_accounts=True, official_accounts_forum_chat=0)
+        self.b = await self.make_bridge(official_accounts_forum_chat=0)
         self.assertIsNone(self.b.oa_forum_chat)
 
         # Even if a legacy `threads` row exists for gh_legacy, OA never resolves to a normal group
@@ -264,10 +265,9 @@ class OfficialAccountConfigAndIsolationTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_oaforum_command_and_open_noun(self):
         await self.b.on_forum_message(forum_event(-1009000000003, 9600, "/oaforum"))
-        self.assertIn("TG_OA_FORUM_CHAT", self.b.bot.sent[-1].text)
+        self.assertIn("official_accounts_forum_chat", self.b.bot.sent[-1].text)
 
         self.b.cfg.bridge.official_accounts_forum_chat = 0
-        self.b.cfg.bridge.bridge_official_accounts = False
         await self.b.on_forum_message(forum_event(-1009000000003, 9601, "/oaforum", is_forum=False))
         self.assertIn("还没有开启「话题」", self.b.bot.sent[-1].text)
         await self.b.on_forum_message(forum_event(-1009000000003, 9602, "/oaforum"))
@@ -275,7 +275,7 @@ class OfficialAccountConfigAndIsolationTests(unittest.IsolatedAsyncioTestCase):
             (self.b.oa_forum_chat, self.b.store.get("oa_forum_chat")),
             (-1009000000003, "-1009000000003"),
         )
-        self.assertIn("BRIDGE_OFFICIAL_ACCOUNTS=true", self.b.bot.sent[-1].text)
+        self.assertIn("公众号/服务号专用话题群", self.b.bot.sent[-1].text)
 
         # Reject /oaforum inside a chat already bound to a normal WeChat conversation
         self.b.store.link("wxid_bound", -603, "Bound Chat")
@@ -304,7 +304,7 @@ class OfficialAccountConfigAndIsolationTests(unittest.IsolatedAsyncioTestCase):
     async def test_non_gh_business_account_fail_closed_and_legacy_threads_ignored(self):
         await self.b.close()
         self.b.store.db.close()
-        self.b = await self.make_bridge(bridge_official_accounts=True, official_accounts_forum_chat=0)
+        self.b = await self.make_bridge(official_accounts_forum_chat=0)
 
         # 1) Legacy `threads` row for non-gh_* business account `newsapp` must be ignored by /find and /open
         self.b.store.link("newsapp", -588, "Legacy News Group")

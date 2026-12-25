@@ -226,10 +226,11 @@ class ReaderWebTests(unittest.IsolatedAsyncioTestCase):
         import aiohttp
         self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         cfg = Config(WeChatConfig(token="t"), TelegramConfig(api_id=1, api_hash="x", bot_token="123:abc"),
-                     BridgeConfig(create_interval_seconds=0, sync_avatar=False, web_app_name="app",
+                     BridgeConfig(web_app_name="app",
                                   web_app_url="http://127.0.0.1/wxcall", web_app_listen="127.0.0.1:0"),
                      Path(self.tmp.name) / "config.toml")
         self.b = Bridge(cfg, user_client=None, bot_client=None)
+        self.b._create_interval_seconds = 0.0
         self.b.bot_me = SimpleNamespace(username="mybot")
         self.web = self.b.web_app
         await self.web.start()
@@ -251,8 +252,6 @@ class ReaderWebTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(m, _btn_url(row[0]))
         self.assertEqual(self.b.store.article_url(m.group(1)), wx)  # exact URL: scheme and fragment kept
         self.assertEqual((row[1].text, _btn_url(row[1])), ("🔗 原链接", wx))
-        self.b.cfg.bridge.article_reader = False  # deprecated: no effect any more
-        self.assertEqual(self.web.reader_kind(wx), "link")
         # Notes still go through the reader: canonical URL, one button (the reader page has its own 打开原文).
         with mock.patch.object(self.web, "_prefetch"):
             link = self.web.article_link(NOTE_URL + "#frag")
@@ -262,10 +261,6 @@ class ReaderWebTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.b.store.article_url(m.group(1)), NOTE_URL)
         self.assertEqual([_btn_url(b) for b in row], [link])
         self.assertIsNone(self.web.article_link("https://t.me/somechannel/12"))  # Telegram opens these natively
-        self.b.cfg.bridge.links_in_app = False
-        self.assertIsNone(self.web.article_link(ART_URL))
-        self.assertEqual(_btn_url(self.b._card_buttons({"url": ART_URL}, 5)[0][0]), ART_URL)
-        self.b.cfg.bridge.links_in_app = True
         self.web.app_name = ""
         self.assertIsNone(self.web.article_link(ART_URL))
 

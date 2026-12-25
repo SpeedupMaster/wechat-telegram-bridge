@@ -101,35 +101,15 @@ services:
       TG_API_HASH: ${TG_API_HASH:?set TG_API_HASH in .env}
       TG_BOT_TOKEN: ${TG_BOT_TOKEN:?set TG_BOT_TOKEN in .env}
       TG_PROXY: ${TG_PROXY:-}
-      BRIDGE_OFFICIAL_ACCOUNTS: ${BRIDGE_OFFICIAL_ACCOUNTS:-}
-      TG_OA_FORUM_CHAT: ${TG_OA_FORUM_CHAT:-}
       # optional: Telegram Mini App & web server (chat history, Moments, Favorites, Contacts, link readers).
-      # Listens on WEB_APP_LISTEN (loopback by default); put an HTTPS reverse proxy for WEB_APP_URL in front.
+      # Listens on 127.0.0.1:8780 by default (configurable in config/config.toml); put an HTTPS reverse proxy in front.
       WEB_APP_URL: ${WEB_APP_URL:-}
-      WEB_APP_LISTEN: ${WEB_APP_LISTEN:-}
       WEB_APP_NAME: ${WEB_APP_NAME:-}
-      VOIP_VIDEO_CODEC: ${VOIP_VIDEO_CODEC:-}
-      VOIP_VIDEO_QUALITY: ${VOIP_VIDEO_QUALITY:-}
-      VOIP_DYNAMIC_NAME: ${VOIP_DYNAMIC_NAME:-}
-      VOIP_RESTORE_NAME: ${VOIP_RESTORE_NAME:-}
-      XHS_DIRECT_MEDIA: ${XHS_DIRECT_MEDIA:-}
-      EMOJI_TO_WECHAT: ${EMOJI_TO_WECHAT:-}
-      LOCATION_COORD_SYSTEM: ${LOCATION_COORD_SYSTEM:-}
-      LOCATION_REVERSE_GEOCODE: ${LOCATION_REVERSE_GEOCODE:-}
+      # optional: Tencent LBS / Amap keys for POI-grade reverse geocoding of plain TG location pins
       TENCENT_MAP_KEY: ${TENCENT_MAP_KEY:-}
       AMAP_KEY: ${AMAP_KEY:-}
-      MOMENT_NOTIFICATIONS: ${MOMENT_NOTIFICATIONS:-}
-      GROUP_SYSTEM_NOTICES: ${GROUP_SYSTEM_NOTICES:-}
-      TYPING_INDICATOR: ${TYPING_INDICATOR:-}
-      AUTO_RELOGIN: ${AUTO_RELOGIN:-}
-      TG_TRANSFER_WORKERS: ${TG_TRANSFER_WORKERS:-}
-      TG_RETRY_MAX_AGE_HOURS: ${TG_RETRY_MAX_AGE_HOURS:-}
-      TG_RETRY_MAX_ITEMS: ${TG_RETRY_MAX_ITEMS:-}
       WECHAT_URL: http://127.0.0.1:6174
       WECHAT_TOKEN_FILE: /token/bridge-token
-      PYTHONMALLOC: ${PYTHONMALLOC:-malloc}
-      MALLOC_ARENA_MAX: ${MALLOC_ARENA_MAX:-2}
-      MALLOC_TRIM_THRESHOLD_: ${MALLOC_TRIM_THRESHOLD_:-65536}
     volumes:
       - ./data/bridge-data:/app/data
       - ./data/wechat-token:/token:ro

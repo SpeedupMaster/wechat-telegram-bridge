@@ -265,7 +265,7 @@ class BridgePhase1Tests(unittest.IsolatedAsyncioTestCase):
         cfg = Config(
             WeChatConfig(token="secret-token"),
             TelegramConfig(api_id=1, api_hash="x", bot_token="123:abc"),
-            BridgeConfig(create_interval_seconds=0, sync_avatar=False),
+            BridgeConfig(),
             Path(self.tmp.name) / "config.toml",
         )
         self.daemon = FakeDaemon()
@@ -421,7 +421,7 @@ class BridgePhase1Tests(unittest.IsolatedAsyncioTestCase):
             cfg = Config(
                 WeChatConfig(token="secret-token"),
                 TelegramConfig(api_id=1, api_hash="x", bot_token="123:abc"),
-                BridgeConfig(official_accounts_forum_chat=-1009000000001, create_interval_seconds=0, sync_avatar=False),
+                BridgeConfig(official_accounts_forum_chat=-1009000000001),
                 Path(tmp.name) / "config.toml",
             )
             bot = FakeForumBot()
@@ -472,7 +472,6 @@ class WebAppRootAndNoCallRoutesTests(unittest.IsolatedAsyncioTestCase):
             WeChatConfig(token="secret-token"),
             TelegramConfig(api_id=1, api_hash="x", bot_token="123:abc"),
             BridgeConfig(
-                create_interval_seconds=0, sync_avatar=False,
                 web_app_url="http://127.0.0.1/wxapp",
                 web_app_listen="127.0.0.1:0",
                 web_app_name="wxapp",
@@ -535,23 +534,15 @@ class CardsAndConfigPhase1Tests(unittest.TestCase):
         self.assertEqual(cards.identify_link_source({"url": "https://bili2233.cn/xyz"}).brand, "bili")
 
     def test_bridge_config_strict_validation(self):
-        # Valid edge cases: port 0 and create_interval_seconds=0 remain allowed
-        c = BridgeConfig(web_app_listen="127.0.0.1:0", create_interval_seconds=0, max_media_mb=1, skip_threads=["a"])
-        self.assertEqual((c.max_media_mb, c.create_interval_seconds), (1, 0.0))
+        # Valid edge case: port 0 remains allowed
+        c = BridgeConfig(web_app_listen="127.0.0.1:0", skip_threads=["a"])
+        self.assertEqual((c.web_app_listen, c.skip_threads), ("127.0.0.1:0", ["a"]))
 
         for bad_kw in (
-            {"max_media_mb": 0},
-            {"max_media_mb": -10},
-            {"max_media_mb": True},
-            {"max_media_mb": 1.5},
-            {"create_interval_seconds": -1},
-            {"create_interval_seconds": float("inf")},
-            {"create_interval_seconds": float("nan")},
-            {"create_interval_seconds": False},
             {"web_app_listen": "127.0.0.1:65536"},
-            {"bridge_groups": "yes"},
-            {"sync_avatar": 1},
-            {"call_notifications": "false"},
+            {"voip_dynamic_name": "yes"},
+            {"emoji_to_wechat": 1},
+            {"auto_relogin": "false"},
             {"skip_threads": "weixin"},
             {"skip_threads": [123]},
             {"official_accounts_forum_chat": True},
@@ -568,17 +559,19 @@ class CardsAndConfigPhase1Tests(unittest.TestCase):
             "CALL_WEB_APP",
             "CALL_HEVC_RECEIVE",
             "VOIP_CALLS",
+            "WEB_APP_LISTEN",
         ):
             self.assertNotIn(removed_env, ENV)
 
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             cfg_path = Path(tmp) / "config.toml"
+            cfg_path.write_text('[bridge]\nweb_app_listen = "127.0.0.1:9002"\n', encoding="utf-8")
             base_env = {"TG_API_ID": "1", "TG_API_HASH": "h", "TG_BOT_TOKEN": "123:tok", "WECHAT_TOKEN": "wx-tok"}
 
             cfg = load_config(cfg_path, {
                 **base_env,
                 "WEB_APP_URL": "https://new.example.com/",
-                "WEB_APP_LISTEN": "127.0.0.1:9002",
+                "WEB_APP_LISTEN": "127.0.0.1:9999",
                 "WEB_APP_NAME": "newapp",
             })
             self.assertEqual(cfg.bridge.web_app_url, "https://new.example.com")
@@ -616,7 +609,7 @@ class CardsAndConfigPhase1Tests(unittest.TestCase):
 
             bad_toml = Path(tmp) / "bad_tg.toml"
             bad_toml.write_text('[telegram]\napi_url = "http://127.0.0.1:8081"\n', encoding="utf-8")
-            with self.assertRaisesRegex(ValueError, "unknown keys"):
+            with self.assertRaisesRegex(ValueError, r"\[telegram\].*environment variables"):
                 load_config(bad_toml, {
                     "TG_API_ID": "123", "TG_API_HASH": "hash", "TG_BOT_TOKEN": "123:tok", "WECHAT_TOKEN": "wx-tok",
                 })
@@ -648,7 +641,7 @@ class CoreDbOptimizationTests(unittest.IsolatedAsyncioTestCase):
         cfg = Config(
             WeChatConfig(token="secret-token"),
             TelegramConfig(api_id=1, api_hash="x", bot_token="123:abc"),
-            BridgeConfig(create_interval_seconds=0, sync_avatar=False),
+            BridgeConfig(),
             Path(self.tmp.name) / "config.toml",
         )
         self.b = core.Bridge(cfg, user_client=FakeUser(), bot_client=FakeBot())

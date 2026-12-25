@@ -31,15 +31,17 @@ class CallBridgeTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         cfg = Config(WeChatConfig(token="secret-token"), TelegramConfig(api_id=1, api_hash="x", bot_token="y"),
-                     BridgeConfig(create_interval_seconds=0, sync_avatar=False), Path(self.tmp.name) / "config.toml")
+                     BridgeConfig(), Path(self.tmp.name) / "config.toml")
         self.daemon = FakeDaemon()
         self.b = Bridge(cfg, user_client=FakeUser(), bot_client=FakeBot())
+        self.b._create_interval_seconds = 0.0
         await self.b.wx.http.aclose()
         self.b.wx.http = httpx.AsyncClient(transport=httpx.MockTransport(self.daemon.handler),
                                            headers={"Authorization": "Bearer secret-token"})
         self.b.wx._poll_initial_delay = 0.0
         self.b.wx._avatar_poll_interval = 0.0
         self.b._bot_pair_wait = 0.0
+        self.b._create_interval_seconds = 0.0
         self.b.bot_input = object()
         self.b.bot_me = SimpleNamespace(username="mybot")
         self.b.tg_ready.set()
@@ -1365,10 +1367,11 @@ class CallsLoopHardeningTests(unittest.IsolatedAsyncioTestCase):
         cfg = Config(
             WeChatConfig(token="secret-token"),
             TelegramConfig(api_id=1, api_hash="x", bot_token="123:abc"),
-            BridgeConfig(create_interval_seconds=0, sync_avatar=False),
+            BridgeConfig(),
             Path(self.tmp.name) / "config.toml",
         )
         self.b = Bridge(cfg, user_client=FakeUser(), bot_client=FakeBot())
+        self.b._create_interval_seconds = 0.0
         await self.b.wx.http.aclose()
         self.b.wx.http = httpx.AsyncClient(
             transport=httpx.MockTransport(self.daemon.handler),
@@ -1568,7 +1571,7 @@ class VoipDialCommandAndCleanupTests(unittest.IsolatedAsyncioTestCase):
         cfg = Config(
             WeChatConfig(token="secret-token"),
             TelegramConfig(api_id=1, api_hash="x", bot_token="123:abc"),
-            BridgeConfig(create_interval_seconds=0, sync_avatar=False),
+            BridgeConfig(),
             Path(self.tmp.name) / "config.toml",
         )
         self.daemon = FakeDaemon()
@@ -1590,6 +1593,7 @@ class VoipDialCommandAndCleanupTests(unittest.IsolatedAsyncioTestCase):
         self.b.wx._poll_initial_delay = 0.0
         self.b.wx._avatar_poll_interval = 0.0
         self.b._bot_pair_wait = 0.0
+        self.b._create_interval_seconds = 0.0
         self.b.bot_input = object()
         self.b.bot_me = SimpleNamespace(username="mybot", id=10)
         self.b.tg_ready.set()
@@ -1743,7 +1747,6 @@ class VoipDialCommandAndCleanupTests(unittest.IsolatedAsyncioTestCase):
 
         chat = self._link_alice()
         self.daemon.threads["wxid_alice"]["displayName"] = "<Alice>"
-        self.b.cfg.bridge.outgoing_silent = True
         self.daemon.sends.clear()
 
         entry = self.b._new_call_entry(
