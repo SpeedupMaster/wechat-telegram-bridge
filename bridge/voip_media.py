@@ -1252,6 +1252,20 @@ def _extract_annexb_config_and_vcl(kind: int, payload: bytes) -> tuple[bytes | N
     return (bytes(cfg) if cfg else None), has_vcl
 
 
+def _annexb_has_idr(kind: int, payload: bytes) -> bool:
+    """Return True if Annex-B `payload` contains an H.264 IDR (NAL 5) or H.265 IRAP (NAL 16..21) slice."""
+    for _, _, body in _iter_annexb_nalus(payload):
+        hdr = body[0]
+        if kind == WXCM_KIND_H264:
+            if (hdr & 0x1F) == 5:
+                return True
+        elif kind == WXCM_KIND_H265:
+            nt = (hdr >> 1) & 0x3F
+            if 16 <= nt <= 21:
+                return True
+    return False
+
+
 class FFmpegVideoDecoder:
     """Async low-latency FFmpeg pipe decoder: WXCM (H.264 / H.265 / JPEG) -> true-aspect I420 (YUV420p)."""
 
@@ -1294,6 +1308,26 @@ class FFmpegVideoDecoder:
         self._need_kf = False
         self._last_kf_req = -1e9
         self._closed = False
+        self.packets_in = 0
+        self.keyframes_in = 0
+        self.dropped_wait_kf = 0
+        self.dropped_queue_full = 0
+        self.frames_out = 0
+        self.decode_errors = 0
+        self.proc_restarts = 0
+        self._warned_no_ffmpeg = False
+
+    def require_keyframe(self) -> None:
+        """Mark inter-coded decoder as needing a fresh keyframe (e.g. after remote camera resumes)."""
+        if self._accepted_kind in (WXCM_KIND_H264, WXCM_KIND_H265):
+            self._need_kf = True
+
+    def stats_desc(self) -> str:
+        return (
+            f"in={self.packets_in} kf={self.keyframes_in} wait_kf={self.dropped_wait_kf} "
+            f"qfull={self.dropped_queue_full} out={self.frames_out} err={self.decode_errors} "
+            f"restarts={self.proc_restarts}"
+        )
 
     async def _request_kf_maybe(self) -> None:
         if self.on_keyframe_needed is None or self._closed:
@@ -1318,6 +1352,7 @@ class FFmpegVideoDecoder:
     ) -> None:
         if self._closed or not payload or len(payload) > WXCM_MAX_VIDEO_PAYLOAD:
             return
+        self.packets_in += 1
         arrival_at = time.monotonic()
         inter_coded = kind in (WXCM_KIND_H264, WXCM_KIND_H265)
         is_kf = bool(flags & 0x01)
@@ -1349,8 +1384,14 @@ class FFmpegVideoDecoder:
                     self._sps_dims[kind] = sps_size
             if not has_vcl and cfg_nalus is not None:
                 return  # Parameter-set-only AU cached for the following VCL slice
+            if not is_kf and has_vcl and _annexb_has_idr(kind, payload):
+                is_kf = True
+                flags |= 0x01
+            if is_kf:
+                self.keyframes_in += 1
             if discontinuity and not is_kf:
                 self._need_kf = True
+                self.dropped_wait_kf += 1
                 await self._request_kf_maybe()
                 return
             if self._proc is not None and self._proc.returncode is not None:
@@ -1358,20 +1399,24 @@ class FFmpegVideoDecoder:
                 self._need_kf = True
             if not self._seen_kf and not is_kf:
                 self._need_kf = True
+                self.dropped_wait_kf += 1
                 await self._request_kf_maybe()
                 return
             if self._queue.qsize() >= self.max_pending:
                 self._need_kf = True
+                self.dropped_queue_full += 1
                 await self._request_kf_maybe()
                 return
             if self._need_kf:
                 if not is_kf:
+                    self.dropped_wait_kf += 1
                     await self._request_kf_maybe()
                     return
                 self._need_kf = False
             if is_kf:
                 self._seen_kf = True
         elif self._queue.qsize() >= self.max_pending:
+            self.dropped_queue_full += 1
             return  # Drop surplus MJPEG frame without keyframe dance
 
         if self._writer_task is None:
@@ -1392,6 +1437,9 @@ class FFmpegVideoDecoder:
             return self._proc
         await self._stop_proc()
         if not self.ffmpeg_path or self._closed:
+            if not self.ffmpeg_path and not self._warned_no_ffmpeg:
+                self._warned_no_ffmpeg = True
+                log.warning("VoIP video decoder disabled: ffmpeg binary not found")
             return None
         demuxer = {
             WXCM_KIND_H264: "h264",
@@ -1399,6 +1447,8 @@ class FFmpegVideoDecoder:
             WXCM_KIND_JPEG: "mjpeg",
         }.get(kind)
         if demuxer is None:
+            self.decode_errors += 1
+            log.warning("VoIP video decoder received unsupported WXCM kind=%s", kind)
             return None
         if pad_canvas:
             vf = (
@@ -1425,6 +1475,7 @@ class FFmpegVideoDecoder:
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
+        self.proc_restarts += 1
         self._proc = proc
         self._cur_kind = kind
         self._cur_dims = (w, h)
@@ -1452,11 +1503,15 @@ class FFmpegVideoDecoder:
                     rot = wxcm_flag_to_rotation(flags)
                     try:
                         dec_jpg = await asyncio.to_thread(_decode_jpeg_to_i420, payload, self.out_width, self.out_height)
-                    except Exception:
+                    except Exception as e:
                         dec_jpg = None
+                        self.decode_errors += 1
+                        if self.decode_errors <= 3 or self.decode_errors % 50 == 0:
+                            log.warning("VoIP JPEG decode failed (#%d, %dB): %s", self.decode_errors, len(payload), e)
                     if dec_jpg is not None and not self._closed:
                         i420, jw, jh = dec_jpg
                         self.last_frame_timing = (wx_ts_us, arr_at)
+                        self.frames_out += 1
                         await self.on_frame(i420, jw, jh, rot)
                     continue
                 if (
@@ -1466,6 +1521,7 @@ class FFmpegVideoDecoder:
                 ):
                     self._seen_kf = False
                     self._need_kf = True
+                    self.dropped_wait_kf += 1
                     await self._request_kf_maybe()
                     continue
                 rot = wxcm_flag_to_rotation(flags) if kind in (WXCM_KIND_H264, WXCM_KIND_H265) else 0
@@ -1536,7 +1592,9 @@ class FFmpegVideoDecoder:
                     proc.stdin.write(framed + pad)
                     await proc.stdin.drain()
                     self._last_stdin_write_at = time.monotonic()
-                except (ConnectionError, BrokenPipeError, OSError):
+                except (ConnectionError, BrokenPipeError, OSError) as e:
+                    self.decode_errors += 1
+                    log.warning("VoIP video decoder stdin write failed (kind=%s): %s", kind, e)
                     if kind in (WXCM_KIND_H264, WXCM_KIND_H265):
                         self._seen_kf = False
                         self._need_kf = True
@@ -1563,9 +1621,16 @@ class FFmpegVideoDecoder:
                     break
                 frame_rot, wx_ts_us, arr_at = self._rot_queue.popleft() if self._rot_queue else self._cur_meta
                 self.last_frame_timing = (wx_ts_us, arr_at)
+                self.frames_out += 1
                 await self.on_frame(raw, width, height, frame_rot)
         except (asyncio.IncompleteReadError, ConnectionError, OSError):
             if not self._closed and self._proc is proc and self._cur_kind in (WXCM_KIND_H264, WXCM_KIND_H265):
+                self.decode_errors += 1
+                log.warning(
+                    "VoIP video decoder stdout closed unexpectedly (kind=%s rc=%s); requesting keyframe",
+                    self._cur_kind,
+                    proc.returncode,
+                )
                 self._seen_kf = False
                 self._need_kf = True
                 await self._request_kf_maybe()
@@ -1667,6 +1732,9 @@ class FFmpegVideoEncoder:
         self._reader_task: asyncio.Task | None = None
         self._stderr_task: asyncio.Task | None = None
         self._closed = False
+        self.frames_in = 0
+        self.proc_restarts = 0
+        self._warned_no_ffmpeg = False
 
     def force_keyframe(self) -> None:
         """Force the next encoded H.264 output frame to be an SPS+PPS+IDR keyframe."""
@@ -1716,6 +1784,7 @@ class FFmpegVideoEncoder:
             return
         if len(data) > expected:
             data = data[:expected]
+        self.frames_in += 1
         # Latest-frame slot: overwrite any unconsumed frame so slow encoding never accumulates multi-second lag.
         self._latest = (data, int(width), int(height), int(rotation_deg) % 360, time.monotonic())
         if self._writer_task is None:
@@ -1747,6 +1816,9 @@ class FFmpegVideoEncoder:
         self._limits_dirty = False
         await self._stop_proc()
         if not self.ffmpeg_path or self._closed:
+            if not self.ffmpeg_path and not self._warned_no_ffmpeg:
+                self._warned_no_ffmpeg = True
+                log.warning("VoIP video encoder disabled: ffmpeg binary not found")
             return None
 
         filters: list[str] = []
@@ -1813,6 +1885,7 @@ class FFmpegVideoEncoder:
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
+        self.proc_restarts += 1
         self._proc = proc
         self._proc_sig = sig
         self._awaiting_idr = self.codec == "h264"
@@ -1998,6 +2071,9 @@ CONNECT_TIMEOUT_SECONDS = 45.0
 OUTGOING_CONNECT_TIMEOUT_SECONDS = 90.0
 MEDIA_CLOSE_GRACE_SECONDS = 5.0
 ENDING_MEDIA_GRACE_SECONDS = 5.0
+MEDIA_CHECK_SECONDS = 5.0
+SILENT_AUDIO_PEAK_THRESHOLD = 64
+REMOTE_CAM_OFF_GRACE_SECONDS = 1.5
 INITIAL_KEYFRAME_WAIT_SECONDS = 0.35
 KEYFRAME_REQ_COOLDOWN = 2.0
 VIDEO_WS_MAX_BUFFER = 64 * 1024
@@ -2089,6 +2165,7 @@ class VoipCallSession:
         self._tx_audio_queue: asyncio.Queue[bytes | None] = asyncio.Queue(maxsize=128)
         self._tx_audio_task: asyncio.Task | None = None
         self._mixer_task: asyncio.Task | None = None
+        self._watch_task: asyncio.Task | None = None
         self.bridge_loop: asyncio.AbstractEventLoop | None = None
         self.media_loop: asyncio.AbstractEventLoop | None = None
         self._media_main_task: asyncio.Task | None = None
@@ -2124,6 +2201,34 @@ class VoipCallSession:
         self._rx_video_sync_wakeup = asyncio.Event()
         self._rx_video_sync_task: asyncio.Task | None = None
 
+        # Media diagnostics counters (audio + video)
+        self._media_attached_at: float = 0.0
+        self._warn_times: dict[str, float] = {}
+        self._rx_audio_chunks = 0
+        self._rx_audio_nonzero_chunks = 0
+        self._rx_audio_peak = 0
+        self._rx_audio_sent_ntg = 0
+        self._ntg_audio_send_errors = 0
+        self._ntg_audio_rx_frames = 0
+        self._tx_audio_chunks = 0
+        self._tx_audio_nonzero_chunks = 0
+        self._tx_audio_peak = 0
+        self._tx_audio_dropped_queue = 0
+        self._tx_audio_trimmed_frames = 0
+        self._wx_audio_tx_errors = 0
+        self._rx_video_frames = 0
+        self._rx_video_keyframes = 0
+        self._rx_video_decoded = 0
+        self._rx_video_sent_ntg = 0
+        self._rx_video_dropped_cam_off = 0
+        self._rx_video_kf_requests = 0
+        self._ntg_video_send_errors = 0
+        self._ntg_video_rx_frames = 0
+        self._tx_video_packets = 0
+        self._tx_video_keyframes = 0
+        self._tx_video_dropped_bp = 0
+        self._wx_video_tx_errors = 0
+
         self.muted = False
         self._desired_muted: bool | None = None
         self._desired_cam: bool | None = None
@@ -2135,6 +2240,53 @@ class VoipCallSession:
         self.task: asyncio.Task | None = None
         self.ending_task: asyncio.Task | None = None
         self.closed = False
+
+    def _warn_throttled(self, key: str, msg: str, *args: Any, interval: float = 10.0) -> None:
+        now = time.monotonic()
+        if now - self._warn_times.get(key, -1e9) >= interval:
+            self._warn_times[key] = now
+            log.warning(msg, *args)
+
+    def _rx_tracks_desc(self) -> str:
+        """Compact 'id codec/mode WxH [inactive]' list of video receive tracks, for logs."""
+        return ", ".join(
+            f"{tid} {meta.get('codec') or '?'}/{meta.get('mode') or '?'} "
+            f"{int(meta.get('maxWidth') or 640)}x{int(meta.get('maxHeight') or 480)}"
+            + ("" if meta.get("active", True) else " inactive")
+            for tid, meta in self.video_rx_tracks.items()
+        )
+
+    def _tx_video_desc(self) -> str:
+        if self.video_send_track is None:
+            return "none"
+        fmt = self.video_send_format or {}
+        return (
+            f"{self.video_send_track}({fmt.get('codec') or self.preferred_video_codec}/"
+            f"{fmt.get('mode') or '?'} "
+            f"{int(fmt.get('maxWidth') or self.tg_video_width)}x{int(fmt.get('maxHeight') or self.tg_video_height)}"
+            f" active={self.video_send_active})"
+        )
+
+    def _media_summary_text(self, elapsed_s: float) -> str:
+        audio = (
+            f"audio[wx_rx={self._rx_audio_chunks}(nz={self._rx_audio_nonzero_chunks},peak={self._rx_audio_peak})"
+            f"->ntg={self._rx_audio_sent_ntg}(err={self._ntg_audio_send_errors}), "
+            f"tg_rx={self._ntg_audio_rx_frames}->wx_tx={self._tx_audio_chunks}"
+            f"(nz={self._tx_audio_nonzero_chunks},peak={self._tx_audio_peak},qdrop={self._tx_audio_dropped_queue},"
+            f"trim={self._tx_audio_trimmed_frames},err={self._wx_audio_tx_errors})]"
+        )
+        if not self.is_video:
+            return f"VoIP call {self.call_id} media summary ({elapsed_s:.1f}s): {audio}"
+        dec_desc = f" dec({self._video_decoder.stats_desc()})" if self._video_decoder is not None else ""
+        video = (
+            f"video[wx_rx={self._rx_video_frames}(kf={self._rx_video_keyframes},cam_off={self._rx_video_dropped_cam_off},"
+            f"kf_req={self._rx_video_kf_requests})->dec={self._rx_video_decoded}->ntg={self._rx_video_sent_ntg}"
+            f"(err={self._ntg_video_send_errors}), "
+            f"tg_rx={self._ntg_video_rx_frames}->wx_tx={self._tx_video_packets}"
+            f"(kf={self._tx_video_keyframes},bp={self._tx_video_dropped_bp},err={self._wx_video_tx_errors}), "
+            f"remote_cam={self.entry.get('remote_camera')}, capture_cam={self._remote_capture_cam_on}{dec_desc}]"
+        )
+        return f"VoIP call {self.call_id} media summary ({elapsed_s:.1f}s): {audio} {video}"
 
     @staticmethod
     def _uses_real_wechat_call_media(wx_client: Any) -> bool:
@@ -2167,17 +2319,24 @@ class VoipCallSession:
                 return
         dev = int(device)
         if dev == int(self.ntg_mod.StreamDevice.MICROPHONE):
-            if self.muted or self.media is None:
+            if self.media is None:
+                return
+            self._ntg_audio_rx_frames += len(copied_frames)
+            if self.muted:
                 return
             for raw, _, _, _ in copied_frames:
                 if raw:
                     if self._tx_audio_queue.full():
                         with contextlib.suppress(asyncio.QueueEmpty):
                             self._tx_audio_queue.get_nowait()
+                            self._tx_audio_dropped_queue += 1
                     with contextlib.suppress(asyncio.QueueFull):
                         self._tx_audio_queue.put_nowait(raw)
         elif dev == int(self.ntg_mod.StreamDevice.CAMERA):
-            if not self.is_video or not self.camera_enabled or self.media is None or self._video_encoder is None:
+            if self.media is None:
+                return
+            self._ntg_video_rx_frames += len(copied_frames)
+            if not self.is_video or not self.camera_enabled or self._video_encoder is None:
                 return
             raw, w, h, rot = copied_frames[-1]
             if raw and w > 0 and h > 0:
@@ -2212,16 +2371,26 @@ class VoipCallSession:
                 if self._desired_muted is not None and self._desired_muted != self.muted:
                     want_muted = self._desired_muted
                     self.muted = want_muted
+                    log.info("VoIP call %s local mic muted -> %s", self.call_id, want_muted)
                     if sock is not None and not sock.closed:
-                        with contextlib.suppress(Exception):
-                            await sock.command({"type": "call.mute", "callId": self.call_id, "muted": want_muted})
+                        try:
+                            res = await sock.command({"type": "call.mute", "callId": self.call_id, "muted": want_muted})
+                            if isinstance(res, dict) and res.get("status") == "error":
+                                log.warning("VoIP call %s call.mute(%s) rejected: %s", self.call_id, want_muted, res.get("code"))
+                        except Exception as e:
+                            log.warning("VoIP call %s call.mute(%s) failed: %s", self.call_id, want_muted, e)
                     continue
                 if self.is_video and self._desired_cam is not None and self._desired_cam != self.camera_enabled:
                     want_cam = self._desired_cam
                     self.camera_enabled = want_cam
+                    log.info("VoIP call %s local camera enabled -> %s", self.call_id, want_cam)
                     if sock is not None and not sock.closed:
-                        with contextlib.suppress(Exception):
-                            await sock.command({"type": "call.camera", "callId": self.call_id, "enabled": want_cam})
+                        try:
+                            res = await sock.command({"type": "call.camera", "callId": self.call_id, "enabled": want_cam})
+                            if isinstance(res, dict) and res.get("status") == "error":
+                                log.warning("VoIP call %s call.camera(%s) rejected: %s", self.call_id, want_cam, res.get("code"))
+                        except Exception as e:
+                            log.warning("VoIP call %s call.camera(%s) failed: %s", self.call_id, want_cam, e)
                     if want_cam:
                         await self._resume_video_send_threadsafe()
                     continue
@@ -2242,37 +2411,58 @@ class VoipCallSession:
             return
         await self._resume_video_send_on_media_loop()
 
-    async def _bridge_sock_command(self, payload: dict, *, min_proto: int = 0) -> None:
-        async def _send_on_bridge() -> None:
+    async def _bridge_sock_command(self, payload: dict, *, min_proto: int = 0) -> dict | None:
+        async def _send_on_bridge() -> dict | None:
             csock = getattr(self.bridge, "_calls_sock", None)
             if csock is None or csock.closed:
-                return
+                log.warning(
+                    "VoIP call %s skipped %s: calls signaling socket not connected",
+                    self.call_id,
+                    payload.get("type"),
+                )
+                return None
             if min_proto and getattr(csock, "protocol_version", 3) < min_proto:
-                return
-            with contextlib.suppress(Exception):
-                await csock.command(payload)
+                return None
+            try:
+                res = await csock.command(payload)
+            except Exception as e:
+                log.warning("VoIP call %s %s failed: %s", self.call_id, payload.get("type"), e)
+                return None
+            if isinstance(res, dict) and res.get("status") == "error":
+                log.warning(
+                    "VoIP call %s %s rejected: code=%s msg=%s",
+                    self.call_id,
+                    payload.get("type"),
+                    res.get("code"),
+                    res.get("message") or "-",
+                )
+            return res if isinstance(res, dict) else None
 
         bloop = self.bridge_loop
         if bloop is not None and bloop is not asyncio.get_running_loop():
             if not bloop.is_closed():
                 fut = asyncio.run_coroutine_threadsafe(_send_on_bridge(), bloop)
-                with contextlib.suppress(Exception):
-                    await asyncio.wrap_future(fut)
-            return
-        await _send_on_bridge()
+                try:
+                    return await asyncio.wrap_future(fut)
+                except Exception as e:
+                    log.warning("VoIP call %s cross-loop %s failed: %s", self.call_id, payload.get("type"), e)
+            return None
+        return await _send_on_bridge()
 
     async def on_remote_source_change(self, remote_src: Any) -> None:
         if self.note_remote_source_change(remote_src):
             await self.sync_remote_controls()
 
-    async def sync_remote_camera_capture(self, enabled: bool) -> None:
+    async def sync_remote_camera_capture(self, enabled: bool, *, request_kf: bool = True) -> None:
         """Update `NTgCalls` CAPTURE video source when the remote WeChat peer enables/disables their camera."""
         if not self.is_video or self.closed or self.entry.get("terminal"):
             return
         mloop = self.media_loop
         if mloop is not None and mloop is not asyncio.get_running_loop():
             if not mloop.is_closed():
-                fut = asyncio.run_coroutine_threadsafe(self.sync_remote_camera_capture(enabled), mloop)
+                fut = asyncio.run_coroutine_threadsafe(
+                    self.sync_remote_camera_capture(enabled, request_kf=request_kf), mloop
+                )
                 with contextlib.suppress(Exception):
                     await asyncio.wrap_future(fut)
             return
@@ -2282,6 +2472,14 @@ class VoipCallSession:
         if want == self._remote_capture_cam_on:
             return
         self._remote_capture_cam_on = want
+        log.info(
+            "VoIP call %s NTgCalls CAPTURE.camera -> %s (%dx%d@%d)",
+            self.call_id,
+            "ON" if want else "OFF",
+            self.tg_video_width,
+            self.tg_video_height,
+            self.tg_video_fps,
+        )
         mic_desc = self.ntg_mod.AudioDescription(self.ntg_mod.MediaSource.EXTERNAL, self.rate, 1, "external", True)
         cam_cap = (
             self.ntg_mod.VideoDescription(
@@ -2295,12 +2493,19 @@ class VoipCallSession:
             if want
             else None
         )
-        with contextlib.suppress(Exception):
+        try:
             await self.ntg.set_stream_sources(
                 self.user_id,
                 self.ntg_mod.StreamMode.CAPTURE,
                 make_ntg_media_description(self.ntg_mod, microphone=mic_desc, camera=cam_cap),
             )
+        except Exception as e:
+            log.warning("VoIP call %s NTgCalls set_stream_sources(CAPTURE, cam=%s) failed: %s", self.call_id, want, e)
+        if want and request_kf and not self.is_conference:
+            if self._video_decoder is not None:
+                self._video_decoder.require_keyframe()
+            if self.media is not None and self.video_rx_tracks:
+                await self._on_rx_keyframe_needed()
 
     async def on_remote_camera_or_participants_changed(self) -> None:
         """Sync remote camera state from WeChat (1v1 `remote_camera` or conference per-participant cameras)."""
@@ -2322,6 +2527,7 @@ class VoipCallSession:
         """Re-apply `CAPTURE` and `PLAYBACK` stream descriptions when `media.ready` changes `sampleRate`."""
         if self.closed or self.entry.get("terminal"):
             return
+        log.info("VoIP call %s reconfiguring NTgCalls audio sampleRate=%d Hz", self.call_id, self.rate)
         mic_cap = self.ntg_mod.AudioDescription(self.ntg_mod.MediaSource.EXTERNAL, self.rate, 1, "external", True)
         mic_play = self.ntg_mod.AudioDescription(self.ntg_mod.MediaSource.EXTERNAL, self.rate, 1, "external", True)
         cam_cap = (
@@ -2348,7 +2554,7 @@ class VoipCallSession:
             if self.is_video
             else None
         )
-        with contextlib.suppress(Exception):
+        try:
             await self.ntg.set_stream_sources(
                 self.user_id,
                 self.ntg_mod.StreamMode.CAPTURE,
@@ -2359,12 +2565,167 @@ class VoipCallSession:
                 self.ntg_mod.StreamMode.PLAYBACK,
                 make_ntg_media_description(self.ntg_mod, microphone=mic_play, camera=cam_play),
             )
+        except Exception as e:
+            log.warning("VoIP call %s NTgCalls audio rate reconfigure failed (%d Hz): %s", self.call_id, self.rate, e)
+
+    async def _watch_media(self) -> None:
+        """Log once shortly after media attaches if audio or video is missing/silent in either direction."""
+        await asyncio.sleep(MEDIA_CHECK_SECONDS)
+        if self.closed or self.entry.get("terminal"):
+            return
+        secs = int(MEDIA_CHECK_SECONDS)
+        if self._rx_audio_chunks == 0:
+            log.warning(
+                "VoIP call %s: no audio from WeChat %ds after media attached (ntg_audio_err=%d)",
+                self.call_id,
+                secs,
+                self._ntg_audio_send_errors,
+            )
+        elif self._rx_audio_nonzero_chunks == 0 or self._rx_audio_peak < SILENT_AUDIO_PEAK_THRESHOLD:
+            log.warning(
+                "VoIP call %s: %d audio chunks from WeChat in %ds but audio is silent (nonzero=%d, peak=%d)",
+                self.call_id,
+                self._rx_audio_chunks,
+                secs,
+                self._rx_audio_nonzero_chunks,
+                self._rx_audio_peak,
+            )
+        elif self._ntg_audio_send_errors > 0 and self._rx_audio_sent_ntg == 0:
+            log.warning(
+                "VoIP call %s: WeChat audio arriving (%d chunks) but all NTgCalls sends failed (%d errors)",
+                self.call_id,
+                self._rx_audio_chunks,
+                self._ntg_audio_send_errors,
+            )
+
+        if self._ntg_audio_rx_frames == 0:
+            log.warning(
+                "VoIP call %s: no microphone audio from Telegram/NTgCalls %ds after media attached (muted=%s)",
+                self.call_id,
+                secs,
+                self.muted,
+            )
+        elif self._tx_audio_chunks == 0:
+            log.warning(
+                "VoIP call %s: %d Telegram mic frames arrived in %ds but 0 sent to WeChat "
+                "(muted=%s, send_track=%s, tx_err=%d)",
+                self.call_id,
+                self._ntg_audio_rx_frames,
+                secs,
+                self.muted,
+                self.send_track,
+                self._wx_audio_tx_errors,
+            )
+        elif not self.muted and (
+            self._tx_audio_nonzero_chunks == 0 or self._tx_audio_peak < SILENT_AUDIO_PEAK_THRESHOLD
+        ):
+            log.warning(
+                "VoIP call %s: %d mic chunks sent to WeChat in %ds but audio is silent "
+                "(nonzero=%d, peak=%d, muted=%s)",
+                self.call_id,
+                self._tx_audio_chunks,
+                secs,
+                self._tx_audio_nonzero_chunks,
+                self._tx_audio_peak,
+                self.muted,
+            )
+
+        if not self.is_video:
+            return
+
+        active_rx = [
+            tid
+            for tid, meta in self.video_rx_tracks.items()
+            if meta.get("active", True) and tid not in self._conf_unwatched_tracks
+        ]
+        if self._rx_video_frames == 0:
+            if not self.video_rx_tracks:
+                log.warning(
+                    "VoIP call %s: no video receive tracks and 0 video frames from WeChat %ds after media attached "
+                    "(remote_cam=%s, capture_cam=%s)",
+                    self.call_id,
+                    secs,
+                    self.entry.get("remote_camera"),
+                    self._remote_capture_cam_on,
+                )
+            elif active_rx:
+                log.warning(
+                    "VoIP call %s: no video from WeChat %ds after media attached (receive tracks: %s, "
+                    "remote_cam=%s, capture_cam=%s); agent-wechat produced no frames -- set WX_CALL_VIDEO_TRACE=1 "
+                    "on agent-wechat to trace upstream",
+                    self.call_id,
+                    secs,
+                    self._rx_tracks_desc(),
+                    self.entry.get("remote_camera"),
+                    self._remote_capture_cam_on,
+                )
+                for tid in active_rx:
+                    await self._request_keyframe(tid)
+            else:
+                log.warning(
+                    "VoIP call %s: all video receive tracks inactive %ds after media attached (%s, remote_cam=%s)",
+                    self.call_id,
+                    secs,
+                    self._rx_tracks_desc(),
+                    self.entry.get("remote_camera"),
+                )
+        elif self._rx_video_decoded == 0:
+            dec_desc = self._video_decoder.stats_desc() if self._video_decoder is not None else "conf"
+            log.warning(
+                "VoIP call %s: %d video frames arrived from WeChat in %ds but 0 decoded "
+                "(kf=%d, dropped_cam_off=%d, remote_cam=%s, capture_cam=%s, dec=[%s], tracks=[%s])",
+                self.call_id,
+                self._rx_video_frames,
+                secs,
+                self._rx_video_keyframes,
+                self._rx_video_dropped_cam_off,
+                self.entry.get("remote_camera"),
+                self._remote_capture_cam_on,
+                dec_desc,
+                self._rx_tracks_desc() or "none",
+            )
+            for tid in active_rx:
+                await self._request_keyframe(tid)
+        elif self._rx_video_sent_ntg == 0:
+            log.warning(
+                "VoIP call %s: %d video frames decoded in %ds but 0 sent to Telegram/NTgCalls "
+                "(ntg_err=%d, remote_cam=%s, capture_cam=%s)",
+                self.call_id,
+                self._rx_video_decoded,
+                secs,
+                self._ntg_video_send_errors,
+                self.entry.get("remote_camera"),
+                self._remote_capture_cam_on,
+            )
+
+        if self.camera_enabled:
+            if self._ntg_video_rx_frames == 0:
+                log.warning(
+                    "VoIP call %s: no camera frames from Telegram/NTgCalls %ds after media attached "
+                    "(cam_on=%s, video_send=%s)",
+                    self.call_id,
+                    secs,
+                    self.camera_enabled,
+                    self._tx_video_desc(),
+                )
+            elif self._tx_video_packets == 0:
+                log.warning(
+                    "VoIP call %s: %d Telegram camera frames arrived in %ds but 0 encoded packets sent to WeChat "
+                    "(video_send=%s, active=%s, tx_err=%d)",
+                    self.call_id,
+                    self._ntg_video_rx_frames,
+                    secs,
+                    self._tx_video_desc(),
+                    self.video_send_active,
+                    self._wx_video_tx_errors,
+                )
 
     async def _run_connected_media(self) -> None:
         sock, ready = await self.bridge.wx.call_media(
             self.call_id, self.bridge._calls_client_id, self.owner_token
         )
         self.media = sock
+        self._media_attached_at = time.monotonic()
         send = _find_audio_send_track(ready)
         fmt = send.get("format") or self.bridge._calls_audio_format
         if int(fmt.get("channels") or 1) != 1:
@@ -2393,6 +2754,8 @@ class VoipCallSession:
 
         self.send_track = send.get("id")
         self.send_gen = send.get("generation")
+        if self.send_track is None:
+            log.warning("VoIP call %s media.ready returned no audio send track", self.call_id)
         vsend = _find_video_send_track(ready)
         if vsend is not None:
             self.video_send_track = vsend.get("id")
@@ -2445,10 +2808,20 @@ class VoipCallSession:
             self._mixer_task = asyncio.create_task(self._mixer_pump_loop())
 
         await self._start_send()
+        watch_status = "-"
         if self.is_video:
             if self.video_send_active and self.camera_enabled:
                 await self._start_video_send()
-            await self._bridge_sock_command({"type": "call.watch", "callId": self.call_id, "enabled": True})
+            watch_res = await self._bridge_sock_command(
+                {"type": "call.watch", "callId": self.call_id, "enabled": True}
+            )
+            watch_status = (
+                str(watch_res.get("status") or "ok")
+                if isinstance(watch_res, dict)
+                else "none"
+            )
+            if not self.is_conference and self.entry.get("remote_camera") is False:
+                await self.sync_remote_camera_capture(False)
             if self.is_conference:
                 await self._sync_conf_video_tracks()
             for tid, meta in list(self.video_rx_tracks.items()):
@@ -2459,6 +2832,26 @@ class VoipCallSession:
                     and (not self.is_conference or self._is_conf_track_camera_enabled(tid))
                 ):
                     self._schedule_initial_keyframe(tid)
+
+        rx_tracks_desc = self._rx_tracks_desc()
+        log.info(
+            "VoIP call %s media attached (%s, %s): %d Hz, frame %d, audio_send=%s, "
+            "is_video=%s, cam_on=%s, remote_cam=%s, capture_cam=%s, video_send=%s%s%s",
+            self.call_id,
+            "outgoing" if self.entry.get("direction") == "outgoing" else "incoming",
+            "conf" if self.is_conference else "1v1",
+            self.rate,
+            self.frame,
+            self.send_track,
+            self.is_video,
+            self.camera_enabled,
+            self.entry.get("remote_camera"),
+            self._remote_capture_cam_on,
+            self._tx_video_desc(),
+            f", video_rx=[{rx_tracks_desc}]" if rx_tracks_desc else (", video_rx=NONE" if self.is_video else ""),
+            f", call_watch={watch_status}" if self.is_video else "",
+        )
+        self._watch_task = asyncio.create_task(self._watch_media())
 
         async for ev in sock.events():
             etype = ev.get("type")
@@ -2474,7 +2867,12 @@ class VoipCallSession:
                 if self._video_encoder is not None:
                     self._video_encoder.force_keyframe()
             elif etype in ("call.error", "protocol.error"):
-                log.warning("VoIP call %s media error from agent-wechat: %s", self.call_id, ev.get("code") or etype)
+                log.warning(
+                    "VoIP call %s media error from agent-wechat: %s%s",
+                    self.call_id,
+                    ev.get("code") or etype,
+                    " (uplink audio queue full)" if ev.get("code") == "capacity" else "",
+                )
 
     async def _cleanup_media_plane(self) -> None:
         with contextlib.suppress(asyncio.QueueFull):
@@ -2486,11 +2884,13 @@ class VoipCallSession:
         self._initial_kf_tasks.clear()
 
         media_tasks = [
+            self._watch_task,
             self._mixer_task,
             self._tx_audio_task,
             self._rx_video_sync_task,
             self._conf_grid_flush_task,
         ]
+        self._watch_task = None
         self._mixer_task = None
         self._tx_audio_task = None
         self._rx_video_sync_task = None
@@ -2501,6 +2901,11 @@ class VoipCallSession:
                 t.cancel()
                 with contextlib.suppress(asyncio.CancelledError, Exception):
                     await t
+
+        if self._media_attached_at > 0.0:
+            elapsed_s = max(0.0, time.monotonic() - self._media_attached_at)
+            self._media_attached_at = 0.0
+            log.info("%s", self._media_summary_text(elapsed_s))
 
         if self._video_decoder is not None:
             await self._video_decoder.close()
@@ -2675,6 +3080,7 @@ class VoipCallSession:
         self.video_rx_tracks[tid] = {
             "id": tid,
             "codec": fmt.get("codec") or prev.get("codec") or "jpeg",
+            "mode": str(fmt.get("mode") or prev.get("mode") or ""),
             "maxWidth": int(fmt.get("maxWidth") or prev.get("maxWidth") or 640),
             "maxHeight": int(fmt.get("maxHeight") or prev.get("maxHeight") or 480),
             "participantId": str(pid) if pid else str(prev.get("participantId") or ""),
@@ -2812,8 +3218,13 @@ class VoipCallSession:
         if now - self._rx_last_kf_req.get(track_id, 0.0) < KEYFRAME_REQ_COOLDOWN:
             return
         self._rx_last_kf_req[track_id] = now
-        with contextlib.suppress(OSError, WeChatError):
+        self._rx_video_kf_requests += 1
+        try:
             await self.media.send_json({"type": "video.request_keyframe", "trackId": int(track_id)})
+        except (OSError, WeChatError) as e:
+            self._warn_throttled(
+                "kf_req", "VoIP call %s video.request_keyframe(track=%d) failed: %s", self.call_id, track_id, e
+            )
 
     async def _on_rx_keyframe_needed(self) -> None:
         for tid, meta in list(self.video_rx_tracks.items()):
@@ -2824,6 +3235,15 @@ class VoipCallSession:
         raw_pcm = ev.get("pcm")
         if not isinstance(raw_pcm, (bytes, bytearray)) or not raw_pcm:
             return
+        self._rx_audio_chunks += 1
+        if self._rx_audio_chunks <= 300 or self._rx_audio_peak < SILENT_AUDIO_PEAK_THRESHOLD:
+            peak = pcm_peak(bytes(raw_pcm))
+            if peak > 0:
+                self._rx_audio_nonzero_chunks += 1
+                if peak > self._rx_audio_peak:
+                    self._rx_audio_peak = peak
+        elif any(raw_pcm):
+            self._rx_audio_nonzero_chunks += 1
         if self._mixer is not None and self._mixer_task is not None:
             pre_buf_ms = self._mixer.max_buffered_ms()
             raw_seq = ev.get("sequence")
@@ -2839,12 +3259,22 @@ class VoipCallSession:
             return
         for chunk in self._rx_slicer.push(raw_pcm):
             ts_ms = self._next_audio_capture_ts_ms()
-            with contextlib.suppress(Exception):
+            try:
                 await self.ntg.send_external_frame(
                     self.user_id,
                     self.ntg_mod.StreamDevice.MICROPHONE,
                     chunk,
                     make_ntg_frame_data(self.ntg_mod, ts_ms),
+                )
+                self._rx_audio_sent_ntg += 1
+            except Exception as e:
+                self._ntg_audio_send_errors += 1
+                self._warn_throttled(
+                    "ntg_audio_send",
+                    "VoIP call %s NTgCalls send_external_frame(MICROPHONE) failed (#%d): %s",
+                    self.call_id,
+                    self._ntg_audio_send_errors,
+                    e,
                 )
 
     async def _mixer_pump_loop(self) -> None:
@@ -2865,12 +3295,22 @@ class VoipCallSession:
                 while now >= next_tick and not self.closed and not self.entry["terminal"]:
                     mixed = self._mixer.mix_frame()
                     ts_ms = self._next_audio_capture_ts_ms()
-                    with contextlib.suppress(Exception):
+                    try:
                         await self.ntg.send_external_frame(
                             self.user_id,
                             self.ntg_mod.StreamDevice.MICROPHONE,
                             mixed,
                             make_ntg_frame_data(self.ntg_mod, ts_ms),
+                        )
+                        self._rx_audio_sent_ntg += 1
+                    except Exception as e:
+                        self._ntg_audio_send_errors += 1
+                        self._warn_throttled(
+                            "ntg_audio_send",
+                            "VoIP call %s NTgCalls send_external_frame(MICROPHONE) failed (#%d): %s",
+                            self.call_id,
+                            self._ntg_audio_send_errors,
+                            e,
                         )
                     next_tick += frame_sec
                     now = loop.time()
@@ -2896,6 +3336,7 @@ class VoipCallSession:
                     peak = pcm_peak(chunk)
                     if self._tx_trimmer.should_drop(n_samples, peak):
                         self._tx_had_drop = True
+                        self._tx_audio_trimmed_frames += 1
                         continue
                     if self._tx_had_drop:
                         chunk = _crossfade_pcm16_head(chunk, self._tx_last_sample)
@@ -2922,8 +3363,22 @@ class VoipCallSession:
                         sequence=self._tx_seq,
                         timestamp_micros=ts,
                     )
-                    with contextlib.suppress(OSError, WeChatError):
+                    try:
                         await self.media.send_bytes(frame)
+                        self._tx_audio_chunks += 1
+                        if peak > 0:
+                            self._tx_audio_nonzero_chunks += 1
+                            if peak > self._tx_audio_peak:
+                                self._tx_audio_peak = peak
+                    except (OSError, WeChatError) as e:
+                        self._wx_audio_tx_errors += 1
+                        self._warn_throttled(
+                            "wx_audio_tx",
+                            "VoIP call %s WeChat audio send_bytes failed (#%d): %s",
+                            self.call_id,
+                            self._wx_audio_tx_errors,
+                            e,
+                        )
         except asyncio.CancelledError:
             raise
 
@@ -2941,14 +3396,23 @@ class VoipCallSession:
         tid = int(ev.get("trackId") or 0)
         kind = int(ev.get("kind") or WXCM_KIND_JPEG)
         flags = int(ev.get("flags") or 0)
+        self._rx_video_frames += 1
+        if flags & 0x01:
+            self._rx_video_keyframes += 1
 
         if self.is_conference:
             if tid <= 0:
                 tid = next(iter(self.video_rx_tracks), 1)
             if tid not in self.video_rx_tracks:
-                self._register_video_rx_track({"id": tid, "active": True})
+                inferred_codec = (
+                    "h264" if kind == WXCM_KIND_H264
+                    else "h265" if kind == WXCM_KIND_H265
+                    else "jpeg"
+                )
+                self._register_video_rx_track({"id": tid, "active": True, "format": {"codec": inferred_codec}})
                 await self._sync_conf_video_tracks()
             if tid in self._conf_unwatched_tracks or not self._is_conf_track_camera_enabled(tid):
+                self._rx_video_dropped_cam_off += 1
                 return
             if flags & 0x01 and tid > 0:
                 self._rx_seen_kf.add(tid)
@@ -2977,8 +3441,42 @@ class VoipCallSession:
             )
             return
 
-        if self._video_decoder is None or self.entry.get("remote_camera") is False:
+        if tid > 0 and tid not in self.video_rx_tracks:
+            inferred_codec = (
+                "h264" if kind == WXCM_KIND_H264
+                else "h265" if kind == WXCM_KIND_H265
+                else "jpeg"
+            )
+            self._register_video_rx_track({"id": tid, "active": True, "format": {"codec": inferred_codec}})
+            log.info(
+                "VoIP call %s: auto-registered video receive track %d (%s) from incoming frame",
+                self.call_id,
+                tid,
+                inferred_codec,
+            )
+        if self._video_decoder is None:
             return
+        if self.entry.get("remote_camera") is False:
+            off_at = self.entry.get("remote_camera_at")
+            now = time.monotonic()
+            pre_media_off = (off_at is None) or (self._media_attached_at > 0.0 and off_at <= self._media_attached_at)
+            past_grace = (off_at is not None) and ((now - off_at) >= REMOTE_CAM_OFF_GRACE_SECONDS)
+            if pre_media_off or past_grace:
+                self.entry["remote_camera"] = True
+                self.entry["remote_camera_at"] = now
+                log.warning(
+                    "VoIP call %s: receiving live video frames while remote_camera=False "
+                    "(pre_media=%s, track=%d, kind=%d, flags=0x%x); auto-restoring remote camera capture",
+                    self.call_id,
+                    pre_media_off,
+                    tid,
+                    kind,
+                    flags,
+                )
+                await self.sync_remote_camera_capture(True, request_kf=not bool(flags & 0x01))
+            else:
+                self._rx_video_dropped_cam_off += 1
+                return
         if flags & 0x01 and tid > 0:
             self._rx_seen_kf.add(tid)
             if kf_t := self._initial_kf_tasks.pop(tid, None):
@@ -3105,13 +3603,28 @@ class VoipCallSession:
     async def _send_rx_video_to_ntg(self, i420: bytes, width: int, height: int, rotation_deg: int) -> None:
         if self.closed or self.entry["terminal"] or self._is_rx_video_blocked():
             return
+        if not self._remote_capture_cam_on:
+            await self.sync_remote_camera_capture(True, request_kf=False)
         ts_ms = int(time.monotonic() * 1000)
-        with contextlib.suppress(Exception):
+        try:
             await self.ntg.send_external_frame(
                 self.user_id,
                 self.ntg_mod.StreamDevice.CAMERA,
                 i420,
                 make_ntg_frame_data(self.ntg_mod, ts_ms, int(rotation_deg), int(width), int(height)),
+            )
+            self._rx_video_sent_ntg += 1
+        except Exception as e:
+            self._ntg_video_send_errors += 1
+            self._warn_throttled(
+                "ntg_video_send",
+                "VoIP call %s NTgCalls send_external_frame(CAMERA, %dx%d rot=%d) failed (#%d): %s",
+                self.call_id,
+                int(width),
+                int(height),
+                int(rotation_deg),
+                self._ntg_video_send_errors,
+                e,
             )
 
     async def _rx_video_sync_loop(self) -> None:
@@ -3148,6 +3661,7 @@ class VoipCallSession:
     ) -> None:
         if self.closed or self.entry["terminal"] or self._is_rx_video_blocked():
             return
+        self._rx_video_decoded += 1
         now = time.monotonic()
         delay_s = self._compute_rx_video_sync_delay_s(now, timing=timing)
         if delay_s <= 0.002 and not self._rx_video_sync_queue:
@@ -3173,6 +3687,7 @@ class VoipCallSession:
         is_kf = bool(flags & 0x01)
         buf_limit = VIDEO_WS_MAX_BUFFER * 8 if self.preferred_video_codec == "h264" else VIDEO_WS_MAX_BUFFER * 2
         if getattr(self.media, "write_buffer_size", lambda: 0)() > buf_limit:
+            self._tx_video_dropped_bp += 1
             if inter_coded:
                 self._tx_need_kf = True
                 if self._video_encoder is not None:
@@ -3181,6 +3696,7 @@ class VoipCallSession:
             return
         if inter_coded and self._tx_need_kf:
             if not is_kf:
+                self._tx_video_dropped_bp += 1
                 if self._video_encoder is not None:
                     self._video_encoder.force_keyframe()
                 return
@@ -3195,7 +3711,7 @@ class VoipCallSession:
         if ts_us <= self._vtx_last_ts:
             ts_us = self._vtx_last_ts + 1
         self._vtx_last_ts = ts_us
-        with contextlib.suppress(OSError, WeChatError, ValueError):
+        try:
             frame = encode_wxcm_frame(
                 self.video_send_track,
                 self.video_send_gen,
@@ -3206,6 +3722,18 @@ class VoipCallSession:
                 timestamp_micros=ts_us,
             )
             await self.media.send_bytes(frame)
+            self._tx_video_packets += 1
+            if is_kf:
+                self._tx_video_keyframes += 1
+        except (OSError, WeChatError, ValueError) as e:
+            self._wx_video_tx_errors += 1
+            self._warn_throttled(
+                "wx_video_tx",
+                "VoIP call %s WeChat video send_bytes failed (#%d): %s",
+                self.call_id,
+                self._wx_video_tx_errors,
+                e,
+            )
 
     async def _maybe_clear_tx_video(self) -> None:
         now = time.monotonic()
@@ -3219,6 +3747,7 @@ class VoipCallSession:
             if self._mixer is not None:
                 self._mixer.remove_track(track_id)
             if track_id in self.video_rx_tracks:
+                log.info("VoIP call %s video receive track removed: %d", self.call_id, track_id)
                 self.video_rx_tracks.pop(track_id, None)
                 self._conf_unwatched_tracks.discard(track_id)
                 self._rx_seen_kf.discard(track_id)
@@ -3244,10 +3773,20 @@ class VoipCallSession:
             return
         media = track.get("media")
         direction = track.get("direction")
-        if media == "audio" and direction == "send" and track.get("id") == self.send_track:
+        if media == "audio" and direction == "send" and (self.send_track is None or track.get("id") == self.send_track):
+            self.send_track = track.get("id")
             self.send_gen = track.get("generation")
-            with contextlib.suppress(OSError, WeChatError):
+            log.info(
+                "VoIP call %s audio send track %s: id=%s gen=%s",
+                self.call_id,
+                event.get("type"),
+                self.send_track,
+                self.send_gen,
+            )
+            try:
                 await self._start_send()
+            except (OSError, WeChatError) as e:
+                log.warning("VoIP call %s audio track.start failed: %s", self.call_id, e)
         elif media == "video" and self.is_video:
             if direction == "send":
                 self.video_send_track = track.get("id")
@@ -3275,12 +3814,33 @@ class VoipCallSession:
                             bitrate_kbps=vfmt.get("bitrateKbps"),
                         )
                 self.video_send_active = bool(track.get("active", self.camera_enabled))
+                log.info(
+                    "VoIP call %s video send track %s: %s",
+                    self.call_id,
+                    event.get("type"),
+                    self._tx_video_desc(),
+                )
                 if self.video_send_active and self.camera_enabled:
-                    with contextlib.suppress(OSError, WeChatError):
+                    try:
                         await self._start_video_send()
+                    except (OSError, WeChatError) as e:
+                        log.warning("VoIP call %s video track.start failed: %s", self.call_id, e)
             elif direction == "receive":
                 tid = track.get("id")
                 self._register_video_rx_track(track)
+                meta = self.video_rx_tracks.get(tid) if isinstance(tid, int) else None
+                log.info(
+                    "VoIP call %s video receive track %s: id=%s codec=%s/%s %sx%s active=%s pid=%s",
+                    self.call_id,
+                    event.get("type"),
+                    tid,
+                    (meta or {}).get("codec") or "?",
+                    (meta or {}).get("mode") or "?",
+                    (meta or {}).get("maxWidth") or "?",
+                    (meta or {}).get("maxHeight") or "?",
+                    track.get("active", True),
+                    (meta or {}).get("participantId") or "-",
+                )
                 if self.is_conference:
                     await self._sync_conf_video_tracks()
                 if not track.get("active", True) and isinstance(tid, int):

@@ -6275,6 +6275,322 @@ class VoipReviewRegressionTests(unittest.IsolatedAsyncioTestCase):
         scale_psnr = 10.0 * math.log10((255.0 * 255.0) / max(1e-9, scale_mse))
         self.assertGreaterEqual(scale_psnr, 17.6, f"I420 planar downscale too blurry: {scale_psnr:.2f} dB")
 
+    async def test_voip_diagnostics_remote_camera_recovery_and_edge_cases(self):
+        """Regression tests for VoIP video/audio diagnostics, remote_camera recovery, IDR fallback, and call.ready retry."""
+        from unittest import mock
+
+        from bridge.voip import VoipCallError
+        from bridge.voip_media import FFmpegVideoDecoder, VoipCallSession, _annexb_has_idr
+
+        # 1) Annex-B IDR fallback detects H.264 NAL 5 and H.265 IRAP NAL 19 even when WXCM keyframe flag bit is 0
+        h264_idr = b"\x00\x00\x00\x01\x67\x42\x00\x1e\x00\x00\x00\x01\x65\x88\x84"
+        h264_p = b"\x00\x00\x00\x01\x41\x9a\x01\x02"
+        self.assertTrue(_annexb_has_idr(WXCM_KIND_H264, h264_idr))
+        self.assertFalse(_annexb_has_idr(WXCM_KIND_H264, h264_p))
+
+        # Decoder accepts H.264 IDR with flags=0 without dropping it as wait_kf
+        kf_reqs: list[int] = []
+        dec_stdin: list[bytes] = []
+
+        async def _on_kf() -> None:
+            kf_reqs.append(1)
+
+        class _FakeStdin:
+            def write(self, data: bytes) -> None:
+                dec_stdin.append(data)
+
+            async def drain(self) -> None:
+                pass
+
+            def close(self) -> None:
+                pass
+
+        class _FakeStdout:
+            async def readexactly(self, n: int) -> bytes:
+                await asyncio.sleep(30)
+                return b"\x00" * n
+
+        class _FakeStderr:
+            async def readline(self) -> bytes:
+                return b""
+
+        class _FakeProc:
+            returncode = None
+            stdin = _FakeStdin()
+            stdout = _FakeStdout()
+            stderr = _FakeStderr()
+
+            def terminate(self) -> None:
+                self.returncode = 0
+
+            def kill(self) -> None:
+                self.returncode = -9
+
+            async def wait(self) -> int:
+                self.returncode = 0
+                return 0
+
+        async def _fake_spawn(*_args, **_kwargs):
+            return _FakeProc()
+
+        dec = FFmpegVideoDecoder(
+            out_width=160,
+            out_height=120,
+            on_frame=lambda *_a: asyncio.sleep(0),
+            on_keyframe_needed=_on_kf,
+            ffmpeg_path="/usr/bin/ffmpeg",
+        )
+        with mock.patch("bridge.voip_media.asyncio.create_subprocess_exec", side_effect=_fake_spawn):
+            try:
+                await dec.push_packet(WXCM_KIND_H264, 0x00, h264_idr)
+                await self._wait_until(lambda: len(dec_stdin) == 1, timeout=1.0)
+                self.assertEqual(dec.keyframes_in, 1)
+                self.assertEqual(dec.dropped_wait_kf, 0)
+                self.assertEqual(len(kf_reqs), 0)
+            finally:
+                await dec.close()
+
+        # 2) Pre-media remote_camera=False + live 1v1 JPEG frame auto-recovers CAPTURE.camera and decodes;
+        #    mid-call camera=False drops trailing frame within grace window, then auto-recovers past grace;
+        #    unknown 1v1 trackId auto-registers so P-frame triggers video.request_keyframe;
+        #    late audio/send track.added binds send_track; _watch_media & summary log cleanly.
+        self.b._active_calls.clear()
+        entry = self.b._new_call_entry(
+            "diag-1v1",
+            kind="direct",
+            call_type="video",
+            caller_id="wxid_alice",
+            caller_name="Alice",
+            thread_id="wxid_alice",
+            stage="connected",
+            revision=2,
+        )
+        # Simulate pre-media call.control(camera=False) arriving BEFORE media.ready
+        self.b._apply_call_control(
+            entry, {"kind": "camera", "enabled": False}, participant_id="wxid_alice", self_wxid="wxid_me"
+        )
+        self.assertIs(entry.get("remote_camera"), False)
+        self.assertIsNotNone(entry.get("remote_camera_at"))
+
+        # Custom media socket with NO initial audio send track and NO video receive tracks
+        self.media = _FakeMediaSocket()
+        custom_ready = {
+            "type": "media.ready",
+            "callId": "diag-1v1",
+            "sendTracks": [],
+            "receiveTracks": [],
+        }
+        self.b.wx.call_media = self._make_call_media_hook(self.media, custom_ready)
+
+        # Configure NTgCalls initial CAPTURE camera so we can observe OFF -> ON transitions
+        await self.b._configure_ntg_call_streams(self.ntg_mod, self.ntg, 999, is_video=True)
+        self.ntg.external_frames.clear()
+
+        with mock.patch("bridge.voip_media.MEDIA_CHECK_SECONDS", 0.04):
+            with self.assertLogs("bridge.voip", level="INFO") as cm:
+                sess = VoipCallSession(
+                    self.b,
+                    entry,
+                    "tok-diag",
+                    True,
+                    user_id=999,
+                    ntg_mod=self.ntg_mod,
+                    ntg=self.ntg,
+                    is_video=True,
+                    video_codec="jpeg",
+                    tg_video_width=160,
+                    tg_video_height=120,
+                    tg_video_fps=15,
+                )
+                self.b._voip_sessions["diag-1v1"] = sess
+                sess.task = asyncio.create_task(sess.run())
+                try:
+                    # Wait for media attach + initial sync_remote_camera_capture(False) + _watch_media warnings
+                    await self._wait_until(lambda: sess.media is self.media and sess._media_attached_at > 0, timeout=1.5)
+                    self.assertFalse(sess._remote_capture_cam_on)
+                    self.assertIsNone(self.ntg.stream_sources[(999, int(self.ntg_mod.StreamMode.CAPTURE))].camera)
+                    await asyncio.sleep(0.08)
+
+                    # Late audio/send track.added binds send_track even when media.ready had none
+                    await self.media.queue.put(
+                        {
+                            "type": "track.added",
+                            "track": {
+                                "id": 11,
+                                "generation": 1,
+                                "media": "audio",
+                                "direction": "send",
+                                "active": True,
+                            },
+                        }
+                    )
+                    await self._wait_until(lambda: sess.send_track == 11, timeout=1.0)
+                    self.assertTrue(
+                        any(m.get("type") == "track.start" and m.get("trackId") == 11 for m in self.media.sent)
+                    )
+
+                    # Live 1v1 JPEG frame arrives on unknown trackId=77 while pre-media remote_camera=False:
+                    # must auto-register track 77, auto-restore remote_camera=True & CAPTURE.camera, and deliver frame!
+                    jpg = _make_jpeg_bytes(160, 120, color=(180, 120, 60))
+                    await self.media.queue.put(
+                        {
+                            "type": "video.frame",
+                            "trackId": 77,
+                            "kind": WXCM_KIND_JPEG,
+                            "flags": 0,
+                            "payload": jpg,
+                        }
+                    )
+                    await self._wait_until(
+                        lambda: any(f[1] == self.ntg_mod.StreamDevice.CAMERA for f in self.ntg.external_frames),
+                        timeout=2.0,
+                    )
+                    self.assertIn(77, sess.video_rx_tracks)
+                    self.assertIs(entry.get("remote_camera"), True)
+                    self.assertTrue(sess._remote_capture_cam_on)
+                    self.assertIsNotNone(self.ntg.stream_sources[(999, int(self.ntg_mod.StreamMode.CAPTURE))].camera)
+
+                    # Unknown H.264 track 88 sends a P-frame -> auto-registers track 88 and sends video.request_keyframe
+                    await self.media.queue.put(
+                        {
+                            "type": "video.frame",
+                            "trackId": 88,
+                            "kind": WXCM_KIND_H264,
+                            "flags": 0x00,
+                            "payload": h264_p,
+                        }
+                    )
+                    await self._wait_until(
+                        lambda: any(
+                            m.get("type") == "video.request_keyframe" and m.get("trackId") == 88
+                            for m in self.media.sent
+                        ),
+                        timeout=1.5,
+                    )
+
+                    # Mid-call remote camera OFF -> trailing frame within grace window is dropped
+                    self.b._apply_call_control(
+                        entry, {"kind": "camera", "enabled": False}, participant_id="wxid_alice", self_wxid="wxid_me"
+                    )
+                    await sess.on_remote_camera_or_participants_changed()
+                    self.assertFalse(sess._remote_capture_cam_on)
+                    prev_cam_frames = len([f for f in self.ntg.external_frames if f[1] == self.ntg_mod.StreamDevice.CAMERA])
+                    await self.media.queue.put(
+                        {
+                            "type": "video.frame",
+                            "trackId": 77,
+                            "kind": WXCM_KIND_JPEG,
+                            "flags": 0,
+                            "payload": jpg,
+                        }
+                    )
+                    await self._wait_until(lambda: sess._rx_video_dropped_cam_off >= 1, timeout=1.0)
+                    await asyncio.sleep(0.05)
+                    self.assertEqual(
+                        len([f for f in self.ntg.external_frames if f[1] == self.ntg_mod.StreamDevice.CAMERA]),
+                        prev_cam_frames,
+                    )
+                    self.assertIs(entry.get("remote_camera"), False)
+
+                    # Past grace window -> live JPEG frame auto-restores remote_camera=True & delivers frame
+                    entry["remote_camera_at"] = float(entry["remote_camera_at"]) - 5.0
+                    await self.media.queue.put(
+                        {
+                            "type": "video.frame",
+                            "trackId": 77,
+                            "kind": WXCM_KIND_JPEG,
+                            "flags": 0,
+                            "payload": jpg,
+                        }
+                    )
+                    await self._wait_until(
+                        lambda: len([f for f in self.ntg.external_frames if f[1] == self.ntg_mod.StreamDevice.CAMERA])
+                        > prev_cam_frames,
+                        timeout=2.0,
+                    )
+                    self.assertIs(entry.get("remote_camera"), True)
+                    self.assertTrue(sess._remote_capture_cam_on)
+                finally:
+                    entry["terminal"] = True
+                    await sess.close()
+
+        joined_logs = "\n".join(cm.output)
+        self.assertIn("media attached (incoming, 1v1)", joined_logs)
+        self.assertIn("no audio from WeChat", joined_logs)
+        self.assertIn("no microphone audio from Telegram/NTgCalls", joined_logs)
+        self.assertIn("no video receive tracks and 0 video frames from WeChat", joined_logs)
+        self.assertIn("auto-restoring remote camera capture", joined_logs)
+        self.assertIn("media summary", joined_logs)
+
+        # 3) _claim_wechat_for_voip_ctx: media_not_ready retry call.ready error raises VoipCallError and leaves wx_readied=False
+        entry2 = self.b._new_call_entry(
+            "ready-err-1",
+            kind="direct",
+            call_type="voice",
+            caller_id="wxid_alice",
+            caller_name="Alice",
+            thread_id="wxid_alice",
+            stage="offered",
+            revision=1,
+        )
+
+        async def _fail_retry_ready(cmd: dict):
+            if cmd["type"] == "call.answer":
+                return {"type": "command.result", "status": "error", "code": "media_not_ready"}
+            if cmd["type"] == "call.ready":
+                return {"type": "command.result", "status": "error", "code": "invalid_request", "message": "bad caps"}
+            return {"type": "command.result", "status": "accepted"}
+
+        self.sock.on_command = _fail_retry_ready
+        ctx_err = {"mode": "incoming_offer", "entry": entry2, "video": False, "user_id": 999}
+        with self.assertLogs("bridge.voip", level="WARNING") as cm_ready:
+            with self.assertRaises(VoipCallError):
+                await self.b._claim_wechat_for_voip_ctx(ctx_err)
+        self.assertFalse(ctx_err.get("wx_readied"))
+        self.assertIn("retry call.ready", "\n".join(cm_ready.output))
+
+        # 4) Early NTgCalls remote_source_change before media_session exists is buffered and replayed on session start
+        entry3 = self.b._new_call_entry(
+            "early-src-1",
+            kind="direct",
+            call_type="voice",
+            caller_id="wxid_alice",
+            caller_name="Alice",
+            thread_id="wxid_alice",
+            stage="connecting",
+            revision=1,
+        )
+        self.sock.commands.clear()
+        self.sock.on_command = None
+        ctx_early: dict = {"mode": "incoming_offer", "user_id": 999, "entry": entry3, "video": False}
+        self.b._active_voip_call = ctx_early
+        self.b._on_ntg_remote_source_threadsafe(
+            999,
+            SimpleNamespace(
+                device=int(self.ntg_mod.StreamDevice.MICROPHONE),
+                state=int(self.ntg_mod.StreamStatus.PAUSED),
+                ssrc=42,
+            ),
+        )
+        self.assertEqual(len(ctx_early.get("pending_remote_sources") or ()), 1)
+        sess3 = self.b._start_voip_media_session(ctx_early, entry3, "tok-early", False)
+        try:
+            await self._wait_until(
+                lambda: any(c.get("type") == "call.mute" and c.get("muted") is True for c in self.sock.commands),
+                timeout=1.5,
+            )
+            self.assertTrue(sess3.muted)
+        finally:
+            entry3["terminal"] = True
+            await sess3.close()
+            self.b._active_voip_call = None
+
+    def _make_call_media_hook(self, media_sock, ready_dict):
+        async def _cm(_cid, _client_id, _owner_token):
+            return media_sock, ready_dict
+
+        return _cm
+
 
 if __name__ == "__main__":
     unittest.main()

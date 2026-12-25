@@ -1523,13 +1523,15 @@ class VoipMixin:
             cid, chash = ctx.get("tg_call_id"), ctx.get("tg_access_hash")
             if cid is None or chash is None or self.voip_user is None or self._active_voip_call is not ctx:
                 continue
-            with contextlib.suppress(Exception):
+            try:
                 await self.voip_user(
                     functions.phone.SendSignalingDataRequest(
                         peer=types.InputPhoneCall(id=int(cid), access_hash=int(chash)),
                         data=payload,
                     )
                 )
+            except Exception as e:
+                log.warning("VoIP SendSignalingDataRequest failed (tg_call=%s): %s", cid, e)
 
     def _on_ntg_frames_threadsafe(
         self, user_id: int, device: int, copied_frames: list[tuple[bytes, int, int, int]]
@@ -1550,7 +1552,12 @@ class VoipMixin:
         if ctx is None or ctx.get("user_id") != user_id:
             return
         session = ctx.get("media_session")
-        if session is not None and session.note_remote_source_change(remote_src):
+        if session is None:
+            pending = ctx.setdefault("pending_remote_sources", [])
+            if len(pending) < 16:
+                pending.append(remote_src)
+            return
+        if session.note_remote_source_change(remote_src):
             self._spawn_bg(session.sync_remote_controls())
 
     def _note_tg_call_id(self, call_id: Any) -> None:
@@ -1571,7 +1578,15 @@ class VoipMixin:
         else:
             state = getattr(info, "state", info)
             sname = str(getattr(state, "name", "") or "").upper()
-        if sname in ("FAILED", "TIMEOUT", "CLOSED"):
+        if sname in ("CONNECTED", "CONNECTING"):
+            log.info(
+                "VoIP NTgCalls connection state=%s (mode=%s call=%s video=%s)",
+                sname,
+                ctx.get("mode"),
+                ctx.get("wx_call_id") or ctx.get("invitation_id") or ctx.get("dial_id") or "-",
+                bool(ctx.get("video")),
+            )
+        elif sname in ("FAILED", "TIMEOUT", "CLOSED"):
             self._spawn_bg(self._handle_ntg_conn_failed(ctx, sname))
 
     async def _handle_ntg_conn_failed(self, ctx: dict[str, Any], state_name: str) -> None:
@@ -1590,8 +1605,10 @@ class VoipMixin:
         if isinstance(update, types.UpdatePhoneCallSignalingData):
             ctx = self._active_voip_call
             if ctx is not None and ctx.get("tg_call_id") == getattr(update, "phone_call_id", None) and self._ntg is not None:
-                with contextlib.suppress(Exception):
+                try:
                     await self._ntg.send_signaling_data(ctx["user_id"], bytes(update.data))
+                except Exception as e:
+                    log.warning("VoIP NTgCalls send_signaling_data failed (tg_call=%s): %s", ctx.get("tg_call_id"), e)
             return
         if not isinstance(update, types.UpdatePhoneCall):
             return
@@ -2141,6 +2158,16 @@ class VoipMixin:
                 return
             ctx["tg_call_id"] = cid
             ctx["tg_access_hash"] = chash
+            log.info(
+                "VoIP ring started (%s): call=%s tg_call=%s video=%s tg_dims=%dx%d@%d",
+                ctx.get("mode"),
+                ctx.get("wx_call_id") or ctx.get("invitation_id") or ctx.get("dial_id") or "-",
+                cid,
+                is_video,
+                vw,
+                vh,
+                vfps,
+            )
         except asyncio.CancelledError:
             if created_ntg and self._ntg is not None:
                 with contextlib.suppress(Exception):
@@ -2187,6 +2214,15 @@ class VoipMixin:
         p2p_ok = bool(getattr(inner, "p2p_allowed", True))
         await ntg.connect_p2p(uid, servers, versions, p2p_ok, _extract_custom_params(inner))
         ctx["p2p_connected"] = True
+        log.info(
+            "VoIP Telegram P2P connected (%s): tg_call=%s video=%s p2p=%s servers=%d versions=%s",
+            ctx.get("mode"),
+            ctx.get("tg_call_id"),
+            bool(ctx.get("video")),
+            p2p_ok,
+            len(servers),
+            ",".join(versions[:3]),
+        )
 
     async def _exchange_and_connect_reverse_tg_p2p(self, ctx: dict[str, Any], pcall: Any) -> None:
         ntg_mod, ntg = self._ensure_ntg()
@@ -2197,6 +2233,15 @@ class VoipMixin:
         p2p_ok = bool(getattr(pcall, "p2p_allowed", True))
         await ntg.connect_p2p(uid, servers, versions, p2p_ok, _extract_custom_params(pcall))
         ctx["p2p_connected"] = True
+        log.info(
+            "VoIP reverse Telegram P2P connected (%s): tg_call=%s video=%s p2p=%s servers=%d versions=%s",
+            ctx.get("mode"),
+            ctx.get("tg_call_id"),
+            bool(ctx.get("video")),
+            p2p_ok,
+            len(servers),
+            ",".join(versions[:3]),
+        )
 
     async def _claim_wechat_for_voip_ctx(self, ctx: dict[str, Any]) -> tuple[dict, str, bool]:
         mode = ctx.get("mode")
@@ -2206,6 +2251,13 @@ class VoipMixin:
         )
         video_capable = bool(is_video or (is_conf and ctx.get("video_capable")))
         ready_video = self._voip_ready_video_caps(conference=is_conf) if video_capable else None
+        ready_video_desc = (
+            f"tx={','.join(ready_video.get('sendCodecs') or ())} "
+            f"rx={','.join(ready_video.get('receiveCodecs') or ())} "
+            f"{ready_video.get('maxWidth')}x{ready_video.get('maxHeight')}@{ready_video.get('maxFps')}"
+            if isinstance(ready_video, dict)
+            else "none"
+        )
 
         if mode == "incoming_offer":
             entry: dict = ctx["entry"]
@@ -2224,6 +2276,13 @@ class VoipMixin:
                         readied = False
                         ctx["wx_readied"] = False
                         code = res.get("code")
+                        log.warning(
+                            "VoIP call %s scoped call.ready(offer, video=%s) failed: code=%s msg=%s",
+                            call_id,
+                            ready_video_desc,
+                            code,
+                            res.get("message") or "-",
+                        )
                         if code == "offer_expired" and entry["stage"] == "pending" and not entry["terminal"]:
                             with contextlib.suppress(asyncio.TimeoutError):
                                 await asyncio.wait_for(entry["offered_event"].wait(), timeout=2.0)
@@ -2241,6 +2300,13 @@ class VoipMixin:
                         if res.get("status") == "error":
                             readied = False
                             ctx["wx_readied"] = False
+                            log.warning(
+                                "VoIP call %s fallback call.ready(all, video=%s) failed: code=%s msg=%s",
+                                call_id,
+                                ready_video_desc,
+                                res.get("code"),
+                                res.get("message") or "-",
+                            )
                 elif ready_video is not None:
                     readied = True
                     ctx["wx_readied"] = True
@@ -2248,6 +2314,13 @@ class VoipMixin:
                     if res.get("status") == "error":
                         readied = False
                         ctx["wx_readied"] = False
+                        log.warning(
+                            "VoIP call %s offered call.ready(all, video=%s) failed: code=%s msg=%s",
+                            call_id,
+                            ready_video_desc,
+                            res.get("code"),
+                            res.get("message") or "-",
+                        )
 
                 if entry["terminal"] or entry["stage"] != "offered":
                     raise VoipCallError("来电已结束或已在其他设备处理")
@@ -2266,7 +2339,18 @@ class VoipMixin:
                 if res.get("status") == "error" and res.get("code") == "media_not_ready" and not readied:
                     readied = True
                     ctx["wx_readied"] = True
-                    await self._voip_wx_ready({"kind": "all"}, video=ready_video)
+                    ready_res = await self._voip_wx_ready({"kind": "all"}, video=ready_video)
+                    if ready_res.get("status") == "error":
+                        readied = False
+                        ctx["wx_readied"] = False
+                        log.warning(
+                            "VoIP call %s retry call.ready(all, video=%s) failed: code=%s msg=%s",
+                            call_id,
+                            ready_video_desc,
+                            ready_res.get("code"),
+                            ready_res.get("message") or "-",
+                        )
+                        raise VoipCallError(_voip_err_text(ready_res.get("code"), "接听失败"))
                     res = await self._voip_wx_command(_ans_cmd())
                 if res.get("status") == "error" and res.get("code") == "stale" and entry["stage"] == "offered":
                     res = await self._voip_wx_command(_ans_cmd())
@@ -2288,6 +2372,15 @@ class VoipMixin:
                 if entry["stage"] == "offered":
                     entry["stage"] = "connecting"
                 ctx["wx_readied"] = readied
+                log.info(
+                    "VoIP call %s claimed (incoming_offer): call_type=%s video=%s readied=%s ready_video=[%s] remote_cam=%s",
+                    call_id,
+                    entry.get("call_type"),
+                    is_video,
+                    readied,
+                    ready_video_desc,
+                    entry.get("remote_camera"),
+                )
                 return entry, owner_token, readied
             except BaseException:
                 if entry.get("claimed_by") == "voip" and not entry.get("answered_by_voip"):
@@ -2307,6 +2400,13 @@ class VoipMixin:
                 if res.get("status") == "error":
                     readied = False
                     ctx["wx_readied"] = False
+                    log.warning(
+                        "VoIP invite %s call.ready(outgoing, video=%s) failed: code=%s msg=%s",
+                        inv.get("invitation_id"),
+                        ready_video_desc,
+                        res.get("code"),
+                        res.get("message") or "-",
+                    )
                     raise VoipCallError(_voip_err_text(res.get("code"), "加入失败"))
                 res = await self._voip_wx_command(
                     {
@@ -2349,6 +2449,13 @@ class VoipMixin:
                 ctx["wx_call_id"] = call_id
                 ctx["entry"] = entry
                 ctx["wx_readied"] = readied
+                log.info(
+                    "VoIP call %s claimed (incoming_invite): video=%s video_capable=%s ready_video=[%s]",
+                    call_id,
+                    is_video,
+                    video_capable,
+                    ready_video_desc,
+                )
                 return entry, owner_token, readied
             except BaseException:
                 if inv.get("claimed_by") == "voip" and not inv.get("joined_call"):
@@ -2376,6 +2483,13 @@ class VoipMixin:
                 if res.get("status") == "error":
                     readied = False
                     ctx["wx_readied"] = False
+                    log.warning(
+                        "VoIP dial %s call.ready(outgoing, video=%s) failed: code=%s msg=%s",
+                        req.get("dial_id"),
+                        ready_video_desc,
+                        res.get("code"),
+                        res.get("message") or "-",
+                    )
                     raise VoipCallError(_voip_err_text(res.get("code"), "呼叫失败"))
                 dial_cmd: dict[str, Any] = {"type": "call.dial", "callType": ctype, "target": target}
                 if is_video:
@@ -2423,6 +2537,13 @@ class VoipMixin:
                 ctx["wx_call_id"] = call_id
                 ctx["entry"] = entry
                 ctx["wx_readied"] = readied
+                log.info(
+                    "VoIP call %s claimed (outgoing_dial): kind=%s video=%s ready_video=[%s]",
+                    call_id,
+                    "conf" if conf else "1v1",
+                    is_video,
+                    ready_video_desc,
+                )
                 return entry, owner_token, readied
             except BaseException:
                 ctx["wx_readied"] = readied
@@ -2456,6 +2577,13 @@ class VoipMixin:
         self._voip_sessions[entry["call_id"]] = sess
         ctx["media_session"] = sess
         ctx["wx_call_id"] = entry["call_id"]
+        pending_srcs = ctx.pop("pending_remote_sources", None) or []
+        need_sync = False
+        for src in pending_srcs:
+            if sess.note_remote_source_change(src):
+                need_sync = True
+        if need_sync:
+            self._spawn_bg(sess.sync_remote_controls())
         sess.task = self._spawn_bg(sess.run())
         return sess
 

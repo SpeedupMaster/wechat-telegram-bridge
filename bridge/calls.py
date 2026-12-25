@@ -459,7 +459,16 @@ class CallsMixin:
         kind = ctrl.get("kind")
         if kind == "camera" and "enabled" in ctrl:
             val = bool(ctrl["enabled"])
+            prev_cam = entry.get("remote_camera")
             entry["remote_camera"] = val
+            if prev_cam != val:
+                entry["remote_camera_at"] = time.monotonic()
+                log.info(
+                    "Call %s remote camera -> %s (participant=%s)",
+                    entry.get("call_id") or "?",
+                    val,
+                    participant_id or "-",
+                )
             if participant_id:
                 entry.setdefault("participant_cameras", {})[participant_id] = val
             if participant_id and entry.get("participants"):
@@ -471,7 +480,15 @@ class CallsMixin:
                                 entry.setdefault("participant_cameras", {})[str(key)] = val
         elif kind == "microphone" and "muted" in ctrl:
             muted = bool(ctrl["muted"])
+            prev_muted = entry.get("remote_muted")
             entry["remote_muted"] = muted
+            if prev_muted != muted:
+                log.debug(
+                    "Call %s remote muted -> %s (participant=%s)",
+                    entry.get("call_id") or "?",
+                    muted,
+                    participant_id or "-",
+                )
             if participant_id and entry.get("participants"):
                 for p in entry["participants"]:
                     if isinstance(p, dict) and participant_id in (p.get("participantId"), p.get("contactId")):
