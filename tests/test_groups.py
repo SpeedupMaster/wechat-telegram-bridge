@@ -633,7 +633,7 @@ class GroupTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("通讯录：未保存", cb2.edits[-1][0])
         self.assertIn("⭐ 保存到通讯录", self.labels(cb2.edits[-1][1]["buttons"]))
 
-    async def test_group_qr_code_button_and_command(self):
+    async def test_group_qr_code_button(self):
         card = await self.send("/group")
         await self.click(card.kwargs["buttons"], "群二维码")
         self.assertEqual(self.daemon.qr_fetches, [ROOM])
@@ -645,19 +645,11 @@ class GroupTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Book Club", qr_msg.kwargs["caption"])
         self.assertIn("7 天", qr_msg.kwargs["caption"])
 
-        # Direct /groupqr command
-        qr_cmd = await self.send("/groupqr")
-        self.assertEqual(len(self.daemon.qr_fetches), 2)
-        self.assertIsNotNone(qr_cmd.file)
-        self.assertEqual(qr_cmd.file.name, "group-qr.png")
-
-        # Error handling for both card button and command
+        # Error handling for card button
         self.b.wx._read_retry_delays = ()
         self.daemon.qr_error = (502, "group_qr_code_unavailable")
         cb_err = await self.click(card.kwargs["buttons"], "群二维码")
         self.assertIn("暂时无法获取该群二维码", cb_err.edits[-1][0])
-        cmd_err = await self.send("/groupqr")
-        self.assertIn("暂时无法获取该群二维码", cmd_err.text)
 
     async def test_group_announce_command_publish_clear_permissions_and_review(self):
         # Usage shows current announcement
@@ -903,50 +895,22 @@ class GroupTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.sleep(0.05)
         self.assertIn(leave_p2.id, self.b.bot.deleted)
 
-        # 5) Non-WebApp /groupqr deletes command immediately and auto-deletes QR photo after panel TTL.
-        self.b.store.link(ROOM, self.chat, "Book Club")
-        qr_msg = await self.send("/groupqr")
-        qr_cmd = self.msg_id
-        self.assertIn(qr_cmd, self.b.user.deleted)
-        await asyncio.sleep(0.05)
-        self.assertIn(qr_msg.id, self.b.bot.deleted)
-
-    async def test_group_pinmsg_and_pins_commands(self):
+    async def test_group_pins_card_from_group_panel(self):
         self.daemon.groups[ROOM]["ownerId"] = "wxid_me"
-        # Non-reply /pinmsg prompts user to reply
-        r0 = await self.send("/pinmsg")
-        self.assertIn("回复", r0.text)
+        self.daemon.group_pins[ROOM] = [
+            {"id": 1, "messageId": "g1", "messageType": 1, "pinnedById": "wxid_me",
+             "senderId": "wxid_bob", "serverId": "1001", "summary": "hi"},
+        ]
 
-        # Reply to a bridged message with /pinmsg pins it
-        self.b.store.map_message(self.chat, "user", 301, ROOM, "g1", "1001")
-        self.msg_id += 1
-        await self.b.on_tg_message(tg_event(self.chat, self.msg_id, "/pinmsg", reply_to=301))
-        r1 = self.b.bot.sent[-1]
-        self.assertIn("已置顶该消息到群顶部", r1.text)
-        self.assertEqual(len(self.daemon.group_pins[ROOM]), 1)
-
-        # /pins lists pinned messages and allows unpinning
-        r_pins = await self.send("/pins")
-        self.assertIn("群置顶消息", r_pins.text)
-        self.assertIn("hi", r_pins.text)
-        cb_unpin = await self.click(r_pins.kwargs["buttons"], "移除第 1 条")
+        # Open pins card from /group inline button and unpin
+        card = await self.send("/group")
+        cb_pins = await self.click(card.kwargs["buttons"], "群置顶")
+        pins_txt, pins_kw = cb_pins.edits[-1]
+        self.assertIn("群置顶消息", pins_txt)
+        self.assertIn("hi", pins_txt)
+        cb_unpin = await self.click(pins_kw["buttons"], "移除第 1 条")
         self.assertIn("已移除该条群置顶", cb_unpin.edits[-1][0])
         self.assertEqual(self.daemon.group_pins[ROOM], [])
-
-        # At 5 pins limit, /pinmsg offers inline confirm to replace earliest
-        self.daemon.group_pins[ROOM] = [
-            {"id": i, "messageId": f"m{i}", "messageType": 1, "pinnedById": "wxid_me",
-             "senderId": "wxid_bob", "serverId": str(i), "summary": f"旧置顶 {i}"}
-            for i in range(1, 6)
-        ]
-        self.msg_id += 1
-        await self.b.on_tg_message(tg_event(self.chat, self.msg_id, "/pinmsg", reply_to=301))
-        r_lim = self.b.bot.sent[-1]
-        self.assertIn("5 条上限", r_lim.text)
-        cb_rep = await self.click(r_lim.kwargs["buttons"], "替换最早置顶")
-        self.assertIn("已替换最早置顶", cb_rep.edits[-1][0])
-        self.assertEqual(len(self.daemon.group_pins[ROOM]), 5)
-        self.assertEqual(self.daemon.group_pins[ROOM][-1]["messageId"], "g1")
 
 
 if __name__ == "__main__":

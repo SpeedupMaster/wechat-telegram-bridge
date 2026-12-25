@@ -526,10 +526,6 @@ class MomentsHiddenWithoutWebAppTests(unittest.IsolatedAsyncioTestCase):
         card = self.b.bot.sent[-1]
         labels = [b.text for row in card.kwargs["buttons"] for b in row]
         self.assertNotIn("📸 朋友圈", labels)
-
-        # Manual /pyq inside bridged chat tells user WEB_APP_URL is required (and never fetches feed)
-        await self.b.on_tg_message(tg_event(-600, 83, "/pyq"))
-        self.assertIn("WEB_APP_URL", self.b.bot.sent[-1].text)
         self.assertEqual(self.daemon.calls, [])
 
     async def test_moments_hidden_without_web_app_and_unbound_oa_topic(self):
@@ -716,23 +712,12 @@ class MomentsMiniAppTests(unittest.IsolatedAsyncioTestCase):
         await self.b.on_bot_command(SimpleNamespace(sender_id=999, raw_text=text, reply=reply))
         return box[-1]
 
-    async def test_moments_commands_only_show_mini_app_buttons_and_register_menus(self):
-        # Group menu includes /moments when WEB_APP_URL is configured; private menu omits /moments
+    async def test_moments_omitted_from_bot_command_menus(self):
+        # Neither private nor group slash menus include /moments
         await self.b.sync_bot_commands()
         scopes = {s: [c for c, _ in cmds] for s, cmds in self.b.bot.commands}
         self.assertNotIn("moments", scopes[types.BotCommandScopeUsers])
-        self.assertIn("moments", scopes[types.BotCommandScopeChats])
-
-        # Direct bridged chat /moments -> single friend Mini App button; group chat refused
-        await self.b.on_tg_message(tg_event(-600, 11, "/moments"))
-        direct_msg = self.b.bot.sent[-1]
-        self.assertEqual(len(direct_msg.kwargs["buttons"]), 1)
-        self.assertEqual(direct_msg.kwargs["buttons"][0][0].text, "小王的朋友圈")
-        self.assertEqual(_btn_url(direct_msg.kwargs["buttons"][0][0]), f"https://t.me/mybot/app?startapp=m_a_{BOB}")
-
-        await self.b.on_tg_message(tg_event(-602, 12, "/moments"))
-        self.assertIn("微信群聊", self.b.bot.sent[-1].text)
-        self.assertNotIn("私聊机器人发送", self.b.bot.sent[-1].text)
+        self.assertNotIn("moments", scopes[types.BotCommandScopeChats])
         self.assertEqual(self.daemon.calls, [])
 
     async def test_moments_mini_app_links_auth_data_avatar_and_range_media(self):
@@ -1673,15 +1658,12 @@ class MomentsMiniAppTests(unittest.IsolatedAsyncioTestCase):
             v44 = await r.json()
         ticket = v44["ticket"]
 
-        # 2) Entry 1A: bridged chat `/pyq https://... 配文` creates a share draft Mini App button
-        await self.b.on_tg_message(tg_event(-600, 500, "/pyq https://example.com/post 好文推荐"))
-        url_msg = self.b.bot.sent[-1]
-        txt_url, kw_url = url_msg.text, url_msg.kwargs
-        self.assertIn("https://example.com/post", txt_url)
-        share_btn_url = _btn_url(kw_url["buttons"][0][0])
-        self.assertIsNotNone(share_btn_url)
+        # 2) Entry 1A: share draft created for URL + caption opens in Moments Mini App shell
+        did1 = self.b.web_app.create_moments_share_draft(
+            url="https://example.com/post", text="好文推荐", auto_resolve=True,
+        )
+        share_btn_url = self.b.web_app.moments_share_link(did1)
         self.assertIn("?startapp=m_s_", share_btn_url)
-        did1 = share_btn_url.split("?startapp=m_s_", 1)[1]
 
         async with self.http.get(f"{self.base}/?tgWebAppStartParam=m_s_{did1}") as r:
             self.assertEqual(r.status, 200)
@@ -1694,19 +1676,15 @@ class MomentsMiniAppTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(d_draft1["shareDraft"]["text"], "好文推荐")
         self.assertTrue(d_draft1["shareDraft"]["autoResolve"])
 
-        # 3) Entry 1B: replying `/pyq` to a WeChat OA article message in a GROUP chat
-        self.daemon.add_message(
-            "wx_art_1", ROOM, "[Link] 深度好文", type_=49, appMessageType=5, server="8801",
-            link={"title": "深度好文", "url": "https://mp.weixin.qq.com/s/abc123", "sourceName": "技术周刊"},
+        # 3) Entry 1B: OA article share draft with embedded cover bytes
+        did_art = self.b.web_app.create_moments_share_draft(
+            url="https://mp.weixin.qq.com/s/abc123",
+            title="深度好文",
+            account_name="技术周刊",
+            cover_bytes=AVATAR,
+            text="强烈推荐",
+            auto_resolve=False,
         )
-        self.b.store.map_message(-602, "user", 501, ROOM, "wx_art_1", "8801")
-        with patch.object(self.b.wx, "download_link_thumbnail", return_value=AVATAR):
-            await self.b.on_tg_message(tg_event(-602, 502, "/pyq 强烈推荐", reply_to=501))
-        reply_msg = self.b.bot.sent[-1]
-        self.assertIn("深度好文", reply_msg.text)
-        btn_art_url = _btn_url(reply_msg.kwargs["buttons"][0][0])
-        self.assertIn("?startapp=m_s_", btn_art_url)
-        did_art = btn_art_url.split("?startapp=m_s_", 1)[1]
 
         async with self.http.post(f"{self.base}/moments/s_{did_art}/data", json={"initData": owner_init}) as r:
             self.assertEqual(r.status, 200)
@@ -1755,12 +1733,6 @@ class MomentsMiniAppTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(last_post[2]["content"]["title"], "深度好文")
         self.assertEqual(last_post[2]["content"]["accountName"], "技术周刊")
         self.assertTrue(last_post[2]["content"]["cover"]["source"].startswith("up_"))
-
-        # Replying `/pyq` to a plain message without a URL returns a clear guidance message
-        self.daemon.add_message("wx_plain_1", ROOM, "今天吃什么", type_=1, server="8802")
-        self.b.store.map_message(-602, "user", 503, ROOM, "wx_plain_1", "8802")
-        await self.b.on_tg_message(tg_event(-602, 504, "/pyq", reply_to=503))
-        self.assertIn("不包含可分享的网页或公众号文章链接", self.b.bot.sent[-1].text)
 
         # 4) Entry 2: resolve_link SSRF guard rejects private/loopback/metadata hosts
         for bad_url in (

@@ -444,11 +444,20 @@ class CommandAndPickerTests(BridgeTestMixin, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.b.store.thread_for_chat(-999), "wxid_charlie")
 
     async def test_removed_private_commands_are_ignored_and_not_in_menus(self):
-        from bridge.formatting import PRIVATE_BOT_COMMANDS, WEBAPP_PRIVATE_BOT_COMMANDS
+        from bridge.formatting import (
+            GROUP_BOT_COMMANDS,
+            PRIVATE_BOT_COMMANDS,
+            WEBAPP_GROUP_BOT_COMMANDS,
+            WEBAPP_PRIVATE_BOT_COMMANDS,
+        )
 
-        removed_menu = {"contacts", "moments", "find", "open", "requests", "transfers", "labels", "newgroup"}
-        self.assertTrue(removed_menu.isdisjoint({c for c, _ in PRIVATE_BOT_COMMANDS}))
-        self.assertTrue(removed_menu.isdisjoint({c for c, _ in WEBAPP_PRIVATE_BOT_COMMANDS}))
+        removed_priv = {"contacts", "moments", "find", "open", "requests", "transfers", "labels", "newgroup"}
+        self.assertTrue(removed_priv.isdisjoint({c for c, _ in PRIVATE_BOT_COMMANDS}))
+        self.assertTrue(removed_priv.isdisjoint({c for c, _ in WEBAPP_PRIVATE_BOT_COMMANDS}))
+
+        removed_grp = {"labels", "moments", "pinmsg", "pins", "groupqr"}
+        self.assertTrue(removed_grp.isdisjoint({c for c, _ in GROUP_BOT_COMMANDS}))
+        self.assertTrue(removed_grp.isdisjoint({c for c, _ in WEBAPP_GROUP_BOT_COMMANDS}))
 
         self.b.tg_ready.set()
         self.b.owner_id = 999
@@ -483,6 +492,24 @@ class CommandAndPickerTests(BridgeTestMixin, unittest.IsolatedAsyncioTestCase):
             await self.b.on_bot_private(ev)
         self.assertEqual(boxes, [])
         self.assertEqual(self.b.user.created, [])
+
+        # Removed bridged-chat commands are not intercepted as commands in unbound OA forum topics
+        self.b.oa_forum_chat = -1009999999
+        sent_before = len(self.b.bot.sent)
+        for idx, raw in enumerate(("/labels", "/moments", "/pyq", "/pinmsg", "/pins", "/groupqr"), start=1):
+            ev = SimpleNamespace(
+                chat_id=-1009999999,
+                sender_id=999,
+                message=SimpleNamespace(
+                    id=500 + idx,
+                    message=raw,
+                    action=None,
+                    via_bot_id=None,
+                    reply_to=SimpleNamespace(forum_topic=True, reply_to_top_id=77, reply_to_msg_id=77),
+                ),
+            )
+            await self.b.on_forum_message(ev)
+        self.assertEqual(len(self.b.bot.sent), sent_before)
 
     @staticmethod
     def _btn_data(btn):

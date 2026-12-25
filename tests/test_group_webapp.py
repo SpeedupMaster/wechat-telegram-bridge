@@ -624,7 +624,7 @@ class GroupMiniAppTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.b._panel_notice_ttl, 60.0)
         self.b._panel_notice_ttl = 0.01
         for i, cmd_text in enumerate(
-            ("/group", "/info", "/groupname", "/myname", "/announce", "/groupqr", "/invite", "/kick", "/remark"),
+            ("/group", "/info", "/groupname", "/myname", "/announce", "/invite", "/kick", "/remark"),
             start=801,
         ):
             await self.b.on_tg_message(tg_event(-700, i, cmd_text))
@@ -782,13 +782,6 @@ class GroupMiniAppTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(uns.get("unsupported"))
         self.assertEqual(uns["items"], [])
         self.daemon.pin_error = None
-
-        # /pins in WebApp mode opens Mini App pins tab
-        await self.b.on_tg_message(tg_event(-700, 912, "/pins"))
-        pins_btn = self.b.bot.sent[-1].kwargs["buttons"][0][0]
-        self.assertEqual(pins_btn.text, "群置顶消息")
-        pins_eid = _btn_url(pins_btn).split("?startapp=g_", 1)[1]
-        self.assertEqual(self.b.web_app._resolve_group_entry(pins_eid), (ROOM, "pins"))
 
         # WeCom group hides admins, join approval & pins
         async with self.http.post(f"{self.base}/group/i_88/data", json={"initData": owner_init}) as r:

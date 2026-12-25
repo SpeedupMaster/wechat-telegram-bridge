@@ -551,7 +551,7 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
         self._orphan_invite_results: dict[str, list[dict]] = {}  # call_id -> invitation results seen before the call
         self._self_wxid: str = self.store.get("self_wxid") or ""
         self._group_picks: dict[str, dict] = {}  # pick id -> /invite or /kick member picker
-        self._label_picks: dict[str, dict] = {}  # pick id -> /contact or /labels contact label editor
+        self._label_picks: dict[str, dict] = {}  # pick id -> /contact label editor
         self._fav_sessions: dict[str, dict] = {}  # sid -> /fav cursor pagination state
         self._fav_tag_picks: dict[str, dict] = {}  # pid -> /fav item tag editor
         self._moment_notices_read_up_to: int = 0  # latest Unix cutoff from `moment_notice.read` (v4.5.0+)
@@ -638,8 +638,7 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
         if self.web_app is not None:
             private, group = WEBAPP_PRIVATE_BOT_COMMANDS, WEBAPP_GROUP_BOT_COMMANDS
         else:
-            private = PRIVATE_BOT_COMMANDS
-            group = [item for item in GROUP_BOT_COMMANDS if item[0] != "moments"]
+            private, group = PRIVATE_BOT_COMMANDS, GROUP_BOT_COMMANDS
         scopes = [
             (types.BotCommandScopeDefault(), private),
             (types.BotCommandScopeUsers(), private),
@@ -4150,17 +4149,6 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
                     chat_id, await self._bot_reply_id(chat_id, msg.id), thread_id, arg, cmd_msg_id=msg.id,
                 )
                 return
-            if cmd_name == "/labels":
-                await self.cmd_chat_labels(
-                    chat_id, await self._bot_reply_id(chat_id, msg.id), thread_id, cmd_msg_id=msg.id,
-                )
-                return
-            if cmd_name in ("/moments", "/pyq"):
-                await self.cmd_chat_moments(
-                    chat_id, await self._bot_reply_id(chat_id, msg.id), thread_id,
-                    msg=msg, arg=arg, tg_side=tg_side,
-                )
-                return
             if cmd_name == "/transfers":
                 await self.cmd_chat_transfers(
                     chat_id, await self._bot_reply_id(chat_id, msg.id), thread_id, arg.strip(), cmd_msg_id=msg.id,
@@ -4223,7 +4211,6 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
                 await self.on_group_command(
                     chat_id, await self._bot_reply_id(chat_id, msg.id), thread_id,
                     cmd_name, arg.strip(), cmd_msg_id=msg.id,
-                    reply_msg_id=_reply_target(msg), tg_side=tg_side,
                 )
                 return
             if cmd_name in ("/members", "/at"):

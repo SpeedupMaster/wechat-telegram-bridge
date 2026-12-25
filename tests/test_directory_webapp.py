@@ -518,7 +518,7 @@ class DirectoryMiniAppTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             grp,
             [
-                "info", "moments", "members", "call", "recall", "pinmsg", "pat", "card", "jielong",
+                "info", "members", "call", "recall", "pat", "card", "jielong",
                 "transfers", "wx", "rename", "avatar", "link", "unlink", "oaforum", "help",
             ],
         )
@@ -527,7 +527,7 @@ class DirectoryMiniAppTests(unittest.IsolatedAsyncioTestCase):
         ):
             self.assertNotIn(hidden_priv, priv)
         for hidden_grp in (
-            "contact", "group", "remark", "labels", "announce", "groupqr",
+            "contact", "group", "remark", "labels", "moments", "pinmsg", "pins", "announce", "groupqr",
             "invite", "kick", "groupname", "myname", "mute", "unmute", "pin", "unpin", "leave",
         ):
             self.assertNotIn(hidden_grp, grp)
@@ -543,7 +543,9 @@ class DirectoryMiniAppTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("<code>/groupqr</code>", format_help(GROUP_HELP, web_app=True))
         self.assertNotIn("<code>/pin</code>", format_help(GROUP_HELP, web_app=True))
         self.assertNotIn("<code>/unpin</code>", format_help(GROUP_HELP, web_app=True))
-        self.assertIn("<code>/groupqr</code>", format_help(GROUP_HELP, web_app=False))
+        self.assertNotIn("<code>/groupqr</code>", format_help(GROUP_HELP, web_app=False))
+        self.assertNotIn("<code>/pinmsg</code>", format_help(GROUP_HELP, web_app=False))
+        self.assertNotIn("<code>/labels</code>", format_help(GROUP_HELP, web_app=False))
         self.assertIn("<code>/pin</code>", format_help(GROUP_HELP, web_app=False))
         self.assertIn("<code>/unpin</code>", format_help(GROUP_HELP, web_app=False))
         self.assertNotIn("<code>/contacts</code>", format_help(HELP, web_app=True))
@@ -579,7 +581,6 @@ class DirectoryMiniAppTests(unittest.IsolatedAsyncioTestCase):
 
         for mid, cmd, btn_label, expected_tab in (
             (24, "/announce", "群公告", "announcement"),
-            (25, "/groupqr", "群二维码", "qr"),
             (26, "/invite", "邀请成员", "invite"),
             (27, "/kick", "移出成员", "kick"),
             (28, "/groupname", "群聊管理", ""),

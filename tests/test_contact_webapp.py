@@ -244,8 +244,8 @@ class ContactMiniAppTests(unittest.IsolatedAsyncioTestCase):
         self.b.store.db.close()
         self.tmp.cleanup()
 
-    async def test_contact_and_labels_commands_send_compact_mini_app_buttons(self):
-        # /contact and /info match /moments prompt text and single-button layout
+    async def test_contact_commands_send_compact_mini_app_buttons(self):
+        # /contact and /info render a single Mini App button
         for cmd in ("/contact", "/info"):
             await self.b.on_tg_message(tg_event(-600, 10, cmd))
             msg = self.b.bot.sent[-1]
@@ -256,14 +256,6 @@ class ContactMiniAppTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(btn.text, "好友资料")
             self.assertEqual(_btn_url(btn), f"https://t.me/mybot/app?startapp=c_u_{BOB}")
         self.assertEqual(self.daemon.calls, [])
-
-        # /labels inside bridged friend chat opens directly to the label editor tab
-        await self.b.on_tg_message(tg_event(-600, 11, "/labels"))
-        lbl_msg = self.b.bot.sent[-1]
-        self.assertEqual(lbl_msg.text, _MOMENTS_OPEN_PROMPT)
-        self.assertEqual(len(lbl_msg.kwargs["buttons"]), 1)
-        self.assertEqual(lbl_msg.kwargs["buttons"][0][0].text, "编辑标签")
-        self.assertEqual(_btn_url(lbl_msg.kwargs["buttons"][0][0]), f"https://t.me/mybot/app?startapp=c_l_{BOB}")
 
         # OpenIM contact with "@" uses opaque x_<hex> token
         await self.b.on_tg_message(tg_event(-601, 12, "/contact"))
@@ -276,10 +268,6 @@ class ContactMiniAppTests(unittest.IsolatedAsyncioTestCase):
         # Group chats still refused cleanly
         await self.b.on_tg_message(tg_event(-602, 13, "/contact"))
         self.assertIn("微信群聊", self.b.bot.sent[-1].text)
-        self.assertIsNone(self.b.bot.sent[-1].kwargs.get("buttons"))
-
-        await self.b.on_tg_message(tg_event(-602, 14, "/labels"))
-        self.assertIn("微信群不支持联系人标签", self.b.bot.sent[-1].text)
         self.assertIsNone(self.b.bot.sent[-1].kwargs.get("buttons"))
 
     async def test_shell_auth_avatar_and_signed_browser_mode(self):
@@ -1398,10 +1386,10 @@ class ContactMiniAppTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn(needle, html_src)
         self.assertNotIn("backdrop-filter", html_src)
 
-    async def test_contact_and_moments_miniapp_entry_cards_auto_cleanup_after_60s(self):
+    async def test_contact_miniapp_entry_cards_auto_cleanup_after_60s(self):
         self.assertEqual(self.b._panel_notice_ttl, 60.0)
         self.b._panel_notice_ttl = 0.01
-        for i, cmd_text in enumerate(("/info", "/contact", "/remark", "/labels", "/moments", "/pyq"), start=901):
+        for i, cmd_text in enumerate(("/info", "/contact", "/remark"), start=901):
             await self.b.on_tg_message(tg_event(-600, i, cmd_text))
             card = self.b.bot.sent[-1]
             self.assertIn(i, self.b.user.deleted, f"cmd should be deleted for {cmd_text}")

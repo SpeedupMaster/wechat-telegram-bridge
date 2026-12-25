@@ -122,9 +122,7 @@ class CommandsMixin:
         elif cmd_name in ("/wx", "/unlink", "/members", "/at", "/recall", "/rename", "/title", "/avatar",
                           "/contact", "/info", "/card", "/sharecard",
                           "/pat", "/jielong",
-                          "/call", "/remark", "/labels", "/transfers", *GROUP_COMMANDS) or (
-            self.web_app is not None and cmd_name in ("/moments", "/pyq")
-        ):
+                          "/call", "/remark", "/transfers", *GROUP_COMMANDS):
             await self._send_group_notice(event.chat_id, msg.id,
                                           "这个话题还没有绑定公众号/服务号会话，发送 <code>/link</code> 绑定。")
 

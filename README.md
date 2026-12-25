@@ -151,7 +151,7 @@ flowchart LR
     </td>
     <td valign="top">
       • 成员网格展示（群主/管理员标识），点成员直达好友资料，支持邀请/移出成员、<b>群管理员与群聊邀请确认</b>（需 <code>agent-wechat >= 4.15.0</code>）<br />
-      • 一键改群名、群备注与我的群昵称，实时生成群二维码、发布群公告、<b>群置顶消息</b>（<code>/pinmsg</code> / <code>/pins</code>）与折叠/退群
+      • 一键改群名、群备注与我的群昵称，实时生成群二维码、发布群公告、<b>群置顶消息</b>与折叠/退群
     </td>
     <td valign="top">
       • 仿微信灰底白卡布局，支持分类横条、全文搜索、空间用量与媒体缩略图预览<br />
@@ -319,7 +319,6 @@ docker compose logs telegram-bridge | grep "PAIRING CODE"
 | `/oaforum [off]` | 话题超级群 | 将当前开启了话题的超级群设为 **公众号/服务号专用话题群**（`off` 取消） |
 | `/contact` | 好友会话 | 打开 **好友资料 Mini App**（备注、标签、星标、黑名单、朋友圈权限、发起 VoIP 通话，别名 `/info`） |
 | `/group` | 微信群 | 打开 **群管理 Mini App**（成员网格、群二维码、群公告、群备注、邀请/踢人、退群，别名 `/groupinfo`） |
-| `/moments` | 好友会话 | 打开当前好友的朋友圈相册，或回复链接/文章转发到朋友圈（别名 `/pyq`） |
 | `/status` | 私聊 | 查看运行时长、收发统计、绑定会话数、微信在线态与待处理请求/转账数 |
 
 <details>
@@ -357,13 +356,9 @@ docker compose logs telegram-bridge | grep "PAIRING CODE"
 | `/jielong [标题 \| 第一条]` | 微信群 | 发起群接龙；回复接龙发 `/jielong 内容` 或点「➕ 参与接龙」按钮参与 |
 | `/fav [add 文字]` | 通用 | 回复消息收藏到微信收藏夹，或直接新建文字收藏 |
 | `/remark [新备注]` | 通用 | 修改好友备注或群私有备注（`/remark -` 清除，留空查看） |
-| `/labels` | 好友 | 快速编辑该好友的微信标签 |
-| `/moments` | 好友 | 在 Mini App 中打开该好友的朋友圈（别名 `/pyq`） |
 | `/transfers [in \| out \| all]` | 通用 | 查看当前会话（或全部会话）待处理微信转账 |
 | `/members [关键词]` | 微信群 | 列出群成员，点代码块即可复制 `@名字`（别名 `/at`） |
 | `/announce [内容]` | 微信群 | 发布纯文本群公告（`/announce -` 清空，仅群主/管理员） |
-| `/pinmsg` / `/pins` | 微信群 | 回复群消息置顶到微信群顶部（最多 5 条） / 查看与管理群置顶消息（需 `agent-wechat >= 4.15.0`） |
-| `/groupqr` | 微信群 | 实时获取群邀请二维码（约 7 天有效，不落盘） |
 | `/groupname 新群名` | 微信群 | 修改微信群名（所有人可见） |
 | `/myname [昵称]` | 微信群 | 修改我在本群的群昵称（`/myname -` 清除） |
 | `/invite` / `/kick [关键词]` | 微信群 | 勾选好友邀请进群 / 移出群成员（移出需群主/管理员） |
@@ -519,7 +514,7 @@ python -m unittest discover -s tests -t . -v   # 运行离线单元测试套件
 │   ├── groups.py          # 微信群资料、公告、二维码、备注、成员管理与退群
 │   ├── labels.py / regions.py  # 微信联系人标签编辑与地区字典
 │   ├── favorites.py       # 微信收藏夹 /fav 浏览、搜索、新增与标签编辑
-│   ├── moments.py         # 微信朋友圈群内入口与实时互动通知
+│   ├── moments.py         # 微信朋友圈实时互动通知与共享辅助
 │   ├── transfers.py / red_packets.py  # 微信转账二次确认收退与红包拆取/详情
 │   ├── outbox.py          # Telegram 不可达期间的本地 SQLite 持久化待补发队列
 │   ├── stickers.py        # 贴纸与微信原生表情（含 WXGF v0–v5 动图）双向转换

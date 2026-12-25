@@ -6,7 +6,7 @@ import secrets
 
 from telethon import Button
 
-from .contacts import _CONTACT_OPEN_PROMPT, _esc, friendly, op_error
+from .contacts import _esc, friendly, op_error
 from .formatting import _is_openim, _short
 from .wechat import OP_OK, WeChatError, is_group_id
 
@@ -59,16 +59,12 @@ class LabelsMixin:
         return pid
 
     async def _build_contact_label_picker(
-        self, wx_id: str, *, from_card: bool = True, note: str = "",
-        chat_id: int | None = None, cmd_msg: int | None = None,
+        self, wx_id: str, *, note: str = "",
     ) -> tuple[str, list | None]:
         if is_group_id(wx_id):
             return "👥 微信群不支持联系人标签。", None
         if _is_openim(wx_id):
-            buttons = (
-                [[Button.inline("↩️ 返回资料卡", self._make_ui_token({"action": "ct_refresh", "wx_id": wx_id}))]]
-                if from_card else None
-            )
+            buttons = [[Button.inline("↩️ 返回资料卡", self._make_ui_token({"action": "ct_refresh", "wx_id": wx_id}))]]
             return f"⚠️ {_esc(friendly('wecom_labels_unsupported'))}。", buttons
         contact = await self.wx.contact(wx_id)
         name = contact.get("displayName") or contact.get("remark") or contact.get("nickname") or wx_id
@@ -76,10 +72,7 @@ class LabelsMixin:
         version = str(contact.get("privacyVersion") or "")
         if relation == "non_contact" or not version:
             why = friendly(contact.get("privacyUnavailable")) if contact.get("privacyUnavailable") else "暂不支持修改该联系人的标签"
-            buttons = (
-                [[Button.inline("↩️ 返回资料卡", self._make_ui_token({"action": "ct_refresh", "wx_id": wx_id}))]]
-                if from_card else None
-            )
+            buttons = [[Button.inline("↩️ 返回资料卡", self._make_ui_token({"action": "ct_refresh", "wx_id": wx_id}))]]
             return f"⚠️ 无法编辑 <b>{_esc(name)}</b> 的标签：{_esc(why)}。", buttons
 
         lbl_data = await self.wx.contact_labels()
@@ -100,36 +93,22 @@ class LabelsMixin:
             "initial": set(current_ids),
             "page": 0,
             "refresh_pending": bool(lbl_data.get("refreshPending")),
-            "from_card": from_card,
-            "chat_id": chat_id,
-            "cmd_msg": cmd_msg,
         })
         return self._render_label_picker(pid, note=note)
 
     def _render_label_picker(self, pid: str, *, note: str = "") -> tuple[str, list | None]:
         st = self._label_picks.get(pid)
         if not st:
-            return "编辑界面已过期，请重新发送 <code>/contact</code> 或 <code>/labels</code>。", None
+            return "编辑界面已过期，请重新发送 <code>/contact</code>。", None
         wx_id = st["wx_id"]
         name = st["name"]
         all_labels: list[dict] = st["labels"]
         selected: set[int] = st["selected"]
-        from_card: bool = bool(st.get("from_card"))
 
         def tok(action: str, **kw) -> bytes:
             return self._make_ui_token({"action": action, "pid": pid, **kw})
 
-        cancel_payload: dict = {"action": "cancel"}
-        if st.get("chat_id") is not None:
-            cancel_payload["chat_id"] = st["chat_id"]
-            cancel_payload["in_group"] = True
-        if st.get("cmd_msg") is not None:
-            cancel_payload["cmd_msg"] = st["cmd_msg"]
-        back_btn = (
-            Button.inline("↩️ 返回资料卡", self._make_ui_token({"action": "ct_refresh", "wx_id": wx_id}))
-            if from_card
-            else Button.inline("❌ 取消", self._make_ui_token(cancel_payload))
-        )
+        back_btn = Button.inline("↩️ 返回资料卡", self._make_ui_token({"action": "ct_refresh", "wx_id": wx_id}))
 
         if not all_labels:
             lines = [f"🏷 <b>编辑好友标签 · {_esc(name)}</b>", ""]
@@ -188,42 +167,6 @@ class LabelsMixin:
         buttons.append([Button.inline("🔄 刷新标签", tok("lb_pick_refresh")), back_btn])
         return "\n".join(lines), buttons
 
-    # --- commands -----------------------------------------------------------------
-    async def cmd_chat_labels(
-        self, chat_id: int, reply_to: int | None, wx_id: str, *, cmd_msg_id: int | None = None,
-    ) -> None:
-        """`/labels` inside a bridged chat: open the contact's label editor directly."""
-        async def say(text: str, buttons=None) -> None:
-            await self.bot.send_message(
-                chat_id, text, parse_mode="html", buttons=buttons, reply_to=reply_to, link_preview=False,
-            )
-
-        if not self.wx_ready:
-            await say("🔐 微信尚未登录，登录后再管理好友标签。")
-            return
-        if is_group_id(wx_id):
-            await say("👥 微信群不支持联系人标签，请在好友单聊里使用。")
-            return
-        if _is_openim(wx_id):
-            await say(f"🏢 {_esc(friendly('wecom_labels_unsupported'))}。")
-            return
-        if (wa := getattr(self, "web_app", None)) is not None:
-            wa.maybe_prewarm_contact(wx_id)
-            await self._reply_and_cleanup_cmd(
-                chat_id, wx_id, cmd_msg_id, _CONTACT_OPEN_PROMPT,
-                parse_mode="html", buttons=[[Button.url("编辑标签", wa.contact_link(wx_id, tab="labels"))]],
-                link_preview=False, delay=self._panel_notice_ttl, label="/labels miniapp",
-            )
-            return
-        try:
-            text, buttons = await self._build_contact_label_picker(
-                wx_id, from_card=False, chat_id=chat_id, cmd_msg=cmd_msg_id,
-            )
-        except WeChatError as e:
-            await say(f"⚠️ 读取联系人标签失败：{_esc(friendly(e.code))}")
-            return
-        await say(text, buttons)
-
     # --- UI callbacks (`lb_*`) ----------------------------------------------------
     async def on_label_ui(self, event, payload: dict) -> None:
         if not self.wx_ready:
@@ -253,7 +196,7 @@ class LabelsMixin:
 
     async def _ui_lb_open(self, event, p: dict) -> None:
         await event.answer()
-        text, buttons = await self._build_contact_label_picker(p["wx_id"], from_card=True)
+        text, buttons = await self._build_contact_label_picker(p["wx_id"])
         await self._edit_ui_msg(event, text, buttons)
 
     async def _ui_lb_pick_toggle(self, event, p: dict) -> None:
@@ -261,7 +204,7 @@ class LabelsMixin:
         pid = p.get("pid") or ""
         st = self._label_picks.get(pid)
         if not st:
-            await self._edit_ui_msg(event, "编辑界面已过期，请重新发送 <code>/contact</code> 或 <code>/labels</code>。")
+            await self._edit_ui_msg(event, "编辑界面已过期，请重新发送 <code>/contact</code>。")
             return
         lid = int(p["lid"])
         sel: set[int] = st["selected"]
@@ -277,7 +220,7 @@ class LabelsMixin:
         pid = p.get("pid") or ""
         st = self._label_picks.get(pid)
         if not st:
-            await self._edit_ui_msg(event, "编辑界面已过期，请重新发送 <code>/contact</code> 或 <code>/labels</code>。")
+            await self._edit_ui_msg(event, "编辑界面已过期，请重新发送 <code>/contact</code>。")
             return
         st["page"] = int(p.get("page") or 0)
         text, buttons = self._render_label_picker(pid)
@@ -288,7 +231,7 @@ class LabelsMixin:
         pid = p.get("pid") or ""
         st = self._label_picks.get(pid)
         if not st:
-            await self._edit_ui_msg(event, "编辑界面已过期，请重新发送 <code>/contact</code> 或 <code>/labels</code>。")
+            await self._edit_ui_msg(event, "编辑界面已过期，请重新发送 <code>/contact</code>。")
             return
         st["selected"].clear()
         text, buttons = self._render_label_picker(pid)
@@ -299,7 +242,7 @@ class LabelsMixin:
         pid = p.get("pid") or ""
         st = self._label_picks.get(pid)
         if not st:
-            await self._edit_ui_msg(event, "编辑界面已过期，请重新发送 <code>/contact</code> 或 <code>/labels</code>。")
+            await self._edit_ui_msg(event, "编辑界面已过期，请重新发送 <code>/contact</code>。")
             return
         note = ""
         try:
@@ -324,7 +267,7 @@ class LabelsMixin:
         st = self._label_picks.get(pid)
         if not st:
             await event.answer("按钮已过期", alert=True)
-            await self._edit_ui_msg(event, "编辑界面已过期，请重新发送 <code>/contact</code> 或 <code>/labels</code>。")
+            await self._edit_ui_msg(event, "编辑界面已过期，请重新发送 <code>/contact</code>。")
             return
         wx_id = st["wx_id"]
         selected: set[int] = st["selected"]
@@ -333,19 +276,6 @@ class LabelsMixin:
         if selected == initial:
             self._label_picks.pop(pid, None)
             await event.answer("标签没有变化")
-            if not st.get("from_card"):
-                cb_chat = st.get("chat_id") or getattr(event, "chat_id", None)
-                cb_mid = (
-                    getattr(event, "message_id", None)
-                    or getattr(event, "msg_id", None)
-                    or getattr(getattr(event, "original_update", None), "msg_id", None)
-                )
-                if st.get("cmd_msg") is not None and isinstance(cb_chat, int):
-                    await self._delete_cmd_msg(cb_chat, st["cmd_msg"])
-                await self._edit_ui_msg(event, "ℹ️ 好友标签没有变化")
-                if isinstance(cb_chat, int) and isinstance(cb_mid, int):
-                    self._schedule_delete_notice(cb_chat, cb_mid, self._cmd_notice_ttl, label="/labels reply")
-                return
             text, buttons = await self.contact_card(wx_id, note="ℹ️ 好友标签没有变化")
             await self._edit_ui_msg(event, text, buttons)
             return
@@ -398,18 +328,5 @@ class LabelsMixin:
             note = f"✅ 已更新好友标签：{names}"
         else:
             note = "✅ 已清空好友标签"
-        if not st.get("from_card"):
-            cb_chat = st.get("chat_id") or getattr(event, "chat_id", None)
-            cb_mid = (
-                getattr(event, "message_id", None)
-                or getattr(event, "msg_id", None)
-                or getattr(getattr(event, "original_update", None), "msg_id", None)
-            )
-            if st.get("cmd_msg") is not None and isinstance(cb_chat, int):
-                await self._delete_cmd_msg(cb_chat, st["cmd_msg"])
-            await self._edit_ui_msg(event, note)
-            if isinstance(cb_chat, int) and isinstance(cb_mid, int):
-                self._schedule_delete_notice(cb_chat, cb_mid, self._cmd_notice_ttl, label="/labels reply")
-            return
         text, buttons = await self.contact_card(wx_id, note=note, labels_override=saved_labels)
         await self._edit_ui_msg(event, text, buttons)

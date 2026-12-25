@@ -232,7 +232,6 @@ HELP = (
     "<blockquote expandable><b>资料与会话</b>\n"
     "• <code>/contact</code>（<code>/info</code>）— 好友资料、标签与朋友圈权限\n"
     "• <code>/remark</code> 新备注 — 修改好友或群私有备注（<code>-</code> 清除）\n"
-    "• <code>/labels</code> — 编辑当前好友的微信标签（单聊）\n"
     "• <code>/wx</code> — 查看当前群对应的微信会话\n\n"
     "<b>互动与消息</b>\n"
     "• <code>/call</code> [成员] — 发起语音/视频通话或群通话\n"
@@ -241,13 +240,11 @@ HELP = (
     "• <code>/card</code>（<code>/sharecard</code>）[关键词 | me] — 发送微信名片\n"
     "• <code>/jielong</code> 标题 | 第一条 — 发起或参与微信群接龙\n"
     "• <code>/fav</code> — 回复消息收藏（或 <code>/fav add 文字</code> 新建）\n"
-    "• <code>/pinmsg</code> — 回复群消息置顶到微信群顶部（<code>/pins</code> 查看置顶）\n"
     "• <code>/transfers</code> [in | out | all] — 查看当前会话待处理转账\n"
     "• <code>/recall</code> — 回复自己发的消息撤回（普通消息 2 分钟、文件 3 小时）\n\n"
     "<b>微信群与会话设置</b>\n"
     "• <code>/group</code> — 群资料与管理面板（免打扰、二维码、邀人/踢人、退群等）\n"
     "• <code>/announce</code> 内容 — 发布或清空群公告（<code>-</code> 清空，仅群主/管理员）\n"
-    "• <code>/groupqr</code> — 获取当前微信群邀请二维码\n"
     "• <code>/invite</code> · <code>/kick</code> [关键词] — 邀请好友进群 / 移出群成员\n"
     "• <code>/groupname</code> 群名 · <code>/myname</code> 昵称 — 改群名 / 我的群昵称\n"
     "• <code>/mute</code> · <code>/unmute</code> — 免打扰；<code>/pin</code> · <code>/unpin</code> — 置顶；"
@@ -268,7 +265,6 @@ GROUP_HELP = (
     "<b>资料与会话</b>\n"
     "• <code>/contact</code>（<code>/info</code>）— 好友资料、标签与朋友圈权限\n"
     "• <code>/remark</code> 新备注 — 修改好友或群私有备注（<code>-</code> 清除）\n"
-    "• <code>/labels</code> — 编辑当前好友的微信标签（单聊）\n"
     "• <code>/wx</code> — 查看当前群对应的微信会话\n\n"
     "<b>互动与消息</b>\n"
     "• <code>/call</code> [成员] — 发起语音/视频通话或群通话\n"
@@ -277,13 +273,11 @@ GROUP_HELP = (
     "• <code>/card</code>（<code>/sharecard</code>）[关键词 | me] — 发送微信名片\n"
     "• <code>/jielong</code> 标题 | 第一条 — 发起或参与微信群接龙\n"
     "• <code>/fav</code> — 回复消息收藏（或 <code>/fav add 文字</code> 新建）\n"
-    "• <code>/pinmsg</code> — 回复群消息置顶到微信群顶部（<code>/pins</code> 查看置顶）\n"
     "• <code>/transfers</code> [in | out | all] — 查看当前会话待处理转账\n"
     "• <code>/recall</code> — 回复自己发的消息撤回（普通消息 2 分钟、文件 3 小时）\n\n"
     "<b>微信群与会话设置</b>\n"
     "• <code>/group</code> — 群资料与管理（免打扰、二维码、邀人/踢人、退群等）\n"
     "• <code>/announce</code> 内容 — 发布或清空群公告（<code>-</code> 清空，仅群主/管理员）\n"
-    "• <code>/groupqr</code> — 获取微信群邀请二维码\n"
     "• <code>/invite</code> · <code>/kick</code> [关键词] — 邀请好友进群 / 移出群成员\n"
     "• <code>/groupname</code> 群名 · <code>/myname</code> 昵称 — 改群名 / 我的群昵称\n"
     "• <code>/mute</code> · <code>/unmute</code> — 免打扰；<code>/pin</code> · <code>/unpin</code> — 置顶；"
@@ -311,7 +305,6 @@ WEBAPP_HELP = (
     "<b>群内命令</b>（群内发 <code>/help</code> 也可查看）\n"
     "<blockquote expandable><b>资料与面板</b>\n"
     "• <code>/info</code> — 好友资料（备注/标签/免打扰/置顶/折叠/权限）或群聊管理\n"
-    "• <code>/moments</code>（<code>/pyq</code>）— 打开当前好友的朋友圈（单聊）\n"
     "• <code>/wx</code> — 查看当前群对应的微信会话\n\n"
     "<b>互动与消息</b>\n"
     "• <code>/call</code> [成员] — 发起语音/视频通话或群通话\n"
@@ -320,7 +313,6 @@ WEBAPP_HELP = (
     "• <code>/card</code>（<code>/sharecard</code>）[关键词 | me] — 发送微信名片\n"
     "• <code>/jielong</code> 标题 | 第一条 — 发起或参与微信群接龙\n"
     "• <code>/fav</code> — 回复消息收藏（或 <code>/fav add 文字</code> 新建）\n"
-    "• <code>/pinmsg</code> — 回复群消息置顶到微信群顶部（<code>/pins</code> 查看置顶）\n"
     "• <code>/transfers</code> [in | out | all] — 查看当前会话待处理转账\n"
     "• <code>/recall</code> — 回复自己发的消息撤回（普通消息 2 分钟、文件 3 小时）\n\n"
     "<b>绑定与同步</b>\n"
@@ -337,7 +329,6 @@ WEBAPP_GROUP_HELP = (
     "<b>📖 桥接群命令</b>\n\n"
     "<b>资料与面板</b>\n"
     "• <code>/info</code> — 好友资料（备注/标签/免打扰/置顶/折叠/权限）或群聊管理\n"
-    "• <code>/moments</code>（<code>/pyq</code>）— 打开当前好友的朋友圈（单聊）\n"
     "• <code>/wx</code> — 查看当前群对应的微信会话\n\n"
     "<b>互动与消息</b>\n"
     "• <code>/call</code> [成员] — 发起语音/视频通话或群通话\n"
@@ -346,7 +337,6 @@ WEBAPP_GROUP_HELP = (
     "• <code>/card</code>（<code>/sharecard</code>）[关键词 | me] — 发送微信名片\n"
     "• <code>/jielong</code> 标题 | 第一条 — 发起或参与微信群接龙\n"
     "• <code>/fav</code> — 回复消息收藏（或 <code>/fav add 文字</code> 新建）\n"
-    "• <code>/pinmsg</code> — 回复群消息置顶到微信群顶部（<code>/pins</code> 查看置顶）\n"
     "• <code>/transfers</code> [in | out | all] — 查看当前会话待处理转账\n"
     "• <code>/recall</code> — 回复自己发的消息撤回（普通消息 2 分钟、文件 3 小时）\n\n"
     "<b>绑定与同步</b>\n"
@@ -431,10 +421,7 @@ def format_help(template: str, *, web_app: bool = True) -> str:
     """Return help text for `web_app` (streamlined Mini App help) or plain bot mode (legacy full CLI help)."""
     if web_app:
         return _WEBAPP_HELP_MAP.get(template, template)
-    return "\n".join(
-        line for line in template.split("\n")
-        if "<code>/moments</code>" not in line
-    )
+    return template
 
 
 PRIVATE_BOT_COMMANDS = [
@@ -457,16 +444,11 @@ GROUP_BOT_COMMANDS = [
     ("pat", "拍一拍好友或群成员"),
     ("jielong", "发起或参与微信群接龙"),
     ("remark", "修改好友备注或群私有备注"),
-    ("labels", "编辑当前好友的微信标签"),
-    ("moments", "查看当前好友的朋友圈相册"),
     ("transfers", "查看待处理的微信转账（收款/退还）"),
     ("call", "给好友打微信语音/视频电话或发起群通话"),
     ("members", "查看群成员（点按复制 @名字）"),
     ("group", "微信群资料与管理"),
     ("announce", "发布或清空微信群公告"),
-    ("pinmsg", "回复消息以置顶到微信群顶部"),
-    ("pins", "查看或管理微信群置顶消息"),
-    ("groupqr", "获取微信群邀请二维码"),
     ("invite", "邀请好友进微信群"),
     ("kick", "把成员移出微信群"),
     ("groupname", "修改微信群名"),
@@ -502,11 +484,9 @@ WEBAPP_PRIVATE_BOT_COMMANDS = [
 
 WEBAPP_GROUP_BOT_COMMANDS = [
     ("info", "当前好友资料或群聊管理"),
-    ("moments", "查看当前好友的朋友圈相册"),
     ("members", "查看群成员（点按复制 @名字）"),
     ("call", "发起微信语音/视频通话或群通话"),
     ("recall", "回复消息以撤回微信消息"),
-    ("pinmsg", "回复消息以置顶到微信群顶部"),
     ("pat", "拍一拍好友或群成员"),
     ("card", "发送微信名片（好友、公众号或本人）"),
     ("jielong", "发起或参与微信群接龙"),

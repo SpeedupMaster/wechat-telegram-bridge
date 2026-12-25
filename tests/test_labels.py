@@ -1,4 +1,4 @@
-"""WeChat contact labels display and editing on /contact & chat /labels (agent-wechat >= 4.1.0)."""
+"""WeChat contact labels display and editing on /contact (agent-wechat >= 4.1.0)."""
 from __future__ import annotations
 
 import asyncio
@@ -273,20 +273,18 @@ class LabelTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("已更新好友标签：VIP", saved_txt)
         self.assertIn("🏷 编辑标签", self.labels(saved_kw["buttons"]))
 
-    async def test_label_picker_clear_stale_version_pagination_and_chat_shortcut(self):
-        # Group /labels is refused clearly
-        grp_msg = await self.send("/labels", -602)
-        self.assertIn("微信群不支持联系人标签", grp_msg.text)
-
+    async def test_label_picker_clear_stale_version_and_pagination(self):
         # Add enough labels to trigger pagination (> 10)
         for i in range(4, 14):
             self.daemon.add_label(i, f"分组{i}")
 
-        # Direct chat /labels opens picker directly
-        pick = await self.send("/labels", -600)
-        self.assertIn("编辑好友标签 · 小王", pick.text)
-        self.assertIn("下一页 ➡️", self.labels(pick.kwargs["buttons"]))
-        cb_p2 = await self.click(pick.kwargs["buttons"], "下一页")
+        # Open label picker from /contact card
+        card = await self.send("/contact", -600)
+        cb_open = await self.click(card.kwargs["buttons"], "编辑标签")
+        pick_txt, pick_kw = cb_open.edits[-1]
+        self.assertIn("编辑好友标签 · 小王", pick_txt)
+        self.assertIn("下一页 ➡️", self.labels(pick_kw["buttons"]))
+        cb_p2 = await self.click(pick_kw["buttons"], "下一页")
         self.assertIn("2/2", self.labels(cb_p2.edits[-1][1]["buttons"]))
 
         # Clear selection -> empty labelIds []
@@ -299,40 +297,16 @@ class LabelTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("已自动刷新版本", cb_stale.edits[-1][0])
         self.assertIn("💾 保存标签", self.labels(cb_stale.edits[-1][1]["buttons"]))
 
-        # Clicking Save again succeeds with the refreshed v2
+        # Clicking Save again succeeds with the refreshed v2 and returns to /contact card
         cb_ok = await self.click(cb_stale.edits[-1][1]["buttons"], "保存标签")
         self.assertEqual(self.daemon.calls[-1][2], {"expectedVersion": "v2", "labelIds": []})
         self.assertIn("已清空好友标签", cb_ok.edits[-1][0])
 
         # Refresh labels button inside picker calls POST /contact-labels/refresh
-        pick2 = await self.send("/labels", -600)
-        cb_ref = await self.click(pick2.kwargs["buttons"], "刷新标签")
+        cb_open2 = await self.click(cb_ok.edits[-1][1]["buttons"], "编辑标签")
+        cb_ref = await self.click(cb_open2.edits[-1][1]["buttons"], "刷新标签")
         self.assertEqual(self.daemon.calls[-2][:2], ("POST", "contact-labels/refresh"))
         self.assertIn("已从微信刷新标签列表", cb_ref.edits[-1][0])
-
-        # Direct /labels picker cancel deletes cmd + picker; save deletes cmd + auto-deletes concise reply.
-        self.b._cmd_notice_ttl = 0.01
-
-        def _bdata(buttons, label):
-            btn = next(b for row in buttons for b in row if label in b.text)
-            return btn.type.data if hasattr(btn, "type") else btn.data
-
-        pick_cancel = await self.send("/labels", -600)
-        cancel_cmd_id = self.msg_id
-        cb_cancel = _CallbackEvent(999, _bdata(pick_cancel.kwargs["buttons"], "取消"), chat_id=-600, msg_id=pick_cancel.id)
-        await self.b.on_bot_callback(cb_cancel)
-        self.assertIn(cancel_cmd_id, self.b.user.deleted)
-        self.assertIn(pick_cancel.id, self.b.bot.deleted)
-        self.assertEqual(cb_cancel.edits, [])
-
-        pick_save = await self.send("/labels", -600)
-        save_cmd_id = self.msg_id
-        cb_unch = _CallbackEvent(999, _bdata(pick_save.kwargs["buttons"], "保存标签"), chat_id=-600, msg_id=pick_save.id)
-        await self.b.on_bot_callback(cb_unch)
-        self.assertIn(save_cmd_id, self.b.user.deleted)
-        self.assertIn("好友标签没有变化", cb_unch.edits[-1][0])
-        await asyncio.sleep(0.05)
-        self.assertIn(pick_save.id, self.b.bot.deleted)
 
     def test_validate_label_name_utf16_and_forbidden_chars(self):
         self.assertEqual(validate_label_name("  同事  "), ("同事", None))

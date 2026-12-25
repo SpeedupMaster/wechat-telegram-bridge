@@ -1223,12 +1223,10 @@ class ContactsTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("🗑 删除好友", flat)
         self.assertIn("不支持设置朋友圈权限", text)
 
-        # Label picker & /labels in WeCom chat both reject cleanly without calling contact_labels
-        p_text, p_btns = await self.b._build_contact_label_picker(wecom_id, from_card=True)
+        # Label picker rejects WeCom contacts cleanly without calling contact_labels
+        p_text, p_btns = await self.b._build_contact_label_picker(wecom_id)
         self.assertIn("企业微信联系人不支持设置标签", p_text)
         self.assertIsNotNone(p_btns)
-        await self.b.on_tg_message(tg_event(-712, 8002, "/labels"))
-        self.assertIn("企业微信联系人不支持设置标签", self.b.bot.sent[-1].text)
 
         # 2) Incoming WeCom friend request hides "🔒 通过（仅聊天）" and blocks stale chats_only callbacks
         self.daemon.add_request(
