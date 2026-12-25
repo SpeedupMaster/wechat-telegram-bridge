@@ -108,23 +108,12 @@ class OfficialAccountConfigAndIsolationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(warnings), 1)
         self.assertIn("/oaforum", warnings[0].text)
 
-        # /open and /find open_wx callback on an official account when oa_forum_chat is unset never create a normal group
-        replies = []
-        reply_kws = []
-
-        async def reply(t, **kw):
-            replies.append(t)
-            reply_kws.append(kw)
-
-        await self.b.on_bot_command(SimpleNamespace(raw_text="/open gh_news", reply=reply))
-        self.assertEqual(self.b.user.created, [])
-        self.assertIsNone(self.b.store.chat_for_thread("gh_news"))
-        self.assertIn("无法建立 Telegram 话题", replies[-1])
-
-        await self.b.on_bot_command(SimpleNamespace(raw_text="/find gh_news", reply=reply))
-        btn = reply_kws[-1]["buttons"][0][0]
-        btn_data = btn.type.data if hasattr(btn, "type") and hasattr(btn.type, "data") else btn.data
-        cb = _CallbackEvent(OWNER, btn_data)
+        # open_wx callback on an official account when oa_forum_chat is unset never creates a normal group
+        tok = self.b._make_ui_token({
+            "action": "open_wx", "wx_id": "gh_news", "name": "Daily News",
+            "kind": "direct", "classification": {"category": "business"},
+        })
+        cb = _CallbackEvent(OWNER, tok)
         await self.b.on_bot_callback(cb)
         self.assertEqual(self.b.user.created, [])
         self.assertIsNone(self.b.store.chat_for_thread("gh_news"))
@@ -285,16 +274,20 @@ class OfficialAccountConfigAndIsolationTests(unittest.IsolatedAsyncioTestCase):
         self.daemon.add_thread("gh_news", "Daily News")
         self.daemon.threads["gh_news"]["classification"] = {"category": "business"}
         self.daemon.add_thread("wxid_bob", "Bob")
-        replies = []
 
-        async def reply(t, **kw):
-            replies.append(t)
-
-        await self.b.on_bot_command(SimpleNamespace(raw_text="/open gh_news", reply=reply))
-        self.assertIn("已建话题", replies[-1])
+        cb_oa = _CallbackEvent(OWNER, self.b._make_ui_token({
+            "action": "open_wx", "wx_id": "gh_news", "name": "Daily News",
+            "kind": "direct", "classification": {"category": "business"},
+        }))
+        await self.b.on_bot_callback(cb_oa)
+        self.assertIn("已建立 Telegram 话题", cb_oa.edits[-1][0])
         self.assertEqual(self.b.store.topic_for_thread("gh_news")[0], -1009000000003)
-        await self.b.on_bot_command(SimpleNamespace(raw_text="/open wxid_bob", reply=reply))
-        self.assertIn("已建群", replies[-1])
+
+        cb_bob = _CallbackEvent(OWNER, self.b._make_ui_token({
+            "action": "open_wx", "wx_id": "wxid_bob", "name": "Bob", "kind": "direct",
+        }))
+        await self.b.on_bot_callback(cb_bob)
+        self.assertIn("已建立 Telegram 群", cb_bob.edits[-1][0])
         self.assertIsNotNone(self.b.store.chat_for_thread("wxid_bob"))
 
         await self.b.on_forum_message(forum_event(-1009000000003, 9603, "/oaforum off"))
@@ -306,25 +299,26 @@ class OfficialAccountConfigAndIsolationTests(unittest.IsolatedAsyncioTestCase):
         self.b.store.db.close()
         self.b = await self.make_bridge(official_accounts_forum_chat=0)
 
-        # 1) Legacy `threads` row for non-gh_* business account `newsapp` must be ignored by /find and /open
+        # 1) Legacy `threads` row for non-gh_* business account `newsapp` must be ignored by _dest_for_thread & open_wx
         self.b.store.link("newsapp", -588, "Legacy News Group")
         self.daemon.add_thread("newsapp", "Tencent News")
         self.daemon.threads["newsapp"]["classification"] = {"category": "business"}
 
-        replies, reply_kws = [], []
+        replies = []
 
         async def reply(t, **kw):
             replies.append(t)
-            reply_kws.append(kw)
 
-        await self.b.on_bot_command(SimpleNamespace(raw_text="/find newsapp", reply=reply))
-        self.assertNotIn("已建", replies[-1])
-        btn = reply_kws[-1]["buttons"][0][0]
-        self.assertIn("➕ 建话题", btn.text)
+        self.assertIsNone(self.b._dest_for_thread("newsapp", self.daemon.threads["newsapp"]))
+        self.assertEqual(self.b._thread_noun("newsapp", self.daemon.threads["newsapp"]), "话题")
 
-        await self.b.on_bot_command(SimpleNamespace(raw_text="/open newsapp", reply=reply))
+        cb_news = _CallbackEvent(OWNER, self.b._make_ui_token({
+            "action": "open_wx", "wx_id": "newsapp", "name": "Tencent News",
+            "kind": "direct", "classification": {"category": "business"},
+        }))
+        await self.b.on_bot_callback(cb_news)
         self.assertEqual(self.b.user.created, [])
-        self.assertIn("无法建立 Telegram 话题", replies[-1])
+        self.assertIn("无法建立 Telegram 话题", cb_news.edits[-1][0])
 
         # 2) Contact-only non-gh_* business account `wxid_biz_svc` (no /threads/{id} entry) must not open or link as normal group
         self.daemon.contacts["wxid_biz_svc"] = {
@@ -332,10 +326,13 @@ class OfficialAccountConfigAndIsolationTests(unittest.IsolatedAsyncioTestCase):
             "displayName": "Service Account",
             "classification": {"category": "business"},
         }
-        await self.b.on_bot_command(SimpleNamespace(raw_text="/open wxid_biz_svc", reply=reply))
+        cb_biz = _CallbackEvent(OWNER, self.b._make_ui_token({
+            "action": "open_wx", "wx_id": "wxid_biz_svc", "name": "Service Account", "kind": "direct",
+        }))
+        await self.b.on_bot_callback(cb_biz)
         self.assertEqual(self.b.user.created, [])
         self.assertIsNone(self.b.store.chat_for_thread("wxid_biz_svc"))
-        self.assertIn("无法建立 Telegram 话题", replies[-1])
+        self.assertIn("无法建立 Telegram 话题", cb_biz.edits[-1][0])
 
         await self.b.on_tg_unlinked_command(tg_event(-501, 9701, "/link wxid_biz_svc"))
         self.assertIsNone(self.b.store.chat_for_thread("wxid_biz_svc"))

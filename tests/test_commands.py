@@ -1,4 +1,4 @@
-"""Tests for bot command menus, /members, interactive /link, /find, and /open pickers."""
+"""Tests for bot command menus, /members, and interactive /link pickers."""
 from __future__ import annotations
 
 import asyncio
@@ -443,101 +443,46 @@ class CommandAndPickerTests(BridgeTestMixin, unittest.IsolatedAsyncioTestCase):
         await self.b.on_bot_callback(cb_rebind)
         self.assertEqual(self.b.store.thread_for_chat(-999), "wxid_charlie")
 
-    async def test_find_and_open_without_raw_ids(self):
+    async def test_removed_private_commands_are_ignored_and_not_in_menus(self):
+        from bridge.formatting import PRIVATE_BOT_COMMANDS, WEBAPP_PRIVATE_BOT_COMMANDS
+
+        removed_menu = {"contacts", "moments", "find", "open", "requests", "transfers", "labels", "newgroup"}
+        self.assertTrue(removed_menu.isdisjoint({c for c, _ in PRIVATE_BOT_COMMANDS}))
+        self.assertTrue(removed_menu.isdisjoint({c for c, _ in WEBAPP_PRIVATE_BOT_COMMANDS}))
+
         self.b.tg_ready.set()
         self.b.owner_id = 999
         self.b.wx_ready = True
         self.daemon.add_thread("wxid_alice", "Alice Wang")
-        self.daemon.add_thread("wxid_alan", "Alan Wu")
-        self.daemon.add_contact("wxid_david", "David Li")
-
-        def btn_data(btn):
-            return btn.type.data if hasattr(btn, "type") and hasattr(btn.type, "data") else btn.data
-
-        boxes = []
-        async def cmd(text):
-            ev = SimpleNamespace(sender_id=999, raw_text=text)
-            async def reply(msg, **kw):
-                boxes.append((msg, kw))
-                return SimpleNamespace(text=msg, kwargs=kw)
-            ev.reply = reply
-            await self.b.on_bot_private(ev)
-
-        # /find with no args shows recent threads with one-click buttons
-        await cmd("/find")
-        text, kw = boxes[-1]
-        self.assertIn("最近的微信会话", text)
-        self.assertIn("Alice Wang", text)
-        alice_btn = kw["buttons"][0][0]
-        cb_open = _CallbackEvent(999, btn_data(alice_btn))
-        await self.b.on_bot_callback(cb_open)
-        self.assertIsNotNone(self.b.store.chat_for_thread("wxid_alice"))
-        self.assertIn("已建立 Telegram 群", cb_open.edits[-1][0])
-
-        # /open with unambiguous keyword opens directly without needing wxid
-        await cmd("/open David")
-        self.assertIn("已建群：<b>David Li</b>", boxes[-1][0])
-        self.assertIsNotNone(self.b.store.chat_for_thread("wxid_david"))
-
-        # /open with no args or ambiguous keyword shows buttons
-        await cmd("/open")
-        self.assertIn("请点选要发起聊天的微信会话", boxes[-1][0])
-        await cmd("/open A")
-        self.assertIn("找到多个匹配", boxes[-1][0])
-        self.assertGreaterEqual(len(boxes[-1][1]["buttons"]), 3)  # Alice + Alan + Cancel
-
-    async def test_find_and_open_jump_urls_for_linked_and_newly_created_chats(self):
-        self.b.tg_ready.set()
-        self.b.owner_id = 999
-        self.b.wx_ready = True
-        self.daemon.add_thread("wxid_alice", "Alice Wang")
-        self.daemon.add_thread("wxid_alan", "Alan Wu")
-        self.b.store.link("wxid_alice", -510, "Alice Wang")
-        self.b.user.invite_links[-510] = "https://t.me/+alice510"
-
-        def btn_url(btn):
-            return getattr(getattr(btn, "type", None), "url", None) or getattr(btn, "url", None)
-
-        def btn_data(btn):
-            return btn.type.data if hasattr(btn, "type") and hasattr(btn.type, "data") else btn.data
 
         boxes = []
 
-        async def cmd(text):
-            ev = SimpleNamespace(sender_id=999, raw_text=text)
+        async def reply(msg, **kw):
+            boxes.append((msg, kw))
+            return SimpleNamespace(text=msg, kwargs=kw)
 
-            async def reply(msg, **kw):
-                boxes.append((msg, kw))
-                return SimpleNamespace(text=msg, kwargs=kw)
-
-            ev.reply = reply
+        for raw in (
+            "/contacts",
+            "/txl",
+            "/moments",
+            "/moments Alice",
+            "/moments me",
+            "/pyq",
+            "/find",
+            "/find Alice",
+            "/open",
+            "/open Alice",
+            "/requests",
+            "/transfers",
+            "/transfers in",
+            "/labels",
+            "/labels add 测试",
+            "/newgroup Alice | 群",
+        ):
+            ev = SimpleNamespace(sender_id=999, raw_text=raw, reply=reply)
             await self.b.on_bot_private(ev)
-
-        # 1) /find uses direct URL button for already-linked Alice and callback button for unlinked Alan
-        await cmd("/find")
-        find_btns = [row[0] for row in boxes[-1][1]["buttons"]]
-        alice_btn = next(b for b in find_btns if "Alice Wang" in b.text)
-        alan_btn = next(b for b in find_btns if "Alan Wu" in b.text)
-        self.assertEqual(btn_url(alice_btn), "https://t.me/+alice510")
-        self.assertIsNone(btn_url(alan_btn))
-
-        # 2) Clicking Alan in /find creates the group and attaches a direct-jump "打开聊天" URL button
-        cb = _CallbackEvent(999, btn_data(alan_btn))
-        await self.b.on_bot_callback(cb)
-        self.assertIn("已建立 Telegram 群", cb.edits[-1][0])
-        self.assertEqual(btn_url(cb.edits[-1][1]["buttons"][0][0]), "https://t.me/+inv_501_1")
-
-        # 3) /open <exact> reply includes a direct-jump "打开聊天" URL button (both existing and new)
-        await cmd("/open Alice")
-        self.assertIn("已经有群了", boxes[-1][0])
-        self.assertEqual(btn_url(boxes[-1][1]["buttons"][0][0]), "https://t.me/+alice510")
-
-        # 4) /open picker turns already-linked items into direct URL buttons
-        await cmd("/open A")
-        pick_btns = [row[0] for row in boxes[-1][1]["buttons"] if "取消" not in row[0].text]
-        urls = [btn_url(b) for b in pick_btns]
-        self.assertIn("https://t.me/+alice510", urls)
-        self.assertIn("https://t.me/+inv_501_1", urls)
+        self.assertEqual(boxes, [])
+        self.assertEqual(self.b.user.created, [])
 
     @staticmethod
     def _btn_data(btn):
@@ -1216,35 +1161,43 @@ class CommandAndPickerTests(BridgeTestMixin, unittest.IsolatedAsyncioTestCase):
             self.b.web_app = None
 
         # 3) Text-button fallback in on_bot_private dispatches 朋友圈 / 通讯录 / 我 cleanly
-        called: list[str] = []
+        priv_replies: list[tuple[str, dict]] = []
 
-        async def rec_moments(ev, arg=""):
-            called.append("moments")
+        async def p_reply(text, **kw):
+            priv_replies.append((text, kw))
 
-        async def rec_contacts(ev, arg=""):
-            called.append("contacts")
+        # Without WebApp: 朋友圈 / 通讯录 report missing WEB_APP_URL cleanly
+        for txt in ("朋友圈", "通讯录"):
+            ev = SimpleNamespace(
+                sender_id=999, chat_id=999, raw_text=txt, message=SimpleNamespace(), reply=p_reply,
+            )
+            await self.b.on_bot_private(ev)
+            self.assertIn("WEB_APP_URL", priv_replies[-1][0])
+
+        # With HTTP WebApp: 朋友圈 / 通讯录 open URL buttons; 我 dispatches to cmd_me
+        called_me: list[str] = []
 
         async def rec_me(ev, arg=""):
-            called.append("me")
+            called_me.append("me")
 
-        orig_m, orig_c, orig_me = self.b.cmd_moments, self.b.cmd_contacts, self.b.cmd_me
-        self.b.cmd_moments = rec_moments
-        self.b.cmd_contacts = rec_contacts
+        orig_me = self.b.cmd_me
         self.b.cmd_me = rec_me
+        self.b.web_app = WebApp(self.b, "http://127.0.0.1:8780", "127.0.0.1:0", "app")
         try:
-            priv_replies: list[tuple[str, dict]] = []
-
-            async def p_reply(text, **kw):
-                priv_replies.append((text, kw))
-
-            for txt in ("朋友圈", "通讯录", "我"):
+            for txt, expected_lbl in (("朋友圈", "朋友圈"), ("通讯录", "通讯录")):
                 ev = SimpleNamespace(
                     sender_id=999, chat_id=999, raw_text=txt, message=SimpleNamespace(), reply=p_reply,
                 )
                 await self.b.on_bot_private(ev)
-            self.assertEqual(called, ["moments", "contacts", "me"])
+                self.assertEqual(priv_replies[-1][1]["buttons"][0][0].text, expected_lbl)
+            ev_me = SimpleNamespace(
+                sender_id=999, chat_id=999, raw_text="我", message=SimpleNamespace(), reply=p_reply,
+            )
+            await self.b.on_bot_private(ev_me)
+            self.assertEqual(called_me, ["me"])
         finally:
-            self.b.cmd_moments, self.b.cmd_contacts, self.b.cmd_me = orig_m, orig_c, orig_me
+            self.b.cmd_me = orig_me
+            self.b.web_app = None
 
     async def test_start_and_help_distinct_and_valid_html(self):
         from telethon.extensions import html as tl_html

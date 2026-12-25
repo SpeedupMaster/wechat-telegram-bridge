@@ -391,11 +391,11 @@ class TransferTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("已领取", rp_msg.text)
             self.assertNotIn("待领取", rp_msg.text)
 
-    async def test_private_transfers_list_detail_accept_syncs_bridged_chat_and_status(self):
-        # Empty state
-        empty_txt, empty_kw = await self.private("/transfers")
-        self.assertIn("没有待处理的微信转账", empty_txt)
-        self.assertIn("🔄 刷新", self.labels(empty_kw.get("buttons")))
+    async def test_chat_transfers_list_detail_accept_syncs_bridged_chat_and_status(self):
+        # Empty state via bridged chat `/transfers all`
+        empty_msg = await self.send("/transfers all", self.bob_chat)
+        self.assertIn("没有待处理的微信转账", empty_msg.text)
+        self.assertIn("🔄 刷新", self.labels(empty_msg.kwargs.get("buttons")))
 
         # Add one received (bridged) + one sent transfer
         self.daemon.add_transfer_message("tx_r1", BOB, "￥88.00", memo="房租")
@@ -406,12 +406,14 @@ class TransferTests(unittest.IsolatedAsyncioTestCase):
 
         self.daemon.add_transfer_message("tx_s1", ALICE, "￥50.00", direction="outgoing", recipient_id=ALICE, memo="车费")
 
-        # `/status` mentions pending received transfers
+        # `/status` mentions pending received transfers (without removed private `/transfers` hint)
         status_txt, _ = await self.private("/status")
-        self.assertIn("待收转账：1 笔待处理（发 /transfers 查看）", status_txt)
+        self.assertIn("待收转账：1 笔待处理", status_txt)
+        self.assertNotIn("/transfers", status_txt)
 
-        # `/transfers` shows grouped list with received action button + sent info
-        list_txt, list_kw = await self.private("/transfers")
+        # `/transfers all` shows grouped list with received action button + sent info
+        list_msg = await self.send("/transfers all", self.bob_chat)
+        list_txt, list_kw = list_msg.text, list_msg.kwargs
         self.assertIn("待我收款（1 笔）", list_txt)
         self.assertIn("￥88.00", list_txt)
         self.assertIn("小王", list_txt)
@@ -419,11 +421,11 @@ class TransferTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("等待对方收款（1 笔）", list_txt)
         self.assertIn("老李", list_txt)
 
-        # `/transfers out` passes direction=sent
-        out_txt, _ = await self.private("/transfers out")
+        # `/transfers all out` passes direction=sent
+        out_msg = await self.send("/transfers all out", self.bob_chat)
         self.assertEqual(self.daemon.list_queries[-1], "sent")
-        self.assertIn("等待对方收款（1 笔）", out_txt)
-        self.assertNotIn("待我收款", out_txt)
+        self.assertIn("等待对方收款（1 笔）", out_msg.text)
+        self.assertNotIn("待我收款", out_msg.text)
 
         # Open detail card -> click 收款 -> confirm -> accepts AND updates bridged message!
         cb_view = await self.click(list_kw["buttons"], "￥88.00")
@@ -449,13 +451,6 @@ class TransferTests(unittest.IsolatedAsyncioTestCase):
     async def test_single_received_transfer_opens_card_directly_and_chat_scope(self):
         self.daemon.add_transfer_message("tx_only", ROOM, "￥18.88", sender=BOB, recipient_id="wxid_me", memo="AA")
 
-        # Private `/transfers` with single received transfer jumps straight to detail card
-        card_txt, card_kw = await self.private("/transfers")
-        self.assertIn("微信转账 · ￥18.88", card_txt)
-        self.assertIn("来自：小王", card_txt)
-        self.assertIn("所在群：读书群", card_txt)
-        self.assertIn("💰 收款", self.labels(card_kw["buttons"]))
-
         # `/transfers` inside BOB's chat is scoped to BOB -> deletes cmd and auto-deletes after panel TTL
         self.b._panel_notice_ttl = 0.01
         bob_empty = await self.send("/transfers", self.bob_chat)
@@ -464,11 +459,13 @@ class TransferTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("/transfers all", bob_empty.text)
         self.assertIn(empty_cmd, self.b.user.deleted)
 
-        # `/transfers all` inside BOB's chat expands to all chats -> finds ROOM's transfer and auto-cleans
+        # `/transfers all` inside BOB's chat expands to all chats -> single received transfer jumps straight to detail card
         bob_all = await self.send("/transfers all", self.bob_chat)
         all_cmd = self.msg_id
-        self.assertIn("￥18.88", bob_all.text)
-        self.assertIn("读书群", bob_all.text)
+        self.assertIn("微信转账 · ￥18.88", bob_all.text)
+        self.assertIn("来自：小王", bob_all.text)
+        self.assertIn("所在群：读书群", bob_all.text)
+        self.assertIn("💰 收款", self.labels(bob_all.kwargs["buttons"]))
         self.assertIn(all_cmd, self.b.user.deleted)
 
         # Invalid args usage hint stays visible
@@ -482,8 +479,8 @@ class TransferTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_http_errors_and_expiry_formatter(self):
         self.daemon.list_error = (404, "not_found")
-        err_txt, _ = await self.private("/transfers")
-        self.assertIn("获取待处理转账失败", err_txt)
+        err_msg = await self.send("/transfers", self.bob_chat)
+        self.assertIn("获取待处理转账失败", err_msg.text)
 
         # `/status` silently ignores 404 on older agent-wechat daemons
         status_txt, _ = await self.private("/status")

@@ -98,7 +98,7 @@ flowchart LR
   <tr>
     <td align="center" width="50%">
       <img src="docs/assets/miniapp-moments.png" width="250" alt="仿微信朋友圈 Mini App 渲染图" /><br />
-      <b>📸 朋友圈</b>（<code>/moments</code>）
+      <b>📸 朋友圈</b>（底部快捷栏）
     </td>
     <td align="center" width="50%">
       <img src="docs/assets/miniapp-history.png" width="250" alt="仿微信合并聊天记录 Mini App 渲染图" /><br />
@@ -125,7 +125,7 @@ flowchart LR
   <tr>
     <td align="center" width="25%">
       <img src="docs/assets/miniapp-directory.png" width="195" alt="仿微信通讯录 Mini App 渲染图" /><br />
-      <b>📒 通讯录</b>（<code>/contacts</code>）
+      <b>📒 通讯录</b>（底部快捷栏）
     </td>
     <td align="center" width="25%">
       <img src="docs/assets/miniapp-contact.png" width="195" alt="好友资料 Mini App 渲染图" /><br />
@@ -312,15 +312,14 @@ docker compose logs telegram-bridge | grep "PAIRING CODE"
 
 | 命令 | 场景 | 功能说明 |
 | :--- | :---: | :--- |
-| `/contacts` | 私聊 | 打开仿微信 **通讯录 Mini App**（新朋友、星标、群聊、标签、公众号、黑名单、加好友，别名 `/txl`） |
-| `/moments [好友]` | 私聊 / 好友群 | 打开仿微信 **朋友圈 Mini App** 或指定好友相册（支持发/删动态与点赞评论，别名 `/pyq`） |
+| `/me [qr]` | 私聊 | 打开 **个人资料 Mini App**（昵称、头像、封面、拍一拍与个人二维码） |
 | `/fav [关键词]` | 私聊 / 群内 | 浏览与管理 **微信收藏夹 Mini App**；群内回复消息发 `/fav` 可直接收藏该消息（别名 `/favorites`） |
 | `/voip` | 私聊 | 登录或管理 **原生 VoIP 话务桥接小号**（支持测试响铃、动态改名开关与解绑） |
 | `/call [成员]` | 好友 / 微信群 | 通过 `/voip` 话务小号发起单聊语音/视频通话，或在微信群内勾选成员发起多人音视频通话 |
 | `/oaforum [off]` | 话题超级群 | 将当前开启了话题的超级群设为 **公众号/服务号专用话题群**（`off` 取消） |
 | `/contact` | 好友会话 | 打开 **好友资料 Mini App**（备注、标签、星标、黑名单、朋友圈权限、发起 VoIP 通话，别名 `/info`） |
 | `/group` | 微信群 | 打开 **群管理 Mini App**（成员网格、群二维码、群公告、群备注、邀请/踢人、退群，别名 `/groupinfo`） |
-| `/find [关键词]` | 私聊 | 搜索微信联系人/群聊（支持拼音、标签名与群备注），点按钮直接打开会话 |
+| `/moments` | 好友会话 | 打开当前好友的朋友圈相册，或回复链接/文章转发到朋友圈（别名 `/pyq`） |
 | `/status` | 私聊 | 查看运行时长、收发统计、绑定会话数、微信在线态与待处理请求/转账数 |
 
 <details>
@@ -328,20 +327,15 @@ docker compose logs telegram-bridge | grep "PAIRING CODE"
 
 #### 私聊机器人命令
 
+> 朋友圈、通讯录（含搜索联系人/群、发起聊天、新朋友请求、标签管理与发起群聊）与「我」可直接通过私聊底部快捷栏打开 Mini App。
+
 | 命令 | 说明 |
 | :--- | :--- |
-| `/find [关键词]` | 搜索联系人与微信群（不填列出最近会话；支持拼音/首字母、标签名与群备注搜索） |
-| `/open [关键词]` | 为指定联系人/微信群新建独立 Telegram 群（公众号需先配置 `/oaforum` 并在专用话题群内创建话题） |
 | `/chats [关键词]` | 查看当前已绑定的所有微信群组与公众号话题列表（别名 `/list`） |
 | `/link [关键词]` | 交互式将普通微信会话绑定到现有独立 Telegram 群，或 `/link 微信ID TG群ID` 直接绑定 |
-| `/contacts` | 打开仿微信通讯录 Mini App（别名 `/txl`） |
-| `/moments [好友 \| me \| ID]` | 打开朋友圈或指定好友相册 Mini App（别名 `/pyq`，需配 `WEB_APP_URL`） |
 | `/fav [关键词 \| 类型 \| tags]` | 浏览、搜索与管理微信收藏夹（配 `WEB_APP_URL` 附 Mini App 入口，别名 `/favorites`） |
-| `/requests` | 查看待处理的微信好友请求并一键通过（支持「仅聊天」或「通过并聊天」） |
-| `/transfers [in \| out]` | 查看待处理的微信转账并二次确认收款或退还 |
-| `/labels [add \| rename \| del \| refresh]` | 查看与管理微信联系人标签 |
+| `/me [qr]` | 打开个人资料 Mini App，或获取个人二维码（别名 `/myqr`） |
 | `/add 微信号 [验证消息]` | 按微信号搜索用户并发送好友请求 |
-| `/newgroup 关键词 … [\| 群名]` | 搜索并勾选至少 2 位好友新建微信群 |
 | `/syncnames` | 从微信重新拉取全部好友资料与备注（不批量改 Telegram 标题，完成后列出不一致会话） |
 | `/status` | 查看运行时长、收发统计、微信登录态与待处理提醒 |
 | `/wxlogin` | 手动触发微信重新登录（手机确认或扫码） |
@@ -521,11 +515,11 @@ python -m unittest discover -s tests -t . -v   # 运行离线单元测试套件
 │   ├── forwards.py        # Telegram 原生转发/合并转发与聊天记录摘要渲染
 │   ├── media_groups.py    # 双向媒体组合集（Telegram 相册 <-> 微信 media_batch / mediaGroup）
 │   ├── typing.py          # Telegram MTProto 输入/录语音状态 -> 微信 1:1 typing 指示器同步
-│   ├── contacts.py        # 好友请求卡片、/requests、/add、/contact 资料与权限
-│   ├── groups.py          # 微信群资料、公告、二维码、备注、建群、成员管理与退群
-│   ├── labels.py / regions.py  # 微信联系人标签管理与地区字典
+│   ├── contacts.py        # 好友请求卡片、/add、/contact 资料与权限
+│   ├── groups.py          # 微信群资料、公告、二维码、备注、成员管理与退群
+│   ├── labels.py / regions.py  # 微信联系人标签编辑与地区字典
 │   ├── favorites.py       # 微信收藏夹 /fav 浏览、搜索、新增与标签编辑
-│   ├── moments.py         # 微信朋友圈 /moments 入口与实时互动通知
+│   ├── moments.py         # 微信朋友圈群内入口与实时互动通知
 │   ├── transfers.py / red_packets.py  # 微信转账二次确认收退与红包拆取/详情
 │   ├── outbox.py          # Telegram 不可达期间的本地 SQLite 持久化待补发队列
 │   ├── stickers.py        # 贴纸与微信原生表情（含 WXGF v0–v5 动图）双向转换
@@ -580,7 +574,7 @@ python -m unittest discover -s tests -t . -v   # 运行离线单元测试套件
 <details>
 <summary><b>2. 为什么首次启动后没有同步之前的微信历史消息？</b></summary>
 
-为避免首次启动把大量旧消息瞬间灌入 Telegram 触发建群限流，桥接初次连接仅记录最新事件游标，从启动时刻起转发新消息。若需主动联系尚未发来新消息的好友，私聊机器人发 `/contacts` 或 `/find` 即可。
+为避免首次启动把大量旧消息瞬间灌入 Telegram 触发建群限流，桥接初次连接仅记录最新事件游标，从启动时刻起转发新消息。若需主动联系尚未发来新消息的好友，点击私聊机器人底部快捷栏「通讯录」打开对应会话即可。
 </details>
 
 <details>

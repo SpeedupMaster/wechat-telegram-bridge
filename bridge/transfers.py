@@ -4,8 +4,8 @@ Supports two entry points:
 1. Inline buttons directly on incoming pending transfer messages in bridged chats/topics
    (persistent callback data survives restarts, with a two-step confirmation guard since
    accepting/refusing moves real money).
-2. `/transfers [in|out|all]` in private chat (or scoped to the current bridged chat) to
-   list pending transfers and inspect, accept, or refund received ones.
+2. `/transfers [in|out|all]` inside a bridged chat to list pending transfers
+   and inspect, accept, or refund received ones.
 """
 from __future__ import annotations
 
@@ -494,7 +494,7 @@ class TransfersMixin:
             who = await _thread_label(thread_id)
         return who or thread_id or "未知会话", ""
 
-    # --- /transfers command (private chat & bridged chat) ---------------------------
+    # --- /transfers command (bridged chat) ----------------------------------------
     async def _build_transfers_view(
         self,
         *,
@@ -521,7 +521,7 @@ class TransfersMixin:
         if not received and not sent:
             if scope_thread:
                 empty = "✅ 当前会话没有待处理的微信转账。"
-                hint = "\n\n💡 发送 <code>/transfers all</code> 或私聊机器人发 <code>/transfers</code> 查看全部会话。"
+                hint = "\n\n💡 发送 <code>/transfers all</code> 查看全部会话。"
             elif direction == "received":
                 empty = "✅ 当前没有待我收款的微信转账。"
                 hint = ""
@@ -741,26 +741,6 @@ class TransfersMixin:
             return None
         direction = "sent" if msg.get("direction") == "outgoing" else "received"
         return {"direction": direction, "expiresAt": None, "message": msg}
-
-    async def cmd_transfers(self, event, arg: str = "") -> None:
-        """Private `/transfers [in|out]` command."""
-        direction, _, invalid = _parse_transfer_args(arg, allow_all_scope=False)
-        if invalid:
-            await event.reply(
-                "💸 <b>查看待处理的微信转账</b>\n\n"
-                "用法：\n"
-                "• <code>/transfers</code> — 查看全部待处理转账\n"
-                "• <code>/transfers in</code> — 只看待我收款\n"
-                "• <code>/transfers out</code> — 只看待对方收款",
-                parse_mode="html",
-            )
-            return
-        try:
-            text, buttons = await self._build_transfers_view(direction=direction)
-        except WeChatError as e:
-            await event.reply(f"⚠️ 获取待处理转账失败：{_esc(_transfer_api_error(e))}", parse_mode="html")
-            return
-        await event.reply(text, parse_mode="html", buttons=buttons, link_preview=False)
 
     async def cmd_chat_transfers(
         self, chat_id: int, reply_to: int | None, thread_id: str, arg: str = "",

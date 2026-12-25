@@ -220,16 +220,11 @@ HELP = (
     "<b>📖 微信 ↔ Telegram 使用指南</b>\n\n"
     "每个微信会话对应一个 Telegram 群：发消息即发送到微信，<b>回复</b>即微信引用回复。\n\n"
     "<b>私聊命令</b>\n"
-    "• <code>/find</code> [关键词] — 搜索联系人/群（留空列最近会话，点按钮打开）\n"
-    "• <code>/open</code> [关键词] — 为联系人/群建群并发起聊天\n"
     "• <code>/chats</code>（<code>/list</code>）[关键词] — 查看已连接的会话列表\n"
     "• <code>/link</code> [关键词] — 点选或搜索绑定现有 Telegram 群与微信会话\n"
-    "• <code>/requests</code> — 查看待处理的微信好友请求，一键通过\n"
-    "• <code>/transfers</code> [in | out] — 处理待收/待退的微信转账\n"
     "• <code>/fav</code>（<code>/favorites</code>）[关键词 | 类型 | tags] — 浏览与管理微信收藏夹\n"
-    "• <code>/labels</code> [add | rename | del | refresh] — 管理微信联系人标签\n"
+    "• <code>/me</code> [qr] — 查看个人资料与我的微信二维码\n"
     "• <code>/add</code> 微信号 [验证消息] — 按微信号添加微信好友\n"
-    "• <code>/newgroup</code> 关键词 关键词 [| 群名] — 勾选好友新建微信群\n"
     "• <code>/syncnames</code> — 从微信重新同步全部好友资料与备注\n"
     "• <code>/status</code> · <code>/wxlogin</code> · <code>/voip</code> — 运行状态 / 登录微信 / 原生 VoIP 小号\n"
     "• <code>/start</code> — 查看简介与当前连接概览\n\n"
@@ -307,14 +302,10 @@ WEBAPP_HELP = (
     "每个微信会话对应一个 Telegram 群：发消息即发送到微信，<b>回复</b>即微信引用回复。\n\n"
     "<b>私聊命令</b>\n"
     "<i>💡 底部快捷栏可直接打开「朋友圈 / 通讯录 / 我」</i>\n"
-    "• <code>/contacts</code>（<code>/txl</code>）— 通讯录 Mini App（好友、新朋友、群聊、标签）\n"
-    "• <code>/moments</code>（<code>/pyq</code>）[好友 | me | ID] — 朋友圈动态或好友相册\n"
     "• <code>/me</code> [qr] — 个人资料 Mini App（昵称、头像、封面、拍一拍与个人二维码）\n"
     "• <code>/fav</code>（<code>/favorites</code>）[关键词 | 类型] — 微信收藏夹 Mini App\n"
-    "• <code>/open</code> [关键词] — 搜索联系人/群并建群发起聊天\n"
     "• <code>/chats</code>（<code>/list</code>）[关键词] — 查看已连接的会话列表\n"
     "• <code>/link</code> [关键词] — 绑定现有 Telegram 群与微信会话\n"
-    "• <code>/transfers</code> [in | out] — 处理待收/待退的微信转账\n"
     "• <code>/status</code> · <code>/wxlogin</code> · <code>/voip</code> — 运行状态 / 登录微信 / 原生 VoIP 小号\n"
     "• <code>/start</code> — 查看简介与当前连接概览\n\n"
     "<b>群内命令</b>（群内发 <code>/help</code> 也可查看）\n"
@@ -414,16 +405,15 @@ def format_start(
     if web_app:
         quick = (
             "<b>快速开始</b>\n"
-            "• <b>底部快捷栏</b>：点按下方「朋友圈 / 通讯录 / 我」直达微信面板\n"
-            f"• <b>发起聊天</b>：发 <code>/open</code> [关键词] 打开或新建{noun}，<code>/chats</code> 查看已连接会话\n"
+            "• <b>底部快捷栏</b>：点按下方「朋友圈 / 通讯录 / 我」直达微信面板与发起聊天\n"
+            f"• <b>常用管理</b>：<code>/chats</code> 查看已连接会话，<code>/link</code> 绑定已有{noun}，<code>/fav</code> 收藏夹\n"
             f"• <b>{where}内常用</b>：<code>/info</code> 管理好友或群聊，<code>/call</code> 语音/视频通话，回复 <code>/recall</code> 撤回\n"
             "• <b>小技巧</b>：发 <code>@成员名</code> 触发提醒，<code>//</code> 开头仅留在 Telegram，支持原生转发\n\n"
         )
     else:
         quick = (
             "<b>快速开始</b>\n"
-            f"• <b>发起聊天</b>：<code>/find</code> 搜索联系人/群，<code>/open</code> [关键词] 打开或新建{noun}\n"
-            "• <b>常用管理</b>：<code>/chats</code> 已连接会话，<code>/fav</code> 收藏夹，<code>/transfers</code> 待处理转账\n"
+            f"• <b>常用管理</b>：<code>/chats</code> 已连接会话，<code>/link</code> 绑定已有{noun}，<code>/fav</code> 收藏夹，<code>/add</code> 添加好友\n"
             f"• <b>{where}内常用</b>：<code>/contact</code> 或 <code>/group</code> 查看资料与管理，回复 <code>/recall</code> 撤回\n"
             "• <b>小技巧</b>：发 <code>@成员名</code> 触发提醒，<code>//</code> 开头仅留在 Telegram，支持原生转发\n\n"
         )
@@ -443,24 +433,16 @@ def format_help(template: str, *, web_app: bool = True) -> str:
         return _WEBAPP_HELP_MAP.get(template, template)
     return "\n".join(
         line for line in template.split("\n")
-        if "<code>/moments</code>" not in line and "<code>/contacts</code>" not in line
+        if "<code>/moments</code>" not in line
     )
 
 
 PRIVATE_BOT_COMMANDS = [
-    ("find", "搜索微信联系人或群（可一键建群）"),
-    ("open", "为微信会话建群发起聊天"),
     ("chats", "查看已连接的会话列表"),
     ("link", "选择绑定微信会话与TG群"),
-    ("requests", "查看待处理的微信好友请求"),
-    ("transfers", "查看待处理的微信转账（收款/退还）"),
-    ("labels", "查看与管理微信联系人标签"),
     ("fav", "浏览、搜索与管理微信收藏夹"),
-    ("moments", "浏览微信朋友圈动态与好友相册"),
-    ("contacts", "打开微信通讯录（好友、新朋友、群聊、标签）"),
     ("me", "查看或管理个人资料与微信二维码"),
     ("add", "按微信号添加微信好友"),
-    ("newgroup", "勾选好友新建微信群"),
     ("syncnames", "从微信重新同步好友备注"),
     ("status", "查看运行与微信在线状态"),
     ("wxlogin", "重新登录微信（手机确认或扫码）"),
@@ -508,12 +490,8 @@ GROUP_BOT_COMMANDS = [
 
 # Streamlined menus registered when WEB_APP_URL is configured (heavy management moved into Mini Apps).
 WEBAPP_PRIVATE_BOT_COMMANDS = [
-    ("contacts", "微信通讯录（好友、新朋友、群聊、标签）"),
-    ("moments", "微信朋友圈动态与好友相册"),
     ("me", "个人资料、头像封面与我的二维码"),
     ("fav", "微信收藏夹"),
-    ("open", "为微信会话建群发起聊天"),
-    ("transfers", "查看待处理的微信转账（收款/退还）"),
     ("chats", "查看已连接的会话列表"),
     ("link", "选择绑定微信会话与TG群"),
     ("status", "查看运行与微信在线状态"),

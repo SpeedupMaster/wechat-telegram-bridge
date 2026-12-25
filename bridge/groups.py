@@ -1,4 +1,4 @@
-"""Managing WeChat groups from Telegram: /group card, create, rename, members, my name, mute, announcement, leave.
+"""Managing WeChat groups from Telegram: /group card, rename, members, my name, mute, announcement, leave.
 
 The daemon's group changes need an admin-scoped token; each returns an operation we wait on.
 Visible changes (create, rename, members, leave) require an Idempotency-Key so a double tap or a retry never makes a
@@ -273,32 +273,6 @@ class GroupsMixin:
                 await self._cmd_pins(say, say_panel, thread_id)
         except WeChatError as e:
             await say(f"⚠️ 操作失败：{_esc(_api_error(e))}")
-
-    async def cmd_new_group(self, event, arg: str) -> None:
-        """Private /newgroup 关键词 [关键词…] [| 群名]."""
-        if not (arg or "").strip() and (wa := getattr(self, "web_app", None)) is not None:
-            wa.maybe_prewarm_directory()
-            await event.reply(
-                _GROUP_OPEN_PROMPT,
-                parse_mode="html",
-                buttons=[[Button.url("发起群聊", wa.directory_link(tab="new_group"))]],
-                link_preview=False,
-            )
-            return
-        terms, name = arg, ""
-        for sep in ("|", "｜"):
-            if sep in arg:
-                terms, _, name = arg.partition(sep)
-                break
-        name = name.strip()
-        if len(name.encode()) > NAME_MAX_BYTES:
-            await event.reply("群名太长了（最多 512 字节）")
-            return
-        try:
-            text, buttons = await self._start_pick("create", "", terms.strip(), name=name)
-        except WeChatError as e:
-            text, buttons = f"⚠️ 操作失败：{_esc(_api_error(e))}", None
-        await event.reply(text, parse_mode="html", buttons=buttons)
 
     async def _group_member_name(self, room: str, uid: str, member: dict | None = None,
                                  *, fresh: bool = False) -> str:
@@ -764,9 +738,9 @@ class GroupsMixin:
         return (f"确定要退出微信群 <b>{_esc(title)}</b> 吗？\n\n退出后聊天记录仍会保留，当前 Telegram {noun}的绑定也不变；"
                 "想再回来需要群成员重新邀请你。", buttons)
 
-    # --- member picker (invite / kick / create) -------------------------------------------
+    # --- member picker (invite / kick) ----------------------------------------------------
     async def _start_pick(
-        self, kind: str, room: str, query: str, *, name: str = "",
+        self, kind: str, room: str, query: str, *,
         chat_id: int | None = None, cmd_msg: int | None = None,
     ) -> tuple[str, list | None]:
         group: dict = {}
@@ -781,24 +755,22 @@ class GroupsMixin:
             preselect: set[str] = set()
         else:
             exclude: set[str] = set()
-            if kind == "invite":
-                try:
-                    exclude = {str(m.get("id")) for m in await self.wx.group_members(room)}
-                except WeChatError:
-                    pass
+            try:
+                exclude = {str(m.get("id")) for m in await self.wx.group_members(room)}
+            except WeChatError:
+                pass
             items, preselect = await self._friend_candidates(query, exclude)
         if not items:
             if kind == "kick":
                 return ("没有匹配的群成员" if query else "没有可以移出的群成员"), None
             hint = ("没有找到匹配的微信好友" if query else "最近没有可选的单聊好友") + \
-                "，可以换个关键词再发一次（例如 <code>{} 张三 李四</code>）。".format(
-                    "/invite" if kind == "invite" else "/newgroup")
+                "，可以换个关键词再发一次（例如 <code>/invite 张三 李四</code>）。"
             return hint, None
         if len(self._group_picks) >= 50:
             for k in list(self._group_picks)[:25]:
                 self._group_picks.pop(k, None)
         pid = secrets.token_hex(5)
-        pick = {"id": pid, "kind": kind, "room": room, "name": name, "items": items[:200],
+        pick = {"id": pid, "kind": kind, "room": room, "items": items[:200],
                 "selected": [i["id"] for i in items if i["id"] in preselect][:PICK_MAX], "page": 0,
                 "title": group.get("name") or group.get("displayName") or "",
                 "chat_id": chat_id, "cmd_msg": cmd_msg}
@@ -860,20 +832,16 @@ class GroupsMixin:
         pick["page"] = page
         if kind == "invite":
             head = "➕ <b>邀请好友进群</b>" + (f"：{_esc(pick['title'])}" if pick.get("title") else "")
-        elif kind == "kick":
-            head = "➖ <b>移出群成员</b>" + (f"：{_esc(pick['title'])}" if pick.get("title") else "")
         else:
-            head = "👥 <b>新建微信群</b>" + (f"：{_esc(pick['name'])}" if pick.get("name") else "")
+            head = "➖ <b>移出群成员</b>" + (f"：{_esc(pick['title'])}" if pick.get("title") else "")
         lines = [head, "", "点名字勾选，选好后点下方确认。"]
-        if kind == "create":
-            lines.append("至少要选 2 位好友（不含你自己）" + ("" if pick.get("name") else "；不填群名时微信会用成员名字命名") + "。")
         if kind == "invite":
             lines.append("开启了「群聊邀请确认」的群，需要群主同意后对方才会进群。")
         if selected:
             lines += ["", f"已选 {len(selected)} 人：" + "、".join(_esc(labels.get(s, s)) for s in selected[:20])
                       + ("…" if len(selected) > 20 else "")]
         lines.append("\n💡 名单里没有要找的人？换个关键词重新发 <code>{}</code>。".format(
-            {"invite": "/invite 关键词", "kick": "/kick 关键词", "create": "/newgroup 关键词 关键词 | 群名"}[kind]))
+            "/invite 关键词" if kind == "invite" else "/kick 关键词"))
         if note:
             lines += ["", note]
 
@@ -895,7 +863,7 @@ class GroupsMixin:
             buttons.append([Button.inline("◀️", tok("gp_page", page=page - 1)),
                             Button.inline(f"{page + 1}/{pages}", tok("gp_page", page=page)),
                             Button.inline("▶️", tok("gp_page", page=page + 1))])
-        verb = {"invite": "➕ 邀请", "kick": "⚠️ 移出", "create": "👥 建群"}[kind]
+        verb = "➕ 邀请" if kind == "invite" else "⚠️ 移出"
         buttons.append([Button.inline(f"{verb}（{len(selected)} 人）", tok("gp_pick_go")),
                         Button.inline("❌ 取消", tok("gp_pick_cancel"))])
         return "\n".join(lines), buttons
@@ -1059,7 +1027,7 @@ class GroupsMixin:
             or getattr(event, "msg_id", None)
             or getattr(getattr(event, "original_update", None), "msg_id", None)
         )
-        in_group = (pick is not None and pick.get("kind") != "create") or (isinstance(cb_chat, int) and cb_chat < 0)
+        in_group = pick is not None or (isinstance(cb_chat, int) and cb_chat < 0)
         if in_group and isinstance(cb_chat, int):
             if pick and pick.get("cmd_msg") is not None:
                 await self._delete_cmd_msg(cb_chat, pick["cmd_msg"])
@@ -1080,25 +1048,22 @@ class GroupsMixin:
             await event.answer("正在处理…")
             return
         kind, chosen = pick["kind"], list(pick["selected"])
-        need = 2 if kind == "create" else 1
-        if len(chosen) < need:
-            await event.answer("至少要选 2 位好友" if kind == "create" else "请先勾选成员", alert=True)
+        if not chosen:
+            await event.answer("请先勾选成员", alert=True)
             return
         labels = {i["id"]: i["label"] for i in pick["items"]}
         who = "、".join(labels.get(c, c) for c in chosen[:10]) + ("…" if len(chosen) > 10 else "")
         # Same pick + same selection = same key: a double tap or a retry never makes a second change.
-        key = f"grp-{kind}-{pick['id']}-{_digest(*sorted(chosen), pick.get('name') or '')}"
+        key = f"grp-{kind}-{pick['id']}-{_digest(*sorted(chosen))}"
         pick["busy"] = True
         await event.answer("正在提交…")
-        verb = {"invite": "邀请", "kick": "移出", "create": "创建群聊"}[kind]
+        verb = "邀请" if kind == "invite" else "移出"
         await self._edit_ui_msg(event, f"⏳ 正在{verb}：{_esc(who)}…")
         try:
             if kind == "invite":
                 op = await self.wx.add_group_members(pick["room"], chosen, key)
-            elif kind == "kick":
-                op = await self.wx.remove_group_members(pick["room"], chosen, key)
             else:
-                op = await self.wx.create_group(chosen, pick.get("name") or None, key)
+                op = await self.wx.remove_group_members(pick["room"], chosen, key)
         except WeChatError as e:
             pick["busy"] = False
             await self._edit_ui_msg(event, *self._pick_view(pick, f"⚠️ {verb}失败：{_esc(_api_error(e))}"))
@@ -1111,19 +1076,6 @@ class GroupsMixin:
         self._group_picks.pop(pick["id"], None)
         if status != "ok":
             await self._edit_ui_msg(event, f"{verb}：{_esc(detail)}", self._check_buttons(str(op.get("id") or ""), verb))
-            return
-        if kind == "create":
-            result = op.get("result") if isinstance(op.get("result"), dict) else {}
-            gid = str(result.get("groupId") or result.get("roomId") or "")
-            title = pick.get("name") or result.get("name") or who
-            text = f"✅ 已创建微信群 <b>{_esc(title)}</b>（{len(chosen)} 位好友）"
-            if gid:
-                text += f"\n<code>{_esc(gid)}</code>"
-            text += f"\n{detail}" if detail else ""
-            buttons = None
-            if gid:
-                buttons = [await self._open_chat_button(gid, title, kind="group")]
-            await self._edit_ui_msg(event, text, buttons)
             return
         text = (f"✅ 已邀请 {_esc(who)} 进群" if kind == "invite" else f"✅ 已把 {_esc(who)} 移出群聊")
         text += f"\n{detail}" if detail else ""

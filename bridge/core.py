@@ -550,7 +550,7 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
         self._dial_requests: dict[str, dict] = {}  # dial_id -> a /call card (kept after cancel/expiry for its page)
         self._orphan_invite_results: dict[str, list[dict]] = {}  # call_id -> invitation results seen before the call
         self._self_wxid: str = self.store.get("self_wxid") or ""
-        self._group_picks: dict[str, dict] = {}  # pick id -> /invite, /kick or /newgroup member picker
+        self._group_picks: dict[str, dict] = {}  # pick id -> /invite or /kick member picker
         self._label_picks: dict[str, dict] = {}  # pick id -> /contact or /labels contact label editor
         self._fav_sessions: dict[str, dict] = {}  # sid -> /fav cursor pagination state
         self._fav_tag_picks: dict[str, dict] = {}  # pid -> /fav item tag editor
@@ -638,7 +638,7 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
         if self.web_app is not None:
             private, group = WEBAPP_PRIVATE_BOT_COMMANDS, WEBAPP_GROUP_BOT_COMMANDS
         else:
-            private = [item for item in PRIVATE_BOT_COMMANDS if item[0] not in ("moments", "contacts")]
+            private = PRIVATE_BOT_COMMANDS
             group = [item for item in GROUP_BOT_COMMANDS if item[0] != "moments"]
         scopes = [
             (types.BotCommandScopeDefault(), private),
@@ -811,6 +811,38 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
         self._trim_idle_memory(min_interval=0.0)
         await asyncio.gather(*tasks)
 
+    async def _open_private_nav(self, event, kind: str) -> None:
+        """Fallback handler when a non-HTTPS bottom keyboard button ('朋友圈' / '通讯录') sends text."""
+        wa = getattr(self, "web_app", None)
+        if wa is None:
+            label = "微信朋友圈" if kind == "moments" else "微信通讯录"
+            await event.reply(
+                f"没有配置 Mini App 服务地址（<code>WEB_APP_URL</code>），无法打开{label} Mini App。",
+                parse_mode="html",
+            )
+            return
+        if not self.wx_ready:
+            await event.reply(
+                "🔐 微信尚未登录，请先在手机微信上确认登录或扫码登录，也可以点击下方按钮重新发起登录。",
+                buttons=self._wx_login_buttons(),
+            )
+            return
+        if kind == "moments":
+            await event.reply(
+                "点击下方按钮在 Mini App 中打开",
+                parse_mode="html",
+                buttons=[[Button.url("朋友圈", wa.moments_link())]],
+                link_preview=False,
+            )
+        else:
+            wa.maybe_prewarm_directory()
+            await event.reply(
+                "点击下方按钮在 Mini App 中打开",
+                parse_mode="html",
+                buttons=[[Button.url("通讯录", wa.directory_link(tab="main"))]],
+                link_preview=False,
+            )
+
     async def on_bot_private(self, event) -> None:
         if not self.tg_ready.is_set() or self.owner_id is None:
             if not self.tg_ready.is_set():
@@ -822,11 +854,11 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
         raw_s = raw.strip()
         if raw_s == "朋友圈":
             self._link_wait = None
-            await self.cmd_moments(event, "")
+            await self._open_private_nav(event, "moments")
             return
         if raw_s == "通讯录":
             self._link_wait = None
-            await self.cmd_contacts(event, "")
+            await self._open_private_nav(event, "directory")
             return
         if raw_s == "我":
             self._link_wait = None

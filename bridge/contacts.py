@@ -270,7 +270,7 @@ def _digest(*parts) -> str:
 
 
 class ContactsMixin:
-    """Friend-request notifications, /requests, /add and the /contact card. Mixed into Bridge."""
+    """Friend-request notifications, /add and the /contact card. Mixed into Bridge."""
 
     # --- events ---------------------------------------------------------------
     async def on_friend_request_event(self, data: dict) -> None:
@@ -570,53 +570,6 @@ class ContactsMixin:
             payload["preserve_text"] = True
         return [Button.inline(label, self._make_ui_token(payload))]
 
-    async def cmd_requests(self, event) -> None:
-        if (wa := getattr(self, "web_app", None)) is not None:
-            wa.maybe_prewarm_directory()
-            await event.reply(
-                _CONTACT_OPEN_PROMPT,
-                parse_mode="html",
-                buttons=[[Button.url("新的朋友", wa.directory_link(tab="requests"))]],
-                link_preview=False,
-            )
-            return
-        page = await self.wx.contact_requests(direction="incoming", actionable=True, limit=10)
-        items = page.get("items") or []
-        total = max(int(page.get("pendingIncomingCount") or 0), len(items))
-        if len(items) == 1:
-            text, buttons = self._request_card(items[0])
-            await event.reply(text, parse_mode="html", buttons=buttons, link_preview=False)
-            return
-        if not items:
-            lines = ["✅ 没有待处理的微信好友请求。"]
-            try:
-                sent = (await self.wx.contact_requests(direction="outgoing", limit=10)).get("items") or []
-            except WeChatError:
-                sent = []
-            sent = [r for r in sent if r.get("state") == "request_sent"][:5]
-            if sent:
-                lines += ["", "<b>等待对方通过</b>"]
-                for r in sent:
-                    when = ago(r.get("updatedAt"))
-                    lines.append(f"• {_esc(r.get('displayName') or r.get('peerId'))}" + (f" · {when}" if when else ""))
-            lines += ["", "💡 发送 <code>/add 微信号 验证消息</code> 添加好友。"]
-            await event.reply("\n".join(lines), parse_mode="html")
-            return
-        lines = [f"👋 <b>待处理的微信好友请求（{total}）</b>", ""]
-        buttons = []
-        for i, r in enumerate(items, 1):
-            name = r.get("displayName") or r.get("peerId") or "?"
-            msg = one_line(r.get("message"), 40)
-            when = ago(r.get("updatedAt"))
-            lines.append(f"{i}. <b>{_esc(name)}</b>" + (f" — 「{_esc(msg)}」" if msg else "")
-                         + (f" · {when}" if when else ""))
-            buttons.append([Button.inline(f"👤 {i}. {name[:24]}", self._make_ui_token(
-                {"action": "fr_view", "rid": r.get("id"), "name": name}))])
-        if total > len(items):
-            lines.append(f"\n（只显示最近 {len(items)} 条）")
-        lines.append("\n点下方名字查看详情并通过。")
-        await event.reply("\n".join(lines), parse_mode="html", buttons=buttons)
-
     # --- adding friends -----------------------------------------------------------
     async def _discover_contact_with_context(self, query: str, *, group_id: str | None = None) -> dict:
         """Discover a WeChat or WeCom contact; retries with remembered `@chatroom` context on `wecom_context_required`."""
@@ -719,44 +672,6 @@ class ContactsMixin:
                 [Button.inline("❌ 取消", self._make_ui_token({"action": "cancel"}))],
             ]
         return "\n".join(lines), buttons
-
-    # --- Address Book Mini App (/contacts in private chat) ---------------------------
-    async def cmd_contacts(self, event, arg: str = "") -> None:
-        """Private `/contacts [tab]` (alias `/txl`) command: open WeChat Address Book Mini App."""
-        wa = getattr(self, "web_app", None)
-        if wa is None:
-            await event.reply(
-                "没有配置 Mini App 服务地址（<code>WEB_APP_URL</code>），无法打开微信通讯录 Mini App。\n\n"
-                "你仍可使用私聊命令：<code>/find</code> 搜索联系人/群 · <code>/requests</code> 好友请求 · "
-                "<code>/labels</code> 标签 · <code>/add</code> 添加好友 · <code>/newgroup</code> 建群。",
-                parse_mode="html",
-            )
-            return
-        if not self.wx_ready:
-            await event.reply(
-                "🔐 微信尚未登录，请先在手机微信上确认登录或扫码登录，也可以点击下方按钮重新发起登录。",
-                buttons=self._wx_login_buttons(),
-            )
-            return
-        raw = (arg or "").strip().lower()
-        tab_aliases = {
-            "requests": "requests", "new": "requests", "新朋友": "requests", "好友请求": "requests",
-            "chats_only": "chats_only", "chatsonly": "chats_only", "仅聊天": "chats_only",
-            "groups": "groups", "group": "groups", "群聊": "groups",
-            "labels": "labels", "label": "labels", "标签": "labels",
-            "oa": "oa", "公众号": "oa", "服务号": "oa",
-            "wecom": "wecom", "openim": "wecom", "企业微信": "wecom",
-            "blocked": "blocked", "blacklist": "blocked", "黑名单": "blocked", "已拉黑": "blocked",
-            "add": "add", "添加": "add", "加好友": "add",
-        }
-        tab = tab_aliases.get(raw, "main")
-        wa.maybe_prewarm_directory()
-        await event.reply(
-            _CONTACT_OPEN_PROMPT,
-            parse_mode="html",
-            buttons=[[Button.url("通讯录", wa.directory_link(tab=tab))]],
-            link_preview=False,
-        )
 
     # --- contact card (/contact in a bridged chat) -----------------------------------
     async def cmd_contact(
@@ -928,7 +843,6 @@ class ContactsMixin:
             return
         action = payload.get("action")
         handler = {
-            "fr_view": self._ui_request_view,
             "fr_accept": self._ui_request_accept,
             "fr_delete": self._ui_request_delete,
             "add_send": self._ui_add_send,
@@ -960,15 +874,6 @@ class ContactsMixin:
             if e.status in (404, 410):
                 return None
             raise
-
-    async def _ui_request_view(self, event, p: dict) -> None:
-        await event.answer()
-        req = await self._fresh_request(p["rid"])
-        if req is None:
-            await self._edit_ui_msg(event, f"这条好友请求（{_esc(p.get('name'))}）已经不在了。")
-            return
-        text, buttons = self._request_card(req)
-        await self._edit_ui_msg(event, text, buttons)
 
     async def _ui_request_accept(self, event, p: dict) -> None:
         name, peer, mode = p.get("name") or "?", p.get("peer") or "", p.get("mode")
@@ -1078,8 +983,7 @@ class ContactsMixin:
             await self._edit_ui_msg(event, f"✅ 已直接添加企业微信联系人 <code>{_esc(query)}</code>。", buttons)
             return
         text = (f"📨 已向 <code>{_esc(query)}</code> 发送好友请求"
-                + ("（仅聊天）" if mode == "chats_only" else "") + "。\n"
-                "对方通过后，可以用 <code>/open</code> 发起聊天；发送 <code>/requests</code> 查看等待中的请求。")
+                + ("（仅聊天）" if mode == "chats_only" else "") + "。")
         await self._edit_ui_msg(event, text)
 
     async def _ui_contact_refresh(self, event, p: dict) -> None:

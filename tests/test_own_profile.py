@@ -130,7 +130,7 @@ class SelfWxidResolutionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(uid2, "wxid_exact_me")
         self.assertEqual(len(self.daemon.profile_requests), 1)
 
-    async def test_pat_me_and_moments_me_work_before_any_outgoing_message(self):
+    async def test_pat_me_works_before_any_outgoing_message(self):
         self.b.store.link("123@chatroom", -900, "Team")
         self.daemon.group_members["123@chatroom"] = [
             {"id": "wxid_exact_me", "displayName": "Me"},
@@ -142,27 +142,6 @@ class SelfWxidResolutionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.b._self_wxid, "wxid_exact_me")
         body, _ = self.daemon.sends[-1]
         self.assertEqual(body, {"kind": "pat", "threadId": "123@chatroom", "userId": "wxid_exact_me"})
-
-        # Reset and verify /moments me also resolves via GET /profile without a thread_id.
-        self.b._self_wxid = ""
-        self.b.store.set("self_wxid", "")
-        self.daemon.profile_requests.clear()
-        ev = SimpleNamespace(
-            chat_id=OWNER,
-            sender_id=OWNER,
-            raw_text="/moments me",
-            replies=[],
-        )
-
-        async def _reply(text, **kw):
-            ev.replies.append((text, kw))
-
-        ev.reply = _reply
-        await self.b.cmd_moments(ev, "me")
-        self.assertEqual(self.b._self_wxid, "wxid_exact_me")
-        self.assertEqual(len(self.daemon.profile_requests), 1)
-        self.assertTrue(ev.replies)
-        self.assertIn("我的朋友圈", ev.replies[-1][1]["buttons"][0][0].text)
 
     async def test_resolve_self_wxid_does_not_fall_back_to_thread_messages(self):
         self.daemon.profile_error = (409, "profile_unavailable")

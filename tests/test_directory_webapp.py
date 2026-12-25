@@ -280,29 +280,10 @@ class DirectoryMiniAppTests(unittest.IsolatedAsyncioTestCase):
         await self.b.on_bot_command(SimpleNamespace(sender_id=999, raw_text=text, reply=reply))
         return box[-1]
 
-    async def test_private_contacts_command_and_menu_filtering(self):
-        self.assertIn("contacts", [c for c, _ in PRIVATE_BOT_COMMANDS])
-        self.assertIn("<code>/contacts</code>", format_help(HELP, web_app=True))
+    async def test_private_contacts_command_removed_from_menus_and_help(self):
+        self.assertNotIn("contacts", [c for c, _ in PRIVATE_BOT_COMMANDS])
+        self.assertNotIn("<code>/contacts</code>", format_help(HELP, web_app=True))
         self.assertNotIn("<code>/contacts</code>", format_help(HELP, web_app=False))
-
-        for cmd, expected_tab in (("/contacts", "d_main"), ("/txl", "d_main"), ("/contacts 群聊", "d_groups")):
-            text, kw = await self._run_private_cmd(cmd)
-            self.assertEqual(text, _MOMENTS_OPEN_PROMPT)
-            self.assertEqual(len(kw["buttons"]), 1)
-            self.assertEqual(len(kw["buttons"][0]), 1)
-            btn = kw["buttons"][0][0]
-            self.assertEqual(btn.text, "通讯录")
-            self.assertEqual(_btn_url(btn), f"https://t.me/mybot/app?startapp={expected_tab}")
-
-        # Fallback text when web_app is None
-        saved_wa = self.b.web_app
-        self.b.web_app = None
-        try:
-            text, kw = await self._run_private_cmd("/contacts")
-            self.assertIn("WEB_APP_URL", text)
-            self.assertIsNone(kw.get("buttons"))
-        finally:
-            self.b.web_app = saved_wa
 
     async def test_shell_auth_directory_state_and_cross_page_links(self):
         # 1) HTML shell via ?tgWebAppStartParam=d_main
@@ -532,7 +513,7 @@ class DirectoryMiniAppTests(unittest.IsolatedAsyncioTestCase):
         grp = scopes[types.BotCommandScopeChats]
         self.assertEqual(
             priv,
-            ["contacts", "moments", "me", "fav", "open", "transfers", "chats", "link", "status", "wxlogin", "voip", "help"],
+            ["me", "fav", "chats", "link", "status", "wxlogin", "voip", "help"],
         )
         self.assertEqual(
             grp,
@@ -541,7 +522,9 @@ class DirectoryMiniAppTests(unittest.IsolatedAsyncioTestCase):
                 "transfers", "wx", "rename", "avatar", "link", "unlink", "oaforum", "help",
             ],
         )
-        for hidden_priv in ("find", "requests", "labels", "add", "newgroup", "syncnames"):
+        for hidden_priv in (
+            "contacts", "moments", "find", "open", "requests", "transfers", "labels", "newgroup", "add", "syncnames",
+        ):
             self.assertNotIn(hidden_priv, priv)
         for hidden_grp in (
             "contact", "group", "remark", "labels", "announce", "groupqr",
@@ -563,10 +546,10 @@ class DirectoryMiniAppTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("<code>/groupqr</code>", format_help(GROUP_HELP, web_app=False))
         self.assertIn("<code>/pin</code>", format_help(GROUP_HELP, web_app=False))
         self.assertIn("<code>/unpin</code>", format_help(GROUP_HELP, web_app=False))
-        self.assertIn("<code>/contacts</code>", format_help(HELP, web_app=True))
+        self.assertNotIn("<code>/contacts</code>", format_help(HELP, web_app=True))
         self.assertNotIn("<code>/requests</code>", format_help(HELP, web_app=True))
         self.assertNotIn("<code>/pin</code>", format_help(HELP, web_app=True))
-        self.assertIn("<code>/requests</code>", format_help(HELP, web_app=False))
+        self.assertNotIn("<code>/requests</code>", format_help(HELP, web_app=False))
         self.assertIn("<code>/pin</code>", format_help(HELP, web_app=False))
 
         # 2) Smart /info dispatches to Contact Profile in direct chat and Group Info in group chat
@@ -582,21 +565,11 @@ class DirectoryMiniAppTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(group_info.kwargs["buttons"][0][0].text, "群聊管理")
         self.assertEqual(_btn_url(group_info.kwargs["buttons"][0][0]), "https://t.me/mybot/app?startapp=g_r_101")
 
-        # 3) Scheme A private bare shortcuts jump directly to corresponding Mini App tabs
-        for cmd, btn_label, expected_param in (
-            ("/requests", "新的朋友", "d_requests"),
-            ("/labels", "联系人标签", "d_labels"),
-            ("/add", "添加朋友", "d_add"),
-            ("/newgroup", "发起群聊", "d_new_group"),
-        ):
-            txt, kw = await self._run_private_cmd(cmd)
-            self.assertEqual(txt, _MOMENTS_OPEN_PROMPT)
-            self.assertEqual(kw["buttons"][0][0].text, btn_label)
-            self.assertEqual(_btn_url(kw["buttons"][0][0]), f"https://t.me/mybot/app?startapp={expected_param}")
-
-        # Private commands with arguments still execute CLI actions directly
-        txt_add_lbl, _ = await self._run_private_cmd("/labels add 测试分组")
-        self.assertIn("已新建联系人标签", txt_add_lbl)
+        # 3) Scheme A private bare shortcut for `/add` jumps directly to Directory Mini App add tab
+        txt, kw = await self._run_private_cmd("/add")
+        self.assertEqual(txt, _MOMENTS_OPEN_PROMPT)
+        self.assertEqual(kw["buttons"][0][0].text, "添加朋友")
+        self.assertEqual(_btn_url(kw["buttons"][0][0]), "https://t.me/mybot/app?startapp=d_add")
 
         # 4) Scheme A bare chat/group shortcuts open corresponding Mini App tabs; with args execute CLI directly
         await self.b.on_tg_message(tg_event(-901, 22, "/remark"))
@@ -821,15 +794,9 @@ class DirectoryMiniAppTests(unittest.IsolatedAsyncioTestCase):
     async def test_v43_directory_starred_and_blocked_sections_and_tab_aliases(self):
         from bridge.web import load_text
 
-        # 1) /contacts blocked & /contacts 黑名单 route to d_blocked
-        for cmd in ("/contacts blocked", "/contacts 黑名单"):
-            text, kw = await self._run_private_cmd(cmd)
-            self.assertEqual(text, _MOMENTS_OPEN_PROMPT)
-            self.assertEqual(_btn_url(kw["buttons"][0][0]), "https://t.me/mybot/app?startapp=d_blocked")
-
         owner_init = _make_init_data(self.bot_token, 999)
 
-        # 2) Starred friends & starred WeCom are flagged; blocked ordinary & WeCom move to blocked[]
+        # Starred friends & starred WeCom are flagged; blocked ordinary & WeCom move to blocked[]
         blocked_wx = "wxid_blocked_friend"
         blocked_wc = "25984000099@openim"
         self.daemon.contacts[FRIEND_L]["starred"] = True

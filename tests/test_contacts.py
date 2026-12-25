@@ -159,32 +159,12 @@ class ContactsTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("r1", self.daemon.requests)
         self.assertIn("不会拒绝对方", cb.edits[-1][0])
 
-    async def test_requests_command(self):
-        text, kw = await self.cmd("/requests")
-        self.assertIn("没有待处理的微信好友请求", text)
-        self.assertIn("/add", text)
-
-        self.daemon.add_request("s1", "wxid_s", "Sent One", direction="outgoing", actionable=False)
-        text, _ = await self.cmd("/requests")
-        self.assertIn("等待对方通过", text)
-        self.assertIn("Sent One", text)
-
+    async def test_status_reports_pending_requests(self):
         self.daemon.add_request("r1", "wxid_a", "Alice", message="hello")
-        text, kw = await self.cmd("/requests")  # just one: the card itself
-        self.assertIn("微信好友请求", text)
-        self.assertEqual(len(kw["buttons"]), 2)
-
         self.daemon.add_request("r2", "wxid_b", "Bob", message="")
-        text, kw = await self.cmd("/requests")
-        self.assertIn("待处理的微信好友请求（2）", text)
-        self.assertIn("「hello」", text)
-        self.assertEqual(self.labels(kw["buttons"]), [["👤 1. Alice"], ["👤 2. Bob"]])
-        cb = await self.click(kw["buttons"], "Bob")
-        self.assertIn("<b>Bob</b>", cb.edits[-1][0])
-        self.assertEqual(len(cb.edits[-1][1]["buttons"]), 2)
-
         text, _ = await self.cmd("/status")
         self.assertIn("好友请求：2 条待处理", text)
+        self.assertNotIn("/requests", text)
 
     async def test_add_friend_flow(self):
         text, _ = await self.cmd("/add")
@@ -439,10 +419,10 @@ class ContactsTests(unittest.IsolatedAsyncioTestCase):
     async def test_search_includes_non_friends(self):
         self.daemon.add_contact("wxid_f", "Zed Friend")
         self.daemon.add_contact("wxid_n", "Zed Stranger", relation="non_contact")
-        text, _ = await self.cmd("/find Zed")
+        cands = await self.b._wx_search_candidates("Zed")
         self.assertEqual(self.daemon.contact_searches[-1]["relation"], "all")
-        self.assertIn("Zed Stranger</b>（非好友）", text)
-        self.assertLess(text.index("Zed Friend"), text.index("Zed Stranger"))
+        self.assertEqual([c["name"] for c in cands], ["Zed Friend", "Zed Stranger"])
+        self.assertEqual(cands[1]["relation"], "non_contact")
 
     async def test_follows_wechat_renames(self):
         self.daemon.add_thread("wxid_bob", "Bob")

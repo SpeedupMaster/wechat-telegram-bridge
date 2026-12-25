@@ -1,4 +1,4 @@
-"""Managing WeChat groups from Telegram: /group, /groupname, /myname, /invite, /kick, /mute, /leave, /newgroup."""
+"""Managing WeChat groups from Telegram: /group, /groupname, /myname, /invite, /kick, /mute, /leave."""
 from __future__ import annotations
 
 import asyncio
@@ -501,23 +501,6 @@ class GroupTests(unittest.IsolatedAsyncioTestCase):
         check = await self.click(reply.kwargs["buttons"], "查看结果")
         self.assertIn("修改群昵称已完成", check.edits[-1][0])
         self.assertNotIn((ROOM, "wxid_me"), self.b.names)
-
-    async def test_new_group_from_private_chat(self):
-        text, kw = await self.private("/newgroup carol car dave | 读书会")
-        self.assertIn("新建微信群</b>：读书会", text)
-        self.assertEqual(self.labels(kw["buttons"]), ["✅ Carol", "⬜ Cara", "✅ Dave", "👥 建群（2 人）", "❌ 取消"])
-        self.daemon.op = {"state": "succeeded", "result": {"remoteOutcome": "accepted", "groupId": "new@chatroom"}}
-        cb = await self.click(kw["buttons"], "建群（2 人）")
-        self.assertEqual(self.daemon.mutations[-1][:3], ("POST", "groups",
-                                                         {"members": ["wxid_carol", "wxid_dave"], "name": "读书会"}))
-        self.assertIn("已创建微信群 <b>读书会</b>", cb.edits[-1][0])
-        self.assertIn("new@chatroom", cb.edits[-1][0])
-        self.assertIn("发起聊天", self.labels(cb.edits[-1][1]["buttons"])[0])
-
-        text, kw = await self.private("/newgroup carol")
-        cb = await self.click(kw["buttons"], "建群（1 人）")
-        self.assertIn("至少要选 2 位好友", cb.answers[-1][0])
-        self.assertEqual(len(self.daemon.mutations), 1)
 
     async def test_group_card_resolves_owner_and_admins_by_remark_and_nickname(self):
         self.daemon.groups[ROOM]["administratorIds"] = ["demo_u01", "wxid_nonfriend"]

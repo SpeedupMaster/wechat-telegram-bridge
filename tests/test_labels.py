@@ -1,4 +1,4 @@
-"""WeChat contact labels display, editing on /contact, and /labels management (agent-wechat >= 4.1.0)."""
+"""WeChat contact labels display and editing on /contact & chat /labels (agent-wechat >= 4.1.0)."""
 from __future__ import annotations
 
 import asyncio
@@ -333,46 +333,6 @@ class LabelTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("好友标签没有变化", cb_unch.edits[-1][0])
         await asyncio.sleep(0.05)
         self.assertIn(pick_save.id, self.b.bot.deleted)
-
-    async def test_private_labels_management_crud_and_detail_filtering(self):
-        # List all labels
-        txt, kw = await self.private("/labels")
-        self.assertIn("微信联系人标签", txt)
-        self.assertIn("同事", txt)
-        self.assertIn("VIP", txt)
-
-        # Detail view for "同事" filters strictly by label id=1 (excludes ALICE whose nickname is "同事小李"!)
-        cb_det = await self.click(kw["buttons"], "同事")
-        det_txt, det_kw = cb_det.edits[-1]
-        self.assertIn("小王", det_txt)
-        self.assertNotIn("老李", det_txt)
-        self.assertIn("🗑 删除标签", self.labels(det_kw["buttons"]))
-
-        # Create label + validation + reused label
-        bad_txt, _ = await self.private("/labels add 坏,标签")
-        self.assertIn("不能包含顿号、逗号或分号", bad_txt)
-        new_txt, _ = await self.private("/labels add 家人")
-        self.assertIn("已新建联系人标签", new_txt)
-        self.assertIn("家人", new_txt)
-        dup_txt, _ = await self.private("/labels add 家人")
-        self.assertIn("已存在", dup_txt)
-
-        # Rename label (with pipe separator and conflict handling)
-        taken_txt, _ = await self.private("/labels rename 家人 | 同事")
-        self.assertIn("已存在同名联系人标签", taken_txt)
-        ren_txt, _ = await self.private("/labels rename 家人 | 亲友团")
-        self.assertIn("重命名为「<b>亲友团</b>」", ren_txt)
-
-        # Delete via detail button (two-step confirmation)
-        cb_del_ask = await self.click(det_kw["buttons"], "删除标签")
-        self.assertIn("确定要删除联系人标签", cb_del_ask.edits[-1][0])
-        cb_del = await self.click(cb_del_ask.edits[-1][1]["buttons"], "确认删除")
-        self.assertEqual(self.daemon.calls[-2][:2], ("DELETE", "contact-labels/1"))
-        self.assertIn("已删除联系人标签「<b>同事</b>」", cb_del.edits[-1][0])
-
-        # Refresh command
-        ref_txt, _ = await self.private("/labels refresh")
-        self.assertIn("已从微信刷新标签列表", ref_txt)
 
     def test_validate_label_name_utf16_and_forbidden_chars(self):
         self.assertEqual(validate_label_name("  同事  "), ("同事", None))

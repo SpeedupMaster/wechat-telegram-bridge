@@ -527,11 +527,7 @@ class MomentsHiddenWithoutWebAppTests(unittest.IsolatedAsyncioTestCase):
         labels = [b.text for row in card.kwargs["buttons"] for b in row]
         self.assertNotIn("📸 朋友圈", labels)
 
-        # Manual /moments or /pyq tells user WEB_APP_URL is required (and never fetches feed)
-        txt, kw = await self.private("/moments")
-        self.assertIn("WEB_APP_URL", txt)
-        self.assertNotIn("buttons", kw)
-
+        # Manual /pyq inside bridged chat tells user WEB_APP_URL is required (and never fetches feed)
         await self.b.on_tg_message(tg_event(-600, 83, "/pyq"))
         self.assertIn("WEB_APP_URL", self.b.bot.sent[-1].text)
         self.assertEqual(self.daemon.calls, [])
@@ -721,70 +717,11 @@ class MomentsMiniAppTests(unittest.IsolatedAsyncioTestCase):
         return box[-1]
 
     async def test_moments_commands_only_show_mini_app_buttons_and_register_menus(self):
-        # Menus and /help include /moments when WEB_APP_URL is configured
+        # Group menu includes /moments when WEB_APP_URL is configured; private menu omits /moments
         await self.b.sync_bot_commands()
         scopes = {s: [c for c, _ in cmds] for s, cmds in self.b.bot.commands}
-        self.assertIn("moments", scopes[types.BotCommandScopeUsers])
+        self.assertNotIn("moments", scopes[types.BotCommandScopeUsers])
         self.assertIn("moments", scopes[types.BotCommandScopeChats])
-
-        help_txt, _ = await self.private("/help")
-        self.assertIn("/moments", help_txt)
-
-        # Bare /moments & /pyq: single "朋友圈" button, no text feed fetched
-        for cmd in ("/moments", "/pyq"):
-            txt, kw = await self.private(cmd)
-            self.assertNotIn("九宫格测试", txt)
-            self.assertEqual(len(kw["buttons"]), 1)
-            self.assertEqual(len(kw["buttons"][0]), 1)
-            btn = kw["buttons"][0][0]
-            self.assertEqual(btn.text, "朋友圈")
-            self.assertEqual(_btn_url(btn), "https://t.me/mybot/app?startapp=m_feed")
-        self.assertEqual(self.daemon.calls, [])
-
-        # /moments <friend>: single "<friend>的朋友圈" button with consistent prompt width
-        bob_txt, bob_kw = await self.private("/moments 小王")
-        self.assertEqual(bob_txt, txt)
-        self.assertEqual(len(bob_kw["buttons"]), 1)
-        self.assertEqual(len(bob_kw["buttons"][0]), 1)
-        bob_btn = bob_kw["buttons"][0][0]
-        self.assertEqual(bob_btn.text, "小王的朋友圈")
-        self.assertEqual(_btn_url(bob_btn), f"https://t.me/mybot/app?startapp=m_a_{BOB}")
-
-        # /moments <wxid>: direct Mini App button
-        _, wxid_kw = await self.private(f"/moments {BOB}")
-        self.assertEqual(wxid_kw["buttons"][0][0].text, "小王的朋友圈")
-        self.assertEqual(_btn_url(wxid_kw["buttons"][0][0]), f"https://t.me/mybot/app?startapp=m_a_{BOB}")
-
-        # /moments <ambiguous>: direct Mini App URL buttons for each match
-        amb_txt, amb_kw = await self.private("/moments 陈")
-        self.assertIn("找到 2 位", amb_txt)
-        self.assertEqual([row[0].text for row in amb_kw["buttons"]], ["陈明的朋友圈", "陈小敏的朋友圈"])
-        self.assertEqual(
-            [_btn_url(row[0]) for row in amb_kw["buttons"]],
-            [f"https://t.me/mybot/app?startapp=m_a_{ALICE}", f"https://t.me/mybot/app?startapp=m_a_{ALICE2}"],
-        )
-
-        # Duplicate display names include wxid disambiguation in button labels
-        _, dup_kw = await self.private("/moments 张伟")
-        self.assertEqual(
-            [row[0].text for row in dup_kw["buttons"]],
-            [f"张伟 ({DUP1})的朋友圈", f"张伟 ({DUP2})的朋友圈"],
-        )
-
-        # /moments me -> own album button
-        _, me_kw = await self.private("/moments me")
-        self.assertEqual(me_kw["buttons"][0][0].text, "我的朋友圈")
-        self.assertEqual(_btn_url(me_kw["buttons"][0][0]), "https://t.me/mybot/app?startapp=m_a_wxid_me")
-
-        # /moments <post_id> -> single post Mini App button
-        _, post_kw = await self.private("/moments 10000000000001")
-        self.assertEqual(post_kw["buttons"][0][0].text, "查看朋友圈动态")
-        self.assertEqual(_btn_url(post_kw["buttons"][0][0]), "https://t.me/mybot/app?startapp=m_p_10000000000001")
-
-        # /moments not found
-        miss_txt, miss_kw = await self.private("/moments 不存在的好友")
-        self.assertIn("没有找到匹配", miss_txt)
-        self.assertNotIn("buttons", miss_kw)
 
         # Direct bridged chat /moments -> single friend Mini App button; group chat refused
         await self.b.on_tg_message(tg_event(-600, 11, "/moments"))
@@ -795,15 +732,11 @@ class MomentsMiniAppTests(unittest.IsolatedAsyncioTestCase):
 
         await self.b.on_tg_message(tg_event(-602, 12, "/moments"))
         self.assertIn("微信群聊", self.b.bot.sent[-1].text)
+        self.assertNotIn("私聊机器人发送", self.b.bot.sent[-1].text)
         self.assertEqual(self.daemon.calls, [])
 
     async def test_moments_mini_app_links_auth_data_avatar_and_range_media(self):
-        # 1) /moments and /contact attach Mini App URL buttons
-        _, kw = await self.private("/moments")
-        btn0 = kw["buttons"][0][0]
-        self.assertEqual(btn0.text, "朋友圈")
-        self.assertEqual(_btn_url(btn0), "https://t.me/mybot/app?startapp=m_feed")
-
+        # 1) /contact attaches Mini App URL button and exposes Moments link
         await self.b.on_tg_message(tg_event(-600, 10, "/contact"))
         contact_msg = self.b.bot.sent[-1]
         self.assertEqual(contact_msg.text, "点击下方按钮在 Mini App 中打开")
@@ -1740,8 +1673,10 @@ class MomentsMiniAppTests(unittest.IsolatedAsyncioTestCase):
             v44 = await r.json()
         ticket = v44["ticket"]
 
-        # 2) Entry 1A: private `/pyq https://... 配文` creates a share draft Mini App button
-        txt_url, kw_url = await self.private("/pyq https://example.com/post 好文推荐")
+        # 2) Entry 1A: bridged chat `/pyq https://... 配文` creates a share draft Mini App button
+        await self.b.on_tg_message(tg_event(-600, 500, "/pyq https://example.com/post 好文推荐"))
+        url_msg = self.b.bot.sent[-1]
+        txt_url, kw_url = url_msg.text, url_msg.kwargs
         self.assertIn("https://example.com/post", txt_url)
         share_btn_url = _btn_url(kw_url["buttons"][0][0])
         self.assertIsNotNone(share_btn_url)

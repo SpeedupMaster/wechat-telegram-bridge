@@ -1,4 +1,4 @@
-"""Telegram bot private commands, forum/group commands, and interactive link/find/open pickers."""
+"""Telegram bot private commands, forum/group commands, and interactive /link pickers."""
 from __future__ import annotations
 
 import logging
@@ -111,8 +111,7 @@ class CommandsMixin:
             if topic is None:
                 await self._send_group_notice(
                     event.chat_id, msg.id,
-                    "请打开要绑定的话题，在话题里发送 <code>/link</code>；"
-                    "想为公众号/服务号新建话题，私聊我发 <code>/open</code>。")
+                    "请打开要绑定的话题，在话题里发送 <code>/link</code>。")
             else:
                 await self._handle_group_link(event, arg.strip())
         elif cmd_name == "/help":
@@ -921,13 +920,13 @@ class CommandsMixin:
                     try:
                         page = await self.wx.contact_requests(direction="incoming", actionable=True, limit=1)
                         if pending := int(page.get("pendingIncomingCount") or 0):
-                            mode += f"\n好友请求：{pending} 条待处理（发 /requests 查看）"
+                            mode += f"\n好友请求：{pending} 条待处理"
                     except (WeChatError, ValueError, TypeError):
                         pass  # not readable right now
                     try:
                         pending_tx = await self.wx.pending_transfers(direction="received")
                         if pending_tx:
-                            mode += f"\n待收转账：{len(pending_tx)} 笔待处理（发 /transfers 查看）"
+                            mode += f"\n待收转账：{len(pending_tx)} 笔待处理"
                     except (WeChatError, ValueError, TypeError):
                         pass  # not readable right now
                 await event.reply(f"运行 {up // 3600}h{up % 3600 // 60}m，已转发 {self.forwarded} 条，"
@@ -991,7 +990,7 @@ class CommandsMixin:
                     if not cands:
                         if raw_cands:
                             return await event.reply(
-                                "⚠️ 公众号/服务号只能绑定到专用话题群（请先在话题群发 <code>/oaforum</code>，再在话题内发送 <code>/link</code> 或私聊发 <code>/open</code>）。",
+                                "⚠️ 公众号/服务号只能绑定到专用话题群（请先在话题群发 <code>/oaforum</code>，再在话题内发送 <code>/link</code>）。",
                                 parse_mode="html")
                         return await event.reply(
                             f"没有找到匹配「{_esc(arg)}」的微信联系人或群。\n"
@@ -1018,139 +1017,18 @@ class CommandsMixin:
                 await self.request_wechat_login(force_qr=(arg.lower() in ("qr", "scan")))
             elif cmd in ("/voip", "/voiplogin"):
                 await self.cmd_voip(event, arg)
-            elif cmd in ("/find", "/open", "/requests", "/transfers", "/labels", "/fav", "/favorites", "/add", "/newgroup", "/syncnames", "/me") and not self.wx_ready:
+            elif cmd in ("/fav", "/favorites", "/add", "/syncnames", "/me") and not self.wx_ready:
                 await event.reply(
                     "🔐 微信尚未登录，请先在手机微信上确认登录或扫码登录，也可以点击下方按钮重新发起登录。",
                     buttons=self._wx_login_buttons())
-            elif cmd == "/requests":
-                await self.cmd_requests(event)
-            elif cmd == "/transfers":
-                await self.cmd_transfers(event, arg)
-            elif cmd == "/labels":
-                await self.cmd_labels(event, arg)
             elif cmd in ("/fav", "/favorites"):
                 await self.cmd_favorites(event, arg)
-            elif cmd in ("/moments", "/pyq"):
-                await self.cmd_moments(event, arg)
-            elif cmd in ("/contacts", "/txl"):
-                await self.cmd_contacts(event, arg)
             elif cmd in ("/me", "/myqr"):
                 await self.cmd_me(event, "qr" if cmd == "/myqr" else arg)
             elif cmd == "/add":
                 await self.cmd_add(event, arg)
-            elif cmd == "/newgroup":
-                await self.cmd_new_group(event, arg)
             elif cmd == "/syncnames":
                 await self.cmd_sync_names(event)
-            elif cmd == "/find":
-                cands = await self._wx_search_candidates(arg, limit=15 if arg else 10)
-                if not cands:
-                    return await event.reply("没有找到匹配的微信联系人或群" if arg else "暂时没有获取到最近的微信会话")
-                lines = []
-                for c in cands:
-                    icon = "👥" if c["kind"] == "group" else ("📰" if _is_official_account(c) else "👤")
-                    item_noun = self._thread_noun(c["id"], c)
-                    has_chat = self._dest_for_thread(c["id"], c) is not None
-                    tag = f"（已建{item_noun}）" if has_chat else ""
-                    if c.get("relation") == "non_contact":
-                        tag += "（非好友）"
-                    lines.append(f"{icon} <b>{_esc(c['name'])}</b>{tag} — <code>{_esc(c['id'])}</code>")
-                buttons = []
-                for c in cands[:8]:
-                    item_noun = self._thread_noun(c["id"], c)
-                    has_chat = self._dest_for_thread(c["id"], c) is not None
-                    lbl = f"{'💬 打开' if has_chat else f'➕ 建{item_noun}'}：{c['name'][:22]}"
-                    if has_chat and (jump := await self._chat_jump_url(c["id"], c)):
-                        buttons.append([Button.url(lbl, jump)])
-                    else:
-                        tok = self._make_ui_token({
-                            "action": "open_wx", "wx_id": c["id"], "name": c["name"], "kind": c["kind"],
-                            "classification": c.get("classification"),
-                        })
-                        buttons.append([Button.inline(lbl, tok)])
-                header = (f"<b>搜索「{_esc(arg)}」的结果</b>（点按钮可直接建{noun}）：\n\n" if arg
-                          else f"<b>最近的微信会话</b>（点按钮可直接建{noun}）：\n\n")
-                await event.reply(header + "\n".join(lines), parse_mode="html", buttons=buttons)
-            elif cmd == "/open":
-                async def _open_picker_rows(items: list[dict]) -> list[list]:
-                    rows = []
-                    for c in items[:8]:
-                        has_chat = self._dest_for_thread(c["id"], c) is not None
-                        lbl = f"{'💬' if has_chat else '➕'} {c['name'][:24]}"
-                        if has_chat and (jump := await self._chat_jump_url(c["id"], c)):
-                            rows.append([Button.url(lbl, jump)])
-                        else:
-                            rows.append([Button.inline(lbl, self._make_ui_token({
-                                "action": "open_wx", "wx_id": c["id"], "name": c["name"], "kind": c["kind"],
-                                "classification": c.get("classification"),
-                            }))])
-                    rows.append([Button.inline("❌ 取消", self._make_ui_token({"action": "cancel"}))])
-                    return rows
-
-                if not arg:
-                    cands = await self._wx_search_candidates("", limit=10)
-                    if not cands:
-                        return await event.reply("暂时没有获取到最近的微信会话，请直接发 <code>/open 微信名称</code> 搜索。",
-                                                 parse_mode="html")
-                    buttons = await _open_picker_rows(cands)
-                    return await event.reply("请点选要发起聊天的微信会话（也可直接发 <code>/open 关键词</code>）：",
-                                             parse_mode="html", buttons=buttons)
-                thread = None
-                if " " not in arg:
-                    try:
-                        thread = await self.wx.thread(arg)
-                    except WeChatError:
-                        pass
-                if thread is None:
-                    cands = await self._wx_search_candidates(arg, limit=10)
-                    if not cands and " " not in arg and not is_group_id(arg):
-                        try:
-                            contact = await self.wx.contact(arg)
-                            cands = [{
-                                "id": arg,
-                                "name": contact.get("displayName") or arg,
-                                "kind": "direct",
-                                "classification": contact.get("classification"),
-                            }]
-                        except WeChatError:
-                            pass
-                    if not cands:
-                        return await event.reply(f"没有找到与「{_esc(arg)}」匹配的微信联系人或群")
-                    exact = next((c for c in cands if c["id"] == arg), None)
-                    if exact or len(cands) == 1:
-                        chosen = exact or cands[0]
-                        try:
-                            thread = await self.wx.thread(chosen["id"])
-                        except WeChatError:
-                            cls_info = chosen.get("classification")
-                            if cls_info is None and not is_group_id(chosen["id"]) and not _is_official_account(chosen["id"]):
-                                try:
-                                    ct = await self.wx.contact(chosen["id"])
-                                    cls_info = ct.get("classification")
-                                except WeChatError:
-                                    return await event.reply("⚠️ 无法从微信确认该会话类型，请稍后重试。")
-                            thread = {
-                                "id": chosen["id"], "kind": chosen["kind"], "displayName": chosen["name"],
-                                "classification": cls_info,
-                            }
-                    else:
-                        buttons = await _open_picker_rows(cands)
-                        return await event.reply(
-                            f"找到多个匹配「<b>{_esc(arg)}</b>」的会话，请点选：",
-                            parse_mode="html", buttons=buttons)
-                target_noun = self._thread_noun(thread["id"], thread)
-                existed = self._dest_for_thread(thread["id"], thread) is not None
-                if await self.ensure_chat(thread) is None:
-                    return await event.reply(f"⚠️ 无法建立 Telegram {target_noun}，请查看我刚发的提示。")
-                title = self._link_title(thread["id"], thread) or self._title(thread)
-                jump = await self._chat_jump_url(thread["id"], thread)
-                jump_btn = [[Button.url("💬 打开聊天", jump)]] if jump else None
-                await event.reply(
-                    f"这个会话已经有{target_noun}了：<b>{_esc(title)}</b>" if existed
-                    else f"已建{target_noun}：<b>{_esc(title)}</b>",
-                    parse_mode="html",
-                    buttons=jump_btn,
-                )
         except WeChatError as e:
             await event.reply(f"出错：{e.code}")
 

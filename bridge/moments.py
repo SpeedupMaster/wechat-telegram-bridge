@@ -15,7 +15,6 @@ from .wechat import WeChatError, is_group_id
 
 log = logging.getLogger("moments")
 
-_SELF_TOKENS = frozenset({"me", "self", "我", "自己"})
 _URL_IN_TEXT_RE = re.compile(r"https?://[^\s<>\"'\]\)]+")
 _URL_TRIM_TAIL = ".,;:!?，。；：！？、》】）'\""
 
@@ -511,137 +510,6 @@ class MomentsMixin:
         )
 
     # --- commands -----------------------------------------------------------------
-    async def cmd_moments(self, event, arg: str = "") -> None:
-        """Private `/moments [好友名 | wxid | me | 动态ID]` command (alias `/pyq`, Mini App only)."""
-        wa = getattr(self, "web_app", None)
-        if wa is None:
-            await event.reply(_MOMENTS_NO_WEB_APP, parse_mode="html")
-            return
-        if not self.wx_ready:
-            await event.reply(
-                "🔐 微信尚未登录，请先在手机微信上确认登录或扫码登录，也可以点击下方按钮重新发起登录。",
-                buttons=self._wx_login_buttons(),
-            )
-            return
-
-        raw = (arg or "").strip()
-        try:
-            if not raw:
-                await event.reply(
-                    _MOMENTS_OPEN_PROMPT,
-                    parse_mode="html",
-                    buttons=[[Button.url("朋友圈", wa.moments_link())]],
-                    link_preview=False,
-                )
-                return
-
-            low = raw.lower()
-            if low in ("help", "?", "帮助"):
-                await event.reply(
-                    "<b>微信朋友圈（Mini App）</b>\n\n"
-                    "• <code>/moments</code> — 打开朋友圈（别名 <code>/pyq</code>）\n"
-                    "• <code>/moments 好友名或微信号</code> — 打开指定好友的朋友圈\n"
-                    "• <code>/moments me</code> — 打开我的朋友圈\n"
-                    "• <code>/moments 动态ID</code> — 打开指定朋友圈动态\n"
-                    "• <code>/pyq https://... [配文]</code> — 分享网页或公众号文章到朋友圈\n\n"
-                    "在任意桥接聊天中回复链接/公众号文章消息发送 <code>/pyq</code> 可一键转发到朋友圈；"
-                    "在好友单聊中直接发送 <code>/moments</code> 或点 <code>/contact</code> 卡片上的「📸 朋友圈」也能打开 TA 的朋友圈。",
-                    parse_mode="html",
-                )
-                return
-
-            share_url, share_caption = _split_leading_url(raw)
-            if share_url:
-                did = wa.create_moments_share_draft(
-                    url=share_url,
-                    text=share_caption,
-                    auto_resolve=True,
-                )
-                await event.reply(
-                    f"点击下方按钮在朋友圈发布页中预览并发表：\n<code>{_esc(_short(share_url, 80))}</code>",
-                    parse_mode="html",
-                    buttons=[[Button.url("📸 分享链接到朋友圈", wa.moments_share_link(did))]],
-                    link_preview=False,
-                )
-                return
-
-            if raw.isdigit() and len(raw) >= 10:
-                await event.reply(
-                    _MOMENTS_OPEN_PROMPT,
-                    parse_mode="html",
-                    buttons=[[Button.url("查看朋友圈动态", wa.moments_link(moment_id=raw))]],
-                    link_preview=False,
-                )
-                return
-
-            if low in _SELF_TOKENS:
-                self_id = await self._resolve_self_wxid()
-                if not self_id:
-                    await event.reply(
-                        "⚠️ 暂时无法获取你的微信账号 ID，请稍后重试。",
-                        parse_mode="html",
-                    )
-                    return
-                await event.reply(
-                    _MOMENTS_OPEN_PROMPT,
-                    parse_mode="html",
-                    buttons=[[Button.url("我的朋友圈", wa.moments_link(author=self_id))]],
-                    link_preview=False,
-                )
-                return
-
-            if raw.startswith("wxid_"):
-                name = await self._moment_person_name(raw)
-                await event.reply(
-                    _MOMENTS_OPEN_PROMPT,
-                    parse_mode="html",
-                    buttons=[[Button.url(f"{_short(name, 26)}的朋友圈", wa.moments_link(author=raw))]],
-                    link_preview=False,
-                )
-                return
-
-            cands = await self.wx.search_contacts(raw, limit=8, relation="friend")
-            cands = [c for c in cands if isinstance(c, dict) and c.get("id") and not is_group_id(str(c["id"]))]
-            cands.sort(key=lambda c: bool(c.get("blocked")))
-            if not cands:
-                await event.reply(
-                    f"没有找到匹配「<b>{_esc(raw)}</b>」的微信好友。\n\n"
-                    "发送 <code>/moments</code> 打开朋友圈，或换个好友备注/昵称重试。",
-                    parse_mode="html",
-                )
-                return
-            if len(cands) == 1:
-                cid = str(cands[0]["id"])
-                cname = cands[0].get("displayName") or cands[0].get("remark") or cands[0].get("nickname") or cid
-                suffix = "（黑名单）" if cands[0].get("blocked") else ""
-                await event.reply(
-                    _MOMENTS_OPEN_PROMPT,
-                    parse_mode="html",
-                    buttons=[[Button.url(f"{_short(cname, 22)}{suffix}的朋友圈", wa.moments_link(author=cid))]],
-                    link_preview=False,
-                )
-                return
-
-            names = [
-                str(c.get("displayName") or c.get("remark") or c.get("nickname") or c["id"])
-                for c in cands
-            ]
-            dup_names = {n for n in names if names.count(n) > 1}
-            buttons = []
-            for c, cname in zip(cands, names, strict=True):
-                cid = str(c["id"])
-                blocked_tag = "🚫 " if c.get("blocked") else ""
-                label = f"{_short(cname, 18)} ({_short(cid, 12)})" if cname in dup_names else _short(cname, 24)
-                buttons.append([Button.url(f"{blocked_tag}{label}的朋友圈", wa.moments_link(author=cid))])
-            await event.reply(
-                f"找到 {len(cands)} 位匹配「<b>{_esc(raw)}</b>」的好友：",
-                parse_mode="html",
-                buttons=buttons,
-                link_preview=False,
-            )
-        except WeChatError as e:
-            await event.reply(f"⚠️ 读取朋友圈失败：{_esc(_moment_api_error(e))}", parse_mode="html")
-
     async def cmd_chat_moments(
         self,
         chat_id: int,
@@ -728,8 +596,7 @@ class MomentsMixin:
 
         if is_group_id(wx_id):
             await say(
-                "👥 这是微信群聊，没有群朋友圈。请私聊机器人发送 <code>/moments</code> 打开朋友圈，"
-                "或在群里回复链接/公众号文章消息发送 <code>/pyq</code> 转发到朋友圈。"
+                "👥 这是微信群聊，没有群朋友圈。可在群里回复链接/公众号文章消息发送 <code>/pyq</code> 转发到朋友圈。"
             )
             return
         try:
