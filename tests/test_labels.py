@@ -1,7 +1,6 @@
 """WeChat contact labels display and editing on /contact (agent-wechat >= 4.1.0)."""
 from __future__ import annotations
 
-import asyncio
 import json
 import tempfile
 import unittest
