@@ -551,7 +551,7 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
         self._orphan_invite_results: dict[str, list[dict]] = {}  # call_id -> invitation results seen before the call
         self._self_wxid: str = self.store.get("self_wxid") or ""
         self._group_picks: dict[str, dict] = {}  # pick id -> /invite or /kick member picker
-        self._label_picks: dict[str, dict] = {}  # pick id -> /contact label editor
+        self._label_picks: dict[str, dict] = {}  # pick id -> /info contact label editor
         self._fav_sessions: dict[str, dict] = {}  # sid -> /fav cursor pagination state
         self._fav_tag_picks: dict[str, dict] = {}  # pid -> /fav item tag editor
         self._moment_notices_read_up_to: int = 0  # latest Unix cutoff from `moment_notice.read` (v4.5.0+)
@@ -685,10 +685,6 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
 
         self.user.add_event_handler(self.on_tg_message, events.NewMessage(
             outgoing=True, func=lambda e: self.store.thread_for_chat(e.chat_id) is not None))
-        self.user.add_event_handler(self.on_tg_unlinked_command, events.NewMessage(
-            outgoing=True, func=lambda e: not e.is_private and not self._is_forum_chat(e.chat_id)
-            and self.store.thread_for_chat(e.chat_id) is None
-            and (e.raw_text or "").lstrip().startswith("/")))
         self.user.add_event_handler(self.on_tg_delete, events.MessageDeleted())
         self.user.add_event_handler(self.on_raw_update, events.Raw(types.UpdateNewMessage))
         self.user.add_event_handler(self.on_user_sees_bot_message, events.NewMessage(
@@ -811,10 +807,10 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
         await asyncio.gather(*tasks)
 
     async def _open_private_nav(self, event, kind: str) -> None:
-        """Fallback handler when a non-HTTPS bottom keyboard button ('朋友圈' / '通讯录') sends text."""
+        """Fallback handler when a non-HTTPS bottom keyboard button ('朋友圈' / '通讯录' / '我') sends text."""
         wa = getattr(self, "web_app", None)
         if wa is None:
-            label = "微信朋友圈" if kind == "moments" else "微信通讯录"
+            label = {"moments": "微信朋友圈", "me": "个人资料"}.get(kind, "微信通讯录")
             await event.reply(
                 f"没有配置 Mini App 服务地址（<code>WEB_APP_URL</code>），无法打开{label} Mini App。",
                 parse_mode="html",
@@ -831,6 +827,14 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
                 "点击下方按钮在 Mini App 中打开",
                 parse_mode="html",
                 buttons=[[Button.url("朋友圈", wa.moments_link())]],
+                link_preview=False,
+            )
+        elif kind == "me":
+            wa._prewarm_own_hero()
+            await event.reply(
+                "点击下方按钮在 Mini App 中查看和编辑个人资料",
+                parse_mode="html",
+                buttons=[[Button.url("👤 个人资料（我）", wa.me_link())]],
                 link_preview=False,
             )
         else:
@@ -861,7 +865,7 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
             return
         if raw_s == "我":
             self._link_wait = None
-            await self.cmd_me(event, "")
+            await self._open_private_nav(event, "me")
             return
         if (
             self._voip_login_step == "password"
@@ -4099,29 +4103,12 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
             return
         if cmd_for_us:
             cmd_name = cmd_name_eff
-            if cmd_name == "/wx":
-                title = self._link_title(thread_id)
-                if self.wx_ready:
-                    try:
-                        thread = await self.wx.thread(thread_id)
-                        title = thread.get("displayName") or title
-                    except Exception:
-                        pass
-                head = f"对应微信会话：<b>{_esc(title)}</b>\n" if title else "对应微信会话："
-                await self._reply_and_cleanup_cmd(
-                    chat_id, thread_id, msg.id, f"{head}<code>{_esc(thread_id)}</code>",
-                    parse_mode="html", delay=self._panel_notice_ttl, label="/wx reply",
-                )
-                return
             if cmd_name == "/info":
                 reply_id = await self._bot_reply_id(chat_id, msg.id)
-                if self.web_app is not None and is_group_id(thread_id):
-                    await self.on_group_command(chat_id, reply_id, thread_id, "/group", "", cmd_msg_id=msg.id)
+                if is_group_id(thread_id):
+                    await self.cmd_group_info(chat_id, reply_id, thread_id, cmd_msg_id=msg.id)
                 else:
                     await self.cmd_contact(chat_id, reply_id, thread_id, cmd_msg_id=msg.id)
-                return
-            if cmd_name == "/contact":
-                await self.cmd_contact(chat_id, await self._bot_reply_id(chat_id, msg.id), thread_id, cmd_msg_id=msg.id)
                 return
             if cmd_name in ("/card", "/sharecard"):
                 await self.cmd_card(
@@ -4196,9 +4183,6 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
                     f"已解除当前{noun}与微信会话 <code>{_esc(thread_id)}</code> 的绑定。",
                     parse_mode="html", reply_to=await self._bot_reply_id(chat_id, msg.id))
                 return
-            if cmd_name == "/link":
-                await self._handle_group_link(event, arg.strip())
-                return
             if cmd_name == "/help":
                 help_tpl = OA_TOPIC_HELP if self._is_forum_chat(chat_id) else GROUP_HELP
                 help_body = format_help(help_tpl, web_app=self.web_app is not None)
@@ -4217,28 +4201,6 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
                 await self._send_members(
                     chat_id, await self._bot_reply_id(chat_id, msg.id), thread_id, arg.strip(), cmd_msg_id=msg.id,
                 )
-                return
-            if cmd_name == "/recall":
-                reply_id = _reply_target(msg)
-                if not reply_id:
-                    await self.bot.send_message(chat_id, "请回复你要撤回的那条消息再发送 /recall",
-                                                reply_to=await self._bot_reply_id(chat_id, msg.id))
-                    return
-                hit = self.store.wx_for_tg(chat_id, reply_id, side=tg_side)
-                if not hit:
-                    await self._report(chat_id, await self._bot_reply_id(chat_id, msg.id),
-                                       "找不到这条消息对应的微信记录")
-                    return
-                ok, info = await self._recall_tg_msg(chat_id, reply_id, thread_id, hit[0], hit[1], "recall-cmd")
-                if ok:
-                    deleted, fallback_reply = await self._delete_recalled_tg_msgs(
-                        chat_id, reply_id, msg.id, thread_id, hit[0], hit[1], tg_side=tg_side,
-                    )
-                    await self._send_recall_notice(
-                        chat_id, thread_id, info, reply_to=None if deleted else fallback_reply,
-                    )
-                else:
-                    await self._report(chat_id, await self._bot_reply_id(chat_id, msg.id), info)
                 return
         if text.startswith("/") and not msg.media:
             return  # other commands are not forwarded
@@ -4861,136 +4823,6 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
         if state == "needs_review":
             return False, "撤回结果未确认（needs_review），请在手机微信确认"
         return False, f"撤回状态未确认（{state or 'unknown'}），请在手机微信确认"
-
-    async def _delete_recalled_tg_msgs(
-        self,
-        chat_id: int,
-        reply_id: int,
-        cmd_msg_id: int | None,
-        thread_id: str,
-        wx_msg: str | None,
-        wx_server: str | None,
-        *,
-        tg_side: str,
-    ) -> tuple[bool, int | None]:
-        """Unmap and remove the recalled Telegram message(s) and triggering `/recall` command."""
-        resolved = self.store.wx_for_tg(chat_id, reply_id, side=tg_side)
-        if resolved:
-            wx_msg = resolved[0] or wx_msg
-            wx_server = resolved[1] or wx_server
-
-        is_super = chat_id < -1000000000000
-
-        def _dedup(seq) -> list[int]:
-            out: list[int] = []
-            seen: set[int] = set()
-            for item in seq:
-                if item is None:
-                    continue
-                val = int(item)
-                if val not in seen:
-                    seen.add(val)
-                    out.append(val)
-            return out
-
-        user_hit = self.store.tg_msgs_for_wx(thread_id, wx_msg, wx_server, side="user", tg_chat=chat_id)
-        bot_hit = self.store.tg_msgs_for_wx(thread_id, wx_msg, wx_server, side="bot", tg_chat=chat_id)
-
-        if self.user is None:
-            user_targets: list[int] = []
-            bot_targets = _dedup([
-                reply_id,
-                *(bot_hit[1] if bot_hit else ()),
-                *(user_hit[1] if (is_super and user_hit) else ()),
-            ])
-        else:
-            user_targets = _dedup([
-                reply_id,
-                *(user_hit[1] if user_hit else ()),
-                *(bot_hit[1] if (is_super and bot_hit) else ()),
-            ])
-            bot_targets = _dedup([
-                *(bot_hit[1] if bot_hit else ()),
-                *(
-                    user_targets
-                    if is_super
-                    else [await self._bot_reply_id(chat_id, uid, wait=False) for uid in user_targets]
-                ),
-            ])
-
-        # Unmap before deleting so Telegram's MessageDeleted echo cannot trigger a duplicate WeChat recall.
-        if is_super:
-            self.store.unmap_messages(chat_id, _dedup([*user_targets, *bot_targets]))
-        else:
-            if user_targets:
-                self.store.unmap_messages(chat_id, user_targets, side="user")
-            if bot_targets:
-                self.store.unmap_messages(chat_id, bot_targets, side="bot")
-
-        user_ids = _dedup([*user_targets, cmd_msg_id]) if self.user is not None else []
-        fallback_reply: int | None = bot_targets[0] if bot_targets else None
-        deleted = False
-        try:
-            user_client = getattr(self, "user", None)
-            if user_ids and user_client is not None and hasattr(user_client, "delete_messages"):
-                try:
-                    await user_client.delete_messages(chat_id, user_ids)
-                    return True, None
-                except Exception as e:
-                    log.debug("Could not delete recalled TG messages %s via user client in %s: %s", user_ids, chat_id, e)
-
-            if self.user is not None and not is_super and not bot_targets:
-                bot_targets = _dedup([await self._bot_reply_id(chat_id, uid, wait=False) for uid in user_targets])
-            bot_cmd_id = (
-                cmd_msg_id if (self.user is None or is_super)
-                else (await self._bot_reply_id(chat_id, cmd_msg_id) if cmd_msg_id is not None else None)
-            )
-            if fallback_reply is None:
-                fallback_reply = bot_targets[0] if bot_targets else bot_cmd_id
-            bot_ids = _dedup([*bot_targets, bot_cmd_id])
-            bot_batch_ok = False
-            if bot_ids:
-                try:
-                    await self.bot.delete_messages(chat_id, bot_ids)
-                    bot_batch_ok = True
-                    if bot_targets:
-                        return True, None
-                except Exception as e:
-                    log.info("Could not delete recalled TG messages %s via bot in %s: %s", bot_ids, chat_id, e)
-
-            target_user_set = set(user_targets)
-            target_bot_set = set(bot_targets)
-            deleted_user_ids: set[int] = set()
-            if user_client is not None and hasattr(user_client, "delete_messages") and len(user_ids) > 1:
-                retry_user_ids = user_targets if (bot_batch_ok and bot_cmd_id is not None) else user_ids
-                for uid in retry_user_ids:
-                    try:
-                        await user_client.delete_messages(chat_id, [uid])
-                        deleted_user_ids.add(uid)
-                        if uid in target_user_set:
-                            deleted = True
-                    except Exception as e:
-                        log.debug("Could not delete recalled TG message %s via user client in %s: %s", uid, chat_id, e)
-
-            if not bot_batch_ok:
-                deleted_bot_pairs = {
-                    uid if is_super else self._user_to_bot_msg.get((chat_id, uid))
-                    for uid in deleted_user_ids
-                }
-                remaining_bot_ids = [bid for bid in bot_ids if bid not in deleted_bot_pairs]
-                if remaining_bot_ids and (len(bot_ids) > 1 or remaining_bot_ids != bot_ids):
-                    for bid in remaining_bot_ids:
-                        try:
-                            await self.bot.delete_messages(chat_id, [bid])
-                            if bid in target_bot_set:
-                                deleted = True
-                        except Exception as e:
-                            log.debug("Could not delete recalled TG message %s via bot in %s: %s", bid, chat_id, e)
-            return deleted, fallback_reply
-        finally:
-            if self.user is not None and not is_super:
-                for uid in user_ids:
-                    self._user_to_bot_msg.pop((chat_id, uid), None)
 
     async def _delete_cmd_msg(self, chat_id: int, cmd_msg_id: int | None) -> bool:
         """Delete a triggering command message (user client first, bot fallback)."""

@@ -293,8 +293,10 @@ class CommandAndPickerTests(BridgeTestMixin, unittest.IsolatedAsyncioTestCase):
         self.assertIn(types.BotCommandScopeUsers, scopes)
         self.assertIn(types.BotCommandScopeChats, scopes)
         self.assertIn("chats", [c for c, _ in scopes[types.BotCommandScopeUsers]])
+        self.assertIn("link", [c for c, _ in scopes[types.BotCommandScopeUsers]])
         self.assertIn("rename", [c for c, _ in scopes[types.BotCommandScopeChats]])
-        self.assertIn("link", [c for c, _ in scopes[types.BotCommandScopeChats]])
+        self.assertIn("info", [c for c, _ in scopes[types.BotCommandScopeChats]])
+        self.assertNotIn("link", [c for c, _ in scopes[types.BotCommandScopeChats]])
 
         replies = []
 
@@ -316,10 +318,6 @@ class CommandAndPickerTests(BridgeTestMixin, unittest.IsolatedAsyncioTestCase):
         await private_cmd("/chats alice")
         self.assertIn("Alice Remark", replies[-1])
         self.assertIn("wxid_alice", replies[-1])
-
-        await self.b.on_tg_message(tg_event(chat, 10, "/wx"))
-        self.assertIn("Alice Remark", self.b.bot.sent[-1].text)
-        self.assertIn("wxid_alice", self.b.bot.sent[-1].text)
 
         self.daemon.threads["wxid_alice"]["displayName"] = "Alice New"
         await self.b.on_tg_message(tg_event(chat, 11, "/rename"))
@@ -415,34 +413,6 @@ class CommandAndPickerTests(BridgeTestMixin, unittest.IsolatedAsyncioTestCase):
         await self.b.on_bot_callback(cb_bind2)
         self.assertEqual(self.b.store.thread_for_chat(-888), "123@chatroom")
 
-        # 3) Sending /link directly inside an UNLINKED group where bot is not yet a member
-        self.b.bot.dead_chats.add(-999)
-        self.b.user.on_invite = lambda cid: self.b.bot.dead_chats.discard(cid)
-        unlinked_other_cmd = tg_event(-999, 1, "/help")
-        unlinked_other_cmd.is_private = False
-        await self.b.on_tg_unlinked_command(unlinked_other_cmd)
-        self.assertEqual(self.b.user.invited, [])  # unrelated /commands in unlinked groups are ignored
-
-        unlinked_link = tg_event(-999, 2, "/link Alice")
-        unlinked_link.is_private = False
-        unlinked_link.chat = SimpleNamespace(title="New Manual Group")
-        await self.b.on_tg_unlinked_command(unlinked_link)
-        self.assertEqual(self.b.user.invited, [-999])
-        group_picker = self.b.bot.sent[-1]
-        self.assertEqual(group_picker.chat, -999)
-        alice_btn = group_picker.kwargs["buttons"][0][0]
-        cb_group_bind = _CallbackEvent(999, btn_data(alice_btn))
-        await self.b.on_bot_callback(cb_group_bind)
-        self.assertEqual(self.b.store.thread_for_chat(-999), "wxid_alice")
-        self.assertIn("已将当前群绑定到微信会话", cb_group_bind.edits[-1][0])
-
-        # 4) Sending /link inside an already-linked group switches its binding
-        await self.b.on_tg_message(tg_event(-999, 3, "/link Charlie"))
-        charlie_group_btn = self.b.bot.sent[-1].kwargs["buttons"][0][0]
-        cb_rebind = _CallbackEvent(999, btn_data(charlie_group_btn))
-        await self.b.on_bot_callback(cb_rebind)
-        self.assertEqual(self.b.store.thread_for_chat(-999), "wxid_charlie")
-
     async def test_removed_private_commands_are_ignored_and_not_in_menus(self):
         from bridge.formatting import (
             GROUP_BOT_COMMANDS,
@@ -451,13 +421,15 @@ class CommandAndPickerTests(BridgeTestMixin, unittest.IsolatedAsyncioTestCase):
             WEBAPP_PRIVATE_BOT_COMMANDS,
         )
 
-        removed_priv = {"contacts", "moments", "find", "open", "requests", "transfers", "labels", "newgroup"}
+        removed_priv = {"contacts", "moments", "find", "open", "requests", "transfers", "labels", "newgroup", "me"}
         self.assertTrue(removed_priv.isdisjoint({c for c, _ in PRIVATE_BOT_COMMANDS}))
         self.assertTrue(removed_priv.isdisjoint({c for c, _ in WEBAPP_PRIVATE_BOT_COMMANDS}))
 
-        removed_grp = {"labels", "moments", "pinmsg", "pins", "groupqr"}
+        removed_grp = {"labels", "moments", "pinmsg", "pins", "groupqr", "contact", "group", "recall", "wx", "link"}
         self.assertTrue(removed_grp.isdisjoint({c for c, _ in GROUP_BOT_COMMANDS}))
         self.assertTrue(removed_grp.isdisjoint({c for c, _ in WEBAPP_GROUP_BOT_COMMANDS}))
+        self.assertIn("info", {c for c, _ in GROUP_BOT_COMMANDS})
+        self.assertIn("info", {c for c, _ in WEBAPP_GROUP_BOT_COMMANDS})
 
         self.b.tg_ready.set()
         self.b.owner_id = 999
@@ -487,6 +459,9 @@ class CommandAndPickerTests(BridgeTestMixin, unittest.IsolatedAsyncioTestCase):
             "/labels",
             "/labels add 测试",
             "/newgroup Alice | 群",
+            "/me",
+            "/me qr",
+            "/myqr",
         ):
             ev = SimpleNamespace(sender_id=999, raw_text=raw, reply=reply)
             await self.b.on_bot_private(ev)
@@ -496,7 +471,11 @@ class CommandAndPickerTests(BridgeTestMixin, unittest.IsolatedAsyncioTestCase):
         # Removed bridged-chat commands are not intercepted as commands in unbound OA forum topics
         self.b.oa_forum_chat = -1009999999
         sent_before = len(self.b.bot.sent)
-        for idx, raw in enumerate(("/labels", "/moments", "/pyq", "/pinmsg", "/pins", "/groupqr"), start=1):
+        for idx, raw in enumerate(
+            ("/labels", "/moments", "/pyq", "/pinmsg", "/pins", "/groupqr",
+             "/contact", "/group", "/groupinfo", "/recall", "/wx", "/link"),
+            start=1,
+        ):
             ev = SimpleNamespace(
                 chat_id=-1009999999,
                 sender_id=999,
@@ -543,9 +522,9 @@ class CommandAndPickerTests(BridgeTestMixin, unittest.IsolatedAsyncioTestCase):
         await self.event("local-pat-1", "wxid_demo_alice")
         self.assertEqual(len(self.b.bot.sent), before_count)
 
-        # Subsequent /recall on the posted pat message recalls it via daemon
+        # Subsequent delete on the posted pat message recalls it via daemon
         self.b.store.map_message(chat, "user", pat_sent.id, "wxid_demo_alice", "local-pat-1", "901")
-        await self.b.on_tg_message(tg_event(chat, 31, "/recall", reply_to=pat_sent.id))
+        await self.b.on_tg_delete(SimpleNamespace(chat_id=chat, deleted_ids=[pat_sent.id]))
         self.assertEqual(len(self.daemon.recalls), 1)
         self.assertEqual(self.daemon.recalls[-1][0], "local-pat-1")
 
@@ -1045,51 +1024,13 @@ class CommandAndPickerTests(BridgeTestMixin, unittest.IsolatedAsyncioTestCase):
         self.b.user.delete_messages = orig_user_del
         self.b.bot.delete_messages = orig_bot_del
 
-    async def test_group_link_and_picker_cancel_auto_cleanup(self):
+    async def test_pat_picker_cancel_auto_cleanup(self):
         self.b.tg_ready.set()
         self.b.owner_id = 999
         self.b.wx_ready = True
         self.b._cmd_notice_ttl = 0.01
-        self.daemon.add_thread("wxid_alice", "Alice")
-        self.daemon.add_thread("wxid_bob", "Bob")
 
-        # 1) Direct exact `/link wxid_alice` in group deletes cmd immediately and auto-deletes confirmation.
-        direct_ev = tg_event(-910, 401, "/link wxid_alice")
-        direct_ev.is_private = False
-        direct_ev.chat = SimpleNamespace(title="Direct Link Group")
-        await self.b.on_tg_unlinked_command(direct_ev)
-        self.assertEqual(self.b.store.thread_for_chat(-910), "wxid_alice")
-        self.assertIn(401, self.b.user.deleted)
-        direct_reply = self.b.bot.sent[-1]
-        self.assertIn("已将当前群绑定到微信会话", direct_reply.text)
-        self.assertTrue(direct_reply.kwargs.get("silent"))
-        await asyncio.sleep(0.05)
-        self.assertIn(direct_reply.id, self.b.bot.deleted)
-
-        # 2) Picker `/link Bob` in group deletes cmd immediately and auto-deletes confirmation after TTL.
-        await self.b.on_tg_message(tg_event(-910, 402, "/link Bob"))
-        picker = self.b.bot.sent[-1]
-        bob_btn = picker.kwargs["buttons"][0][0]
-        cb_bind = _CallbackEvent(999, self._btn_data(bob_btn), chat_id=-910, msg_id=picker.id)
-        await self.b.on_bot_callback(cb_bind)
-        self.assertEqual(self.b.store.thread_for_chat(-910), "wxid_bob")
-        self.assertIn(402, self.b.user.deleted)
-        self.assertIn("已将当前群绑定到微信会话", cb_bind.edits[-1][0])
-        await asyncio.sleep(0.05)
-        self.assertIn(picker.id, self.b.bot.deleted)
-
-        # 3) Clicking "❌ 取消" on in-group `/link` picker deletes BOTH command and picker immediately.
-        await self.b.on_tg_message(tg_event(-910, 403, "/link Alice"))
-        picker2 = self.b.bot.sent[-1]
-        cancel_btn = picker2.kwargs["buttons"][-1][0]
-        cb_cancel = _CallbackEvent(999, self._btn_data(cancel_btn), chat_id=-910, msg_id=picker2.id)
-        await self.b.on_bot_callback(cb_cancel)
-        self.assertIn(403, self.b.user.deleted)
-        self.assertIn(picker2.id, self.b.bot.deleted)
-        self.assertEqual(cb_cancel.edits, [])
-        self.assertEqual(cb_cancel.answers[-1], ("已取消", False))
-
-        # 4) Clicking "❌ 取消" on in-group `/pat` picker deletes BOTH command and picker immediately.
+        # Clicking "❌ 取消" on in-group `/pat` picker deletes BOTH command and picker immediately.
         room = "demo_cancel_room@chatroom"
         self.daemon.add_thread(room, "Cancel Room", kind="group")
         self.daemon.group_members[room] = [
@@ -1118,7 +1059,7 @@ class CommandAndPickerTests(BridgeTestMixin, unittest.IsolatedAsyncioTestCase):
         ]
         self.b.store.link(room, -920, "Query Room")
 
-        for mid, cmd_text in ((501, "/wx"), (502, "/help"), (503, "/members"), (504, "/at bob")):
+        for mid, cmd_text in ((502, "/help"), (503, "/members"), (504, "/at bob")):
             await self.b.on_tg_message(tg_event(-920, mid, cmd_text))
             reply = self.b.bot.sent[-1]
             self.assertIn(mid, self.b.user.deleted)
@@ -1193,37 +1134,24 @@ class CommandAndPickerTests(BridgeTestMixin, unittest.IsolatedAsyncioTestCase):
         async def p_reply(text, **kw):
             priv_replies.append((text, kw))
 
-        # Without WebApp: 朋友圈 / 通讯录 report missing WEB_APP_URL cleanly
-        for txt in ("朋友圈", "通讯录"):
+        # Without WebApp: 朋友圈 / 通讯录 / 我 report missing WEB_APP_URL cleanly
+        for txt in ("朋友圈", "通讯录", "我"):
             ev = SimpleNamespace(
                 sender_id=999, chat_id=999, raw_text=txt, message=SimpleNamespace(), reply=p_reply,
             )
             await self.b.on_bot_private(ev)
             self.assertIn("WEB_APP_URL", priv_replies[-1][0])
 
-        # With HTTP WebApp: 朋友圈 / 通讯录 open URL buttons; 我 dispatches to cmd_me
-        called_me: list[str] = []
-
-        async def rec_me(ev, arg=""):
-            called_me.append("me")
-
-        orig_me = self.b.cmd_me
-        self.b.cmd_me = rec_me
+        # With HTTP WebApp: 朋友圈 / 通讯录 / 我 open Mini App URL buttons
         self.b.web_app = WebApp(self.b, "http://127.0.0.1:8780", "127.0.0.1:0", "app")
         try:
-            for txt, expected_lbl in (("朋友圈", "朋友圈"), ("通讯录", "通讯录")):
+            for txt, expected_lbl in (("朋友圈", "朋友圈"), ("通讯录", "通讯录"), ("我", "👤 个人资料（我）")):
                 ev = SimpleNamespace(
                     sender_id=999, chat_id=999, raw_text=txt, message=SimpleNamespace(), reply=p_reply,
                 )
                 await self.b.on_bot_private(ev)
                 self.assertEqual(priv_replies[-1][1]["buttons"][0][0].text, expected_lbl)
-            ev_me = SimpleNamespace(
-                sender_id=999, chat_id=999, raw_text="我", message=SimpleNamespace(), reply=p_reply,
-            )
-            await self.b.on_bot_private(ev_me)
-            self.assertEqual(called_me, ["me"])
         finally:
-            self.b.cmd_me = orig_me
             self.b.web_app = None
 
     async def test_start_and_help_distinct_and_valid_html(self):

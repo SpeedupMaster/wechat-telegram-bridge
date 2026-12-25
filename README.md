@@ -129,11 +129,11 @@ flowchart LR
     </td>
     <td align="center" width="25%">
       <img src="docs/assets/miniapp-contact.png" width="195" alt="好友资料 Mini App 渲染图" /><br />
-      <b>👤 好友资料</b>（<code>/contact</code>）
+      <b>👤 好友资料</b>（<code>/info</code>）
     </td>
     <td align="center" width="25%">
       <img src="docs/assets/miniapp-group.png" width="195" alt="微信群管理 Mini App 渲染图" /><br />
-      <b>👥 微信群管理</b>（<code>/group</code>）
+      <b>👥 微信群管理</b>（<code>/info</code>）
     </td>
     <td align="center" width="25%">
       <img src="docs/assets/miniapp-favorites.png" width="195" alt="微信收藏夹 Mini App 渲染图" /><br />
@@ -302,7 +302,7 @@ docker compose logs telegram-bridge | grep "PAIRING CODE"
 
 1. **原样转发 / 合并转发**：直接用 Telegram 原生 **Forward** 即可——单条自动原样转发，多选多条自动合并打包为微信 `49/19` 聊天记录卡片。
 2. **双向引用与真实 `@`**：长按回复消息即微信引用；群内打 `@成员名` 或 `@所有人` 触发微信原生强提醒（发 `/members` 可一键点按复制）。
-3. **极速撤回**：消息发出后在撤回时限内（普通消息 **2 分钟**、文件 **3 小时**）直接删除该单条消息（或回复发 `/recall`）即可同步撤回微信端。
+3. **极速撤回**：消息发出后在撤回时限内（普通消息 **2 分钟**、文件 **3 小时**）直接删除该单条消息即可同步撤回微信端。
 4. **发无损原图**：直接发图或勾选「**作为文件发送**」（≤ 25 MB 静态图），到达微信均展示为高清原图。
 5. **内部备注**：以 `//` 开头的消息仅保留在 Telegram 群/话题内，不会发到微信。
 
@@ -312,13 +312,11 @@ docker compose logs telegram-bridge | grep "PAIRING CODE"
 
 | 命令 | 场景 | 功能说明 |
 | :--- | :---: | :--- |
-| `/me [qr]` | 私聊 | 打开 **个人资料 Mini App**（昵称、头像、封面、拍一拍与个人二维码） |
 | `/fav [关键词]` | 私聊 / 群内 | 浏览与管理 **微信收藏夹 Mini App**；群内回复消息发 `/fav` 可直接收藏该消息（别名 `/favorites`） |
 | `/voip` | 私聊 | 登录或管理 **原生 VoIP 话务桥接小号**（支持测试响铃、动态改名开关与解绑） |
 | `/call [成员]` | 好友 / 微信群 | 通过 `/voip` 话务小号发起单聊语音/视频通话，或在微信群内勾选成员发起多人音视频通话 |
 | `/oaforum [off]` | 话题超级群 | 将当前开启了话题的超级群设为 **公众号/服务号专用话题群**（`off` 取消） |
-| `/contact` | 好友会话 | 打开 **好友资料 Mini App**（备注、标签、星标、黑名单、朋友圈权限、发起 VoIP 通话，别名 `/info`） |
-| `/group` | 微信群 | 打开 **群管理 Mini App**（成员网格、群二维码、群公告、群备注、邀请/踢人、退群，别名 `/groupinfo`） |
+| `/info` | 好友 / 微信群 | 单聊打开 **好友资料 Mini App**（备注、标签、权限、发起 VoIP 通话）；群聊打开 **群管理 Mini App**（成员、二维码、公告、邀请/踢人、退群） |
 | `/status` | 私聊 | 查看运行时长、收发统计、绑定会话数、微信在线态与待处理请求/转账数 |
 
 <details>
@@ -326,14 +324,13 @@ docker compose logs telegram-bridge | grep "PAIRING CODE"
 
 #### 私聊机器人命令
 
-> 朋友圈、通讯录（含搜索联系人/群、发起聊天、新朋友请求、标签管理与发起群聊）与「我」可直接通过私聊底部快捷栏打开 Mini App。
+> 朋友圈、通讯录（含搜索联系人/群、发起聊天、新朋友请求、标签管理与发起群聊）与「我」（个人资料与二维码）可直接通过私聊底部快捷栏打开 Mini App。
 
 | 命令 | 说明 |
 | :--- | :--- |
 | `/chats [关键词]` | 查看当前已绑定的所有微信群组与公众号话题列表（别名 `/list`） |
 | `/link [关键词]` | 交互式将普通微信会话绑定到现有独立 Telegram 群，或 `/link 微信ID TG群ID` 直接绑定 |
 | `/fav [关键词 \| 类型 \| tags]` | 浏览、搜索与管理微信收藏夹（配 `WEB_APP_URL` 附 Mini App 入口，别名 `/favorites`） |
-| `/me [qr]` | 打开个人资料 Mini App，或获取个人二维码（别名 `/myqr`） |
 | `/add 微信号 [验证消息]` | 按微信号搜索用户并发送好友请求 |
 | `/syncnames` | 从微信重新拉取全部好友资料与备注（不批量改 Telegram 标题，完成后列出不一致会话） |
 | `/status` | 查看运行时长、收发统计、微信登录态与待处理提醒 |
@@ -346,10 +343,8 @@ docker compose logs telegram-bridge | grep "PAIRING CODE"
 
 | 命令 | 适用 | 说明 |
 | :--- | :---: | :--- |
-| `/wx` | 通用 | 查看当前群/话题绑定的微信名称与原始会话 ID |
 | `/oaforum [off]` | 话题超级群 | 将当前开启了话题的超级群设为**公众号/服务号专用话题群**（每个公众号一独立话题，`off` 取消） |
-| `/contact` | 好友 | 打开好友资料卡 / Mini App（备注、标签、星标、黑名单、朋友圈权限，别名 `/info`） |
-| `/group` | 微信群 | 打开微信群资料卡 / Mini App（成员、公告、二维码、邀请/移出、退群，别名 `/groupinfo`） |
+| `/info` | 好友 / 微信群 | 打开好友资料卡 / Mini App（备注、标签、星标、黑名单、朋友圈权限）或微信群资料卡 / Mini App（成员、公告、二维码、邀请/移出、退群） |
 | `/call [成员]` | 好友 / 微信群 | 通过 `/voip` 话务小号拨打单聊/群语音与视频通话 |
 | `/card [关键词 \| me]` | 通用 | 发送好友、公众号或本人的原生微信名片（别名 `/sharecard`） |
 | `/pat [成员 \| me]` | 通用 | 拍一拍好友或群成员（支持回复消息直接拍发送者，`/pat me` 拍自己） |
@@ -366,10 +361,8 @@ docker compose logs telegram-bridge | grep "PAIRING CODE"
 | `/pin` / `/unpin` | 通用 | 置顶 / 取消置顶当前微信会话 |
 | `/fold` / `/unfold` | 通用 | 折叠 / 取消折叠已免打扰的普通群聊、单聊或企微单聊到「折叠的群聊」 |
 | `/leave` | 微信群 | 确认后退出微信群（聊天记录保留，可顺手解绑） |
-| `/recall` | 通用 | 回复自己发出的消息撤回对应微信消息（普通消息 2 分钟、文件 3 小时内有效） |
 | `/rename` | 通用 | 拉取最新微信备注/群名并同步为当前群/话题标题（别名 `/title`） |
 | `/avatar` | 独立群 | 重新拉取微信头像并同步为当前 Telegram 群头像 |
-| `/link [关键词]` | 通用 | 绑定或改绑当前会话（普通私聊/微信群仅可绑定独立普通群，公众号仅可绑定 `/oaforum` 专用话题群内的话题） |
 | `/unlink` | 通用 | 解除当前群或公众号话题的绑定 |
 | `/help` | 通用 | 查看群内命令帮助 |
 </details>
@@ -510,7 +503,7 @@ python -m unittest discover -s tests -t . -v   # 运行离线单元测试套件
 │   ├── forwards.py        # Telegram 原生转发/合并转发与聊天记录摘要渲染
 │   ├── media_groups.py    # 双向媒体组合集（Telegram 相册 <-> 微信 media_batch / mediaGroup）
 │   ├── typing.py          # Telegram MTProto 输入/录语音状态 -> 微信 1:1 typing 指示器同步
-│   ├── contacts.py        # 好友请求卡片、/add、/contact 资料与权限
+│   ├── contacts.py        # 好友请求卡片、/add、/info 好友资料与权限
 │   ├── groups.py          # 微信群资料、公告、二维码、备注、成员管理与退群
 │   ├── labels.py / regions.py  # 微信联系人标签编辑与地区字典
 │   ├── favorites.py       # 微信收藏夹 /fav 浏览、搜索、新增与标签编辑

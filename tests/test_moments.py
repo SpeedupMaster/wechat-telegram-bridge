@@ -521,8 +521,8 @@ class MomentsHiddenWithoutWebAppTests(unittest.IsolatedAsyncioTestCase):
         await self.b.on_tg_message(tg_event(-600, 81, "/help"))
         self.assertNotIn("/moments", self.b.bot.sent[-1].text)
 
-        # /contact card hides the Moments button when WEB_APP_URL is unset
-        await self.b.on_tg_message(tg_event(-600, 82, "/contact"))
+        # /info card hides the Moments button when WEB_APP_URL is unset
+        await self.b.on_tg_message(tg_event(-600, 82, "/info"))
         card = self.b.bot.sent[-1]
         labels = [b.text for row in card.kwargs["buttons"] for b in row]
         self.assertNotIn("📸 朋友圈", labels)
@@ -721,8 +721,8 @@ class MomentsMiniAppTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.daemon.calls, [])
 
     async def test_moments_mini_app_links_auth_data_avatar_and_range_media(self):
-        # 1) /contact attaches Mini App URL button and exposes Moments link
-        await self.b.on_tg_message(tg_event(-600, 10, "/contact"))
+        # 1) /info attaches Mini App URL button and exposes Moments link
+        await self.b.on_tg_message(tg_event(-600, 10, "/info"))
         contact_msg = self.b.bot.sent[-1]
         self.assertEqual(contact_msg.text, "点击下方按钮在 Mini App 中打开")
         ct_btn = contact_msg.kwargs["buttons"][0][0]

@@ -29,7 +29,6 @@ from .formatting import (
     format_start,
 )
 from .groups import GROUP_COMMANDS
-from .regions import format_region_zh
 from .wechat import APP, APP_GROUP_NOTE, SEND_OK, WeChatError, is_group_id, is_group_note_message
 
 log = logging.getLogger("bridge")
@@ -107,24 +106,17 @@ class CommandsMixin:
             return
         # The General topic, or an unbound topic in oa_forum_chat: only a few commands do anything.
         topic = _msg_topic(msg)
-        if cmd_name == "/link":
-            if topic is None:
-                await self._send_group_notice(
-                    event.chat_id, msg.id,
-                    "请打开要绑定的话题，在话题里发送 <code>/link</code>。")
-            else:
-                await self._handle_group_link(event, arg.strip())
-        elif cmd_name == "/help":
+        if cmd_name == "/help":
             await self._reply_and_cleanup_group_notice(
                 event.chat_id, msg.id, format_help(OA_TOPIC_HELP, web_app=self.web_app is not None),
                 topic=topic, delay=self._panel_notice_ttl, label="/help reply",
             )
-        elif cmd_name in ("/wx", "/unlink", "/members", "/at", "/recall", "/rename", "/title", "/avatar",
-                          "/contact", "/info", "/card", "/sharecard",
+        elif cmd_name in ("/unlink", "/members", "/at", "/rename", "/title", "/avatar",
+                          "/info", "/card", "/sharecard",
                           "/pat", "/jielong",
                           "/call", "/remark", "/transfers", *GROUP_COMMANDS):
             await self._send_group_notice(event.chat_id, msg.id,
-                                          "这个话题还没有绑定公众号/服务号会话，发送 <code>/link</code> 绑定。")
+                                          "这个话题还没有绑定公众号/服务号会话。")
 
     async def _set_oa_forum(self, event, arg: str = "") -> None:
         chat_id, msg_id = event.chat_id, event.message.id
@@ -397,7 +389,7 @@ class CommandsMixin:
         if sent is None and not self._is_forum_chat(chat_id) and hasattr(self.user, "send_message"):
             try:
                 await self.user.send_message(
-                    chat_id, f"⚠️ 请先把 @{self.bot_me.username} 拉进这个群，再发送 /link", reply_to=reply_to)
+                    chat_id, f"⚠️ 请先把 @{self.bot_me.username} 拉进这个群", reply_to=reply_to)
             except Exception as e:
                 log.info("Fallback user notice in %s failed: %s", chat_id, e)
 
@@ -423,7 +415,7 @@ class CommandsMixin:
         if sent is None and not self._is_forum_chat(chat_id) and hasattr(self.user, "send_message"):
             try:
                 await self.user.send_message(
-                    chat_id, f"⚠️ 请先把 @{self.bot_me.username} 拉进这个群，再发送 /link",
+                    chat_id, f"⚠️ 请先把 @{self.bot_me.username} 拉进这个群",
                     **({"reply_to": None if deleted else cmd_msg_id} if (not deleted and cmd_msg_id) else {}),
                 )
             except Exception as e:
@@ -432,18 +424,6 @@ class CommandsMixin:
         if sent is not None and getattr(sent, "id", None) is not None:
             ttl = self._cmd_notice_ttl if delay is None else delay
             self._schedule_delete_notice(chat_id, sent.id, ttl, label=label)
-
-    async def on_tg_unlinked_command(self, event) -> None:
-        msg = event.message
-        if not msg or msg.action or msg.via_bot_id or self._is_forum_chat(event.chat_id):
-            return
-        text = (msg.message or "").strip()
-        cmd, _, arg = text.partition(" ")
-        cmd_name, _, at_bot = cmd.partition("@")
-        if at_bot and at_bot.lower() != self.bot_me.username.lower():
-            return
-        if cmd_name.lower() == "/link":
-            await self._handle_group_link(event, arg.strip())
 
     async def _resolve_is_official_account(self, wx_id_or_obj: dict | str) -> bool | None:
         """Return True for official/service accounts, False for normal chats, or None when unverifiable."""
@@ -480,82 +460,8 @@ class CommandsMixin:
             except WeChatError:
                 return None
 
-    async def _handle_group_link(self, event, arg: str) -> None:
-        chat_id = event.chat_id
-        msg_id = event.message.id
-        if not self.wx_ready:
-            await self._send_group_notice(chat_id, msg_id, "微信还没有登录，请先在私聊中扫码或发 /wxlogin。")
-            return
-        chat_obj = getattr(event, "chat", None)
-        if chat_obj is None and hasattr(event, "get_chat"):
-            try:
-                chat_obj = await event.get_chat()
-            except Exception:
-                chat_obj = None
-        tg_title = (getattr(chat_obj, "title", None) or str(chat_id)).strip()
-        is_forum = self._is_forum_chat(chat_id)
-        topic = _msg_topic(event.message) if is_forum else None
-        noun = "话题" if is_forum else "群"
-        raw_cands = await self._wx_search_candidates(arg, limit=10)
-        if arg and " " not in arg:
-            exact = next((c for c in raw_cands if c["id"] == arg), None)
-            is_oa = await self._resolve_is_official_account(exact if exact is not None else arg)
-            if exact is not None or is_oa is True:
-                if is_oa is None:
-                    await self._send_group_notice(
-                        chat_id, msg_id,
-                        "⚠️ 无法从微信确认该会话类型（请确认会话 ID 是否正确），已拒绝绑定。",
-                    )
-                    return
-                if is_forum and not is_oa:
-                    await self._send_group_notice(
-                        chat_id, msg_id,
-                        "⚠️ 这里是<b>公众号/服务号专用话题群</b>，只能绑定公众号或服务号；"
-                        "普通联系人与微信群请在独立普通群里发送 <code>/link</code>。",
-                    )
-                    return
-                if not is_forum and is_oa:
-                    await self._send_group_notice(
-                        chat_id, msg_id,
-                        "⚠️ 公众号/服务号请绑定到专用话题群（在开启话题的超级群发送 <code>/oaforum</code> 后，"
-                        "在对应话题里发 <code>/link</code>），不能绑定到普通群。",
-                    )
-                    return
-            if exact:
-                wx_title, _ = await self._complete_link(
-                    exact["id"], chat_id, exact["name"], notify_group=False, tg_topic=topic,
-                )
-                text = f"✅ 已将当前{noun}绑定到微信会话：<b>{_esc(wx_title)}</b>\n<code>{_esc(exact['id'])}</code>"
-                await self._reply_and_cleanup_group_notice(
-                    chat_id, msg_id, text, topic=topic, label="/link reply",
-                )
-                return
-        cands = [c for c in raw_cands if _is_official_account(c) == is_forum]
-        if not cands:
-            if raw_cands:
-                hint = (
-                    "⚠️ 这里是<b>公众号/服务号专用话题群</b>，只能绑定公众号或服务号；普通会话请在独立普通群里发送 <code>/link</code>。"
-                    if is_forum else
-                    "⚠️ 公众号/服务号只能绑定到专用话题群（<code>/oaforum</code>），不能绑定到普通群。"
-                )
-            else:
-                hint = (
-                    f"没有找到匹配「{_esc(arg)}」的微信{'公众号/服务号' if is_forum else '联系人或群'}。" if arg
-                    else "暂时没有获取到最近的微信会话，请发 <code>/link 关键词</code> 搜索。"
-                )
-            await self._send_group_notice(chat_id, msg_id, hint)
-            return
-        buttons = self._wx_picker_buttons(
-            cands, action="link_bind",
-            extra={"tg_chat": chat_id, "tg_title": tg_title, "in_group": True, "tg_topic": topic, "cmd_msg": msg_id},
-            current=(chat_id, topic),
-            cancel_extra={"chat_id": chat_id, "cmd_msg": msg_id, "in_group": True})
-        header = f"<b>搜索「{_esc(arg)}」的结果</b>" if arg else f"<b>选择要绑定到此{noun}的微信会话</b>"
-        tip = "点下方按钮即可绑定（也可发 <code>/link 关键词</code> 缩小范围）："
-        await self._send_group_notice(chat_id, msg_id, f"{header}\n{tip}", buttons=buttons)
-
     async def _complete_link(self, wx_id: str, tg_chat: int, wx_name: str = "",
-                             *, notify_group: bool = False, tg_topic: int | None = None) -> tuple[str, bool]:
+                             *, notify_group: bool = False) -> tuple[str, bool]:
         title = wx_name.strip()
         if not title and self.wx_ready:
             try:
@@ -567,10 +473,7 @@ class CommandsMixin:
                     except WeChatError:
                         pass
         title = title or wx_id
-        if tg_topic and self._is_forum_chat(tg_chat):
-            self.store.link_topic(wx_id, tg_chat, tg_topic, title)
-        else:
-            self.store.link(wx_id, tg_chat, title)
+        self.store.link(wx_id, tg_chat, title)
         bot_ok = True
         if notify_group:
             sent = await self._send_group_bot_message(
@@ -803,11 +706,11 @@ class CommandsMixin:
                 await self._edit_ui_msg(
                     event,
                     f"已选微信会话：<b>{_esc(wx_name)}</b>\n\n"
-                    f"未检测到可选择的 Telegram 群。请直接到目标 Telegram 群里发送 <code>/link {_esc(wx_id)}</code>。")
+                    f"未检测到可选择的 Telegram 群。可直接在私聊发送 <code>/link {_esc(wx_id)} TG群ID</code> 手动绑定。")
                 await event.answer()
                 return
             buttons = self._tg_picker_buttons(
-                groups, action="link_bind", extra={"wx_id": wx_id, "wx_name": wx_name, "in_group": False})
+                groups, action="link_bind", extra={"wx_id": wx_id, "wx_name": wx_name})
             await self._edit_ui_msg(
                 event, f"已选微信会话：<b>{_esc(wx_name)}</b>\n\n请点选要绑定的 Telegram 群：", buttons=buttons)
             await event.answer()
@@ -818,10 +721,8 @@ class CommandsMixin:
             wx_name = payload.get("wx_name") or ""
             tg_chat = payload["tg_chat"]
             tg_title = payload.get("tg_title") or str(tg_chat)
-            in_group = bool(payload.get("in_group"))
-            tg_topic = payload.get("tg_topic")
-            if tg_topic is None and self._is_forum_chat(tg_chat):
-                await self._edit_ui_msg(event, "⚠️ 这是当前公众号话题群，请在其中的某个话题里发送 <code>/link</code>。")
+            if self._is_forum_chat(tg_chat):
+                await self._edit_ui_msg(event, "⚠️ 这是当前公众号话题群，不能绑定普通联系人或微信群。")
                 await event.answer()
                 return
             is_oa = await self._resolve_is_official_account(wx_id)
@@ -831,36 +732,20 @@ class CommandsMixin:
                 )
                 await event.answer()
                 return
-            if self._is_forum_chat(tg_chat) and not is_oa:
+            if is_oa:
                 await self._edit_ui_msg(
-                    event, "⚠️ 这里是<b>公众号/服务号专用话题群</b>，不能绑定普通联系人或微信群。",
-                )
-                await event.answer()
-                return
-            if not self._is_forum_chat(tg_chat) and is_oa:
-                await self._edit_ui_msg(
-                    event, "⚠️ 公众号/服务号只能绑定到专用话题群（<code>/oaforum</code>），不能绑定到普通群。",
+                    event, "⚠️ 公众号/服务号只能路由到专用话题群（<code>/oaforum</code>），不能绑定到普通群。",
                 )
                 await event.answer()
                 return
             wx_title, bot_ok = await self._complete_link(
-                wx_id, tg_chat, wx_name, notify_group=not in_group, tg_topic=tg_topic,
+                wx_id, tg_chat, wx_name, notify_group=True,
             )
-            if in_group:
-                if payload.get("cmd_msg") is not None:
-                    await self._delete_cmd_msg(tg_chat, payload["cmd_msg"])
-                text = (f"✅ 已将当前{'话题' if tg_topic else '群'}绑定到微信会话：<b>{_esc(wx_title)}</b>\n"
-                        f"<code>{_esc(wx_id)}</code>")
-            else:
-                text = f"✅ 已绑定：<b>{_esc(tg_title)}</b> ↔ <b>{_esc(wx_title)}</b>\n<code>{_esc(wx_id)}</code>"
-                if not bot_ok:
-                    text += f"\n\n⚠️ 机器人暂未进入该群，请把 @{_esc(self.bot_me.username)} 拉进「{_esc(tg_title)}」后再使用。"
+            text = f"✅ 已绑定：<b>{_esc(tg_title)}</b> ↔ <b>{_esc(wx_title)}</b>\n<code>{_esc(wx_id)}</code>"
+            if not bot_ok:
+                text += f"\n\n⚠️ 机器人暂未进入该群，请把 @{_esc(self.bot_me.username)} 拉进「{_esc(tg_title)}」后再使用。"
             await self._edit_ui_msg(event, text)
             await event.answer("绑定成功")
-            if in_group:
-                cb_mid = _callback_msg_id(event)
-                if cb_mid is not None:
-                    self._schedule_delete_notice(tg_chat, cb_mid, self._cmd_notice_ttl, label="/link reply")
             return
         await event.answer()
 
@@ -962,7 +847,7 @@ class CommandsMixin:
                                 parse_mode="html")
                         if self._is_forum_chat(tg_chat):
                             return await event.reply(
-                                f"<code>{tg_chat}</code> 是当前公众号话题群，不能直接绑定整个群；请在对应话题内发送 <code>/link</code>。",
+                                f"<code>{tg_chat}</code> 是当前公众号话题群，不能绑定普通会话；公众号/服务号会在该话题群自动建话题。",
                                 parse_mode="html")
                         is_oa = await self._resolve_is_official_account(wx_id)
                         if is_oa is None:
@@ -971,7 +856,7 @@ class CommandsMixin:
                                 parse_mode="html")
                         if is_oa:
                             return await event.reply(
-                                "⚠️ 公众号/服务号只能绑定到专用话题群（在开启话题的超级群发送 <code>/oaforum</code> 后，在对应话题内发 <code>/link</code>），不能绑定到普通群。",
+                                "⚠️ 公众号/服务号只能路由到专用话题群（在开启话题的超级群发送 <code>/oaforum</code>），不能绑定到普通群。",
                                 parse_mode="html")
                         wx_title, _ = await self._complete_link(wx_id, tg_chat, notify_group=False)
                         await event.reply(
@@ -988,11 +873,11 @@ class CommandsMixin:
                     if not cands:
                         if raw_cands:
                             return await event.reply(
-                                "⚠️ 公众号/服务号只能绑定到专用话题群（请先在话题群发 <code>/oaforum</code>，再在话题内发送 <code>/link</code>）。",
+                                "⚠️ 公众号/服务号只能路由到专用话题群（请先在话题群发 <code>/oaforum</code>）。",
                                 parse_mode="html")
                         return await event.reply(
                             f"没有找到匹配「{_esc(arg)}」的微信联系人或群。\n"
-                            "💡 也可以直接发送 <code>/link</code> 选择 Telegram 群，或到目标群里直接发送 <code>/link</code>。",
+                            "💡 也可以直接发送 <code>/link</code> 选择 Telegram 群。",
                             parse_mode="html")
                     buttons = self._wx_picker_buttons(cands, action="link_pick_wx")
                     return await event.reply(
@@ -1002,93 +887,29 @@ class CommandsMixin:
                 if not groups:
                     return await event.reply(
                         "没有检测到可选择的 Telegram 群。\n\n"
-                        "💡 <b>最简单的绑定方式</b>：直接到你要绑定的 Telegram 群里发送 <code>/link</code>。\n"
-                        "也可以先发送 <code>/link 微信名称</code> 搜索微信会话。",
+                        "💡 可以发送 <code>/link 微信ID TG群ID</code> 手动绑定，或先发送 <code>/link 微信名称</code> 搜索微信会话。",
                         parse_mode="html")
                 buttons = self._tg_picker_buttons(groups, action="link_pick_tg")
                 await event.reply(
                     "<b>绑定 Telegram 群与微信会话</b>\n\n"
-                    "💡 <b>最省事的方式</b>：直接在目标 Telegram 群里发 <code>/link</code>（无需查 ID）。\n\n"
-                    "也可以点选下方 Telegram 群（未绑定的群排在前面）：",
+                    "请点选下方 Telegram 群（未绑定的群排在前面），或发送 <code>/link 微信名称</code> 搜索：",
                     parse_mode="html", buttons=buttons)
             elif cmd == "/wxlogin":
                 await self.request_wechat_login(force_qr=(arg.lower() in ("qr", "scan")))
             elif cmd in ("/voip", "/voiplogin"):
                 await self.cmd_voip(event, arg)
-            elif cmd in ("/fav", "/favorites", "/add", "/syncnames", "/me") and not self.wx_ready:
+            elif cmd in ("/fav", "/favorites", "/add", "/syncnames") and not self.wx_ready:
                 await event.reply(
                     "🔐 微信尚未登录，请先在手机微信上确认登录或扫码登录，也可以点击下方按钮重新发起登录。",
                     buttons=self._wx_login_buttons())
             elif cmd in ("/fav", "/favorites"):
                 await self.cmd_favorites(event, arg)
-            elif cmd in ("/me", "/myqr"):
-                await self.cmd_me(event, "qr" if cmd == "/myqr" else arg)
             elif cmd == "/add":
                 await self.cmd_add(event, arg)
             elif cmd == "/syncnames":
                 await self.cmd_sync_names(event)
         except WeChatError as e:
             await event.reply(f"出错：{e.code}")
-
-    async def cmd_me(self, event, arg: str = "") -> None:
-        """Private `/me [qr]` command: open Personal Profile (Me) Mini App, or show profile / QR in chat."""
-        if not self.wx_ready:
-            await event.reply(
-                "🔐 微信尚未登录，请先在手机微信上确认登录或扫码登录，也可以点击下方按钮重新发起登录。",
-                buttons=self._wx_login_buttons(),
-            )
-            return
-        raw = (arg or "").strip().lower()
-        if raw in ("qr", "qrcode", "二维码", "qr colorful", "qr 彩色", "彩色二维码"):
-            style = "colorful" if ("color" in raw or "彩" in raw) else "classic"
-            try:
-                img_bytes, mime, _qr_url, qr_footer = await self.wx.own_qr_code(style=style)
-            except WeChatError as e:
-                await event.reply(f"⚠️ 获取个人二维码失败：{e.message or e.code}")
-                return
-            import io
-            ext = ".jpg" if "jpeg" in mime else ".png"
-            buf = io.BytesIO(img_bytes)
-            buf.name = f"wechat-my-qr{ext}"
-            caption = f"📱 <b>我的微信二维码</b>\n{_esc(qr_footer)}" if qr_footer else "📱 <b>我的微信二维码</b>"
-            await event.reply(caption, file=buf, parse_mode="html")
-            return
-
-        wa = getattr(self, "web_app", None)
-        if wa is not None:
-            wa._prewarm_own_hero()
-            await event.reply(
-                "点击下方按钮在 Mini App 中查看和编辑个人资料",
-                parse_mode="html",
-                buttons=[[Button.url("👤 个人资料（我）", wa.me_link())]],
-                link_preview=False,
-            )
-            return
-
-        try:
-            prof = await self.wx.own_profile(refresh=(raw == "refresh"))
-        except WeChatError as e:
-            await event.reply(f"⚠️ 获取个人资料失败：{e.message or e.code}")
-            return
-        nick = str(prof.get("nickname") or "").strip() or "未设置"
-        wxid = str(prof.get("alias") or prof.get("username") or "").strip()
-        gender_map = {"male": "男", "female": "女", "unspecified": "未设置"}
-        gender = gender_map.get(str(prof.get("gender") or "unspecified").lower(), "未设置")
-        reg = prof.get("region") if isinstance(prof.get("region"), dict) else {}
-        reg_str = format_region_zh(reg, sep=" · ", omit_cn=False) or "未设置"
-        sig = str(prof.get("signature") or "").strip() or "未设置"
-        pat = str(prof.get("patSuffix") or "").strip() or "未设置"
-        lines = [
-            f"👤 <b>{_esc(nick)}</b>",
-            f"微信号：<code>{_esc(wxid)}</code>" if wxid else "",
-            f"性别：{_esc(gender)}",
-            f"地区：{_esc(reg_str)}",
-            f"个性签名：{_esc(sig)}",
-            f"拍一拍：{_esc(pat)}",
-            "",
-            "<i>💡 发送 <code>/me qr</code> 获取个人二维码；配置 <code>WEB_APP_URL</code> 可在 Mini App 中完整编辑资料、头像和封面。</i>",
-        ]
-        await event.reply("\n".join(line for line in lines if line != ""), parse_mode="html")
 
     # ======================================================================
     # /pat (拍一拍)

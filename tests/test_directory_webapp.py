@@ -513,21 +513,22 @@ class DirectoryMiniAppTests(unittest.IsolatedAsyncioTestCase):
         grp = scopes[types.BotCommandScopeChats]
         self.assertEqual(
             priv,
-            ["me", "fav", "chats", "link", "status", "wxlogin", "voip", "help"],
+            ["fav", "chats", "link", "status", "wxlogin", "voip", "help"],
         )
         self.assertEqual(
             grp,
             [
-                "info", "members", "call", "recall", "pat", "card", "jielong",
-                "transfers", "wx", "rename", "avatar", "link", "unlink", "oaforum", "help",
+                "info", "members", "call", "pat", "card", "jielong",
+                "transfers", "rename", "avatar", "unlink", "oaforum", "help",
             ],
         )
         for hidden_priv in (
-            "contacts", "moments", "find", "open", "requests", "transfers", "labels", "newgroup", "add", "syncnames",
+            "contacts", "moments", "find", "open", "requests", "transfers", "labels", "newgroup", "me", "add", "syncnames",
         ):
             self.assertNotIn(hidden_priv, priv)
         for hidden_grp in (
             "contact", "group", "remark", "labels", "moments", "pinmsg", "pins", "announce", "groupqr",
+            "recall", "wx", "link",
             "invite", "kick", "groupname", "myname", "mute", "unmute", "pin", "unpin", "leave",
         ):
             self.assertNotIn(hidden_grp, grp)

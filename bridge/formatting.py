@@ -223,16 +223,14 @@ HELP = (
     "• <code>/chats</code>（<code>/list</code>）[关键词] — 查看已连接的会话列表\n"
     "• <code>/link</code> [关键词] — 点选或搜索绑定现有 Telegram 群与微信会话\n"
     "• <code>/fav</code>（<code>/favorites</code>）[关键词 | 类型 | tags] — 浏览与管理微信收藏夹\n"
-    "• <code>/me</code> [qr] — 查看个人资料与我的微信二维码\n"
     "• <code>/add</code> 微信号 [验证消息] — 按微信号添加微信好友\n"
     "• <code>/syncnames</code> — 从微信重新同步全部好友资料与备注\n"
     "• <code>/status</code> · <code>/wxlogin</code> · <code>/voip</code> — 运行状态 / 登录微信 / 原生 VoIP 小号\n"
     "• <code>/start</code> — 查看简介与当前连接概览\n\n"
     "<b>群内命令</b>（群内发 <code>/help</code> 也可查看）\n"
     "<blockquote expandable><b>资料与会话</b>\n"
-    "• <code>/contact</code>（<code>/info</code>）— 好友资料、标签与朋友圈权限\n"
-    "• <code>/remark</code> 新备注 — 修改好友或群私有备注（<code>-</code> 清除）\n"
-    "• <code>/wx</code> — 查看当前群对应的微信会话\n\n"
+    "• <code>/info</code> — 好友资料、标签与朋友圈权限，或微信群管理面板\n"
+    "• <code>/remark</code> 新备注 — 修改好友或群私有备注（<code>-</code> 清除）\n\n"
     "<b>互动与消息</b>\n"
     "• <code>/call</code> [成员] — 发起语音/视频通话或群通话\n"
     "• <code>/members</code>（<code>/at</code>）[关键词] — 群成员列表，点按复制 <code>@名字</code>\n"
@@ -240,10 +238,8 @@ HELP = (
     "• <code>/card</code>（<code>/sharecard</code>）[关键词 | me] — 发送微信名片\n"
     "• <code>/jielong</code> 标题 | 第一条 — 发起或参与微信群接龙\n"
     "• <code>/fav</code> — 回复消息收藏（或 <code>/fav add 文字</code> 新建）\n"
-    "• <code>/transfers</code> [in | out | all] — 查看当前会话待处理转账\n"
-    "• <code>/recall</code> — 回复自己发的消息撤回（普通消息 2 分钟、文件 3 小时）\n\n"
+    "• <code>/transfers</code> [in | out | all] — 查看当前会话待处理转账\n\n"
     "<b>微信群与会话设置</b>\n"
-    "• <code>/group</code> — 群资料与管理面板（免打扰、二维码、邀人/踢人、退群等）\n"
     "• <code>/announce</code> 内容 — 发布或清空群公告（<code>-</code> 清空，仅群主/管理员）\n"
     "• <code>/invite</code> · <code>/kick</code> [关键词] — 邀请好友进群 / 移出群成员\n"
     "• <code>/groupname</code> 群名 · <code>/myname</code> 昵称 — 改群名 / 我的群昵称\n"
@@ -251,21 +247,20 @@ HELP = (
     "<code>/fold</code> · <code>/unfold</code> — 折叠；<code>/leave</code> — 退群\n\n"
     "<b>绑定与同步</b>\n"
     "• <code>/rename</code>（<code>/title</code>）· <code>/avatar</code> — 同步微信名称 / 头像到群\n"
-    "• <code>/link</code> [关键词] · <code>/unlink</code> — 绑定、改绑或解绑会话\n"
+    "• <code>/unlink</code> — 解除当前群或公众号话题与微信的绑定\n"
     "• <code>/oaforum</code> — 把开启话题的群设为公众号专用话题群（<code>off</code> 取消）</blockquote>\n\n"
     "<b>实用技巧</b>\n"
     "<blockquote>• <b>原生转发</b>：单条原样转发，多选自动合并为聊天记录卡片\n"
     "• <b>群内 @ 提醒</b>：发 <code>@成员名</code> 或 <code>@所有人</code> 触发微信提醒\n"
-    "• <b>撤回与本地消息</b>：删单条已发消息或回复 <code>/recall</code> 可撤回；<code>//</code> 开头仅留在 Telegram\n"
+    "• <b>撤回与本地消息</b>：删除单条已发消息即同步撤回；<code>//</code> 开头仅留在 Telegram\n"
     "• <b>原图与通知</b>：图片默认原图收发，好友请求推送到私聊可直接通过</blockquote>"
 )
 
 GROUP_HELP = (
     "<b>📖 桥接群命令</b>\n\n"
     "<b>资料与会话</b>\n"
-    "• <code>/contact</code>（<code>/info</code>）— 好友资料、标签与朋友圈权限\n"
-    "• <code>/remark</code> 新备注 — 修改好友或群私有备注（<code>-</code> 清除）\n"
-    "• <code>/wx</code> — 查看当前群对应的微信会话\n\n"
+    "• <code>/info</code> — 好友资料、标签与朋友圈权限，或微信群管理面板\n"
+    "• <code>/remark</code> 新备注 — 修改好友或群私有备注（<code>-</code> 清除）\n\n"
     "<b>互动与消息</b>\n"
     "• <code>/call</code> [成员] — 发起语音/视频通话或群通话\n"
     "• <code>/members</code>（<code>/at</code>）[关键词] — 群成员列表，点按复制 <code>@名字</code>\n"
@@ -273,10 +268,8 @@ GROUP_HELP = (
     "• <code>/card</code>（<code>/sharecard</code>）[关键词 | me] — 发送微信名片\n"
     "• <code>/jielong</code> 标题 | 第一条 — 发起或参与微信群接龙\n"
     "• <code>/fav</code> — 回复消息收藏（或 <code>/fav add 文字</code> 新建）\n"
-    "• <code>/transfers</code> [in | out | all] — 查看当前会话待处理转账\n"
-    "• <code>/recall</code> — 回复自己发的消息撤回（普通消息 2 分钟、文件 3 小时）\n\n"
+    "• <code>/transfers</code> [in | out | all] — 查看当前会话待处理转账\n\n"
     "<b>微信群与会话设置</b>\n"
-    "• <code>/group</code> — 群资料与管理（免打扰、二维码、邀人/踢人、退群等）\n"
     "• <code>/announce</code> 内容 — 发布或清空群公告（<code>-</code> 清空，仅群主/管理员）\n"
     "• <code>/invite</code> · <code>/kick</code> [关键词] — 邀请好友进群 / 移出群成员\n"
     "• <code>/groupname</code> 群名 · <code>/myname</code> 昵称 — 改群名 / 我的群昵称\n"
@@ -284,9 +277,9 @@ GROUP_HELP = (
     "<code>/fold</code> · <code>/unfold</code> — 折叠；<code>/leave</code> — 退群\n\n"
     "<b>绑定与同步</b>\n"
     "• <code>/rename</code>（<code>/title</code>）· <code>/avatar</code> — 同步微信名称 / 头像到群\n"
-    "• <code>/link</code> [关键词] · <code>/unlink</code> — 改绑或解除当前群与微信的绑定\n"
+    "• <code>/unlink</code> — 解除当前群与微信的绑定\n"
     "• <code>/oaforum</code> — 把开启话题的群设为公众号专用话题群\n\n"
-    "<blockquote>💡 发 <code>@成员名</code> / <code>@所有人</code> 可微信提醒；删单条消息或回复 <code>/recall</code> 可撤回；"
+    "<blockquote>💡 发 <code>@成员名</code> / <code>@所有人</code> 可微信提醒；删除单条已发消息即同步撤回；"
     "<code>//</code> 开头仅留在 Telegram。</blockquote>"
 )
 
@@ -296,7 +289,6 @@ WEBAPP_HELP = (
     "每个微信会话对应一个 Telegram 群：发消息即发送到微信，<b>回复</b>即微信引用回复。\n\n"
     "<b>私聊命令</b>\n"
     "<i>💡 底部快捷栏可直接打开「朋友圈 / 通讯录 / 我」</i>\n"
-    "• <code>/me</code> [qr] — 个人资料 Mini App（昵称、头像、封面、拍一拍与个人二维码）\n"
     "• <code>/fav</code>（<code>/favorites</code>）[关键词 | 类型] — 微信收藏夹 Mini App\n"
     "• <code>/chats</code>（<code>/list</code>）[关键词] — 查看已连接的会话列表\n"
     "• <code>/link</code> [关键词] — 绑定现有 Telegram 群与微信会话\n"
@@ -304,8 +296,7 @@ WEBAPP_HELP = (
     "• <code>/start</code> — 查看简介与当前连接概览\n\n"
     "<b>群内命令</b>（群内发 <code>/help</code> 也可查看）\n"
     "<blockquote expandable><b>资料与面板</b>\n"
-    "• <code>/info</code> — 好友资料（备注/标签/免打扰/置顶/折叠/权限）或群聊管理\n"
-    "• <code>/wx</code> — 查看当前群对应的微信会话\n\n"
+    "• <code>/info</code> — 好友资料（备注/标签/免打扰/置顶/折叠/权限）或群聊管理\n\n"
     "<b>互动与消息</b>\n"
     "• <code>/call</code> [成员] — 发起语音/视频通话或群通话\n"
     "• <code>/members</code>（<code>/at</code>）[关键词] — 群成员列表，点按复制 <code>@名字</code>\n"
@@ -313,11 +304,10 @@ WEBAPP_HELP = (
     "• <code>/card</code>（<code>/sharecard</code>）[关键词 | me] — 发送微信名片\n"
     "• <code>/jielong</code> 标题 | 第一条 — 发起或参与微信群接龙\n"
     "• <code>/fav</code> — 回复消息收藏（或 <code>/fav add 文字</code> 新建）\n"
-    "• <code>/transfers</code> [in | out | all] — 查看当前会话待处理转账\n"
-    "• <code>/recall</code> — 回复自己发的消息撤回（普通消息 2 分钟、文件 3 小时）\n\n"
+    "• <code>/transfers</code> [in | out | all] — 查看当前会话待处理转账\n\n"
     "<b>绑定与同步</b>\n"
     "• <code>/rename</code>（<code>/title</code>）· <code>/avatar</code> — 同步微信名称 / 头像到群\n"
-    "• <code>/link</code> [关键词] · <code>/unlink</code> — 绑定、改绑或解绑会话\n"
+    "• <code>/unlink</code> — 解除当前群或公众号话题与微信的绑定\n"
     "• <code>/oaforum</code> — 把开启话题的群设为公众号专用话题群（<code>off</code> 取消）</blockquote>\n\n"
     "<b>实用技巧</b>\n"
     "<blockquote>• <b>原生转发</b>：单条原样转发，多选自动合并为聊天记录卡片\n"
@@ -328,8 +318,7 @@ WEBAPP_HELP = (
 WEBAPP_GROUP_HELP = (
     "<b>📖 桥接群命令</b>\n\n"
     "<b>资料与面板</b>\n"
-    "• <code>/info</code> — 好友资料（备注/标签/免打扰/置顶/折叠/权限）或群聊管理\n"
-    "• <code>/wx</code> — 查看当前群对应的微信会话\n\n"
+    "• <code>/info</code> — 好友资料（备注/标签/免打扰/置顶/折叠/权限）或群聊管理\n\n"
     "<b>互动与消息</b>\n"
     "• <code>/call</code> [成员] — 发起语音/视频通话或群通话\n"
     "• <code>/members</code>（<code>/at</code>）[关键词] — 群成员列表，点按复制 <code>@名字</code>\n"
@@ -337,11 +326,10 @@ WEBAPP_GROUP_HELP = (
     "• <code>/card</code>（<code>/sharecard</code>）[关键词 | me] — 发送微信名片\n"
     "• <code>/jielong</code> 标题 | 第一条 — 发起或参与微信群接龙\n"
     "• <code>/fav</code> — 回复消息收藏（或 <code>/fav add 文字</code> 新建）\n"
-    "• <code>/transfers</code> [in | out | all] — 查看当前会话待处理转账\n"
-    "• <code>/recall</code> — 回复自己发的消息撤回（普通消息 2 分钟、文件 3 小时）\n\n"
+    "• <code>/transfers</code> [in | out | all] — 查看当前会话待处理转账\n\n"
     "<b>绑定与同步</b>\n"
     "• <code>/rename</code>（<code>/title</code>）· <code>/avatar</code> — 同步微信名称 / 头像到群\n"
-    "• <code>/link</code> [关键词] · <code>/unlink</code> — 改绑或解除当前群与微信的绑定\n"
+    "• <code>/unlink</code> — 解除当前群与微信的绑定\n"
     "• <code>/oaforum</code> — 把开启话题的群设为公众号专用话题群\n\n"
     "<blockquote>💡 备注、标签、群公告、群二维码、免打扰、置顶、折叠、邀人/踢人等均可在 <code>/info</code> 中完成；"
     "旧文字命令手动输入仍兼容。</blockquote>"
@@ -350,14 +338,12 @@ WEBAPP_GROUP_HELP = (
 OA_TOPIC_HELP = (
     "<b>📖 公众号/服务号专用话题群命令</b>\n\n"
     "• 直接在已绑定的话题内发消息或<b>回复</b>消息，即可发送到对应公众号/服务号\n"
-    "• <code>/wx</code> — 查看当前话题对应的公众号/服务号名称与会话 ID\n"
     "• <code>/fav</code> — 回复公众号消息收藏到微信收藏夹（或 <code>/fav add 文字</code> 新建）\n"
-    "• <code>/recall</code> — 回复自己发出的消息撤回（普通消息 2 分钟、文件 3 小时）\n"
     "• <code>/rename</code>（<code>/title</code>）— 同步公众号最新微信名称为当前话题标题\n"
-    "• <code>/link</code> [关键词] · <code>/unlink</code> — 绑定、改绑或解除当前话题的公众号会话\n"
+    "• <code>/unlink</code> — 解除当前话题与公众号/服务号的绑定\n"
     "• <code>/oaforum off</code> — 取消当前群的公众号/服务号专用话题群设置\n\n"
     "<blockquote>💡 <code>General</code> 主话题内的普通消息不会转发到微信；"
-    "以 <code>//</code> 开头的消息仅留在 Telegram 话题内。</blockquote>"
+    "删除单条已发消息即同步撤回；以 <code>//</code> 开头的消息仅留在 Telegram 话题内。</blockquote>"
 )
 
 _WEBAPP_HELP_MAP = {
@@ -397,14 +383,14 @@ def format_start(
             "<b>快速开始</b>\n"
             "• <b>底部快捷栏</b>：点按下方「朋友圈 / 通讯录 / 我」直达微信面板与发起聊天\n"
             f"• <b>常用管理</b>：<code>/chats</code> 查看已连接会话，<code>/link</code> 绑定已有{noun}，<code>/fav</code> 收藏夹\n"
-            f"• <b>{where}内常用</b>：<code>/info</code> 管理好友或群聊，<code>/call</code> 语音/视频通话，回复 <code>/recall</code> 撤回\n"
+            f"• <b>{where}内常用</b>：<code>/info</code> 管理好友或群聊，<code>/call</code> 语音/视频通话，删单条消息即撤回\n"
             "• <b>小技巧</b>：发 <code>@成员名</code> 触发提醒，<code>//</code> 开头仅留在 Telegram，支持原生转发\n\n"
         )
     else:
         quick = (
             "<b>快速开始</b>\n"
             f"• <b>常用管理</b>：<code>/chats</code> 已连接会话，<code>/link</code> 绑定已有{noun}，<code>/fav</code> 收藏夹，<code>/add</code> 添加好友\n"
-            f"• <b>{where}内常用</b>：<code>/contact</code> 或 <code>/group</code> 查看资料与管理，回复 <code>/recall</code> 撤回\n"
+            f"• <b>{where}内常用</b>：<code>/info</code> 查看好友或群管理，<code>/call</code> 语音/视频通话，删单条消息即撤回\n"
             "• <b>小技巧</b>：发 <code>@成员名</code> 触发提醒，<code>//</code> 开头仅留在 Telegram，支持原生转发\n\n"
         )
 
@@ -428,7 +414,6 @@ PRIVATE_BOT_COMMANDS = [
     ("chats", "查看已连接的会话列表"),
     ("link", "选择绑定微信会话与TG群"),
     ("fav", "浏览、搜索与管理微信收藏夹"),
-    ("me", "查看或管理个人资料与微信二维码"),
     ("add", "按微信号添加微信好友"),
     ("syncnames", "从微信重新同步好友备注"),
     ("status", "查看运行与微信在线状态"),
@@ -438,8 +423,7 @@ PRIVATE_BOT_COMMANDS = [
 ]
 
 GROUP_BOT_COMMANDS = [
-    ("wx", "查看对应的微信会话"),
-    ("contact", "查看好友资料、标签与朋友圈权限"),
+    ("info", "当前好友资料或群聊管理"),
     ("card", "发送微信名片（好友、公众号或本人）"),
     ("pat", "拍一拍好友或群成员"),
     ("jielong", "发起或参与微信群接龙"),
@@ -447,7 +431,6 @@ GROUP_BOT_COMMANDS = [
     ("transfers", "查看待处理的微信转账（收款/退还）"),
     ("call", "给好友打微信语音/视频电话或发起群通话"),
     ("members", "查看群成员（点按复制 @名字）"),
-    ("group", "微信群资料与管理"),
     ("announce", "发布或清空微信群公告"),
     ("invite", "邀请好友进微信群"),
     ("kick", "把成员移出微信群"),
@@ -460,10 +443,8 @@ GROUP_BOT_COMMANDS = [
     ("fold", "折叠当前已免打扰的微信会话"),
     ("unfold", "取消折叠当前微信会话"),
     ("leave", "退出微信群"),
-    ("recall", "回复消息以撤回微信消息"),
     ("avatar", "同步微信头像到群头像"),
     ("rename", "同步最新微信名称到群标题"),
-    ("link", "绑定或切换当前群对应的微信会话"),
     ("unlink", "解除当前群与微信的绑定"),
     ("oaforum", "把当前话题群设为公众号/服务号专用话题群"),
     ("help", "查看群内命令帮助"),
@@ -472,7 +453,6 @@ GROUP_BOT_COMMANDS = [
 
 # Streamlined menus registered when WEB_APP_URL is configured (heavy management moved into Mini Apps).
 WEBAPP_PRIVATE_BOT_COMMANDS = [
-    ("me", "个人资料、头像封面与我的二维码"),
     ("fav", "微信收藏夹"),
     ("chats", "查看已连接的会话列表"),
     ("link", "选择绑定微信会话与TG群"),
@@ -486,15 +466,12 @@ WEBAPP_GROUP_BOT_COMMANDS = [
     ("info", "当前好友资料或群聊管理"),
     ("members", "查看群成员（点按复制 @名字）"),
     ("call", "发起微信语音/视频通话或群通话"),
-    ("recall", "回复消息以撤回微信消息"),
     ("pat", "拍一拍好友或群成员"),
     ("card", "发送微信名片（好友、公众号或本人）"),
     ("jielong", "发起或参与微信群接龙"),
     ("transfers", "查看待处理的微信转账（收款/退还）"),
-    ("wx", "查看对应的微信会话"),
     ("rename", "同步最新微信名称到群标题"),
     ("avatar", "同步微信头像到群头像"),
-    ("link", "绑定或切换当前群对应的微信会话"),
     ("unlink", "解除当前群与微信的绑定"),
     ("oaforum", "把当前话题群设为公众号/服务号专用话题群"),
     ("help", "查看群内命令帮助"),

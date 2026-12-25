@@ -1,4 +1,4 @@
-"""Managing WeChat groups from Telegram: /group card, rename, members, my name, mute, announcement, leave.
+"""Managing WeChat groups from Telegram: /info group card, rename, members, my name, mute, announcement, leave.
 
 The daemon's group changes need an admin-scoped token; each returns an operation we wait on.
 Visible changes (create, rename, members, leave) require an Idempotency-Key so a double tap or a retry never makes a
@@ -25,7 +25,7 @@ log = logging.getLogger("groups")
 
 # Commands handled here inside a bridged chat (group or topic).
 GROUP_COMMANDS = (
-    "/group", "/groupinfo", "/groupname", "/myname", "/announce",
+    "/groupname", "/myname", "/announce",
     "/invite", "/kick", "/mute", "/unmute", "/pin", "/unpin", "/fold", "/unfold", "/leave",
 )
 
@@ -172,6 +172,33 @@ class GroupsMixin:
     """WeChat group management commands and their buttons. Mixed into Bridge."""
 
     # --- commands in a bridged chat -------------------------------------------------
+    async def cmd_group_info(
+        self, chat_id: int, reply_to: int | None, thread_id: str, *, cmd_msg_id: int | None = None,
+    ) -> None:
+        """`/info` inside a bridged WeChat group: Mini App button when configured, else group card."""
+        async def say(text: str, buttons=None) -> None:
+            await self.bot.send_message(
+                chat_id, text, parse_mode="html", buttons=buttons, reply_to=reply_to, link_preview=False,
+            )
+
+        if not self.wx_ready:
+            await say("🔐 微信尚未登录，登录后再管理群聊。")
+            return
+        wa = getattr(self, "web_app", None)
+        try:
+            if wa is not None:
+                wa.maybe_prewarm_group(thread_id)
+                await self._reply_and_cleanup_cmd(
+                    chat_id, thread_id, cmd_msg_id, _GROUP_OPEN_PROMPT,
+                    parse_mode="html", buttons=[[Button.url("群聊管理", wa.group_link(thread_id))]],
+                    link_preview=False, delay=self._panel_notice_ttl, label="/info miniapp",
+                )
+            else:
+                text, buttons = await self.group_card(thread_id)
+                await say(text, buttons)
+        except WeChatError as e:
+            await say(f"⚠️ 操作失败：{_esc(_api_error(e))}")
+
     async def on_group_command(
         self, chat_id: int, reply_to: int | None, thread_id: str, cmd: str, arg: str,
         *, cmd_msg_id: int | None = None,
@@ -215,14 +242,7 @@ class GroupsMixin:
                               "<code>/pin</code> / <code>/unpin</code> 置顶会话，或 <code>/fold</code> / <code>/unfold</code> 折叠会话。")
                 return
             wa = getattr(self, "web_app", None)
-            if cmd in ("/group", "/groupinfo"):
-                if wa is not None:
-                    wa.maybe_prewarm_group(thread_id)
-                    await say_panel(_GROUP_OPEN_PROMPT, [[Button.url("群聊管理", wa.group_link(thread_id))]])
-                else:
-                    text, buttons = await self.group_card(thread_id)
-                    await say(text, buttons)
-            elif cmd == "/groupname":
+            if cmd == "/groupname":
                 if not arg.strip() and wa is not None:
                     wa.maybe_prewarm_group(thread_id)
                     await say_panel(_GROUP_OPEN_PROMPT, [[Button.url("群聊管理", wa.group_link(thread_id))]])
@@ -888,7 +908,7 @@ class GroupsMixin:
             chat_id = getattr(event, "chat_id", None)
             reply_to = self._topic_for(chat_id, room) if chat_id is not None else None
         if chat_id is None:
-            await self._edit_ui_msg(event, "⚠️ 无法确定发送目标，请在对应群内通过 <code>/group</code> 获取二维码。")
+            await self._edit_ui_msg(event, "⚠️ 无法确定发送目标，请在对应群内通过 <code>/info</code> 获取二维码。")
             return
         try:
             await self._send_group_qr(chat_id, reply_to, room, p.get("title") or "")

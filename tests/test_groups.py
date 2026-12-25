@@ -1,4 +1,4 @@
-"""Managing WeChat groups from Telegram: /group, /groupname, /myname, /invite, /kick, /mute, /leave."""
+"""Managing WeChat groups from Telegram: /info, /groupname, /myname, /invite, /kick, /mute, /leave."""
 from __future__ import annotations
 
 import asyncio
@@ -310,7 +310,7 @@ class GroupTests(unittest.IsolatedAsyncioTestCase):
         return [b.text for row in buttons or [] for b in row]
 
     async def test_group_card_and_mute_toggle(self):
-        card = await self.send("/group")
+        card = await self.send("/info")
         self.assertIn("<b>Book Club</b>", card.text)
         self.assertIn("成员：4 人", card.text)
         self.assertIn("群主：Olivia", card.text)
@@ -343,7 +343,7 @@ class GroupTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.daemon.mutations[-1][:3], ("PUT", "threads/wxid_bob/notifications", {"muted": True}))
         reply = await self.send("/unmute", chat=dm)
         self.assertEqual(self.daemon.mutations[-1][2], {"muted": False})
-        reply = await self.send("/group", chat=dm)
+        reply = await self.send("/groupname 新名", chat=dm)
         self.assertIn("这是单聊", reply.text)
         self.assertEqual(len(self.daemon.mutations), 2)
 
@@ -465,7 +465,7 @@ class GroupTests(unittest.IsolatedAsyncioTestCase):
             "state": "failed",
             "result": {"remoteOutcome": "unknown", "retryable": True, "code": "operation_interrupted"},
         }
-        card = await self.send("/group")
+        card = await self.send("/info")
         ask = await self.click(card.kwargs["buttons"], "清空群公告")
         cb = await self.click(ask.edits[-1][1]["buttons"], "确认清空")
         self.assertEqual(self.daemon.mutations[-1][:2], ("DELETE", f"groups/{ROOM}/announcement"))
@@ -514,7 +514,7 @@ class GroupTests(unittest.IsolatedAsyncioTestCase):
             {"id": "wxid_nonfriend", "displayName": "财务小王", "roomDisplayName": "财务小王"},
             {"id": "wxid_gone", "deleted": True, "version": "v2"},
         ]
-        card = await self.send("/group")
+        card = await self.send("/info")
         self.assertIn("成员：4 人", card.text)
         self.assertIn("群主：老板", card.text)
         self.assertIn("管理员：LinMei、财务小王", card.text)
@@ -527,7 +527,7 @@ class GroupTests(unittest.IsolatedAsyncioTestCase):
         self.daemon.add_contact("wxid_nick", "小陈", remark=None, nickname="小陈")
         self.daemon.member_lookup[(ROOM, "wxid_ext")] = {"id": "wxid_ext", "displayName": "外部顾问"}
 
-        card = await self.send("/group")
+        card = await self.send("/info")
         self.assertNotIn("成员：", card.text)
         self.assertIn("群主：李总", card.text)
         self.assertIn("管理员：小陈、外部顾问、wxid_unknown", card.text)
@@ -553,7 +553,7 @@ class GroupTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_group_announcement_renders_wechat_emojis(self):
         self.daemon.groups[ROOM]["announcement"] = "欢迎新朋友[社会社会][玫瑰]"
-        card = await self.send("/group")
+        card = await self.send("/info")
         self.assertIn("欢迎新朋友🫡🌹", card.text)
         self.assertNotIn("[社会社会]", card.text)
 
@@ -584,7 +584,7 @@ class GroupTests(unittest.IsolatedAsyncioTestCase):
         self.daemon.group_members[ROOM][-1] = {
             "id": "wxid_stranger", "displayName": "wxid_stranger", "roomDisplayName": None, "nickname": "阿哲本名",
         }
-        card = await self.send("/group")
+        card = await self.send("/info")
         await self.click(card.kwargs["buttons"], "从微信刷新")
         self.assertNotIn((ROOM, "wxid_stranger"), self.b.names)
 
@@ -621,7 +621,7 @@ class GroupTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.b._link_title(ROOM), "👥 Book Club")
 
     async def test_group_save_to_contacts_toggle(self):
-        card = await self.send("/group")
+        card = await self.send("/info")
         cb = await self.click(card.kwargs["buttons"], "保存到通讯录")
         self.assertEqual(self.daemon.mutations[-1], ("PATCH", f"groups/{ROOM}", {"savedToContacts": True}, None))
         self.assertIn("⭐ 已保存到通讯录", cb.edits[-1][0])
@@ -634,7 +634,7 @@ class GroupTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("⭐ 保存到通讯录", self.labels(cb2.edits[-1][1]["buttons"]))
 
     async def test_group_qr_code_button(self):
-        card = await self.send("/group")
+        card = await self.send("/info")
         await self.click(card.kwargs["buttons"], "群二维码")
         self.assertEqual(self.daemon.qr_fetches, [ROOM])
         qr_msg = self.b.bot.sent[-1]
@@ -742,7 +742,7 @@ class GroupTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([t["id"] for t in unfolded_only], ["wxid_bob"])
 
         # 5) Group card displays fold state and inline unfold/fold button when muted or folded
-        card = await self.send("/group")
+        card = await self.send("/info")
         self.assertIn("折叠群聊：📂 已折叠到「折叠的群聊」", card.text)
         self.assertIn("📂 取消折叠", self.labels(card.kwargs["buttons"]))
         cb = await self.click(card.kwargs["buttons"], "取消折叠")
@@ -903,7 +903,7 @@ class GroupTests(unittest.IsolatedAsyncioTestCase):
         ]
 
         # Open pins card from /group inline button and unpin
-        card = await self.send("/group")
+        card = await self.send("/info")
         cb_pins = await self.click(card.kwargs["buttons"], "群置顶")
         pins_txt, pins_kw = cb_pins.edits[-1]
         self.assertIn("群置顶消息", pins_txt)

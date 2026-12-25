@@ -19,7 +19,6 @@ from tests.fakes import (
     FakeUser,
     _CallbackEvent,
     forum_event,
-    tg_event,
 )
 
 
@@ -124,31 +123,24 @@ class OfficialAccountConfigAndIsolationTests(unittest.IsolatedAsyncioTestCase):
         self.daemon.add_thread("gh_news", "Daily News")
         self.daemon.threads["gh_news"]["classification"] = {"category": "business"}
 
-        # 1) Normal group /link rejects official account
-        await self.b.on_tg_unlinked_command(tg_event(-501, 8100, "/link gh_news"))
-        self.assertIsNone(self.b.store.chat_for_thread("gh_news"))
-        self.assertIn("/oaforum", self.b.bot.sent[-1].text)
-
-        # 2) Private `/link gh_news -501` rejects binding OA to a standalone group
         replies = []
 
         async def reply(t, **kw):
             replies.append(t)
 
+        # 1) Private `/link gh_news -501` rejects binding OA to a standalone group
         await self.b.on_bot_command(SimpleNamespace(raw_text="/link gh_news -501", reply=reply))
         self.assertIsNone(self.b.store.chat_for_thread("gh_news"))
         self.assertIn("/oaforum", replies[-1])
 
-        # 3) OA forum topic `/link wxid_bob` rejects binding a normal chat into OA_FORUM
-        await self.b.on_forum_message(forum_event(OA_FORUM, 8101, "/link wxid_bob", topic=777))
-        self.assertIsNone(self.b.store.topic_for_thread("wxid_bob"))
-        self.assertIn("专用话题群", self.b.bot.sent[-1].text)
+        # 2) Private `/link wxid_bob <OA_FORUM>` rejects binding a normal chat to the OA forum chat
+        await self.b.on_bot_command(SimpleNamespace(raw_text=f"/link wxid_bob {OA_FORUM}", reply=reply))
+        self.assertIsNone(self.b.store.chat_for_thread("wxid_bob"))
+        self.assertIn("公众号话题群", replies[-1])
 
-        # 4) Valid bindings still succeed on their respective sides
-        await self.b.on_tg_unlinked_command(tg_event(-501, 8102, "/link wxid_bob"))
+        # 3) Valid private `/link wxid_bob -501` succeeds
+        await self.b.on_bot_command(SimpleNamespace(raw_text="/link wxid_bob -501", reply=reply))
         self.assertEqual(self.b.store.chat_for_thread("wxid_bob"), -501)
-        await self.b.on_forum_message(forum_event(OA_FORUM, 8103, "/link gh_news", topic=777))
-        self.assertEqual(self.b.store.topic_for_thread("gh_news"), (OA_FORUM, 777))
 
     async def test_groups_mode_routes_official_accounts_to_dedicated_forum_topics(self):
         self.daemon.add_thread("wxid_bob", "Bob")
@@ -235,10 +227,6 @@ class OfficialAccountConfigAndIsolationTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.sleep(0.05)
         self.assertIn(oa_rename_reply.id, self.b.bot.deleted)
 
-        before = len(self.b.bot.sent)
-        await self.b.on_tg_unlinked_command(forum_event(OA_FORUM, 9504, "/link gh_news", topic=topic))
-        self.assertEqual(len(self.b.bot.sent), before)
-
         self.b.bot.deleted_topics.add(topic)
         self.daemon.add_message("o2", "gh_news", "push 2")
         await self.event("o2", "gh_news")
@@ -248,8 +236,6 @@ class OfficialAccountConfigAndIsolationTests(unittest.IsolatedAsyncioTestCase):
 
         await self.b.on_forum_message(forum_event(OA_FORUM, 9505, "/unlink", topic=new_topic))
         self.assertIsNone(self.b.store.topic_for_thread("gh_news"))
-        await self.b.on_forum_message(forum_event(OA_FORUM, 9506, "/link gh_news", topic=777))
-        self.assertEqual(self.b.store.topic_for_thread("gh_news"), (OA_FORUM, 777))
         self.assertIsNone(self.b.store.chat_for_thread("gh_news"))
 
     async def test_oaforum_command_and_open_noun(self):
@@ -333,10 +319,6 @@ class OfficialAccountConfigAndIsolationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.b.user.created, [])
         self.assertIsNone(self.b.store.chat_for_thread("wxid_biz_svc"))
         self.assertIn("无法建立 Telegram 话题", cb_biz.edits[-1][0])
-
-        await self.b.on_tg_unlinked_command(tg_event(-501, 9701, "/link wxid_biz_svc"))
-        self.assertIsNone(self.b.store.chat_for_thread("wxid_biz_svc"))
-        self.assertIn("/oaforum", self.b.bot.sent[-1].text)
 
         await self.b.on_bot_command(SimpleNamespace(raw_text="/link wxid_biz_svc -501", reply=reply))
         self.assertIsNone(self.b.store.chat_for_thread("wxid_biz_svc"))

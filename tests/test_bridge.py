@@ -388,9 +388,10 @@ class BridgeTests(BridgeTestMixin, unittest.IsolatedAsyncioTestCase):
         await self.event("m1", "wxid_bob")
         chat = self.b.store.chat_for_thread("wxid_bob")
         await self.b.on_tg_message(tg_event(chat, 1, "// note to self"))
-        await self.b.on_tg_message(tg_event(chat, 2, "/wx"))
+        await self.b.on_tg_message(tg_event(chat, 2, "/unknowncmd"))
+        await self.b.on_tg_message(tg_event(chat, 3, "/wx"))
+        await self.b.on_tg_message(tg_event(chat, 4, "/recall"))
         self.assertEqual(self.daemon.sends, [])
-        self.assertIn("wxid_bob", self.b.bot.sent[-1].text)
 
     async def test_recall_marks_message(self):
         self.daemon.add_thread("wxid_bob", "Bob")
@@ -1335,64 +1336,31 @@ class BridgeTests(BridgeTestMixin, unittest.IsolatedAsyncioTestCase):
         })
         self.assertEqual(sent_body["text"], "@Bob🐶\u2005来看下[呲牙]")
 
-    async def test_telegram_recall_via_command_and_delete(self):
+    async def test_telegram_recall_via_delete(self):
         self.daemon.add_thread("wxid_alice", "Alice")
         self.daemon.add_message("m0", "wxid_alice", "incoming", server="100")
         await self.event("m0", "wxid_alice")
         chat = self.b.store.chat_for_thread("wxid_alice")
 
-        # User sends a message from Telegram (serverId="901", no localMessageId yet)
-        await self.b.on_tg_message(tg_event(chat, 10, "oops typo"))
-        self.daemon.add_message("wx_local_10", "wxid_alice", "oops typo", direction="outgoing", server="901")
-
-        # Replying /recall without reply_to shows usage
-        await self.b.on_tg_message(tg_event(chat, 11, "/recall"))
-        self.assertIn("请回复你要撤回的那条消息", self.b.bot.sent[-1].text)
-
-        # Unrelated bot-side message sharing numeric id 10 in a basic group must survive user-side unmap.
-        self.b.store.map_message(chat, "bot", 10, "wxid_alice", "m0", "100")
-
-        # /recall resolves wx_local_10 by serverId="901", recalls on WeChat, deletes both the recalled
-        # message and `/recall` command immediately, and auto-deletes `↩️ 已从微信撤回` after TTL.
-        self.b._recall_notice_ttl = 0.01
-        await self.b.on_tg_message(tg_event(chat, 12, "/recall", reply_to=10))
-        self.assertEqual(self.daemon.recalls[-1][0], "wx_local_10")
-        self.assertEqual(self.daemon.recalls[-1][1], {"serverId": "901"})
-        self.assertEqual(self.b.user.deleted[-2:], [10, 12])
-        recall_notice = self.b.bot.sent[-1]
-        self.assertIn("↩️ 已从微信撤回", recall_notice.text)
-        self.assertIsNone(recall_notice.kwargs.get("reply_to"))
-        self.assertIsNone(self.b.store.wx_for_tg(chat, 10, side="user"))
-        self.assertEqual(self.b.store.wx_for_tg(chat, 10, side="bot"), ("m0", "100"))
-        await asyncio.sleep(0.05)
-        self.assertIn(recall_notice.id, self.b.bot.deleted)
-
-        # Subsequent MessageDeleted event for the deleted target must NOT trigger a second recall or notice.
-        recalls_before = len(self.daemon.recalls)
-        sent_after_recall = len(self.b.bot.sent)
-        await self.b.on_tg_delete(SimpleNamespace(chat_id=chat, deleted_ids=[10]))
-        self.assertEqual(len(self.daemon.recalls), recalls_before)
-        self.assertEqual(len(self.b.bot.sent), sent_after_recall)
-
-        # WeChat echoing message.recalled for our own Telegram-triggered recall does not duplicate notice
-        sent_before = len(self.b.bot.sent)
-        await self.b.handle_event({"cursor": "2", "kind": "message.recalled",
-                                   "data": {"threadId": "wxid_alice", "messageId": "wx_local_10", "serverId": "901"}})
-        self.assertEqual(len(self.b.bot.sent), sent_before)
-
         # Deleting a Telegram-sent message (even with chat_id=None as in basic groups) recalls on WeChat
         # and auto-deletes the orphan recall confirmation notice after TTL
         self.b._recall_notice_ttl = 0.01
         await self.b.on_tg_message(tg_event(chat, 20, "delete me"))
-        self.daemon.add_message("wx_local_20", "wxid_alice", "delete me", direction="outgoing", server="902")
+        self.daemon.add_message("wx_local_20", "wxid_alice", "delete me", direction="outgoing", server="901")
         await self.event("wx_local_20", "wxid_alice")
         await self.b.on_tg_delete(SimpleNamespace(chat_id=None, deleted_ids=[20]))
         self.assertEqual(self.daemon.recalls[-1][0], "wx_local_20")
-        self.assertEqual(self.daemon.recalls[-1][1], {"serverId": "902"})
+        self.assertEqual(self.daemon.recalls[-1][1], {"serverId": "901"})
         notice_msg = self.b.bot.sent[-1]
         self.assertIn("↩️ 已从微信撤回", notice_msg.text)
         await asyncio.sleep(0.05)
         self.assertIn(notice_msg.id, self.b.bot.deleted)
+
+        # WeChat echoing message.recalled for our own Telegram-triggered recall does not duplicate notice
+        sent_before = len(self.b.bot.sent)
+        await self.b.handle_event({"cursor": "2", "kind": "message.recalled",
+                                   "data": {"threadId": "wxid_alice", "messageId": "wx_local_20", "serverId": "901"}})
+        self.assertEqual(len(self.b.bot.sent), sent_before)
 
         # Deleting an incoming message (not in `sent`) must NOT call WeChat recall
         recalls_before = len(self.daemon.recalls)
@@ -1404,10 +1372,10 @@ class BridgeTests(BridgeTestMixin, unittest.IsolatedAsyncioTestCase):
 
         # Clearing history / bulk deleting multiple sent messages must NOT recall on WeChat or spam notices
         await self.b.on_tg_message(tg_event(chat, 22, "bulk 1"))
-        self.daemon.add_message("wx_local_22", "wxid_alice", "bulk 1", direction="outgoing", server="903")
+        self.daemon.add_message("wx_local_22", "wxid_alice", "bulk 1", direction="outgoing", server="902")
         await self.event("wx_local_22", "wxid_alice")
         await self.b.on_tg_message(tg_event(chat, 23, "bulk 2"))
-        self.daemon.add_message("wx_local_23", "wxid_alice", "bulk 2", direction="outgoing", server="904")
+        self.daemon.add_message("wx_local_23", "wxid_alice", "bulk 2", direction="outgoing", server="903")
         await self.event("wx_local_23", "wxid_alice")
         recalls_before = len(self.daemon.recalls)
         sent_before = len(self.b.bot.sent)
@@ -1415,12 +1383,8 @@ class BridgeTests(BridgeTestMixin, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.daemon.recalls), recalls_before)
         self.assertEqual(len(self.b.bot.sent), sent_before)
 
-        # Recall window expired reports friendly message for both /recall and TG delete (and stays visible)
+        # Recall window expired reports friendly message for TG delete (and stays visible)
         self.daemon.recall_error = (409, "recall_window_expired")
-        deleted_before = list(self.b.user.deleted)
-        await self.b.on_tg_message(tg_event(chat, 21, "/recall", reply_to=20))
-        self.assertIn("已超过微信撤回时限（普通消息 2 分钟、文件 3 小时），无法从微信撤回", self.b.bot.sent[-1].text)
-        self.assertEqual(self.b.user.deleted, deleted_before)
         await self.b.on_tg_delete(SimpleNamespace(chat_id=chat, deleted_ids=[20]))
         err_msg = self.b.bot.sent[-1]
         self.assertIn("已超过微信撤回时限（普通消息 2 分钟、文件 3 小时），微信端未撤回（仅从 Telegram 删除）", err_msg.text)
@@ -1429,129 +1393,32 @@ class BridgeTests(BridgeTestMixin, unittest.IsolatedAsyncioTestCase):
 
         # Ineligible recall (v4.15.0 #1412: calls, transfers, red packets, OA/filehelper) reports friendly message
         self.daemon.recall_error = (409, "not_eligible")
-        await self.b.on_tg_message(tg_event(chat, 27, "/recall", reply_to=20))
-        self.assertIn("该类消息或会话不支持微信撤回", self.b.bot.sent[-1].text)
-        self.assertNotIn("not_eligible", self.b.bot.sent[-1].text)
-        self.assertEqual(self.b.user.deleted, deleted_before)
         await self.b.on_tg_delete(SimpleNamespace(chat_id=chat, deleted_ids=[20]))
         self.assertIn("该类消息或会话不支持微信撤回，微信端未撤回（仅从 Telegram 删除）", self.b.bot.sent[-1].text)
 
-        # Async operation recall_window_expired / not_eligible / unconfirmed states must NOT report success or delete messages
+        # Async operation failed / unconfirmed / completed states handled cleanly on TG delete
         self.daemon.recall_error = None
         self.daemon.recall_op = {"id": "rcop", "state": "failed", "error": {"code": "recall_window_expired"}}
-        await self.b.on_tg_message(tg_event(chat, 24, "/recall", reply_to=22))
-        self.assertIn("已超过微信撤回时限（普通消息 2 分钟、文件 3 小时），无法从微信撤回", self.b.bot.sent[-1].text)
-        self.assertEqual(self.b.user.deleted, deleted_before)
+        await self.b.on_tg_delete(SimpleNamespace(chat_id=chat, deleted_ids=[22]))
+        self.assertIn("已超过微信撤回时限（普通消息 2 分钟、文件 3 小时）", self.b.bot.sent[-1].text)
 
         self.daemon.recall_op = {"id": "rcop", "state": "failed", "error": {"code": "not_eligible"}}
-        await self.b.on_tg_message(tg_event(chat, 28, "/recall", reply_to=22))
+        await self.b.on_tg_delete(SimpleNamespace(chat_id=chat, deleted_ids=[22]))
         self.assertIn("该类消息或会话不支持微信撤回", self.b.bot.sent[-1].text)
         self.assertNotIn("not_eligible", self.b.bot.sent[-1].text)
-        self.assertEqual(self.b.user.deleted, deleted_before)
 
         self.daemon.recall_op = {"id": "rcop", "state": "running"}
         self.b.wx._recall_timeout = 0.02
-        await self.b.on_tg_message(tg_event(chat, 25, "/recall", reply_to=22))
+        await self.b.on_tg_delete(SimpleNamespace(chat_id=chat, deleted_ids=[22]))
         self.assertNotIn("已从微信撤回", self.b.bot.sent[-1].text)
         self.assertIn("撤回状态未确认（running）", self.b.bot.sent[-1].text)
-        self.assertEqual(self.b.user.deleted, deleted_before)
 
         self.daemon.recall_op = {"id": "rcop", "state": "completed"}
-        await self.b.on_tg_message(tg_event(chat, 26, "/recall", reply_to=22))
+        await self.b.on_tg_delete(SimpleNamespace(chat_id=chat, deleted_ids=[22]))
         completed_notice = self.b.bot.sent[-1]
         self.assertIn("↩️ 已从微信撤回", completed_notice.text)
-        self.assertEqual(self.b.user.deleted[-2:], [22, 26])
         await asyncio.sleep(0.05)
         self.assertIn(completed_notice.id, self.b.bot.deleted)
-
-    async def test_recall_command_cleanup_fallbacks_and_multi_chunk(self):
-        self.daemon.add_thread("wxid_alice", "Alice")
-        self.daemon.add_message("m0", "wxid_alice", "incoming", server="100")
-        await self.event("m0", "wxid_alice")
-        chat = self.b.store.chat_for_thread("wxid_alice")  # basic group
-        self.b._recall_notice_ttl = 0.01
-
-        # 1) Multi-chunk recalled message: replying /recall to one chunk deletes all sibling chunks + command,
-        #    and auto-deletes the temporary confirmation notice after TTL.
-        self.b.store.map_message(chat, "user", 301, "wxid_alice", "wx_chunk", "910")
-        self.b.store.map_message(chat, "user", 302, "wxid_alice", "wx_chunk", "910")
-        self.b.store.map_message(chat, "bot", 401, "wxid_alice", "wx_chunk", "910")
-        self.b.store.map_message(chat, "bot", 402, "wxid_alice", "wx_chunk", "910")
-        await self.b.on_tg_message(tg_event(chat, 303, "/recall", reply_to=301))
-        self.assertEqual(self.daemon.recalls[-1][0], "wx_chunk")
-        self.assertEqual(self.b.user.deleted[-3:], [301, 302, 303])
-        chunk_notice = self.b.bot.sent[-1]
-        self.assertIn("↩️ 已从微信撤回", chunk_notice.text)
-        self.assertIsNone(self.b.store.wx_for_tg(chat, 301, side="user"))
-        self.assertIsNone(self.b.store.wx_for_tg(chat, 302, side="user"))
-        self.assertIsNone(self.b.store.wx_for_tg(chat, 401, side="bot"))
-        self.assertIsNone(self.b.store.wx_for_tg(chat, 402, side="bot"))
-        await asyncio.sleep(0.05)
-        self.assertIn(chunk_notice.id, self.b.bot.deleted)
-
-        # 2) User client delete fails -> falls back to bot deletion using bot-side IDs, then auto-deletes notice.
-        self.b.store.map_message(chat, "user", 310, "wxid_alice", "wx_fb1", "911")
-        self.b.store.map_message(chat, "bot", 410, "wxid_alice", "wx_fb1", "911")
-        self.b._record_user_bot_pair(chat, 311, 411)
-        orig_user_del = self.b.user.delete_messages
-
-        async def fail_user_del(c, ids):
-            raise RuntimeError("user delete forbidden")
-
-        self.b.user.delete_messages = fail_user_del
-        bot_del_before = len(self.b.bot.deleted)
-        await self.b.on_tg_message(tg_event(chat, 311, "/recall", reply_to=310))
-        self.assertEqual(self.b.bot.deleted[bot_del_before:bot_del_before + 2], [410, 411])
-        fb_notice = self.b.bot.sent[-1]
-        self.assertIn("↩️ 已从微信撤回", fb_notice.text)
-        await asyncio.sleep(0.05)
-        self.assertIn(fb_notice.id, self.b.bot.deleted)
-
-        # 3) Mixed-ownership supergroup: batch deletes fail, per-message fallback deletes target via bot & cmd via user.
-        super_chat = -1005000000001
-        self.daemon.add_thread("wxid_bob", "Bob")
-        self.b.store.link("wxid_bob", super_chat, "Bob")
-        self.b.store.map_message(super_chat, "bot", 701, "wxid_bob", "wx_super", "912")
-        self.b.store.map_message(super_chat, "user", 701, "wxid_bob", "wx_super", "912")
-        orig_bot_del = self.b.bot.delete_messages
-        user_single_del: list[int] = []
-        bot_single_del: list[int] = []
-
-        async def user_only_own(c, ids):
-            if any(mid != 702 for mid in ids):
-                raise RuntimeError("cannot delete bot message")
-            user_single_del.extend(ids)
-
-        async def bot_only_own(c, ids):
-            if any(mid == 702 for mid in ids):
-                raise RuntimeError("cannot delete user message")
-            bot_single_del.extend(ids)
-
-        self.b.user.delete_messages = user_only_own
-        self.b.bot.delete_messages = bot_only_own
-        await self.b.on_tg_message(tg_event(super_chat, 702, "/recall", reply_to=701))
-        self.assertEqual(user_single_del, [702])
-        self.assertIn(701, bot_single_del)
-        super_notice = self.b.bot.sent[-1]
-        self.assertIn("↩️ 已从微信撤回", super_notice.text)
-        await asyncio.sleep(0.05)
-        self.assertIn(super_notice.id, bot_single_del)
-
-        # 4) All deletion attempts fail -> replies `↩️ 已从微信撤回` to target without crashing and still schedules cleanup.
-        self.b.store.map_message(super_chat, "bot", 710, "wxid_bob", "wx_faildel", "913")
-        self.b.store.map_message(super_chat, "user", 710, "wxid_bob", "wx_faildel", "913")
-
-        async def always_fail(c, ids):
-            raise RuntimeError("no delete permission")
-
-        self.b.user.delete_messages = always_fail
-        self.b.bot.delete_messages = always_fail
-        await self.b.on_tg_message(tg_event(super_chat, 711, "/recall", reply_to=710))
-        self.assertIn("↩️ 已从微信撤回", self.b.bot.sent[-1].text)
-        self.assertEqual(self.b.bot.sent[-1].kwargs.get("reply_to"), 710)
-
-        self.b.user.delete_messages = orig_user_del
-        self.b.bot.delete_messages = orig_bot_del
 
     async def test_send_failure_quotes_failed_message_and_describes_target(self):
         self.daemon.add_thread("wxid_alice", "Alice")

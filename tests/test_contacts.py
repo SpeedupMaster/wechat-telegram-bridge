@@ -211,7 +211,7 @@ class ContactsTests(unittest.IsolatedAsyncioTestCase):
             privacyVersion="p1",
         )
         self.b.store.link("wxid_bob", -600, "Bob Remark")
-        await self.b.on_tg_message(tg_event(-600, 10, "/contact"))
+        await self.b.on_tg_message(tg_event(-600, 10, "/info"))
         card = self.b.bot.sent[-1]
         self.assertIn("bob123", card.text)
         self.assertIn("昵称：Bobby", card.text)
@@ -247,11 +247,10 @@ class ContactsTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("已删除微信好友 <b>Bob Remark</b>", confirm.edits[-1][0])
         self.assertEqual(self.b.store.thread_for_chat(-600), "wxid_bob")  # binding kept
 
-        # Groups have no friend profile
+        # contact_card directly refuses group chats
         self.daemon.add_thread("9@chatroom", "Team", kind="group")
-        self.b.store.link("9@chatroom", -601, "Team")
-        await self.b.on_tg_message(tg_event(-601, 11, "/info"))
-        self.assertIn("这是微信群聊", self.b.bot.sent[-1].text)
+        card_text, _ = await self.b.contact_card("9@chatroom")
+        self.assertIn("这是微信群聊", card_text)
 
     async def test_contact_card_reads_privacy_from_contact_and_refreshes_remark(self):
         self.daemon.add_thread("wxid_amy", "Amy Nick")
@@ -260,7 +259,7 @@ class ContactsTests(unittest.IsolatedAsyncioTestCase):
                                 privacyVersion="v28")
         self.b.store.link("wxid_amy", -610, "Amy Nick")
         self.assertEqual(await self.b._contact_names("wxid_amy"), ("", "Amy Nick"))
-        await self.b.on_tg_message(tg_event(-610, 10, "/contact"))
+        await self.b.on_tg_message(tg_event(-610, 10, "/info"))
         card = self.b.bot.sent[-1]
         self.assertNotIn("备注", card.text)
         # Chats-only: WeChat has no moments settings then, so neither does the card
@@ -286,7 +285,7 @@ class ContactsTests(unittest.IsolatedAsyncioTestCase):
                                 privacyUnavailable="ordinary_contact_required")
         self.daemon.add_thread("wxid_svc", "Svc")
         self.b.store.link("wxid_svc", -611, "Svc")
-        await self.b.on_tg_message(tg_event(-611, 11, "/contact"))
+        await self.b.on_tg_message(tg_event(-611, 11, "/info"))
         self.assertIn("这类联系人不支持设置朋友圈权限", self.b.bot.sent[-1].text)
 
     async def test_remark_command_sets_and_clears_the_remark(self):

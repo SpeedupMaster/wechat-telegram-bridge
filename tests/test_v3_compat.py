@@ -426,8 +426,8 @@ class WeComExternalGroupAndMediaTests(unittest.IsolatedAsyncioTestCase):
         await self.b.cmd_remark(chat, 12, room, "新备注")
         self.assertIn("只支持普通微信群", self.b.bot.sent[-1].text)
 
-        # /group treats @im.chatroom as a group chat (renders group card, not "这是单聊")
-        await self.b.on_group_command(chat, 13, room, "/group", "")
+        # /info treats @im.chatroom as a group chat (renders group card, not "这是单聊")
+        await self.b.cmd_group_info(chat, 13, room)
         self.assertIn("外部客户群", self.b.bot.sent[-1].text)
         self.assertNotIn("这是单聊", self.b.bot.sent[-1].text)
 

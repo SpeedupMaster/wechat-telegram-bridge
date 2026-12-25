@@ -156,25 +156,23 @@ class GroupMiniAppTests(unittest.IsolatedAsyncioTestCase):
         self.tmp.cleanup()
 
     async def test_group_commands_send_compact_mini_app_buttons(self):
-        for cmd in ("/group", "/groupinfo"):
-            await self.b.on_tg_message(tg_event(-700, 10, cmd))
-            msg = self.b.bot.sent[-1]
-            self.assertEqual(msg.text, _MOMENTS_OPEN_PROMPT)
-            self.assertEqual(len(msg.kwargs["buttons"]), 1)
-            self.assertEqual(len(msg.kwargs["buttons"][0]), 1)
-            btn = msg.kwargs["buttons"][0][0]
-            self.assertEqual(btn.text, "群聊管理")
-            self.assertEqual(_btn_url(btn), "https://t.me/mybot/app?startapp=g_r_42")
+        await self.b.on_tg_message(tg_event(-700, 10, "/info"))
+        msg = self.b.bot.sent[-1]
+        self.assertEqual(msg.text, _MOMENTS_OPEN_PROMPT)
+        self.assertEqual(len(msg.kwargs["buttons"]), 1)
+        self.assertEqual(len(msg.kwargs["buttons"][0]), 1)
+        btn = msg.kwargs["buttons"][0][0]
+        self.assertEqual(btn.text, "群聊管理")
+        self.assertEqual(_btn_url(btn), "https://t.me/mybot/app?startapp=g_r_42")
 
         # WeCom group encodes deterministically with i_ prefix
-        await self.b.on_tg_message(tg_event(-701, 11, "/group"))
+        await self.b.on_tg_message(tg_event(-701, 11, "/info"))
         wecom_btn = self.b.bot.sent[-1].kwargs["buttons"][0][0]
         self.assertEqual(_btn_url(wecom_btn), "https://t.me/mybot/app?startapp=g_i_88")
 
-        # Direct chat still refused
-        await self.b.on_tg_message(tg_event(-702, 12, "/group"))
-        self.assertIn("这是单聊", self.b.bot.sent[-1].text)
-        self.assertIsNone(self.b.bot.sent[-1].kwargs.get("buttons"))
+        # Direct chat /info opens Contact Info Mini App button
+        await self.b.on_tg_message(tg_event(-702, 12, "/info"))
+        self.assertEqual(self.b.bot.sent[-1].kwargs["buttons"][0][0].text, "好友资料")
 
     async def test_shell_auth_avatar_qr_and_signed_browser_mode(self):
         # 1) HTML shell via startapp=g_r_42
@@ -624,7 +622,7 @@ class GroupMiniAppTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.b._panel_notice_ttl, 60.0)
         self.b._panel_notice_ttl = 0.01
         for i, cmd_text in enumerate(
-            ("/group", "/info", "/groupname", "/myname", "/announce", "/invite", "/kick", "/remark"),
+            ("/info", "/groupname", "/myname", "/announce", "/invite", "/kick", "/remark"),
             start=801,
         ):
             await self.b.on_tg_message(tg_event(-700, i, cmd_text))

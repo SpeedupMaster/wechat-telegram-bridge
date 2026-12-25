@@ -238,7 +238,7 @@ class LabelTests(unittest.IsolatedAsyncioTestCase):
         return cb
 
     async def test_contact_card_shows_labels_and_interactive_editor_saves(self):
-        card = await self.send("/contact", -600)
+        card = await self.send("/info", -600)
         self.assertIn("标签：同事", card.text)
         self.assertIn("🏷 编辑标签", self.labels(card.kwargs["buttons"]))
 
@@ -278,7 +278,7 @@ class LabelTests(unittest.IsolatedAsyncioTestCase):
             self.daemon.add_label(i, f"分组{i}")
 
         # Open label picker from /contact card
-        card = await self.send("/contact", -600)
+        card = await self.send("/info", -600)
         cb_open = await self.click(card.kwargs["buttons"], "编辑标签")
         pick_txt, pick_kw = cb_open.edits[-1]
         self.assertIn("编辑好友标签 · 小王", pick_txt)

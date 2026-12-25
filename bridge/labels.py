@@ -99,7 +99,7 @@ class LabelsMixin:
     def _render_label_picker(self, pid: str, *, note: str = "") -> tuple[str, list | None]:
         st = self._label_picks.get(pid)
         if not st:
-            return "编辑界面已过期，请重新发送 <code>/contact</code>。", None
+            return "编辑界面已过期，请重新发送 <code>/info</code>。", None
         wx_id = st["wx_id"]
         name = st["name"]
         all_labels: list[dict] = st["labels"]
@@ -204,7 +204,7 @@ class LabelsMixin:
         pid = p.get("pid") or ""
         st = self._label_picks.get(pid)
         if not st:
-            await self._edit_ui_msg(event, "编辑界面已过期，请重新发送 <code>/contact</code>。")
+            await self._edit_ui_msg(event, "编辑界面已过期，请重新发送 <code>/info</code>。")
             return
         lid = int(p["lid"])
         sel: set[int] = st["selected"]
@@ -220,7 +220,7 @@ class LabelsMixin:
         pid = p.get("pid") or ""
         st = self._label_picks.get(pid)
         if not st:
-            await self._edit_ui_msg(event, "编辑界面已过期，请重新发送 <code>/contact</code>。")
+            await self._edit_ui_msg(event, "编辑界面已过期，请重新发送 <code>/info</code>。")
             return
         st["page"] = int(p.get("page") or 0)
         text, buttons = self._render_label_picker(pid)
@@ -231,7 +231,7 @@ class LabelsMixin:
         pid = p.get("pid") or ""
         st = self._label_picks.get(pid)
         if not st:
-            await self._edit_ui_msg(event, "编辑界面已过期，请重新发送 <code>/contact</code>。")
+            await self._edit_ui_msg(event, "编辑界面已过期，请重新发送 <code>/info</code>。")
             return
         st["selected"].clear()
         text, buttons = self._render_label_picker(pid)
@@ -242,7 +242,7 @@ class LabelsMixin:
         pid = p.get("pid") or ""
         st = self._label_picks.get(pid)
         if not st:
-            await self._edit_ui_msg(event, "编辑界面已过期，请重新发送 <code>/contact</code>。")
+            await self._edit_ui_msg(event, "编辑界面已过期，请重新发送 <code>/info</code>。")
             return
         note = ""
         try:
@@ -267,7 +267,7 @@ class LabelsMixin:
         st = self._label_picks.get(pid)
         if not st:
             await event.answer("按钮已过期", alert=True)
-            await self._edit_ui_msg(event, "编辑界面已过期，请重新发送 <code>/contact</code>。")
+            await self._edit_ui_msg(event, "编辑界面已过期，请重新发送 <code>/info</code>。")
             return
         wx_id = st["wx_id"]
         selected: set[int] = st["selected"]

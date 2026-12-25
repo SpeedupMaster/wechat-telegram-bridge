@@ -533,54 +533,39 @@ class MeBotCommandTests(unittest.IsolatedAsyncioTestCase):
         self.b.store.db.close()
         self.tmp.cleanup()
 
-    async def _run_cmd(self, raw_text: str):
+    async def _run_private(self, raw_text: str):
         replies: list[tuple[str, dict]] = []
 
         async def _reply(text, **kw):
             replies.append((text, kw))
 
-        await self.b.on_bot_command(SimpleNamespace(raw_text=raw_text, reply=_reply))
+        await self.b.on_bot_private(SimpleNamespace(sender_id=OWNER, chat_id=OWNER, raw_text=raw_text, reply=_reply))
         return replies
 
-    async def test_me_command_with_and_without_webapp_and_qr_shortcuts(self):
-        # 1) Signed out -> prompts login
-        self.b.wx_ready = False
-        r_out = await self._run_cmd("/me")
-        self.assertIn("微信尚未登录", r_out[-1][0])
-        self.b.wx_ready = True
+    async def test_me_private_nav_button_and_removed_slash_commands(self):
+        # 1) Removed /me and /myqr slash commands are ignored
+        for raw in ("/me", "/me qr", "/myqr"):
+            self.assertEqual(await self._run_private(raw), [])
 
-        # 2) Without web_app -> text summary with profile fields
-        r_txt = await self._run_cmd("/me")
-        text = r_txt[-1][0]
-        self.assertIn("林清浅", text)
-        self.assertIn("lin_qingqian", text)
-        self.assertIn("性别：女", text)
-        self.assertIn("中国大陆 · 广东 · 深圳", text)
-        self.assertIn("晚风吹过山海", text)
-        self.assertIn("的肩膀", text)
+        # 2) Without web_app -> bottom keyboard "我" reports missing WEB_APP_URL
+        r_no_wa = await self._run_private("我")
+        self.assertIn("WEB_APP_URL", r_no_wa[-1][0])
 
-        # 3) With web_app -> Mini App URL button
+        # 3) With web_app: signed out prompts login, signed in returns Mini App URL button
         wa = WebApp(self.b, "https://bridge.example", "127.0.0.1:0", "app")
         self.b.web_app = wa
         try:
-            r_wa = await self._run_cmd("/me")
+            self.b.wx_ready = False
+            r_out = await self._run_private("我")
+            self.assertIn("微信尚未登录", r_out[-1][0])
+            self.b.wx_ready = True
+
+            r_wa = await self._run_private("我")
             btns = r_wa[-1][1]["buttons"]
             self.assertEqual(btns[0][0].text, "👤 个人资料（我）")
             self.assertEqual(_btn_url(btns[0][0]), "https://t.me/mybot/app?startapp=u_self")
         finally:
             self.b.web_app = None
-
-        # 4) /me qr and /myqr send QR image bytes + footer caption
-        r_qr = await self._run_cmd("/me qr colorful")
-        cap, kw = r_qr[-1]
-        self.assertIn("我的微信二维码", cap)
-        self.assertIn("扫一扫上面的二维码图案", cap)
-        self.assertEqual(kw["file"].getvalue(), AVATAR)
-        self.assertEqual(self.daemon.own_qr_requests[-1], ("GET", "colorful"))
-
-        r_myqr = await self._run_cmd("/myqr")
-        self.assertEqual(r_myqr[-1][1]["file"].getvalue(), AVATAR)
-        self.assertEqual(self.daemon.own_qr_requests[-1], ("GET", "classic"))
 
 
 if __name__ == "__main__":

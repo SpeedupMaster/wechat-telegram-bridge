@@ -270,7 +270,7 @@ def _digest(*parts) -> str:
 
 
 class ContactsMixin:
-    """Friend-request notifications, /add and the /contact card. Mixed into Bridge."""
+    """Friend-request notifications, /add and the /info contact card. Mixed into Bridge."""
 
     # --- events ---------------------------------------------------------------
     async def on_friend_request_event(self, data: dict) -> None:
@@ -673,11 +673,11 @@ class ContactsMixin:
             ]
         return "\n".join(lines), buttons
 
-    # --- contact card (/contact in a bridged chat) -----------------------------------
+    # --- contact card (/info in a bridged direct chat) ------------------------------
     async def cmd_contact(
         self, chat_id: int, reply_to: int | None, wx_id: str, *, cmd_msg_id: int | None = None,
     ) -> None:
-        """`/contact` (alias `/info`) inside a bridged chat: Mini App button when configured, else card."""
+        """`/info` inside a bridged direct chat: Mini App button when configured, else card."""
         async def say(text: str, buttons=None) -> None:
             await self.bot.send_message(
                 chat_id, text, parse_mode="html", buttons=buttons, reply_to=reply_to, link_preview=False,
