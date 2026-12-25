@@ -46,6 +46,7 @@ class TelegramConfig:
 
 
 VOIP_VIDEO_CODECS = {"h264": "h264", "jpeg": "jpeg", "mjpeg": "jpeg", "off": "off"}
+LOCATION_COORD_SYSTEMS = {"gcj02": "gcj02", "wgs84": "wgs84"}
 VOIP_VIDEO_QUALITIES = {
     "480p": "480p",
     "480": "480p",
@@ -111,6 +112,12 @@ class BridgeConfig:
     auto_rename: bool = True  # follow WeChat remark/group-name changes in Telegram titles
     gif_as_sticker: bool = True
     emoji_to_wechat: bool = False  # convert common Telegram Unicode emojis to WeChat [emoji] codes when sending
+    # Outgoing Telegram -> WeChat location coordinate system ("gcj02" avoids double-shifting iOS/China map pins)
+    # and reverse geocoding for plain coordinate pins (zero-key OSM Nominatim + optional Tencent LBS / Amap keys):
+    location_coord_system: str = "gcj02"
+    location_reverse_geocode: bool = True
+    tencent_map_key: str = ""
+    amap_key: str = ""
     # Optional one-shot auto-relogin after WeChat signs out (requires "自动登录该设备" enabled on mobile WeChat).
     auto_relogin: bool = False
     auto_relogin_delay_min: float = 45.0       # minimum human-like wait (seconds) before attempting auto-relogin
@@ -152,10 +159,26 @@ class BridgeConfig:
             "auto_rename",
             "gif_as_sticker",
             "emoji_to_wechat",
+            "location_reverse_geocode",
             "auto_relogin",
         ):
             if not isinstance(getattr(self, name), bool):
                 raise ValueError(f"[bridge] {name} must be true or false, not {getattr(self, name)!r}")
+        if not isinstance(self.location_coord_system, str):
+            raise ValueError(
+                f"[bridge] location_coord_system must be \"gcj02\" or \"wgs84\", not {self.location_coord_system!r}"
+            )
+        lcs = LOCATION_COORD_SYSTEMS.get(self.location_coord_system.strip().lower())
+        if lcs is None:
+            raise ValueError(
+                f"[bridge] location_coord_system must be \"gcj02\" or \"wgs84\", not {self.location_coord_system!r}"
+            )
+        self.location_coord_system = lcs
+        for kname in ("tencent_map_key", "amap_key"):
+            kval = getattr(self, kname)
+            if not isinstance(kval, str):
+                raise ValueError(f"[bridge] {kname} must be a string, not {kval!r}")
+            setattr(self, kname, kval.strip())
         if not isinstance(self.voip_video_codec, str):
             raise ValueError(
                 f"[bridge] voip_video_codec must be \"h264\", \"jpeg\", or \"off\", not {self.voip_video_codec!r}"
@@ -319,6 +342,10 @@ ENV = {
     "VOIP_RESTORE_NAME": ("bridge", "voip_restore_name"),
     "XHS_DIRECT_MEDIA": ("bridge", "xhs_direct_media"),
     "EMOJI_TO_WECHAT": ("bridge", "emoji_to_wechat"),
+    "LOCATION_COORD_SYSTEM": ("bridge", "location_coord_system"),
+    "LOCATION_REVERSE_GEOCODE": ("bridge", "location_reverse_geocode"),
+    "TENCENT_MAP_KEY": ("bridge", "tencent_map_key"),
+    "AMAP_KEY": ("bridge", "amap_key"),
     "MOMENT_NOTIFICATIONS": ("bridge", "moment_notifications"),
     "GROUP_SYSTEM_NOTICES": ("bridge", "group_system_notices"),
     "TYPING_INDICATOR": ("bridge", "typing_indicator"),
@@ -334,6 +361,7 @@ BOOL_KEYS = {
     "bridge_official_accounts",
     "emoji_to_wechat",
     "group_system_notices",
+    "location_reverse_geocode",
     "moment_notifications",
     "typing_indicator",
     "voip_dynamic_name",

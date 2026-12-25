@@ -187,7 +187,7 @@ flowchart LR
 | **原图、视频、媒体组与大文件** | 双向默认收发原图并原生对齐**多图/多视频合集**（需 `agent-wechat >= 4.8.0`，旧版自动降级逐条收发）：Telegram 相册自动按序批量发送至微信（≥ 3 项合并为一组，支持部分失败一键原组重试与附言引用），微信媒体组自动按序合并为 Telegram 混合图/视频相册（超 10 项自动分批）且保留单条撤回/引用映射；Telegram「作为文件发送」的静态图片（≤ 25 MB）自动按微信原图送达。微信侧超出 `1 MiB` 自动落盘临时文件并支持 HTTP `Range` 断点续传，发完即删不占内存。 |
 | **原生表情包、语音转文字与消息翻译** | 微信静态与 WXGF（v0–v5）动图表情自动转为透明通道 Telegram 贴纸（`.webp` / `.webm`）；Telegram 静态/动态贴纸（`.tgs` / `.webm`）与 GIF 自动转为微信原生表情并内置缓存；内置 `ffmpeg` 双向无损转码原生语音条（OGG/Opus），每条微信语音下方默认附带「**📝 转文字**」按钮，非中文文字/引用/已转文字语音默认附带「**🌐 翻译**」按钮，免额外配置直接调用微信原生转文字与消息翻译（需 `agent-wechat >= 4.15.0`），若微信端已有转写/译文则直接展示。 |
 | **聊天交互对齐** | 双向引用回复（支持整条与划词部分文本引用，后者需 `agent-wechat >= 4.14.0`）；群内 `@成员` / `@所有人` 触发真实微信强提醒（收到 `@` 自动加 `🔔@我` 标记）；自动将 Telegram「正在输入 / 录制语音」状态同步到微信 1:1 私聊（`TYPING_INDICATOR`，需 `agent-wechat >= 4.8.0`）；原生转发逐条/合并直达；手机端发出的消息静音同步，Telegram 回复自动标已读；`//` 开头仅留 Telegram 内部备注。 |
-| **微信特色消息与持久化队列** | 支持视频号（含视频下载）与直播、各类名片（陌生人名片一键加好友）、仿微信「收款前 / 收款后」原地变暗转账卡片（收入「💰 收款 / ↩️ 退还」二次确认）、仿微信红包卡片与一键「🧧 拆红包」及红金 Mini App 领取详情分页（需 `agent-wechat >= 4.7.0`）、群收款状态卡、群接龙发起与一键参与、拍一拍（含撤回同步）、双向地理位置收发（微信位置渲染原生 Venue 卡片，Telegram 发送位置/地点直达微信且国内 WGS-84/GCJ-02 自动转换需 `agent-wechat >= 4.15.0`），以及 Telegram 短暂不可达期间的 SQLite 持久化待补发队列（Outbox）。 |
+| **微信特色消息与持久化队列** | 支持视频号（含视频下载）与直播、各类名片（陌生人名片一键加好友）、仿微信「收款前 / 收款后」原地变暗转账卡片（收入「💰 收款 / ↩️ 退还」二次确认）、仿微信红包卡片与一键「🧧 拆红包」及红金 Mini App 领取详情分页（需 `agent-wechat >= 4.7.0`）、群收款状态卡、群接龙发起与一键参与、拍一拍（含撤回同步）、双向地理位置收发（微信位置渲染原生 Venue 卡片；Telegram 发送位置/地点默认按 `GCJ-02` 直达微信防二次偏移，纯坐标自动逆地理编码补全中文地名与详细地址，免 Key 开箱即用并支持可选腾讯/高德 Key 增强，需 `agent-wechat >= 4.15.0`），以及 Telegram 短暂不可达期间的 SQLite 持久化待补发队列（Outbox）。 |
 
 ---
 
@@ -424,6 +424,9 @@ docker compose logs telegram-bridge | grep "PAIRING CODE"
 
 | 变量名 | 默认值 | 说明 |
 | :--- | :--- | :--- |
+| `LOCATION_COORD_SYSTEM` | `gcj02` | Telegram → 微信发送位置时的输入坐标系（`gcj02` 适配 iOS Apple Maps 与国内地图选点防二次偏移；`wgs84` 供纯裸 GPS 客户端开启偏移转换） |
+| `LOCATION_REVERSE_GEOCODE` | `true` | Telegram 发送纯坐标位置时自动逆地理编码补全地点名称与详细地址（免 Key 默认使用 OpenStreetMap Nominatim） |
+| `TENCENT_MAP_KEY` / `AMAP_KEY` | 空 | 可选腾讯位置服务 WebService Key 或高德 Web服务 Key；配置后国内位置优先返回微信级精细商户/写字楼 POI，海外自动回退 OpenStreetMap |
 | `TG_RETRY_MAX_AGE_HOURS` | `72` | Telegram 暂时不可达期间待补发事件最多保留小时数 |
 | `TG_RETRY_MAX_ITEMS` | `2000` | 待补发队列最多保留事件条数（设为 `0` 关闭持久化队列） |
 | `BRIDGE_IMAGE` | `ghcr.io/speedupmaster/wechat-telegram-bridge:slim` | 自定义 `telegram-bridge` 容器镜像地址 |
@@ -460,6 +463,9 @@ docker compose logs telegram-bridge | grep "PAIRING CODE"
 | `auto_rename` | `true` | 微信备注/群名变化后是否自动更新 Telegram 标题 |
 | `gif_as_sticker` | `true` | 是否将 Telegram 发送的 GIF 转为微信原生表情 |
 | `emoji_to_wechat` | `false` | 是否将常见 Emoji 反向转为微信自带小黄脸代码 |
+| `location_coord_system` | `"gcj02"` | Telegram → 微信位置输入坐标系（`"gcj02"` 或 `"wgs84"`，环境变量 `LOCATION_COORD_SYSTEM`） |
+| `location_reverse_geocode` | `true` | 纯坐标位置自动逆地理编码开关（环境变量 `LOCATION_REVERSE_GEOCODE`） |
+| `tencent_map_key` / `amap_key` | `""` / `""` | 可选腾讯位置服务 / 高德开放平台逆地理编码 Key（环境变量 `TENCENT_MAP_KEY` / `AMAP_KEY`） |
 | `auto_relogin` | `false` | 掉线后自动重登开关（防顶号 `-100` 跳过，失败提醒手动登录） |
 | `auto_relogin_delay_min` / `max` | `45` / `180` | 掉线后发起自动重登前的随机延迟区间（秒） |
 | `auto_relogin_timeout_seconds` | `60` | 单次静默重登超时秒数 |
