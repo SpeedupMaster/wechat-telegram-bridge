@@ -172,6 +172,12 @@ class CommandsMixin:
                 event.chat_id, msg.id, format_help(TOPIC_GROUP_HELP, web_app=self.web_app is not None),
                 topic=topic, delay=self._panel_notice_ttl, label="/help reply",
             )
+        elif cmd_name == "/addsticker":
+            await self.cmd_add_sticker(event.chat_id, msg.id, msg, arg, is_private=False)
+        elif cmd_name == "/delsticker":
+            await self.cmd_del_sticker(event.chat_id, msg.id, msg, is_private=False)
+        elif cmd_name in ("/stickerpacks", "/packs"):
+            await self.cmd_sticker_packs(event.chat_id, msg.id, arg, is_private=False, cmd_msg_id=msg.id)
         elif cmd_name in ("/wx", "/unlink", "/members", "/at", "/recall", "/rename", "/title", "/avatar",
                           "/contact", "/info", "/card", "/sharecard",
                           "/pat", "/jielong",
@@ -992,6 +998,12 @@ class CommandsMixin:
                     parse_mode="html",
                     buttons=self._private_keyboard(),
                 )
+            elif cmd == "/addsticker":
+                await self.cmd_add_sticker(event.chat_id, event.message.id, event.message, arg, is_private=True)
+            elif cmd == "/delsticker":
+                await self.cmd_del_sticker(event.chat_id, event.message.id, event.message, is_private=True)
+            elif cmd in ("/stickerpacks", "/packs"):
+                await self.cmd_sticker_packs(event.chat_id, event.message.id, arg, is_private=True)
             elif cmd == "/status":
                 up = int(time.time() - self.started)
                 state = self._wx_state_text()
@@ -1015,6 +1027,7 @@ class CommandsMixin:
                     vstate = "已就绪" if self.voip_ready else ("已暂停" if not self.voip_enabled else "待激活")
                     mode += f"\n原生 VoIP：{vstate}（{vname}）"
                 mode += self._wx_auto_relogin_status_line()
+                mode += self._sticker_pack_status_line()
                 if self.wx_ready:
                     try:
                         page = await self.wx.contact_requests(direction="incoming", actionable=True, limit=1)

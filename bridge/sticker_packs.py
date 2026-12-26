@@ -1437,6 +1437,9 @@ class StickerPacksMixin:
         )
 
     async def _handle_sticker_pack_callback(self, event: Any, data: str) -> None:
+        if getattr(event, "sender_id", None) != getattr(self, "owner_id", None):
+            await event.answer("无权操作", alert=True)
+            return
         if data == "sp:refresh":
             text, buttons = self._render_sticker_packs_panel()
             try:

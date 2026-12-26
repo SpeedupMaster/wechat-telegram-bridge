@@ -815,3 +815,203 @@ class StickerPackForwardingTests(unittest.IsolatedAsyncioTestCase):
             finally:
                 await br.close()
                 await http.aclose()
+
+
+class StickerPackCommandTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        from bridge.config import Config, TelegramConfig, WeChatConfig
+        from bridge.core import Bridge
+        from tests.fakes import FakeBot, FakeDaemon, FakeUser, _webp
+
+        self._td = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.daemon = FakeDaemon()
+        self.user = FakeUser()
+        self.bot = FakeBot()
+        self.cfg = Config(
+            wechat=WeChatConfig(token="secret-token"),
+            telegram=TelegramConfig(api_id=1, api_hash="h", bot_token="123:tok"),
+            bridge=BridgeConfig(data_dir=self._td.name, sticker_pack_auto="off"),
+            path=Path(self._td.name) / "config.toml",
+        )
+        self.b = Bridge(self.cfg, user_client=self.user, bot_client=self.bot)
+        self.b._create_interval_seconds = 0.0
+        await self.b.wx.http.aclose()
+        self.b.wx.http = httpx.AsyncClient(
+            transport=httpx.MockTransport(self.daemon.handler),
+            headers={"Authorization": "Bearer secret-token"},
+        )
+        self.b.owner_id = 1
+        self.b.bot_me = SimpleNamespace(id=2, username="my_bridge_bot")
+        self.b.me = SimpleNamespace(id=1, username="me")
+        self.b.bot_input = object()
+        self.b.tg_ready.set()
+        self.b.wx_ready = True
+        self.b.wx.account = "acc1"
+        self.api = FakeStickerBotApi(max_per_set=120)
+        self.b._sticker_pack_api_override = self.api
+        self._webp = _webp
+
+        self.chat_id = -100111222
+        self.b.store.link("wxid_bob", self.chat_id, "Bob")
+
+    async def asyncTearDown(self):
+        await self.b.close()
+        self._td.cleanup()
+
+    def _make_sticker_reply(
+        self,
+        payload: bytes,
+        *,
+        mime: str = "image/webp",
+        alt: str = "😂",
+        set_name: str | None = None,
+        doc_id: int = 555,
+    ):
+        from telethon import types
+
+        sset = types.InputStickerSetShortName(short_name=set_name) if set_name else types.InputStickerSetEmpty()
+        doc = SimpleNamespace(
+            id=doc_id,
+            mime_type=mime,
+            attributes=[types.DocumentAttributeSticker(alt=alt, stickerset=sset)],
+        )
+
+        class _ReplySticker:
+            sticker = doc
+            file = SimpleNamespace(mime_type=mime)
+
+            async def download_media(self_inner, file=bytes):
+                return payload
+
+        return _ReplySticker()
+
+    def _make_cmd_event(self, text: str, *, chat_id: int | None = None, is_private: bool = False, reply_msg=None):
+        cid = self.b.owner_id if is_private else (chat_id or self.chat_id)
+        replies: list[tuple[str, dict]] = []
+
+        class _Msg:
+            id = 301
+            message = text
+            action = None
+            via_bot_id = None
+            media = None
+            reply_to = None
+            grouped_id = None
+            fwd_from = None
+            entities = None
+            date = 1700000000
+
+            async def get_reply_message(self_inner):
+                return reply_msg
+
+        class _Event:
+            sender_id = 1
+            raw_text = text
+            message = _Msg()
+
+            def __init__(self_inner):
+                self_inner.chat_id = cid
+                self_inner.is_private = is_private
+                self_inner.replies = replies
+
+            async def reply(self_inner, body: str, **kw):
+                replies.append((body, kw))
+                return await self.bot.send_message(cid, body, **kw)
+
+        return _Event()
+
+    async def test_group_addsticker_delsticker_and_non_sticker_guard(self):
+        # Calling /addsticker without replying to a sticker gives a hint and does NOT forward to WeChat.
+        ev_no_reply = self._make_cmd_event("/addsticker")
+        await self.b.on_tg_message(ev_no_reply)
+        self.assertEqual(self.daemon.sends, [])
+        self.assertIn("回复一条贴纸", self.bot.sent[-1].text)
+
+        # Reply to a static WebP sticker with custom Chinese alias (no emoji -> inherits sticker's 😂).
+        webp = self._webp()
+        rep = self._make_sticker_reply(webp, alt="😂", doc_id=7001)
+        ev_add = self._make_cmd_event("/addsticker 猫猫", reply_msg=rep)
+        await self.b.on_tg_message(ev_add)
+        self.assertEqual(self.daemon.sends, [])
+        self.assertIn("已添加到贴纸包", self.bot.sent[-1].text)
+        self.assertIn("😂", self.bot.sent[-1].text)
+        packs = self.b.store.list_sticker_packs(kind="manual", alias="猫猫")
+        self.assertEqual(len(packs), 1)
+        sname = packs[0]["short_name"]
+
+        # Duplicate /addsticker tells user it is already in the pack.
+        ev_dup = self._make_cmd_event("/addsticker 猫猫", reply_msg=rep)
+        await self.b.on_tg_message(ev_dup)
+        self.assertIn("已经在", self.bot.sent[-1].text)
+
+        # Reply to the sticker with /delsticker removes it from the managed pack.
+        rep_in_pack = self._make_sticker_reply(webp, alt="😂", set_name=sname, doc_id=7001)
+        ev_del = self._make_cmd_event("/delsticker", reply_msg=rep_in_pack)
+        await self.b.on_tg_message(ev_del)
+        self.assertIn("移除", self.bot.sent[-1].text)
+        self.assertEqual(self.api.sets[sname]["stickers"], [])
+
+        # Deleting again reports it is not in any managed pack.
+        ev_del2 = self._make_cmd_event("/delsticker", reply_msg=rep_in_pack)
+        await self.b.on_tg_message(ev_del2)
+        self.assertIn("不在本机器人管理", self.bot.sent[-1].text)
+
+    async def test_private_stickerpacks_subcommands_callbacks_and_auth_guard(self):
+        # Add a sticker via private chat /addsticker with explicit emoji
+        webp = self._webp()
+        ev_priv_add = self._make_cmd_event(
+            "/addsticker 🐱", is_private=True, reply_msg=self._make_sticker_reply(webp, alt="😊"),
+        )
+        await self.b.on_bot_command(ev_priv_add)
+        self.assertIn("已添加到贴纸包", self.bot.sent[-1].text)
+        self.assertIn("🐱", self.bot.sent[-1].text)
+
+        # /stickerpacks opens management panel with inline buttons
+        ev_panel = self._make_cmd_event("/stickerpacks", is_private=True)
+        await self.b.on_bot_command(ev_panel)
+        panel_msg = self.bot.sent[-1]
+        self.assertIn("贴纸包管理", panel_msg.text)
+        self.assertIsNotNone(panel_msg.kwargs.get("buttons"))
+
+        # /stickerpacks auto direct -> updates runtime override
+        await self.b.on_bot_command(self._make_cmd_event("/stickerpacks auto direct", is_private=True))
+        self.assertEqual(self.b._effective_sticker_pack_auto(), "direct")
+
+        # /status includes sticker pack summary line
+        ev_status = self._make_cmd_event("/status", is_private=True)
+        await self.b.on_bot_command(ev_status)
+        self.assertIn("贴纸包自动归集：仅私聊", ev_status.replies[-1][0])
+
+        # /stickerpacks default 猫猫 & rename
+        await self.b.on_bot_command(self._make_cmd_event("/stickerpacks default 猫猫", is_private=True))
+        self.assertEqual(self.b._default_manual_sticker_alias(), "猫猫")
+        await self.b.on_bot_command(self._make_cmd_event("/stickerpacks rename default 我的收藏", is_private=True))
+        self.assertIn("我的收藏", self.bot.sent[-1].text)
+
+        # Callback: unauthorized sender is rejected!
+        answers: list[tuple[str | None, bool]] = []
+        edits: list[str] = []
+
+        class _CbEvent:
+            def __init__(self_inner, sender_id: int, data: bytes):
+                self_inner.sender_id = sender_id
+                self_inner.data = data
+
+            async def answer(self_inner, msg=None, *, alert=False):
+                answers.append((msg, alert))
+
+            async def edit(self_inner, text, **kw):
+                edits.append(text)
+
+        await self.b.on_bot_callback(_CbEvent(999, b"sp:auto:all"))
+        self.assertEqual(self.b._effective_sticker_pack_auto(), "direct")
+        self.assertTrue(answers[-1][1])
+
+        # Callback: owner toggles auto mode to `all`
+        await self.b.on_bot_callback(_CbEvent(1, b"sp:auto:all"))
+        self.assertEqual(self.b._effective_sticker_pack_auto(), "all")
+        self.assertTrue(edits and "全部会话" in edits[-1])
+
+        # /stickerpacks auto reset restores config.toml default ("off")
+        await self.b.on_bot_command(self._make_cmd_event("/stickerpacks auto reset", is_private=True))
+        self.assertEqual(self.b._effective_sticker_pack_auto(), "off")
