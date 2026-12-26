@@ -623,3 +623,195 @@ class StickerPackApiHttpTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(ctx.exception.seconds, 40)
         finally:
             await http.aclose()
+
+
+class StickerPackForwardingTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        from bridge.config import Config, TelegramConfig, WeChatConfig
+        from bridge.core import Bridge
+        from tests.fakes import FakeBot, FakeDaemon, FakeUser, _png
+
+        self._td = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.daemon = FakeDaemon()
+        self.user = FakeUser()
+        self.bot = FakeBot()
+        self.cfg = Config(
+            wechat=WeChatConfig(token="secret-token"),
+            telegram=TelegramConfig(api_id=1, api_hash="h", bot_token="123:tok"),
+            bridge=BridgeConfig(data_dir=self._td.name, sticker_pack_auto="off"),
+            path=Path(self._td.name) / "config.toml",
+        )
+        self.b = Bridge(self.cfg, user_client=self.user, bot_client=self.bot)
+        self.b._create_interval_seconds = 0.0
+        await self.b.wx.http.aclose()
+        self.b.wx.http = httpx.AsyncClient(
+            transport=httpx.MockTransport(self.daemon.handler),
+            headers={"Authorization": "Bearer secret-token"},
+        )
+        self.b.wx._poll_initial_delay = 0.0
+        self.b.wx._avatar_poll_interval = 0.0
+        self.b._bot_pair_wait = 0.0
+        self.b.owner_id = 1
+        self.b.bot_me = SimpleNamespace(id=2, username="my_bridge_bot")
+        self.b.me = SimpleNamespace(id=1, username="me")
+        self.b.bot_input = object()
+        self.b.tg_ready.set()
+        await self.b.wx.resolve_account()
+        self.api = FakeStickerBotApi(max_per_set=120)
+        self.b._sticker_pack_api_override = self.api
+        self._png = _png
+
+    async def asyncTearDown(self):
+        await self.b.close()
+        self._td.cleanup()
+
+    async def _deliver_sticker(self, msg_id: str, thread_id: str, color: tuple[int, int, int], *, group: bool = False):
+        if thread_id not in self.daemon.threads:
+            self.daemon.add_thread(thread_id, "Team" if group else "Bob", kind="group" if group else "direct")
+        self.daemon.add_message(msg_id, thread_id, None, type_=47, sender="wxid_alice" if group else None)
+        png = self._png(240, 240, color)
+        self.daemon.media[msg_id] = [{
+            "id": f"asset-{msg_id}", "kind": "sticker", "state": "available",
+            "variant": "original", "actualVariant": "original",
+            "contentType": "image/png", "byteLength": len(png),
+        }]
+        self.daemon.media_bytes[f"asset-{msg_id}"] = (png, "image/png")
+        await self.b.handle_event({
+            "cursor": msg_id,
+            "kind": "message.committed",
+            "data": {"messageId": msg_id, "threadId": thread_id, "origin": "live", "direction": "incoming"},
+        })
+
+    async def test_off_mode_sends_standalone_without_touching_pack_api(self):
+        await self._deliver_sticker("s_off", "wxid_bob", (255, 0, 0))
+        self.assertEqual(self.api.calls, [])
+        self.assertEqual(self.bot.sent[-1].file.name, "sticker.webp")
+
+    async def test_direct_mode_collects_dm_and_skips_group_and_dedupes(self):
+        self.b._set_sticker_pack_auto_override("direct")
+
+        # DM sticker -> auto-collected and sent via fallback HTTP sendSticker
+        await self._deliver_sticker("s_dm1", "wxid_bob", (10, 200, 30))
+        self.assertEqual(len(self.api.sets), 1)
+        pack_name = "wx_auto_1_by_my_bridge_bot"
+        self.assertIn(pack_name, self.api.sets)
+        self.assertEqual(len(self.api.sets[pack_name]["stickers"]), 1)
+        self.assertTrue(any(m == "sendSticker" for m, _ in self.api.calls))
+
+        # Same DM sticker again -> hits SQLite cache (no createNewStickerSet / addStickerToSet call).
+        add_calls_before = sum(1 for m, _ in self.api.calls if m in ("createNewStickerSet", "addStickerToSet"))
+        await self._deliver_sticker("s_dm2", "wxid_bob", (10, 200, 30))
+        add_calls_after = sum(1 for m, _ in self.api.calls if m in ("createNewStickerSet", "addStickerToSet"))
+        self.assertEqual(add_calls_after, add_calls_before)
+
+        # Group sticker in `direct` mode -> skipped from auto-collect, sent as standalone sticker.
+        await self._deliver_sticker("s_grp", "123@chatroom", (200, 50, 10), group=True)
+        self.assertEqual(len(self.api.sets[pack_name]["stickers"]), 1)
+        self.assertEqual(self.bot.sent[-1].file.name, "sticker.webp")
+
+    async def test_all_mode_collects_group_and_falls_back_on_api_error(self):
+        self.b._set_sticker_pack_auto_override("all")
+        await self._deliver_sticker("s_all1", "123@chatroom", (100, 100, 250), group=True)
+        pack_name = "wx_auto_1_by_my_bridge_bot"
+        self.assertEqual(len(self.api.sets[pack_name]["stickers"]), 1)
+
+        # If Bot API addStickerToSet fails, gracefully falls back to standalone sticker without failing delivery.
+        self.api.fail_next_add = errors.FloodWaitError(request=None, capture=120)
+        sent_before = len(self.bot.sent)
+        await self._deliver_sticker("s_all2", "123@chatroom", (250, 200, 10), group=True)
+        self.assertGreater(len(self.bot.sent), sent_before)
+        self.assertEqual(self.bot.sent[-1].file.name, "sticker.webp")
+
+    async def test_mtproto_native_document_send_and_doc_id_caching(self):
+        from telethon import functions
+        from tests.fakes import FakeBot
+
+        self.b._set_sticker_pack_auto_override("all")
+        fake_doc = SimpleNamespace(id=777001, access_hash=1, file_reference=b"ref")
+
+        orig_call = FakeBot.__call__
+
+        async def _mtproto_call(bot_self, req):
+            if isinstance(req, functions.messages.GetStickerSetRequest):
+                return SimpleNamespace(documents=[fake_doc])
+            return await orig_call(bot_self, req)
+
+        with mock.patch.object(FakeBot, "__call__", _mtproto_call):
+            await self._deliver_sticker("s_mt1", "wxid_bob", (33, 66, 99))
+        # Sent natively via Telethon send_file(chat_id, fake_doc), NOT HTTP sendSticker!
+        self.assertIs(self.bot.sent[-1].file, fake_doc)
+        self.assertFalse(any(m == "sendSticker" for m, _ in self.api.calls))
+        # tg_doc_id persisted in SQLite for future dedupe & /delsticker lookups.
+        self.assertEqual(len(self.b.store.find_sticker_items_by_doc_id(777001)), 1)
+
+    async def test_topics_botapi_client_sends_sticker_by_file_id(self):
+        from bridge.botapi import BotApiClient
+        from bridge.config import Config, TelegramConfig, WeChatConfig
+        from bridge.core import Bridge
+
+        sent_payloads: list[tuple[str, dict]] = []
+
+        def tg_handler(request: httpx.Request) -> httpx.Response:
+            method = request.url.path.rsplit("/", 1)[-1]
+            if method == "sendSticker":
+                body = json.loads(request.content.decode("utf-8"))
+                sent_payloads.append((method, body))
+                return httpx.Response(200, json={
+                    "ok": True,
+                    "result": {
+                        "message_id": 88,
+                        "date": 1700000200,
+                        "chat": {"id": body["chat_id"]},
+                        "sticker": {"file_id": body["sticker"], "file_unique_id": "u_88", "set_name": "wx_auto_1_by_tbot"},
+                    },
+                })
+            if method == "createForumTopic":
+                return httpx.Response(200, json={"ok": True, "result": {"message_thread_id": 55, "name": "Bob"}})
+            return httpx.Response(200, json={"ok": True, "result": True})
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
+            http = httpx.AsyncClient(transport=httpx.MockTransport(tg_handler))
+            bot_api = BotApiClient("123:tok", http_client=http)
+            cfg = Config(
+                wechat=WeChatConfig(token="secret-token"),
+                telegram=TelegramConfig(bot_token="123:tok"),
+                bridge=BridgeConfig(data_dir=td, mode="topics", forum_chat=-100999, sticker_pack_auto="all"),
+                path=Path(td) / "config.toml",
+            )
+            br = Bridge(cfg, bot_client=bot_api)
+            br._create_interval_seconds = 0.0
+            await br.wx.http.aclose()
+            br.wx.http = httpx.AsyncClient(
+                transport=httpx.MockTransport(self.daemon.handler),
+                headers={"Authorization": "Bearer secret-token"},
+            )
+            br.wx._poll_initial_delay = 0.0
+            br.wx._avatar_poll_interval = 0.0
+            br.owner_id = 1
+            br.bot_me = SimpleNamespace(id=2, username="tbot")
+            br.forum_chat = -100999
+            br.tg_ready.set()
+            await br.wx.resolve_account()
+            api = FakeStickerBotApi(max_per_set=120)
+            br._sticker_pack_api_override = api
+            try:
+                self.daemon.add_thread("wxid_t", "TopicBob")
+                self.daemon.add_message("st_t1", "wxid_t", None, type_=47)
+                png = self._png(200, 200, (12, 34, 56))
+                self.daemon.media["st_t1"] = [{
+                    "id": "asset-st_t1", "kind": "sticker", "state": "available",
+                    "variant": "original", "actualVariant": "original",
+                    "contentType": "image/png", "byteLength": len(png),
+                }]
+                self.daemon.media_bytes["asset-st_t1"] = (png, "image/png")
+                await br.handle_event({
+                    "cursor": "st_t1",
+                    "kind": "message.committed",
+                    "data": {"messageId": "st_t1", "threadId": "wxid_t", "origin": "live", "direction": "incoming"},
+                })
+                self.assertEqual(len(sent_payloads), 1)
+                self.assertEqual(sent_payloads[0][1]["sticker"], "fid_1")
+                self.assertEqual(sent_payloads[0][1]["message_thread_id"], 55)
+            finally:
+                await br.close()
+                await http.aclose()

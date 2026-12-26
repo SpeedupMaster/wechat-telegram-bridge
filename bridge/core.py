@@ -133,6 +133,7 @@ from .mem import schedule_trim_memory
 from .moments import MomentsMixin
 from .outbox import OutboxMixin, SessionDeferredError, is_event_queueable, is_transient_tg_error
 from .red_packets import SETTLED_RED_PACKET_STATUSES, RedPacketsMixin
+from .sticker_packs import StickerPacksMixin
 from .store import Store
 from .transfers import TransfersMixin
 from .typing import TypingMixin
@@ -484,7 +485,7 @@ def _extract_action_service_msg_ids(
     return ids if ids else ([] if saw_service else fallback_ids)
 
 
-class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMixin, TransfersMixin, RedPacketsMixin, ForwardsMixin, MediaGroupsMixin, TypingMixin, CallsMixin, VoipMixin, CommandsMixin, LoginMixin, OutboxMixin):
+class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMixin, TransfersMixin, RedPacketsMixin, StickerPacksMixin, ForwardsMixin, MediaGroupsMixin, TypingMixin, CallsMixin, VoipMixin, CommandsMixin, LoginMixin, OutboxMixin):
     def __init__(
         self,
         cfg: Config,
@@ -499,6 +500,7 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
         data = cfg.data_dir
         self.store = Store(data / "bridge.db")
         self._init_outbox()
+        self._init_sticker_packs()
         self.sticker_cache = stickers.StickerDiskCache(data / "sticker_cache")
         self.wx = WeChatClient(cfg.wechat.base_url, cfg.wechat.read_token(), cfg.wechat.account)
         # Topics mode: everything happens in one forum supergroup and only the bot is used.
@@ -1079,6 +1081,7 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
             await self._calls_sock.close()
             self._calls_sock = None
         await self.close_voip()
+        await self._close_sticker_packs()
         await self.wx.close()
         self.store.close()
         for client in (self.user, self.bot, getattr(self, "voip_user", None)):
@@ -3784,6 +3787,13 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
                                         chat_id, cpart, parse_mode="html",
                                         reply_to=reply if ci == 0 else top, silent=silent, link_preview=False))
                                 sk_kwargs["reply_to"] = top
+                            pack_sent = await self._maybe_send_wechat_sticker_via_pack(
+                                chat_id, thread["id"], sticker,
+                                reply_to=sk_kwargs["reply_to"], silent=silent,
+                            )
+                            if pack_sent is not None:
+                                out.append(pack_sent)
+                                return out
                             try:
                                 out.append(await self.bot.send_file(chat_id, sf, **sk_kwargs))
                                 return out
