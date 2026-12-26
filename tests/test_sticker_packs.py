@@ -47,6 +47,14 @@ class StickerPackConfigTests(unittest.TestCase):
             BridgeConfig(sticker_pack_emoji="")
         with self.assertRaises(ValueError):
             BridgeConfig(sticker_pack_emoji="😊" * 20)
+        with self.assertRaises(ValueError):
+            BridgeConfig(sticker_pack_emoji="abc")
+        with self.assertRaises(ValueError):
+            BridgeConfig(sticker_pack_emoji="猫猫")
+        with self.assertRaises(ValueError):
+            BridgeConfig(sticker_pack_emoji="★")
+        self.assertEqual(BridgeConfig(sticker_pack_emoji="👍🏻").sticker_pack_emoji, "👍🏻")
+        self.assertEqual(BridgeConfig(sticker_pack_emoji="❤️").sticker_pack_emoji, "❤️")
 
     def test_load_config_from_toml(self):
         with tempfile.TemporaryDirectory() as td:
@@ -337,6 +345,19 @@ class StickerPackHelpersTests(unittest.TestCase):
             ("my cats 🐱", ("my cats", "🐱")),
             ("my cats", ("my cats", None)),
             ("猫猫 👍🏻❤️", ("猫猫", "👍🏻❤️")),
+            ("猫猫 ❤️‍🔥", ("猫猫", "❤️‍🔥")),
+            ("猫猫 👨‍👩‍👧‍👦", ("猫猫", "👨‍👩‍👧‍👦")),
+            ("猫猫 ⭐", ("猫猫", "⭐")),
+            ("版权 ©️", ("版权", "©️")),
+            # Non-emoji symbols & bare text-presentation symbols stay part of the pack alias
+            ("猫猫 ★", ("猫猫 ★", None)),
+            ("猫猫 ☆", ("猫猫 ☆", None)),
+            ("音乐 ♪", ("音乐 ♪", None)),
+            ("已选 ✓", ("已选 ✓", None)),
+            ("快捷 ⌘", ("快捷 ⌘", None)),
+            ("版权 ©", ("版权 ©", None)),
+            ("注册 ®", ("注册 ®", None)),
+            ("商标 ™", ("商标 ™", None)),
         ]
         for raw, expected in cases:
             self.assertEqual(parse_addsticker_args(raw), expected, raw)

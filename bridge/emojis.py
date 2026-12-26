@@ -407,3 +407,123 @@ def unicode_to_wx_emojis(s: str | None) -> str:
         return _TG_TO_WX_BY_BASE.get(base, token)
 
     return _TG_TO_WX_RE.sub(_sub, text)
+
+
+_SKIN_TONE_RANGE = range(0x1F3FB, 0x1F400)
+_REGIONAL_RANGE = range(0x1F1E6, 0x1F200)
+_KEYCAP_BASES = frozenset("0123456789#*")
+
+# BMP Emoji_Presentation + standard Telegram BMP emojis (excludes text symbols like ★ ☆ ♪ ✓ ✗ ⌘).
+_EMOJI_BMP_DIRECT = frozenset({
+    0x231A, 0x231B, 0x23E9, 0x23EA, 0x23EB, 0x23EC, 0x23F0, 0x23F3,
+    0x25FD, 0x25FE,
+    0x2600, 0x2601, 0x260E, 0x2611, 0x2614, 0x2615, 0x261D, 0x2620,
+    0x2622, 0x2623, 0x2626, 0x262A, 0x262E, 0x262F, 0x2638, 0x2639,
+    0x263A, 0x2640, 0x2642,
+    0x2648, 0x2649, 0x264A, 0x264B, 0x264C, 0x264D, 0x264E, 0x264F,
+    0x2650, 0x2651, 0x2652, 0x2653,
+    0x265F, 0x2660, 0x2663, 0x2665, 0x2666, 0x2668, 0x267B, 0x267E,
+    0x267F, 0x2692, 0x2693, 0x2694, 0x2695, 0x2696, 0x2697, 0x2699,
+    0x269B, 0x269C, 0x26A0, 0x26A1, 0x26A7, 0x26AA, 0x26AB, 0x26B0,
+    0x26B1, 0x26BD, 0x26BE, 0x26C4, 0x26C5, 0x26C8, 0x26CE, 0x26CF,
+    0x26D1, 0x26D3, 0x26D4, 0x26E9, 0x26EA, 0x26F0, 0x26F1, 0x26F2,
+    0x26F3, 0x26F4, 0x26F5, 0x26F7, 0x26F8, 0x26F9, 0x26FA, 0x26FD,
+    0x2702, 0x2705, 0x2708, 0x2709, 0x270A, 0x270B, 0x270C, 0x270D,
+    0x270F, 0x2712, 0x2714, 0x2716, 0x271D, 0x2721, 0x2728, 0x2733,
+    0x2734, 0x2744, 0x2747, 0x274C, 0x274E, 0x2753, 0x2754, 0x2755,
+    0x2757, 0x2763, 0x2764, 0x2795, 0x2796, 0x2797, 0x27A1, 0x27B0,
+    0x27BF,
+    0x2934, 0x2935,
+    0x2B05, 0x2B06, 0x2B07, 0x2B1B, 0x2B1C, 0x2B50, 0x2B55,
+})
+
+# Text-presentation emoji codepoints that are valid emojis only when qualified with U+FE0F (e.g. ©️, ®️, ™️).
+_EMOJI_BMP_VS16_REQUIRED = frozenset({
+    0x00A9, 0x00AE, 0x203C, 0x2049, 0x2122, 0x2139,
+    0x2194, 0x2195, 0x2196, 0x2197, 0x2198, 0x2199, 0x21A9, 0x21AA,
+    0x2328, 0x23CF, 0x23ED, 0x23EE, 0x23EF, 0x23F1, 0x23F2,
+    0x23F8, 0x23F9, 0x23FA, 0x24C2,
+    0x25AA, 0x25AB, 0x25B6, 0x25C0, 0x25FB, 0x25FC,
+    0x3030, 0x303D, 0x3297, 0x3299,
+})
+
+
+def _is_emoji_base_cp(cp: int) -> bool:
+    """True for standalone Unicode emoji base codepoints (excludes text-only symbols and ASCII/CJK)."""
+    return (
+        0x1F300 <= cp <= 0x1F5FF
+        or 0x1F600 <= cp <= 0x1F64F
+        or 0x1F680 <= cp <= 0x1F6FF
+        or 0x1F7E0 <= cp <= 0x1F7EB
+        or cp == 0x1F7F0
+        or 0x1F900 <= cp <= 0x1F9FF
+        or 0x1FA70 <= cp <= 0x1FAFF
+        or cp in (0x1F004, 0x1F0CF, 0x1F18E, 0x1F201, 0x1F202, 0x1F21A, 0x1F22F, 0x1F250, 0x1F251)
+        or 0x1F191 <= cp <= 0x1F19A
+        or 0x1F232 <= cp <= 0x1F23A
+        or cp in _EMOJI_BMP_DIRECT
+    )
+
+
+def split_emoji_clusters(text: str) -> list[str] | None:
+    """Split a pure-emoji string into individual emoji clusters (<= 20), or None if non-emoji text is present."""
+    s = (text or "").strip()
+    if not s:
+        return None
+    clusters: list[str] = []
+    i = 0
+    n = len(s)
+    while i < n:
+        ch = s[i]
+        if ch.isspace():
+            i += 1
+            continue
+        cp = ord(ch)
+        # Keycap sequence: [0-9#*] + optional U+FE0F + U+20E3
+        if ch in _KEYCAP_BASES:
+            j = i + 1
+            if j < n and ord(s[j]) == 0xFE0F:
+                j += 1
+            if j < n and ord(s[j]) == 0x20E3:
+                clusters.append(s[i:j + 1])
+                i = j + 1
+                continue
+            return None
+        # Regional indicator flag pair
+        if cp in _REGIONAL_RANGE:
+            if i + 1 < n and ord(s[i + 1]) in _REGIONAL_RANGE:
+                clusters.append(s[i:i + 2])
+                i += 2
+                continue
+            return None
+        # Text-presentation symbols like © ® ™ require explicit VS16 (U+FE0F)
+        if cp in _EMOJI_BMP_VS16_REQUIRED:
+            if i + 1 < n and ord(s[i + 1]) == 0xFE0F:
+                clusters.append(s[i:i + 2])
+                i += 2
+                continue
+            return None
+        if not _is_emoji_base_cp(cp):
+            return None
+        start = i
+        i += 1
+        while i < n:
+            nxt = ord(s[i])
+            if nxt in (0xFE0F, 0xFE0E) or nxt in _SKIN_TONE_RANGE or 0xE0020 <= nxt <= 0xE007F:
+                i += 1
+                continue
+            if nxt == 0x200D and i + 1 < n:  # ZWJ sequence
+                i += 1
+                nxt_base = ord(s[i])
+                if (
+                    _is_emoji_base_cp(nxt_base)
+                    or nxt_base in _EMOJI_BMP_VS16_REQUIRED
+                    or nxt_base in _SKIN_TONE_RANGE
+                    or nxt_base in _REGIONAL_RANGE
+                ):
+                    i += 1
+                    continue
+                return None
+            break
+        clusters.append(s[start:i])
+    return clusters[:20] if clusters else None

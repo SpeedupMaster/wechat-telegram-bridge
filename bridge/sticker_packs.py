@@ -26,6 +26,7 @@ from .botapi import (
     _map_bot_api_error,
 )
 from .config import STICKER_PACK_AUTO_MODES
+from .emojis import split_emoji_clusters
 from .formatting import _esc
 from .wechat import is_group_id
 
@@ -50,82 +51,6 @@ _AUTO_MODE_LABELS: dict[str, str] = {
     "direct": "仅私聊 (direct)",
     "all": "全部会话 (all)",
 }
-
-_SKIN_TONE_RANGE = range(0x1F3FB, 0x1F400)
-_REGIONAL_RANGE = range(0x1F1E6, 0x1F200)
-_KEYCAP_BASES = frozenset("0123456789#*")
-
-
-def _is_emoji_base_cp(cp: int) -> bool:
-    """True for standalone Unicode emoji base codepoints (excludes plain ASCII letters/digits & CJK ideographs)."""
-    return (
-        0x1F300 <= cp <= 0x1FAFF
-        or 0x2600 <= cp <= 0x27BF
-        or 0x2300 <= cp <= 0x23FF
-        or 0x2B00 <= cp <= 0x2BFF
-        or 0x1F000 <= cp <= 0x1F02F
-        or 0x1F0A0 <= cp <= 0x1F0FF
-        or cp in (
-            0x00A9, 0x00AE, 0x203C, 0x2049, 0x2122, 0x2139,
-            0x2194, 0x2195, 0x2196, 0x2197, 0x2198, 0x2199,
-            0x21A9, 0x21AA, 0x25AA, 0x25AB, 0x25B6, 0x25C0,
-            0x25FB, 0x25FC, 0x25FD, 0x25FE, 0x2934, 0x2935,
-            0x3030, 0x303D, 0x3297, 0x3299,
-        )
-    )
-
-
-def split_emoji_clusters(text: str) -> list[str] | None:
-    """Split a pure-emoji string into individual emoji clusters (≤ 20), or return None if non-emoji text is present."""
-    s = (text or "").strip()
-    if not s:
-        return None
-    clusters: list[str] = []
-    i = 0
-    n = len(s)
-    while i < n:
-        ch = s[i]
-        if ch.isspace():
-            i += 1
-            continue
-        cp = ord(ch)
-        # Keycap sequence: [0-9#*] + optional U+FE0F + U+20E3
-        if ch in _KEYCAP_BASES:
-            j = i + 1
-            if j < n and ord(s[j]) == 0xFE0F:
-                j += 1
-            if j < n and ord(s[j]) == 0x20E3:
-                clusters.append(s[i:j + 1])
-                i = j + 1
-                continue
-            return None
-        # Regional indicator flag pair (two regional indicators)
-        if cp in _REGIONAL_RANGE:
-            if i + 1 < n and ord(s[i + 1]) in _REGIONAL_RANGE:
-                clusters.append(s[i:i + 2])
-                i += 2
-                continue
-            return None
-        if not _is_emoji_base_cp(cp):
-            return None
-        start = i
-        i += 1
-        while i < n:
-            nxt = ord(s[i])
-            if nxt in (0xFE0F, 0xFE0E) or nxt in _SKIN_TONE_RANGE or 0xE0020 <= nxt <= 0xE007F:
-                i += 1
-                continue
-            if nxt == 0x200D and i + 1 < n:  # ZWJ sequence
-                i += 1
-                nxt_base = ord(s[i])
-                if _is_emoji_base_cp(nxt_base) or nxt_base in _SKIN_TONE_RANGE or nxt_base in _REGIONAL_RANGE:
-                    i += 1
-                    continue
-                return None
-            break
-        clusters.append(s[start:i])
-    return clusters[:20] if clusters else None
-
 
 def is_emoji_token(text: str) -> bool:
     return split_emoji_clusters(text) is not None

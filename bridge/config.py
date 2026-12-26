@@ -7,6 +7,8 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .emojis import split_emoji_clusters
+
 
 @dataclass
 class WeChatConfig:
@@ -195,9 +197,10 @@ class BridgeConfig:
                 f"[bridge] sticker_pack_emoji must be a string, not {self.sticker_pack_emoji!r}"
             )
         sp_emoji = self.sticker_pack_emoji.strip()
-        if not (1 <= len(sp_emoji) <= 16):
+        if not (1 <= len(sp_emoji) <= 16) or split_emoji_clusters(sp_emoji) is None:
             raise ValueError(
-                f"[bridge] sticker_pack_emoji must be 1..16 characters, not {self.sticker_pack_emoji!r}"
+                "[bridge] sticker_pack_emoji must be a valid Unicode emoji (1..16 chars), "
+                f"not {self.sticker_pack_emoji!r}"
             )
         self.sticker_pack_emoji = sp_emoji
         for kname in ("tencent_map_key", "amap_key"):
