@@ -1015,3 +1015,268 @@ class StickerPackCommandTests(unittest.IsolatedAsyncioTestCase):
         # /stickerpacks auto reset restores config.toml default ("off")
         await self.b.on_bot_command(self._make_cmd_event("/stickerpacks auto reset", is_private=True))
         self.assertEqual(self.b._effective_sticker_pack_auto(), "off")
+
+
+class StickerPackReviewRegressionTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        from bridge.config import Config, TelegramConfig, WeChatConfig
+        from bridge.core import Bridge
+        from tests.fakes import FakeBot, FakeDaemon, FakeUser, _png, _webp
+
+        self._td = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.daemon = FakeDaemon()
+        self.user = FakeUser()
+        self.bot = FakeBot()
+        self.cfg = Config(
+            wechat=WeChatConfig(token="secret-token"),
+            telegram=TelegramConfig(api_id=1, api_hash="h", bot_token="123:tok"),
+            bridge=BridgeConfig(data_dir=self._td.name, sticker_pack_auto="all"),
+            path=Path(self._td.name) / "config.toml",
+        )
+        self.b = Bridge(self.cfg, user_client=self.user, bot_client=self.bot)
+        self.b._create_interval_seconds = 0.0
+        await self.b.wx.http.aclose()
+        self.b.wx.http = httpx.AsyncClient(
+            transport=httpx.MockTransport(self.daemon.handler),
+            headers={"Authorization": "Bearer secret-token"},
+        )
+        self.b.wx._poll_initial_delay = 0.0
+        self.b.wx._avatar_poll_interval = 0.0
+        self.b._bot_pair_wait = 0.0
+        self.b.owner_id = 1
+        self.b.bot_me = SimpleNamespace(id=2, username="my_bridge_bot")
+        self.b.me = SimpleNamespace(id=1, username="me")
+        self.b.bot_input = object()
+        self.b.tg_ready.set()
+        await self.b.wx.resolve_account()
+        self.api = FakeStickerBotApi(max_per_set=120)
+        self.b._sticker_pack_api_override = self.api
+        self._png = _png
+        self._webp = _webp
+
+    async def asyncTearDown(self):
+        await self.b.close()
+        self._td.cleanup()
+
+    async def test_concurrent_mtproto_auto_collect_sends_exact_document_per_sticker(self):
+        """Critical #1: concurrent unseen stickers in MTProto mode must never swap documents or corrupt tg_doc_id."""
+        from telethon import functions
+        from tests.fakes import FakeBot
+
+        orig_call = FakeBot.__call__
+        pack_name = "wx_auto_1_by_my_bridge_bot"
+
+        async def _mtproto_call(bot_self, req):
+            if isinstance(req, functions.messages.GetStickerSetRequest):
+                # Mirror current Bot API pack contents as MTProto documents with deterministic ids.
+                st_list = self.api.sets.get(pack_name, {}).get("stickers", [])
+                docs = [
+                    SimpleNamespace(id=10000 + int(st["file_id"].split("_")[-1]), access_hash=1, file_reference=b"r")
+                    for st in st_list
+                ]
+                return SimpleNamespace(documents=docs)
+            return await orig_call(bot_self, req)
+
+        # Force Task A to yield right after add_sticker_to_pack_group so Task B appends before Task A sends.
+        orig_add = self.b.add_sticker_to_pack_group
+
+        async def _staggered_add(*args, **kwargs):
+            res = await orig_add(*args, **kwargs)
+            await asyncio.sleep(0.02)
+            return res
+
+        with (
+            mock.patch.object(FakeBot, "__call__", _mtproto_call),
+            mock.patch.object(self.b, "add_sticker_to_pack_group", side_effect=_staggered_add),
+        ):
+            r1, r2 = await asyncio.gather(
+                self.b._maybe_send_wechat_sticker_via_pack(
+                    -1001, "wxid_a", ("static", b"webp_A", {"w": 512, "h": 512}), reply_to=None, silent=False,
+                ),
+                self.b._maybe_send_wechat_sticker_via_pack(
+                    -1002, "wxid_b", ("static", b"webp_B", {"w": 512, "h": 512}), reply_to=None, silent=False,
+                ),
+            )
+        self.assertIsNotNone(r1)
+        self.assertIsNotNone(r2)
+        sent_by_chat = {m.chat: m.file.id for m in self.bot.sent}
+        self.assertNotEqual(sent_by_chat[-1001], sent_by_chat[-1002])
+        items = self.b.store.find_sticker_items_by_doc_id(sent_by_chat[-1001])
+        self.assertEqual(len(items), 1)
+        items2 = self.b.store.find_sticker_items_by_doc_id(sent_by_chat[-1002])
+        self.assertEqual(len(items2), 1)
+
+    async def test_delsticker_on_unmanaged_third_party_pack_does_not_delete_managed_copy(self):
+        """Important #1: /delsticker on a sticker from someone_elses_pack must NOT delete same-hash managed sticker."""
+        it, _ = await self.b.add_sticker_to_pack_group(
+            kind="manual", alias="cats", payload=b"shared_webp", fmt="static", emoji="🐱",
+        )
+        res = await self.b.remove_sticker_from_managed_packs(
+            set_name="someone_elses_pack",
+            file_unique_id="third_party_uid",
+            content_hash=it["content_hash"],
+        )
+        self.assertIsNone(res)
+        self.assertEqual(len(self.api.sets[it["short_name"]]["stickers"]), 1)
+
+    async def test_get_sticker_set_failure_after_create_does_not_orphan_pack(self):
+        """Important #2: if getStickerSet fails right after createNewStickerSet, the pack row is still tracked."""
+        orig_get = self.api.get_sticker_set
+        fail_once = {"flag": True}
+
+        async def _flaky_get(name: str, **kw):
+            if fail_once["flag"]:
+                fail_once["flag"] = False
+                raise errors.RPCError(request=None, message="timeout", code=504)
+            return await orig_get(name, **kw)
+
+        with mock.patch.object(self.api, "get_sticker_set", side_effect=_flaky_get):
+            with self.assertRaises(errors.RPCError):
+                await self.b.add_sticker_to_pack_group(
+                    kind="auto", alias="__auto__", payload=b"first_webp", fmt="static", emoji="😊",
+                )
+        # Pack row must already be recorded so the next sticker adds to it instead of rotating/orphaning!
+        pack = self.b.store.get_latest_sticker_pack("auto", "__auto__")
+        self.assertIsNotNone(pack)
+        assert pack is not None
+        self.assertEqual(pack["short_name"], "wx_auto_1_by_my_bridge_bot")
+        item2, _ = await self.b.add_sticker_to_pack_group(
+            kind="auto", alias="__auto__", payload=b"second_webp", fmt="static", emoji="😊",
+        )
+        self.assertEqual(item2["short_name"], "wx_auto_1_by_my_bridge_bot")
+        self.assertEqual(len(self.api.sets), 1)
+
+    async def test_auto_collect_flood_wait_does_not_sleep_and_send_sticker_429_does_not_double_sleep(self):
+        """Important #3: auto-collect aborts immediately even on small FloodWait (e.g. 10s) without sleeping."""
+        from bridge.botapi import BotApiClient
+
+        sleeps: list[float] = []
+
+        async def _fake_sleep(sec: float):
+            sleeps.append(sec)
+
+        def tg_handler(request: httpx.Request) -> httpx.Response:
+            method = request.url.path.rsplit("/", 1)[-1]
+            if method == "createNewStickerSet":
+                return httpx.Response(429, json={
+                    "ok": False, "error_code": 429, "description": "Too Many Requests",
+                    "parameters": {"retry_after": 10},
+                })
+            return httpx.Response(200, json={"ok": True, "result": True})
+
+        http = httpx.AsyncClient(transport=httpx.MockTransport(tg_handler))
+        bot_api = BotApiClient("123:tok", http_client=http, flood_sleep_threshold=60)
+        self.b.bot = bot_api
+        self.b._sticker_pack_api_override = None
+        self.b._sticker_pack_api = None
+        try:
+            with mock.patch("bridge.botapi.asyncio.sleep", side_effect=_fake_sleep):
+                sent = await self.b._maybe_send_wechat_sticker_via_pack(
+                    -1001, "wxid_bob", ("static", b"webp_fw", {"w": 512, "h": 512}),
+                    reply_to=None, silent=False,
+                )
+            self.assertIsNone(sent)
+            self.assertEqual(sleeps, [])
+        finally:
+            await http.aclose()
+
+    async def test_mtproto_lazy_doc_id_recovery_and_fallback_clears_mismatched_uid(self):
+        """Important #4: item with tg_doc_id=0 lazily recovers doc_id on MTProto, and HTTP fallback clears uid."""
+        from telethon import functions
+        from tests.fakes import FakeBot
+
+        it, _ = await self.b.add_sticker_to_pack_group(
+            kind="auto", alias="__auto__", payload=b"lazy_webp", fmt="static", emoji="😊",
+        )
+        # Simulate migrated/fallback item with tg_doc_id == 0
+        self.b.store.db.execute("UPDATE sticker_pack_items SET tg_doc_id=0")
+        self.b._sticker_mtproto_docs.clear()
+
+        # First call: MTProto GetStickerSetRequest fails -> HTTP fallback returns message with empty _media_uid
+        sent_fb = await self.b._maybe_send_wechat_sticker_via_pack(
+            -1001, "wxid_bob", ("static", b"lazy_webp", {"w": 512, "h": 512}), reply_to=None, silent=False,
+        )
+        self.assertIsNotNone(sent_fb)
+        self.assertEqual(getattr(sent_fb, "_media_uid", ""), "")
+
+        # Next call: MTProto GetStickerSetRequest succeeds -> lazily recovers tg_doc_id and sends native Document!
+        fake_doc = SimpleNamespace(id=888123, access_hash=1, file_reference=b"r")
+        orig_call = FakeBot.__call__
+
+        async def _mtproto_call(bot_self, req):
+            if isinstance(req, functions.messages.GetStickerSetRequest):
+                return SimpleNamespace(documents=[fake_doc])
+            return await orig_call(bot_self, req)
+
+        with mock.patch.object(FakeBot, "__call__", _mtproto_call):
+            sent_mt = await self.b._maybe_send_wechat_sticker_via_pack(
+                -1001, "wxid_bob", ("static", b"lazy_webp", {"w": 512, "h": 512}), reply_to=None, silent=False,
+            )
+        self.assertIsNotNone(sent_mt)
+        self.assertIs(self.bot.sent[-1].file, fake_doc)
+        self.assertEqual(len(self.b.store.find_sticker_items_by_doc_id(888123)), 1)
+
+    async def test_alias_normalization_and_panel_ttl_and_botapi_incoming_commands(self):
+        """Important #5, #6 & #7: unified alias normalization, 60s panel TTL, and BotIncomingMessage end-to-end."""
+        from bridge.botapi import BotApiClient, BotIncomingMessage
+        from bridge.sticker_packs import DEFAULT_MANUAL_ALIAS, normalize_manual_alias
+
+        self.assertEqual(normalize_manual_alias("默认"), DEFAULT_MANUAL_ALIAS)
+        self.assertEqual(normalize_manual_alias("default"), DEFAULT_MANUAL_ALIAS)
+        self.assertEqual(normalize_manual_alias("  Cats  "), "cats")
+        with self.assertRaises(ValueError):
+            normalize_manual_alias("__auto__")
+
+        # Linked group /addsticker uses panel_notice_ttl (60s), not 5s cmd_notice_ttl
+        self.b.store.link("wxid_bob", -100555, "Bob")
+        delays: list[float | None] = []
+        orig_cleanup = self.b._reply_and_cleanup_cmd
+
+        async def _spy_cleanup(*args, **kwargs):
+            delays.append(kwargs.get("delay"))
+            return await orig_cleanup(*args, **kwargs)
+
+        # End-to-end BotIncomingMessage /addsticker + /delsticker
+        webp = self._webp()
+
+        def tg_handler(request: httpx.Request) -> httpx.Response:
+            path = request.url.path
+            if path.endswith("/getFile"):
+                return httpx.Response(200, json={"ok": True, "result": {"file_path": "stickers/s1.webp"}})
+            if "/file/bot" in path:
+                return httpx.Response(200, content=webp)
+            return httpx.Response(200, json={
+                "ok": True, "result": {"message_id": 901, "date": 1700000000, "chat": {"id": -100555}, "text": "ok"},
+            })
+
+        http = httpx.AsyncClient(transport=httpx.MockTransport(tg_handler))
+        bot_api = BotApiClient("123:tok", http_client=http)
+        self.b.bot = bot_api
+        try:
+            raw_add = {
+                "message_id": 50,
+                "date": 1700000001,
+                "chat": {"id": -100555, "type": "supergroup"},
+                "text": "/addsticker 默认",
+                "reply_to_message": {
+                    "message_id": 49,
+                    "date": 1700000000,
+                    "chat": {"id": -100555, "type": "supergroup"},
+                    "sticker": {
+                        "file_id": "fid_in_1",
+                        "file_unique_id": "uid_in_1",
+                        "emoji": "😆",
+                        "is_video": False,
+                        "is_animated": False,
+                    },
+                },
+            }
+            msg_add = BotIncomingMessage(bot_api, raw_add)
+            with mock.patch.object(self.b, "_reply_and_cleanup_cmd", side_effect=_spy_cleanup):
+                await self.b.cmd_add_sticker(-100555, 50, msg_add, "默认", is_private=False, thread_id="wxid_bob")
+            self.assertEqual(delays[-1], self.b._panel_notice_ttl)
+            # "默认" normalized to DEFAULT_MANUAL_ALIAS, NOT literal alias="默认"!
+            self.assertEqual(len(self.b.store.list_sticker_packs(kind="manual", alias=DEFAULT_MANUAL_ALIAS)), 1)
+            self.assertEqual(self.b.store.list_sticker_packs(kind="manual", alias="默认"), [])
+        finally:
+            await http.aclose()

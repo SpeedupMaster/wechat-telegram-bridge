@@ -34,7 +34,7 @@ log = logging.getLogger("bridge.sticker_packs")
 AUTO_ALIAS = "__auto__"
 DEFAULT_MANUAL_ALIAS = "__default__"
 STICKER_PACK_MAX_ITEMS = 120
-AUTO_COLLECT_MAX_FLOOD_WAIT = 15
+AUTO_COLLECT_MAX_FLOOD_WAIT = 0
 _MAX_OCCUPIED_RETRIES = 3
 _DOC_CACHE_MAX = 64
 _ALIAS_TOKEN_MAX = 256
@@ -139,6 +139,19 @@ def extract_emoji_list(raw: str | None, fallback: str = "😊") -> list[str]:
             return clusters
     fb = split_emoji_clusters(fallback)
     return fb if fb else ["😊"]
+
+
+def normalize_manual_alias(raw: str | None) -> str:
+    """Normalize a manual sticker pack alias; rejects reserved auto-collect aliases."""
+    cleaned = " ".join((raw or "").strip().split())
+    low = cleaned.lower()
+    if not cleaned or low in ("default", "默认", "__default__"):
+        return DEFAULT_MANUAL_ALIAS
+    if low in ("auto", "自动", "__auto__"):
+        raise ValueError("reserved_auto_alias")
+    if all(ord(ch) < 128 for ch in cleaned):
+        return low
+    return cleaned
 
 
 def parse_addsticker_args(raw: str) -> tuple[str | None, str | None]:
@@ -525,12 +538,9 @@ class StickerPacksMixin:
         return val or DEFAULT_MANUAL_ALIAS
 
     def _set_default_manual_sticker_alias(self, alias: str) -> str:
-        cleaned = (alias or "").strip()
-        if not cleaned or cleaned.lower() in ("default", "默认", "__default__"):
-            self.store.set("sticker_pack_default_alias", DEFAULT_MANUAL_ALIAS)
-            return DEFAULT_MANUAL_ALIAS
-        self.store.set("sticker_pack_default_alias", cleaned)
-        return cleaned
+        norm = normalize_manual_alias(alias)
+        self.store.set("sticker_pack_default_alias", norm)
+        return norm
 
     def _sticker_pack_status_line(self) -> str:
         mode = self._effective_sticker_pack_auto()
@@ -629,6 +639,11 @@ class StickerPacksMixin:
                         emoji_list=emoji_list,
                         max_flood_wait=max_flood_wait,
                     )
+                    # Record monotonic count immediately so a subsequent getStickerSet failure never leaves count stale.
+                    next_cnt = pack["count"] + 1
+                    self.store.update_sticker_pack_count(
+                        short_name, next_cnt, is_full=(next_cnt >= STICKER_PACK_MAX_ITEMS),
+                    )
                 except errors.RPCError as exc:
                     if _is_too_much_error(exc):
                         self.store.update_sticker_pack_count(short_name, STICKER_PACK_MAX_ITEMS, is_full=True)
@@ -669,6 +684,16 @@ class StickerPacksMixin:
                         )
                         short_name = cand_name
                         last_err = None
+                        # Persist pack row right after creation so getStickerSet failure never orphans the set.
+                        self.store.upsert_sticker_pack(
+                            short_name=short_name,
+                            kind=kind,
+                            alias=alias,
+                            volume=volume,
+                            title=title,
+                            count=1,
+                            is_full=False,
+                        )
                         break
                     except errors.RPCError as exc:
                         if _is_occupied_error(exc) and attempt < _MAX_OCCUPIED_RETRIES:
@@ -690,6 +715,26 @@ class StickerPacksMixin:
             count = len(stickers_list)
             actual_title = str(sset.get("title") or title)
 
+            # While still holding _sticker_pack_lock, resolve MTProto Document.id so concurrent adds cannot race.
+            resolved_doc_id = 0
+            self._sticker_mtproto_docs.pop(short_name, None)
+            bot_client = getattr(self, "bot", None)
+            if bot_client is not None and not isinstance(bot_client, BotApiClient) and callable(bot_client):
+                try:
+                    res = await bot_client(functions.messages.GetStickerSetRequest(
+                        stickerset=types.InputStickerSetShortName(short_name=short_name),
+                        hash=0,
+                    ))
+                    docs = list(getattr(res, "documents", None) or ())
+                    if len(docs) == count and docs:
+                        self._sticker_mtproto_docs[short_name] = docs
+                        self._sticker_mtproto_docs.move_to_end(short_name)
+                        while len(self._sticker_mtproto_docs) > _DOC_CACHE_MAX:
+                            self._sticker_mtproto_docs.popitem(last=False)
+                        resolved_doc_id = int(getattr(docs[-1], "id", 0) or 0)
+                except Exception as exc:
+                    log.debug("MTProto GetStickerSet(%s) inside lock failed: %s", short_name, exc)
+
             with self.store._tx():
                 self.store.upsert_sticker_pack(
                     short_name=short_name,
@@ -705,10 +750,10 @@ class StickerPacksMixin:
                     content_hash=chash,
                     file_id=fid,
                     file_unique_id=fuid,
+                    tg_doc_id=resolved_doc_id,
                     sticker_format=fmt,
                     emoji=primary_emoji,
                 )
-            self._sticker_mtproto_docs.pop(short_name, None)
             item = self.store.find_sticker_item_in_group(kind, alias, chash)
             assert item is not None
             return item, False
@@ -730,6 +775,9 @@ class StickerPacksMixin:
 
             if set_name:
                 target_pack = self.store.get_sticker_pack(set_name)
+                if target_pack is None:
+                    # Explicitly belongs to a third-party/unmanaged sticker pack; never delete from another pack.
+                    return None
 
             candidates: list[dict[str, Any]] = []
             if file_unique_id:
@@ -818,9 +866,14 @@ class StickerPacksMixin:
                 packs = [exact]
                 by_short_name = True
             else:
-                alias = DEFAULT_MANUAL_ALIAS if key.lower() in ("default", "默认", "__default__") else (
-                    AUTO_ALIAS if key.lower() in ("auto", "自动", "__auto__") else key
-                )
+                low = key.lower()
+                if low in ("auto", "自动", "__auto__"):
+                    alias = AUTO_ALIAS
+                else:
+                    try:
+                        alias = normalize_manual_alias(key)
+                    except ValueError:
+                        alias = AUTO_ALIAS
                 packs = self.store.list_sticker_packs(alias=alias)
                 by_short_name = False
             if not packs:
@@ -870,24 +923,23 @@ class StickerPacksMixin:
         chat_id: int,
         item: dict[str, Any],
         *,
-        is_new: bool,
         reply_to: int | None,
         silent: bool,
     ) -> Any | None:
         short_name = item["short_name"]
         doc_id = int(item.get("tg_doc_id") or 0)
+        fuid = str(item.get("file_unique_id") or "")
 
-        def _pick_doc(docs: list[Any]) -> Any | None:
-            if doc_id:
-                for d in docs:
-                    if getattr(d, "id", 0) == doc_id:
-                        return d
-            if is_new and docs:
-                return docs[-1]
+        def _find_by_id(docs: list[Any], target_id: int) -> Any | None:
+            if not target_id:
+                return None
+            for d in docs:
+                if getattr(d, "id", 0) == target_id:
+                    return d
             return None
 
         docs = self._sticker_mtproto_docs.get(short_name)
-        doc = _pick_doc(docs) if docs else None
+        doc = _find_by_id(docs, doc_id) if docs else None
         if doc is None:
             try:
                 res = await self.bot(functions.messages.GetStickerSetRequest(
@@ -900,7 +952,18 @@ class StickerPacksMixin:
                     self._sticker_mtproto_docs.move_to_end(short_name)
                     while len(self._sticker_mtproto_docs) > _DOC_CACHE_MAX:
                         self._sticker_mtproto_docs.popitem(last=False)
-                doc = _pick_doc(docs)
+                doc = _find_by_id(docs, doc_id)
+                if doc is None and not doc_id and fuid and docs:
+                    # Lazy recovery for items persisted with tg_doc_id=0: match exact index via Bot API getStickerSet.
+                    sset = await self._get_sticker_pack_api().get_sticker_set(
+                        short_name, max_flood_wait=AUTO_COLLECT_MAX_FLOOD_WAIT,
+                    )
+                    bot_stickers = sset.get("stickers") if isinstance(sset, dict) else None
+                    if isinstance(bot_stickers, list) and len(bot_stickers) == len(docs):
+                        for idx, st in enumerate(bot_stickers):
+                            if st.get("file_unique_id") == fuid:
+                                doc = docs[idx]
+                                break
             except Exception as exc:
                 log.info("MTProto GetStickerSet(%s) failed (%s); will try Bot API fallback", short_name, exc)
                 return None
@@ -942,7 +1005,7 @@ class StickerPacksMixin:
         sk_kind, sk_bytes, _ = sticker
         fmt = "static" if sk_kind == "static" else "video"
         try:
-            item, already_existed = await self.add_sticker_to_pack_group(
+            item, _ = await self.add_sticker_to_pack_group(
                 kind="auto",
                 alias=AUTO_ALIAS,
                 payload=sk_bytes,
@@ -963,13 +1026,15 @@ class StickerPacksMixin:
                     silent=silent,
                     max_flood_wait=AUTO_COLLECT_MAX_FLOOD_WAIT,
                 )
+            except errors.FloodWaitError:
+                raise
             except Exception as exc:
                 log.warning("BotApi sendSticker(file_id) failed (%s); falling back to standalone sticker", exc)
                 return None
 
         # Telethon MTProto path: prefer native Document so msgmap & native forward index keep doc:<id>.
         sent = await self._send_mtproto_pack_sticker(
-            chat_id, item, is_new=not already_existed, reply_to=reply_to, silent=silent,
+            chat_id, item, reply_to=reply_to, silent=silent,
         )
         if sent is not None:
             return sent
@@ -979,7 +1044,7 @@ class StickerPacksMixin:
             top = self._topic_for(chat_id, thread_id) if hasattr(self, "_topic_for") else None
             thread_msg_id = top if top is not None else None
             reply_msg_id = reply_to if (reply_to is not None and reply_to != top) else None
-            return await self._get_sticker_pack_api().send_sticker_file_id(
+            fb_sent = await self._get_sticker_pack_api().send_sticker_file_id(
                 chat_id,
                 item["file_id"],
                 message_thread_id=thread_msg_id,
@@ -987,6 +1052,9 @@ class StickerPacksMixin:
                 disable_notification=silent,
                 max_flood_wait=AUTO_COLLECT_MAX_FLOOD_WAIT,
             )
+            # Clear Bot API uid: in MTProto mode so bot-side tg_fwd_index does not store an unmatchable uid:.
+            fb_sent._media_uid = ""
+            return fb_sent
         except Exception as exc:
             log.warning("Fallback Bot API sendSticker(file_id) failed (%s); falling back to standalone sticker", exc)
             return None
@@ -1090,7 +1158,8 @@ class StickerPacksMixin:
     ) -> None:
         if not is_private and thread_id and cmd_msg_id and buttons is None and hasattr(self, "_reply_and_cleanup_cmd"):
             await self._reply_and_cleanup_cmd(
-                chat_id, thread_id, cmd_msg_id, text, parse_mode="html", label=label,
+                chat_id, thread_id, cmd_msg_id, text, parse_mode="html",
+                delay=getattr(self, "_panel_notice_ttl", 60.0), label=label,
             )
             return
         await self.bot.send_message(
@@ -1124,7 +1193,18 @@ class StickerPacksMixin:
             return
 
         alias_arg, emoji_arg = parse_addsticker_args(arg)
-        alias = alias_arg or self._default_manual_sticker_alias()
+        if alias_arg is not None:
+            try:
+                alias = normalize_manual_alias(alias_arg)
+            except ValueError:
+                await self._send_sticker_cmd_reply(
+                    chat_id, reply_to,
+                    "⚠️ <code>auto / 自动</code> 为自动归集保留名称，请换一个自定义包名（或留空使用默认收藏包）。",
+                    is_private=is_private, thread_id=thread_id, cmd_msg_id=getattr(msg, "id", None),
+                )
+                return
+        else:
+            alias = self._default_manual_sticker_alias()
         emoji = emoji_arg or info["emoji"] or self.cfg.bridge.sticker_pack_emoji
         payload, fmt = await stickers.run_in_media_executor(
             self._normalize_manual_sticker_payload, info["payload"], info["fmt"],
@@ -1374,7 +1454,15 @@ class StickerPacksMixin:
                     is_private=is_private, thread_id=thread_id, cmd_msg_id=cmd_msg_id,
                 )
                 return
-            alias = self._set_default_manual_sticker_alias(rest)
+            try:
+                alias = self._set_default_manual_sticker_alias(rest)
+            except ValueError:
+                await self._send_sticker_cmd_reply(
+                    chat_id, reply_to,
+                    "⚠️ <code>auto / 自动</code> 为自动归集保留名称，不能设为默认手动收藏包。",
+                    is_private=is_private, thread_id=thread_id, cmd_msg_id=cmd_msg_id,
+                )
+                return
             disp = self._alias_display_name("manual", alias)
             await self._send_sticker_cmd_reply(
                 chat_id, reply_to,
