@@ -62,6 +62,7 @@ _IDEMPOTENT_BOT_METHODS = frozenset({
     "getChat",
     "getChatMember",
     "getFile",
+    "getStickerSet",
     "getUpdates",
     "deleteWebhook",
     "deleteMessage",
@@ -685,6 +686,10 @@ class BotSentMessage:
         self.date = int(raw["date"]) if raw.get("date") is not None else None
         self.message = raw.get("text") or raw.get("caption") or ""
         self._media_uid = _bot_raw_media_uid(raw)
+        st = raw.get("sticker") if isinstance(raw.get("sticker"), dict) else None
+        self._sticker_file_id: str | None = str(st["file_id"]) if st and st.get("file_id") else None
+        self._sticker_unique_id: str | None = str(st["file_unique_id"]) if st and st.get("file_unique_id") else None
+        self._sticker_set_name: str | None = str(st["set_name"]) if st and st.get("set_name") else None
         has_media = any(
             k in raw for k in ("photo", "document", "video", "voice", "audio", "sticker", "animation", "location", "venue")
         )
@@ -741,6 +746,9 @@ class BotIncomingMessage:
             if isinstance(raw_q_pos, int) and not isinstance(raw_q_pos, bool) and raw_q_pos >= 0
             else None
         )
+        self._reply_to_raw: dict[str, Any] | None = (
+            reply_msg if (reply_msg and not is_topic_root_reply) else None
+        )
         self._reply_to_text: str | None = (
             str(reply_msg.get("text") or reply_msg.get("caption") or "")
             if reply_msg and not is_topic_root_reply
@@ -772,6 +780,11 @@ class BotIncomingMessage:
 
         self.photo = False
         self.sticker = False
+        self.sticker_file_id: str | None = None
+        self.sticker_unique_id: str | None = None
+        self.sticker_set_name: str | None = None
+        self.sticker_emoji: str | None = None
+        self.sticker_format: str | None = None
         self.voice = False
         self.video = False
         self.video_note = False
@@ -780,6 +793,11 @@ class BotIncomingMessage:
         self.file: Any = None
         self._file_id: str | None = None
         self._init_media(raw)
+
+    async def get_reply_message(self) -> BotIncomingMessage | None:
+        if self._reply_to_raw is None:
+            return None
+        return BotIncomingMessage(self._client, self._reply_to_raw)
 
     def _init_media(self, raw: dict[str, Any]) -> None:
         if isinstance(dice := raw.get("dice"), dict):
@@ -822,11 +840,18 @@ class BotIncomingMessage:
 
         if isinstance(st := raw.get("sticker"), dict):
             self.sticker = True
+            self.sticker_file_id = str(st["file_id"]) if st.get("file_id") else None
+            self.sticker_unique_id = str(st["file_unique_id"]) if st.get("file_unique_id") else None
+            self.sticker_set_name = str(st["set_name"]) if st.get("set_name") else None
+            self.sticker_emoji = str(st["emoji"]) if st.get("emoji") else None
             if st.get("is_animated"):
+                self.sticker_format = "animated"
                 mime, ext, name = "application/x-tgsticker", ".tgs", "sticker.tgs"
             elif st.get("is_video"):
+                self.sticker_format = "video"
                 mime, ext, name = "video/webm", ".webm", "sticker.webm"
             else:
+                self.sticker_format = "static"
                 mime, ext, name = "image/webp", ".webp", "sticker.webp"
             self._set_file(st.get("file_id"), st.get("file_unique_id"), st.get("file_size"),
                            mime, ext, name, "sticker")
@@ -1088,12 +1113,14 @@ class BotApiClient:
         data: dict[str, Any] | None = None,
         files: dict[str, Any] | None = None,
         timeout: httpx.Timeout | float | None = None,
+        max_flood_wait: int | None = None,
     ) -> Any:
         http = self._ensure_http()
         url = self._api_prefix + method
         req_kw: dict[str, Any] = {}
         if timeout is not None:
             req_kw["timeout"] = timeout
+        flood_cap = self.flood_sleep_threshold if max_flood_wait is None else max(0, int(max_flood_wait))
 
         for attempt in range(3):
             try:
@@ -1138,7 +1165,7 @@ class BotApiClient:
             desc = str(payload.get("description") or "") if isinstance(payload, dict) else ""
             params = payload.get("parameters") if isinstance(payload, dict) else None
             err = _map_bot_api_error(code, desc, params if isinstance(params, dict) else None)
-            if isinstance(err, errors.FloodWaitError) and attempt < 2 and err.seconds <= self.flood_sleep_threshold:
+            if isinstance(err, errors.FloodWaitError) and attempt < 2 and err.seconds <= flood_cap:
                 log.warning("Telegram Bot API rate-limited %s; sleeping %ds", method, err.seconds)
                 await asyncio.sleep(max(1, err.seconds))
                 continue
@@ -1494,6 +1521,27 @@ class BotApiClient:
                         await self._api("deleteMessage", json_body={"chat_id": chat_id, "message_id": mid})
                     except Exception:
                         pass
+
+    async def send_sticker_by_file_id(
+        self,
+        chat: int,
+        file_id: str,
+        *,
+        reply_to: int | None = None,
+        silent: bool = False,
+        buttons: Any = None,
+        max_flood_wait: int | None = None,
+    ) -> BotSentMessage:
+        chat_id = int(chat)
+        body: dict[str, Any] = {
+            "chat_id": chat_id,
+            "sticker": str(file_id),
+            "disable_notification": True if silent else None,
+            "reply_markup": serialize_buttons(buttons) if buttons is not None else None,
+            **self._reply_fields(chat_id, reply_to),
+        }
+        res = await self._api("sendSticker", json_body=body, max_flood_wait=max_flood_wait)
+        return self._note_sent_raw(res)
 
     async def send_file(
         self,
