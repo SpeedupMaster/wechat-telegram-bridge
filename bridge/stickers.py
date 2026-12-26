@@ -157,6 +157,7 @@ def _gif_attempts(duration: float, max_edge: int = WX_STICKER_SIZE,
     return head + tuple(step for step in fallbacks if step[0] < max_edge)
 
 TG_STICKER_SIZE = 512
+TG_STATIC_STICKER_MAX_BYTES = 512 * 1024
 TG_VIDEO_STICKER_MAX_BYTES = 256 * 1024
 TG_VIDEO_STICKER_MAX_SECONDS = 3.0
 TG_VIDEO_STICKER_MAX_FPS = 30
@@ -1952,9 +1953,14 @@ def wechat_image_to_tg_webp(im: Image.Image) -> tuple[bytes, int, int]:
     w, h = _fit_size(rgba.size[0], rgba.size[1], TG_STICKER_SIZE, upscale=True)
     if (w, h) != rgba.size:
         rgba = _resize_rgba(rgba, w, h)
-    out = io.BytesIO()
-    rgba.save(out, "WEBP", quality=92, method=6)
-    return out.getvalue(), w, h
+    payload = b""
+    for quality in (92, 82, 70, 58, 45, 30):
+        out = io.BytesIO()
+        rgba.save(out, "WEBP", quality=quality, method=6)
+        payload = out.getvalue()
+        if len(payload) <= TG_STATIC_STICKER_MAX_BYTES:
+            return payload, w, h
+    return payload, w, h
 
 
 def wechat_gif_to_tg_webm(data: bytes, ffmpeg: str) -> tuple[bytes, int, int, float] | None:

@@ -144,6 +144,34 @@ CREATE TABLE IF NOT EXISTS tg_outbox (
 CREATE INDEX IF NOT EXISTS tg_outbox_session ON tg_outbox (session_key, id);
 CREATE INDEX IF NOT EXISTS tg_outbox_retry ON tg_outbox (next_retry_at, id);
 CREATE INDEX IF NOT EXISTS tg_outbox_dedupe ON tg_outbox (dedupe_key) WHERE dedupe_key != '';
+-- Bot-managed Telegram Sticker Packs (auto-collected rolling volumes & manual custom/favorite packs).
+CREATE TABLE IF NOT EXISTS sticker_packs (
+    short_name  TEXT PRIMARY KEY,
+    kind        TEXT NOT NULL,
+    alias       TEXT NOT NULL,
+    volume      INTEGER NOT NULL DEFAULT 1,
+    title       TEXT NOT NULL,
+    count       INTEGER NOT NULL DEFAULT 0,
+    is_full     INTEGER NOT NULL DEFAULT 0,
+    created_at  INTEGER NOT NULL,
+    updated_at  INTEGER NOT NULL,
+    UNIQUE (kind, alias, volume)
+);
+CREATE INDEX IF NOT EXISTS sticker_packs_kind_alias ON sticker_packs (kind, alias, volume);
+CREATE TABLE IF NOT EXISTS sticker_pack_items (
+    short_name     TEXT NOT NULL,
+    content_hash   TEXT NOT NULL,
+    file_id        TEXT NOT NULL,
+    file_unique_id TEXT NOT NULL DEFAULT '',
+    tg_doc_id      INTEGER NOT NULL DEFAULT 0,
+    sticker_format TEXT NOT NULL,
+    emoji          TEXT NOT NULL DEFAULT '😊',
+    created_at     INTEGER NOT NULL,
+    PRIMARY KEY (short_name, content_hash)
+);
+CREATE INDEX IF NOT EXISTS sticker_pack_items_hash ON sticker_pack_items (content_hash);
+CREATE INDEX IF NOT EXISTS sticker_pack_items_uid ON sticker_pack_items (file_unique_id) WHERE file_unique_id != '';
+CREATE INDEX IF NOT EXISTS sticker_pack_items_doc ON sticker_pack_items (tg_doc_id) WHERE tg_doc_id != 0;
 """
 
 
@@ -1323,3 +1351,234 @@ class Store:
             if expired > 0 or overflow > 0:
                 self._add_outbox_drop_stats(expired=expired, overflow=overflow, now=now)
         return expired, overflow
+
+    # --- bot-managed Telegram Sticker Packs ------------------------------
+    @staticmethod
+    def _sticker_pack_row(row: tuple | None) -> dict | None:
+        if row is None:
+            return None
+        return {
+            "short_name": str(row[0]),
+            "kind": str(row[1]),
+            "alias": str(row[2]),
+            "volume": int(row[3]),
+            "title": str(row[4]),
+            "count": int(row[5]),
+            "is_full": bool(row[6]),
+            "created_at": int(row[7]),
+            "updated_at": int(row[8]),
+        }
+
+    @staticmethod
+    def _sticker_pack_item_row(row: tuple | None) -> dict | None:
+        if row is None:
+            return None
+        return {
+            "short_name": str(row[0]),
+            "content_hash": str(row[1]),
+            "file_id": str(row[2]),
+            "file_unique_id": str(row[3] or ""),
+            "tg_doc_id": int(row[4] or 0),
+            "sticker_format": str(row[5]),
+            "emoji": str(row[6] or "😊"),
+            "created_at": int(row[7]),
+        }
+
+    def upsert_sticker_pack(
+        self,
+        *,
+        short_name: str,
+        kind: str,
+        alias: str,
+        volume: int,
+        title: str,
+        count: int,
+        is_full: bool = False,
+        now: int | None = None,
+    ) -> None:
+        ts = int(time.time()) if now is None else int(now)
+        self.db.execute(
+            "INSERT INTO sticker_packs(short_name, kind, alias, volume, title, count, is_full, created_at, updated_at) "
+            "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(short_name) DO UPDATE SET "
+            "kind=excluded.kind, alias=excluded.alias, volume=excluded.volume, "
+            "title=excluded.title, count=excluded.count, is_full=excluded.is_full, updated_at=excluded.updated_at",
+            (str(short_name), str(kind), str(alias), int(volume), str(title), int(count), int(bool(is_full)), ts, ts),
+        )
+
+    def get_sticker_pack(self, short_name: str) -> dict | None:
+        row = self.db.execute(
+            "SELECT short_name, kind, alias, volume, title, count, is_full, created_at, updated_at "
+            "FROM sticker_packs WHERE short_name=?",
+            (str(short_name),),
+        ).fetchone()
+        return self._sticker_pack_row(row)
+
+    def list_sticker_packs(self, *, kind: str | None = None, alias: str | None = None) -> list[dict]:
+        clauses: list[str] = []
+        params: list[object] = []
+        if kind is not None:
+            clauses.append("kind=?")
+            params.append(str(kind))
+        if alias is not None:
+            clauses.append("alias=?")
+            params.append(str(alias))
+        where = f"WHERE {' AND '.join(clauses)} " if clauses else ""
+        rows = self.db.execute(
+            f"SELECT short_name, kind, alias, volume, title, count, is_full, created_at, updated_at "
+            f"FROM sticker_packs {where}ORDER BY kind ASC, alias ASC, volume ASC",
+            tuple(params),
+        ).fetchall()
+        return [rec for r in rows if (rec := self._sticker_pack_row(r)) is not None]
+
+    def get_latest_sticker_pack(self, kind: str, alias: str) -> dict | None:
+        row = self.db.execute(
+            "SELECT short_name, kind, alias, volume, title, count, is_full, created_at, updated_at "
+            "FROM sticker_packs WHERE kind=? AND alias=? ORDER BY volume DESC LIMIT 1",
+            (str(kind), str(alias)),
+        ).fetchone()
+        return self._sticker_pack_row(row)
+
+    def update_sticker_pack_title(self, short_name: str, title: str, *, now: int | None = None) -> None:
+        ts = int(time.time()) if now is None else int(now)
+        self.db.execute(
+            "UPDATE sticker_packs SET title=?, updated_at=? WHERE short_name=?",
+            (str(title), ts, str(short_name)),
+        )
+
+    def update_sticker_pack_count(
+        self, short_name: str, count: int, *, is_full: bool | None = None, now: int | None = None,
+    ) -> None:
+        ts = int(time.time()) if now is None else int(now)
+        full_flag = int(count >= 120) if is_full is None else int(bool(is_full))
+        self.db.execute(
+            "UPDATE sticker_packs SET count=?, is_full=?, updated_at=? WHERE short_name=?",
+            (max(0, int(count)), full_flag, ts, str(short_name)),
+        )
+
+    def delete_sticker_pack(self, short_name: str) -> None:
+        with self._tx():
+            self.db.execute("DELETE FROM sticker_pack_items WHERE short_name=?", (str(short_name),))
+            self.db.execute("DELETE FROM sticker_packs WHERE short_name=?", (str(short_name),))
+
+    def put_sticker_pack_item(
+        self,
+        *,
+        short_name: str,
+        content_hash: str,
+        file_id: str,
+        file_unique_id: str = "",
+        tg_doc_id: int = 0,
+        sticker_format: str = "static",
+        emoji: str = "😊",
+        now: int | None = None,
+    ) -> None:
+        ts = int(time.time()) if now is None else int(now)
+        self.db.execute(
+            "INSERT INTO sticker_pack_items"
+            "(short_name, content_hash, file_id, file_unique_id, tg_doc_id, sticker_format, emoji, created_at) "
+            "VALUES(?, ?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(short_name, content_hash) DO UPDATE SET "
+            "file_id=excluded.file_id, "
+            "file_unique_id=CASE WHEN excluded.file_unique_id != '' THEN excluded.file_unique_id ELSE sticker_pack_items.file_unique_id END, "
+            "tg_doc_id=CASE WHEN excluded.tg_doc_id != 0 THEN excluded.tg_doc_id ELSE sticker_pack_items.tg_doc_id END, "
+            "sticker_format=excluded.sticker_format, emoji=excluded.emoji",
+            (
+                str(short_name), str(content_hash), str(file_id),
+                str(file_unique_id or ""), int(tg_doc_id or 0),
+                str(sticker_format), str(emoji or "😊"), ts,
+            ),
+        )
+
+    def update_sticker_pack_item_doc_id(self, short_name: str, content_hash: str, tg_doc_id: int) -> None:
+        if not tg_doc_id:
+            return
+        self.db.execute(
+            "UPDATE sticker_pack_items SET tg_doc_id=? WHERE short_name=? AND content_hash=?",
+            (int(tg_doc_id), str(short_name), str(content_hash)),
+        )
+
+    def find_sticker_item_in_group(self, kind: str, alias: str, content_hash: str) -> dict | None:
+        row = self.db.execute(
+            "SELECT i.short_name, i.content_hash, i.file_id, i.file_unique_id, i.tg_doc_id, "
+            "       i.sticker_format, i.emoji, i.created_at "
+            "FROM sticker_pack_items i "
+            "JOIN sticker_packs p ON p.short_name = i.short_name "
+            "WHERE p.kind=? AND p.alias=? AND i.content_hash=? "
+            "ORDER BY p.volume DESC LIMIT 1",
+            (str(kind), str(alias), str(content_hash)),
+        ).fetchone()
+        return self._sticker_pack_item_row(row)
+
+    def find_sticker_items_by_unique_id(self, file_unique_id: str) -> list[dict]:
+        uid = str(file_unique_id or "").strip()
+        if not uid:
+            return []
+        rows = self.db.execute(
+            "SELECT short_name, content_hash, file_id, file_unique_id, tg_doc_id, sticker_format, emoji, created_at "
+            "FROM sticker_pack_items WHERE file_unique_id=? ORDER BY created_at DESC",
+            (uid,),
+        ).fetchall()
+        return [rec for r in rows if (rec := self._sticker_pack_item_row(r)) is not None]
+
+    def find_sticker_items_by_doc_id(self, tg_doc_id: int) -> list[dict]:
+        did = int(tg_doc_id or 0)
+        if not did:
+            return []
+        rows = self.db.execute(
+            "SELECT short_name, content_hash, file_id, file_unique_id, tg_doc_id, sticker_format, emoji, created_at "
+            "FROM sticker_pack_items WHERE tg_doc_id=? ORDER BY created_at DESC",
+            (did,),
+        ).fetchall()
+        return [rec for r in rows if (rec := self._sticker_pack_item_row(r)) is not None]
+
+    def find_sticker_items_by_hash(self, content_hash: str) -> list[dict]:
+        h = str(content_hash or "").strip()
+        if not h:
+            return []
+        rows = self.db.execute(
+            "SELECT short_name, content_hash, file_id, file_unique_id, tg_doc_id, sticker_format, emoji, created_at "
+            "FROM sticker_pack_items WHERE content_hash=? ORDER BY created_at DESC",
+            (h,),
+        ).fetchall()
+        return [rec for r in rows if (rec := self._sticker_pack_item_row(r)) is not None]
+
+    def delete_sticker_pack_item(
+        self,
+        short_name: str,
+        *,
+        file_id: str | None = None,
+        file_unique_id: str | None = None,
+        content_hash: str | None = None,
+    ) -> int:
+        if file_id:
+            cur = self.db.execute(
+                "DELETE FROM sticker_pack_items WHERE short_name=? AND file_id=?",
+                (str(short_name), str(file_id)),
+            )
+            return max(0, cur.rowcount)
+        if file_unique_id:
+            cur = self.db.execute(
+                "DELETE FROM sticker_pack_items WHERE short_name=? AND file_unique_id=?",
+                (str(short_name), str(file_unique_id)),
+            )
+            return max(0, cur.rowcount)
+        if content_hash:
+            cur = self.db.execute(
+                "DELETE FROM sticker_pack_items WHERE short_name=? AND content_hash=?",
+                (str(short_name), str(content_hash)),
+            )
+            return max(0, cur.rowcount)
+        return 0
+
+    def count_sticker_pack_items(self, *, kind: str | None = None) -> int:
+        if kind is None:
+            row = self.db.execute("SELECT COUNT(*) FROM sticker_pack_items").fetchone()
+        else:
+            row = self.db.execute(
+                "SELECT COUNT(*) FROM sticker_pack_items i "
+                "JOIN sticker_packs p ON p.short_name = i.short_name "
+                "WHERE p.kind=?",
+                (str(kind),),
+            ).fetchone()
+        return int(row[0]) if row else 0

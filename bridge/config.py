@@ -56,6 +56,17 @@ class TelegramConfig:
 MODES = {"groups": "groups", "group": "groups", "topics": "topics", "topic": "topics", "forum": "topics"}
 VOIP_VIDEO_CODECS = {"h264": "h264", "jpeg": "jpeg", "mjpeg": "jpeg", "off": "off"}
 LOCATION_COORD_SYSTEMS = {"gcj02": "gcj02", "wgs84": "wgs84"}
+STICKER_PACK_AUTO_MODES = {
+    "off": "off",
+    "false": "off",
+    "none": "off",
+    "direct": "direct",
+    "dm": "direct",
+    "private": "direct",
+    "all": "all",
+    "on": "all",
+    "true": "all",
+}
 VOIP_VIDEO_QUALITIES = {
     "480p": "480p",
     "480": "480p",
@@ -100,6 +111,10 @@ class BridgeConfig:
     # telegram.proxy.
     article_proxy: str = ""
     emoji_to_wechat: bool = False  # convert common Telegram Unicode emojis to WeChat [emoji] codes when sending
+    # Optional WeChat -> Telegram Sticker Pack auto-collection ("off", "direct", or "all") and defaults:
+    sticker_pack_auto: str = "off"
+    sticker_pack_title_prefix: str = "微信表情"
+    sticker_pack_emoji: str = "😊"
     # Outgoing Telegram -> WeChat location coordinate system ("gcj02" avoids double-shifting iOS/China map pins)
     # and reverse geocoding for plain coordinate pins (zero-key OSM Nominatim + optional Tencent LBS / Amap keys):
     location_coord_system: str = "gcj02"
@@ -151,6 +166,40 @@ class BridgeConfig:
                 f"[bridge] location_coord_system must be \"gcj02\" or \"wgs84\", not {self.location_coord_system!r}"
             )
         self.location_coord_system = lcs
+        if isinstance(self.sticker_pack_auto, bool):
+            self.sticker_pack_auto = "all" if self.sticker_pack_auto else "off"
+        elif isinstance(self.sticker_pack_auto, str):
+            spa = STICKER_PACK_AUTO_MODES.get(self.sticker_pack_auto.strip().lower())
+            if spa is None:
+                raise ValueError(
+                    f"[bridge] sticker_pack_auto must be \"off\", \"direct\", or \"all\", not {self.sticker_pack_auto!r}"
+                )
+            self.sticker_pack_auto = spa
+        else:
+            raise ValueError(
+                f"[bridge] sticker_pack_auto must be \"off\", \"direct\", or \"all\", not {self.sticker_pack_auto!r}"
+            )
+        if not isinstance(self.sticker_pack_title_prefix, str):
+            raise ValueError(
+                f"[bridge] sticker_pack_title_prefix must be a string, not {self.sticker_pack_title_prefix!r}"
+            )
+        sp_prefix = self.sticker_pack_title_prefix.strip()
+        if not (1 <= len(sp_prefix) <= 40):
+            raise ValueError(
+                "[bridge] sticker_pack_title_prefix must be 1..40 non-empty characters, "
+                f"not {self.sticker_pack_title_prefix!r}"
+            )
+        self.sticker_pack_title_prefix = sp_prefix
+        if not isinstance(self.sticker_pack_emoji, str):
+            raise ValueError(
+                f"[bridge] sticker_pack_emoji must be a string, not {self.sticker_pack_emoji!r}"
+            )
+        sp_emoji = self.sticker_pack_emoji.strip()
+        if not (1 <= len(sp_emoji) <= 16):
+            raise ValueError(
+                f"[bridge] sticker_pack_emoji must be 1..16 characters, not {self.sticker_pack_emoji!r}"
+            )
+        self.sticker_pack_emoji = sp_emoji
         for kname in ("tencent_map_key", "amap_key"):
             kval = getattr(self, kname)
             if not isinstance(kval, str):
