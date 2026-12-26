@@ -262,7 +262,7 @@ class VoipMixin:
             proxy=self._voip_proxy,
             device_model="WeChat VoIP Bridge",
             system_version="Linux",
-            app_version="1.23",
+            app_version="1.24",
             flood_sleep_threshold=60,
             entity_cache_limit=128,
             connection_retries=None,
