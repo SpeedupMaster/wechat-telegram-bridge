@@ -873,16 +873,23 @@ class AddStickerCommandTests(unittest.IsolatedAsyncioTestCase):
         rep = self._make_sticker_reply(webp, alt="😂", doc_id=7001)
         ev_add = self._make_cmd_event("/addsticker 猫猫", reply_msg=rep)
         await self.b.on_tg_message(ev_add)
+        from bridge.botapi import serialize_buttons
+
         self.assertEqual(self.daemon.sends, [])
         self.assertIn("已添加到贴纸包", self.bot.sent[-1].text)
         self.assertIn("😂", self.bot.sent[-1].text)
         packs = self.b.store.list_sticker_packs(kind="manual", alias="猫猫")
         self.assertEqual(len(packs), 1)
+        expected_url = f"https://t.me/addstickers/{packs[0]['short_name']}"
+        add_kb = serialize_buttons(self.bot.sent[-1].kwargs.get("buttons"))
+        self.assertEqual(add_kb, {"inline_keyboard": [[{"text": "🎨 查看贴纸包", "url": expected_url}]]})
 
-        # Duplicate /addsticker tells user it is already in the pack.
+        # Duplicate /addsticker tells user it is already in the pack and also attaches the pack URL button.
         ev_dup = self._make_cmd_event("/addsticker 猫猫", reply_msg=rep)
         await self.b.on_tg_message(ev_dup)
         self.assertIn("已经在", self.bot.sent[-1].text)
+        dup_kb = serialize_buttons(self.bot.sent[-1].kwargs.get("buttons"))
+        self.assertEqual(dup_kb, {"inline_keyboard": [[{"text": "🎨 查看贴纸包", "url": expected_url}]]})
 
         # Private /addsticker with explicit emoji goes into default favorites pack.
         ev_priv_add = self._make_cmd_event(

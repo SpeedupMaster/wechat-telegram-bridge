@@ -11,7 +11,7 @@ from collections import OrderedDict
 from typing import Any
 
 import httpx
-from telethon import errors, functions, types
+from telethon import Button, errors, functions, types
 
 from . import stickers
 from .botapi import (
@@ -177,8 +177,8 @@ def build_sticker_set_title(
     return f"{base[:max_base].rstrip()}{vol_suffix}"
 
 
-def _format_pack_link(short_name: str, title: str) -> str:
-    return f'<a href="https://t.me/addstickers/{_esc(short_name)}">{_esc(title)}</a>'
+def _pack_url(short_name: str) -> str:
+    return f"https://t.me/addstickers/{short_name}"
 
 
 def _is_occupied_error(exc: Exception) -> bool:
@@ -816,16 +816,18 @@ class StickerPacksMixin:
         is_private: bool = False,
         thread_id: str | None = None,
         cmd_msg_id: int | None = None,
+        buttons: Any = None,
         label: str = "stickerpack reply",
     ) -> None:
         if not is_private and thread_id and cmd_msg_id and hasattr(self, "_reply_and_cleanup_cmd"):
             await self._reply_and_cleanup_cmd(
                 chat_id, thread_id, cmd_msg_id, text, parse_mode="html",
+                buttons=buttons, link_preview=False,
                 delay=getattr(self, "_panel_notice_ttl", 60.0), label=label,
             )
             return
         await self.bot.send_message(
-            chat_id, text, parse_mode="html", reply_to=reply_to, link_preview=False,
+            chat_id, text, parse_mode="html", reply_to=reply_to, buttons=buttons, link_preview=False,
         )
 
     async def cmd_add_sticker(
@@ -908,13 +910,13 @@ class StickerPacksMixin:
         pack = self.store.get_sticker_pack(item["short_name"])
         title = pack["title"] if pack else item["short_name"]
         count = pack["count"] if pack else 1
-        link = _format_pack_link(item["short_name"], title)
+        buttons = [[Button.url("🎨 查看贴纸包", _pack_url(item["short_name"]))]]
         if already_existed:
-            text = f"ℹ️ 这张贴纸已经在 {link} 里了（{count}/{STICKER_PACK_MAX_ITEMS}）。"
+            text = f"ℹ️ 这张贴纸已经在「<b>{_esc(title)}</b>」里了（{count}/{STICKER_PACK_MAX_ITEMS}）。"
         else:
-            text = f"✅ 已添加到贴纸包 {link}（{count}/{STICKER_PACK_MAX_ITEMS} · {_esc(item['emoji'])}）"
+            text = f"✅ 已添加到贴纸包「<b>{_esc(title)}</b>」（{count}/{STICKER_PACK_MAX_ITEMS} · {_esc(item['emoji'])}）"
         await self._send_sticker_cmd_reply(
             chat_id, reply_to, text,
             is_private=is_private, thread_id=thread_id, cmd_msg_id=getattr(msg, "id", None),
-            label="/addsticker reply",
+            buttons=buttons, label="/addsticker reply",
         )
