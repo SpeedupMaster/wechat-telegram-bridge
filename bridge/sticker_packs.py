@@ -1,4 +1,4 @@
-"""Telegram Sticker Pack management for WeChat stickers (auto-collection + manual commands)."""
+"""Telegram Sticker Pack conversion for WeChat stickers (config auto-collect + /addsticker)."""
 from __future__ import annotations
 
 import asyncio
@@ -11,7 +11,7 @@ from collections import OrderedDict
 from typing import Any
 
 import httpx
-from telethon import Button, errors, functions, types
+from telethon import errors, functions, types
 
 from . import stickers
 from .botapi import (
@@ -25,7 +25,6 @@ from .botapi import (
     _make_http_client,
     _map_bot_api_error,
 )
-from .config import STICKER_PACK_AUTO_MODES
 from .emojis import split_emoji_clusters
 from .formatting import _esc
 from .wechat import is_group_id
@@ -38,7 +37,6 @@ STICKER_PACK_MAX_ITEMS = 120
 AUTO_COLLECT_MAX_FLOOD_WAIT = 0
 _MAX_OCCUPIED_RETRIES = 3
 _DOC_CACHE_MAX = 64
-_ALIAS_TOKEN_MAX = 256
 
 _FMT_FILE_INFO: dict[str, tuple[str, str]] = {
     "static": ("sticker.webp", "image/webp"),
@@ -51,6 +49,7 @@ _AUTO_MODE_LABELS: dict[str, str] = {
     "direct": "仅私聊 (direct)",
     "all": "全部会话 (all)",
 }
+
 
 def is_emoji_token(text: str) -> bool:
     return split_emoji_clusters(text) is not None
@@ -161,15 +160,11 @@ def build_sticker_set_title(
     volume: int,
     *,
     prefix: str = "微信表情",
-    custom_base: str | None = None,
 ) -> str:
     """Build a Telegram-valid sticker set display title (1..64 chars)."""
     vol = max(1, int(volume))
     pfx = (prefix or "微信表情").strip() or "微信表情"
-    if custom_base is not None:
-        base = custom_base.strip() or pfx
-        vol_suffix = f" #{vol}" if vol > 1 else ""
-    elif kind == "auto" or alias == AUTO_ALIAS:
+    if kind == "auto" or alias == AUTO_ALIAS:
         base = pfx
         vol_suffix = f" #{vol}"
     elif alias == DEFAULT_MANUAL_ALIAS:
@@ -201,18 +196,13 @@ def _is_set_invalid_error(exc: Exception) -> bool:
     return "stickerset_invalid" in msg or "sticker set is invalid" in msg
 
 
-def _is_sticker_id_invalid_error(exc: Exception) -> bool:
-    msg = str(exc).lower()
-    return "sticker_id_invalid" in msg or "wrong file identifier" in msg or "invalid file id" in msg
-
-
 def _is_invalid_emojis_error(exc: Exception) -> bool:
     msg = str(exc).lower()
-    return "invalid_emojis" in msg or "sticker_emoji_invalid" in msg or "emoji" in msg and "invalid" in msg
+    return "invalid_emojis" in msg or "sticker_emoji_invalid" in msg or ("emoji" in msg and "invalid" in msg)
 
 
 class StickerPackApi:
-    """Telegram Bot API client for Sticker Set operations, compatible with both BotApiClient and MTProto modes."""
+    """Telegram Bot API client for Sticker Set creation/addition, compatible with both BotApiClient and MTProto modes."""
 
     def __init__(
         self,
@@ -372,22 +362,6 @@ class StickerPackApi:
         )
         return bool(res)
 
-    async def delete_sticker_from_set(self, sticker_file_id: str, *, max_flood_wait: int | None = None) -> bool:
-        res = await self._call(
-            "deleteStickerFromSet",
-            json_body={"sticker": sticker_file_id},
-            max_flood_wait=max_flood_wait,
-        )
-        return bool(res)
-
-    async def set_sticker_set_title(self, name: str, title: str, *, max_flood_wait: int | None = None) -> bool:
-        res = await self._call(
-            "setStickerSetTitle",
-            json_body={"name": name, "title": title},
-            max_flood_wait=max_flood_wait,
-        )
-        return bool(res)
-
     async def send_sticker_file_id(
         self,
         chat_id: int,
@@ -413,14 +387,13 @@ class StickerPackApi:
 
 
 class StickerPacksMixin:
-    """Mixin on Bridge managing WeChat -> Telegram Sticker Packs (auto-collect + manual commands)."""
+    """Mixin on Bridge managing WeChat -> Telegram Sticker Packs (config auto-collect + /addsticker)."""
 
     def _init_sticker_packs(self, *, api: Any = None) -> None:
         self._sticker_pack_lock = asyncio.Lock()
         self._sticker_pack_api_override = api
         self._sticker_pack_api: StickerPackApi | None = None
         self._sticker_mtproto_docs: OrderedDict[str, list[Any]] = OrderedDict()
-        self._sp_alias_tokens: OrderedDict[str, str] = OrderedDict()
 
     def _get_sticker_pack_api(self) -> Any:
         if self._sticker_pack_api_override is not None:
@@ -442,30 +415,7 @@ class StickerPacksMixin:
             await api.close()
 
     def _effective_sticker_pack_auto(self) -> str:
-        override = (self.store.get("sticker_pack_auto_override") or "").strip().lower()
-        if override in ("off", "direct", "all"):
-            return override
         return self.cfg.bridge.sticker_pack_auto
-
-    def _set_sticker_pack_auto_override(self, mode: str) -> str:
-        low = (mode or "").strip().lower()
-        if low in ("reset", "default"):
-            self.store.set("sticker_pack_auto_override", "")
-            return self.cfg.bridge.sticker_pack_auto
-        norm = STICKER_PACK_AUTO_MODES.get(low)
-        if norm is None:
-            raise ValueError(f"invalid auto mode: {mode!r}")
-        self.store.set("sticker_pack_auto_override", norm)
-        return norm
-
-    def _default_manual_sticker_alias(self) -> str:
-        val = (self.store.get("sticker_pack_default_alias") or "").strip()
-        return val or DEFAULT_MANUAL_ALIAS
-
-    def _set_default_manual_sticker_alias(self, alias: str) -> str:
-        norm = normalize_manual_alias(alias)
-        self.store.set("sticker_pack_default_alias", norm)
-        return norm
 
     def _sticker_pack_status_line(self) -> str:
         mode = self._effective_sticker_pack_auto()
@@ -475,38 +425,6 @@ class StickerPacksMixin:
         total_items = self.store.count_sticker_pack_items()
         label = _AUTO_MODE_LABELS.get(mode, mode)
         return f"\n贴纸包自动归集：{label}（共 {len(packs)} 个包 · {total_items} 张）"
-
-    def _alias_display_name(self, kind: str, alias: str) -> str:
-        if kind == "auto" or alias == AUTO_ALIAS:
-            return f"{self.cfg.bridge.sticker_pack_title_prefix}（自动归集）"
-        if alias == DEFAULT_MANUAL_ALIAS:
-            return f"{self.cfg.bridge.sticker_pack_title_prefix}收藏"
-        return alias
-
-    def _token_for_alias(self, alias: str) -> str:
-        if alias == DEFAULT_MANUAL_ALIAS:
-            return "default"
-        for tok, existing in self._sp_alias_tokens.items():
-            if existing == alias:
-                self._sp_alias_tokens.move_to_end(tok)
-                return tok
-        tok = hashlib.sha256(alias.encode("utf-8")).hexdigest()[:10]
-        self._sp_alias_tokens[tok] = alias
-        self._sp_alias_tokens.move_to_end(tok)
-        while len(self._sp_alias_tokens) > _ALIAS_TOKEN_MAX:
-            self._sp_alias_tokens.popitem(last=False)
-        return tok
-
-    def _alias_for_token(self, token: str) -> str | None:
-        if token == "default":
-            return DEFAULT_MANUAL_ALIAS
-        if alias := self._sp_alias_tokens.get(token):
-            return alias
-        for p in self.store.list_sticker_packs(kind="manual"):
-            if hashlib.sha256(p["alias"].encode("utf-8")).hexdigest()[:10] == token:
-                self._sp_alias_tokens[token] = p["alias"]
-                return p["alias"]
-        return None
 
     async def add_sticker_to_pack_group(
         self,
@@ -564,7 +482,6 @@ class StickerPacksMixin:
                         emoji_list=emoji_list,
                         max_flood_wait=max_flood_wait,
                     )
-                    # Record monotonic count immediately so a subsequent getStickerSet failure never leaves count stale.
                     next_cnt = pack["count"] + 1
                     self.store.update_sticker_pack_count(
                         short_name, next_cnt, is_full=(next_cnt >= STICKER_PACK_MAX_ITEMS),
@@ -609,7 +526,6 @@ class StickerPacksMixin:
                         )
                         short_name = cand_name
                         last_err = None
-                        # Persist pack row right after creation so getStickerSet failure never orphans the set.
                         self.store.upsert_sticker_pack(
                             short_name=short_name,
                             kind=kind,
@@ -683,165 +599,6 @@ class StickerPacksMixin:
             assert item is not None
             return item, False
 
-    async def remove_sticker_from_managed_packs(
-        self,
-        *,
-        set_name: str | None = None,
-        file_id: str | None = None,
-        file_unique_id: str | None = None,
-        tg_doc_id: int = 0,
-        content_hash: str | None = None,
-    ) -> dict[str, Any] | None:
-        """Delete a sticker from its bot-managed pack. Returns updated pack dict, or None if not managed."""
-        api = self._get_sticker_pack_api()
-        async with self._sticker_pack_lock:
-            target_pack: dict[str, Any] | None = None
-            target_item: dict[str, Any] | None = None
-
-            if set_name:
-                target_pack = self.store.get_sticker_pack(set_name)
-                if target_pack is None:
-                    # Explicitly belongs to a third-party/unmanaged sticker pack; never delete from another pack.
-                    return None
-
-            candidates: list[dict[str, Any]] = []
-            if file_unique_id:
-                candidates.extend(self.store.find_sticker_items_by_unique_id(file_unique_id))
-            if not candidates and tg_doc_id:
-                candidates.extend(self.store.find_sticker_items_by_doc_id(tg_doc_id))
-            if not candidates and content_hash:
-                candidates.extend(self.store.find_sticker_items_by_hash(content_hash))
-
-            if target_pack is not None:
-                for cand in candidates:
-                    if cand["short_name"] == target_pack["short_name"]:
-                        target_item = cand
-                        break
-            elif candidates:
-                for cand in candidates:
-                    if (p := self.store.get_sticker_pack(cand["short_name"])) is not None:
-                        target_pack = p
-                        target_item = cand
-                        break
-
-            if target_pack is None:
-                return None
-
-            sname = target_pack["short_name"]
-            del_fid = (target_item["file_id"] if target_item else "") or (file_id or "")
-            uid_match = (target_item["file_unique_id"] if target_item else "") or (file_unique_id or "")
-
-            async def _refresh_fid() -> str | None:
-                sset = await api.get_sticker_set(sname)
-                for st in sset.get("stickers") or ():
-                    if uid_match and st.get("file_unique_id") == uid_match and st.get("file_id"):
-                        return str(st["file_id"])
-                return None
-
-            if not del_fid and uid_match:
-                del_fid = await _refresh_fid() or ""
-            if not del_fid:
-                return None
-
-            try:
-                await api.delete_sticker_from_set(del_fid)
-            except errors.RPCError as exc:
-                if _is_sticker_id_invalid_error(exc) and uid_match:
-                    refreshed = await _refresh_fid()
-                    if not refreshed:
-                        return None
-                    del_fid = refreshed
-                    await api.delete_sticker_from_set(del_fid)
-                elif _is_set_invalid_error(exc):
-                    self.store.delete_sticker_pack(sname)
-                    return None
-                else:
-                    raise
-
-            # Sync authoritative count from Telegram after deletion.
-            new_count = max(0, target_pack["count"] - 1)
-            try:
-                sset = await api.get_sticker_set(sname)
-                if isinstance(sset.get("stickers"), list):
-                    new_count = len(sset["stickers"])
-            except Exception:
-                pass
-
-            with self.store._tx():
-                if target_item is not None:
-                    self.store.delete_sticker_pack_item(sname, content_hash=target_item["content_hash"])
-                else:
-                    self.store.delete_sticker_pack_item(sname, file_unique_id=uid_match or None, file_id=del_fid)
-                self.store.update_sticker_pack_count(
-                    sname, new_count, is_full=(new_count >= STICKER_PACK_MAX_ITEMS),
-                )
-            self._sticker_mtproto_docs.pop(sname, None)
-            return self.store.get_sticker_pack(sname)
-
-    async def rename_sticker_pack(self, target: str, new_title: str) -> list[dict[str, Any]]:
-        """Rename a pack by exact `short_name` (single volume) or by logical `alias` (all volumes)."""
-        key = (target or "").strip()
-        clean_title = (new_title or "").strip()[:64]
-        if not key or not clean_title:
-            raise ValueError("target and new_title are required")
-        api = self._get_sticker_pack_api()
-        async with self._sticker_pack_lock:
-            exact = self.store.get_sticker_pack(key)
-            if exact is not None:
-                packs = [exact]
-                by_short_name = True
-            else:
-                low = key.lower()
-                if low in ("auto", "自动", "__auto__"):
-                    alias = AUTO_ALIAS
-                else:
-                    try:
-                        alias = normalize_manual_alias(key)
-                    except ValueError:
-                        alias = AUTO_ALIAS
-                packs = self.store.list_sticker_packs(alias=alias)
-                by_short_name = False
-            if not packs:
-                return []
-            updated: list[dict[str, Any]] = []
-            for pack in packs:
-                title = clean_title if by_short_name else build_sticker_set_title(
-                    pack["kind"], pack["alias"], pack["volume"], custom_base=clean_title,
-                )
-                await api.set_sticker_set_title(pack["short_name"], title)
-                self.store.update_sticker_pack_title(pack["short_name"], title)
-                refreshed = self.store.get_sticker_pack(pack["short_name"])
-                if refreshed is not None:
-                    updated.append(refreshed)
-            return updated
-
-    async def sync_sticker_packs(self) -> tuple[int, int]:
-        """Reconcile all local packs against Telegram `getStickerSet`. Returns `(synced_count, pruned_count)`."""
-        api = self._get_sticker_pack_api()
-        synced = 0
-        pruned = 0
-        async with self._sticker_pack_lock:
-            for pack in self.store.list_sticker_packs():
-                sname = pack["short_name"]
-                try:
-                    sset = await api.get_sticker_set(sname)
-                except errors.RPCError as exc:
-                    if _is_set_invalid_error(exc):
-                        self.store.delete_sticker_pack(sname)
-                        self._sticker_mtproto_docs.pop(sname, None)
-                        pruned += 1
-                        continue
-                    raise
-                stickers_list = sset.get("stickers") if isinstance(sset, dict) else []
-                cnt = len(stickers_list) if isinstance(stickers_list, list) else pack["count"]
-                title = str(sset.get("title") or pack["title"])
-                with self.store._tx():
-                    self.store.update_sticker_pack_count(sname, cnt, is_full=(cnt >= STICKER_PACK_MAX_ITEMS))
-                    if title != pack["title"]:
-                        self.store.update_sticker_pack_title(sname, title)
-                synced += 1
-        return synced, pruned
-
     # --- WeChat -> Telegram auto-collect send path -----------------------
     async def _send_mtproto_pack_sticker(
         self,
@@ -879,7 +636,6 @@ class StickerPacksMixin:
                         self._sticker_mtproto_docs.popitem(last=False)
                 doc = _find_by_id(docs, doc_id)
                 if doc is None and not doc_id and fuid and docs:
-                    # Lazy recovery for items persisted with tg_doc_id=0: match exact index via Bot API getStickerSet.
                     sset = await self._get_sticker_pack_api().get_sticker_set(
                         short_name, max_flood_wait=AUTO_COLLECT_MAX_FLOOD_WAIT,
                     )
@@ -957,14 +713,12 @@ class StickerPacksMixin:
                 log.warning("BotApi sendSticker(file_id) failed (%s); falling back to standalone sticker", exc)
                 return None
 
-        # Telethon MTProto path: prefer native Document so msgmap & native forward index keep doc:<id>.
         sent = await self._send_mtproto_pack_sticker(
             chat_id, item, reply_to=reply_to, silent=silent,
         )
         if sent is not None:
             return sent
 
-        # Secondary fallback: Bot API HTTP sendSticker by file_id.
         try:
             top = self._topic_for(chat_id, thread_id) if hasattr(self, "_topic_for") else None
             thread_msg_id = top if top is not None else None
@@ -977,14 +731,13 @@ class StickerPacksMixin:
                 disable_notification=silent,
                 max_flood_wait=AUTO_COLLECT_MAX_FLOOD_WAIT,
             )
-            # Clear Bot API uid: in MTProto mode so bot-side tg_fwd_index does not store an unmatchable uid:.
             fb_sent._media_uid = ""
             return fb_sent
         except Exception as exc:
             log.warning("Fallback Bot API sendSticker(file_id) failed (%s); falling back to standalone sticker", exc)
             return None
 
-    # --- Manual Telegram commands & inline panel -------------------------
+    # --- Manual /addsticker command --------------------------------------
     async def _extract_replied_sticker(self, msg: Any) -> dict[str, Any] | None:
         """Inspect `msg`'s replied-to message and return sticker info + downloaded bytes, or None if not a sticker."""
         reply_msg = None
@@ -997,7 +750,6 @@ class StickerPacksMixin:
         if reply_msg is None or not getattr(reply_msg, "sticker", False):
             return None
 
-        # BotApiClient path
         if hasattr(reply_msg, "sticker_format") and getattr(reply_msg, "sticker_format", None):
             raw_bytes = await reply_msg.download_media(bytes)
             if not isinstance(raw_bytes, (bytes, bytearray)) or not raw_bytes:
@@ -1006,13 +758,8 @@ class StickerPacksMixin:
                 "payload": bytes(raw_bytes),
                 "fmt": str(reply_msg.sticker_format),
                 "emoji": getattr(reply_msg, "sticker_emoji", None) or None,
-                "set_name": getattr(reply_msg, "sticker_set_name", None) or None,
-                "file_id": getattr(reply_msg, "sticker_file_id", None) or None,
-                "file_unique_id": getattr(reply_msg, "sticker_unique_id", None) or None,
-                "tg_doc_id": 0,
             }
 
-        # Telethon MTProto path
         doc = getattr(reply_msg, "sticker", None)
         if isinstance(doc, bool):
             doc = getattr(getattr(reply_msg, "media", None), "document", None)
@@ -1024,16 +771,11 @@ class StickerPacksMixin:
         else:
             fmt = "static"
         emoji: str | None = None
-        set_name: str | None = None
         for attr in getattr(doc, "attributes", None) or ():
             if isinstance(attr, types.DocumentAttributeSticker):
                 if getattr(attr, "alt", None):
                     emoji = str(attr.alt)
-                sset = getattr(attr, "stickerset", None)
-                if isinstance(sset, types.InputStickerSetShortName) and getattr(sset, "short_name", None):
-                    set_name = str(sset.short_name)
                 break
-        tg_doc_id = int(getattr(doc, "id", 0) or 0)
         raw_bytes = await reply_msg.download_media(bytes)
         if not isinstance(raw_bytes, (bytes, bytearray)) or not raw_bytes:
             return None
@@ -1041,10 +783,6 @@ class StickerPacksMixin:
             "payload": bytes(raw_bytes),
             "fmt": fmt,
             "emoji": emoji,
-            "set_name": set_name,
-            "file_id": None,
-            "file_unique_id": None,
-            "tg_doc_id": tg_doc_id,
         }
 
     def _normalize_manual_sticker_payload(self, payload: bytes, fmt: str) -> tuple[bytes, str]:
@@ -1078,17 +816,16 @@ class StickerPacksMixin:
         is_private: bool = False,
         thread_id: str | None = None,
         cmd_msg_id: int | None = None,
-        buttons: Any = None,
         label: str = "stickerpack reply",
     ) -> None:
-        if not is_private and thread_id and cmd_msg_id and buttons is None and hasattr(self, "_reply_and_cleanup_cmd"):
+        if not is_private and thread_id and cmd_msg_id and hasattr(self, "_reply_and_cleanup_cmd"):
             await self._reply_and_cleanup_cmd(
                 chat_id, thread_id, cmd_msg_id, text, parse_mode="html",
                 delay=getattr(self, "_panel_notice_ttl", 60.0), label=label,
             )
             return
         await self.bot.send_message(
-            chat_id, text, parse_mode="html", reply_to=reply_to, buttons=buttons, link_preview=False,
+            chat_id, text, parse_mode="html", reply_to=reply_to, link_preview=False,
         )
 
     async def cmd_add_sticker(
@@ -1129,7 +866,7 @@ class StickerPacksMixin:
                 )
                 return
         else:
-            alias = self._default_manual_sticker_alias()
+            alias = DEFAULT_MANUAL_ALIAS
         emoji = emoji_arg or info["emoji"] or self.cfg.bridge.sticker_pack_emoji
         payload, fmt = await stickers.run_in_media_executor(
             self._normalize_manual_sticker_payload, info["payload"], info["fmt"],
@@ -1181,315 +918,3 @@ class StickerPacksMixin:
             is_private=is_private, thread_id=thread_id, cmd_msg_id=getattr(msg, "id", None),
             label="/addsticker reply",
         )
-
-    async def cmd_del_sticker(
-        self,
-        chat_id: int,
-        reply_to: int | None,
-        msg: Any,
-        *,
-        is_private: bool = False,
-        thread_id: str | None = None,
-    ) -> None:
-        info = await self._extract_replied_sticker(msg)
-        if info is None:
-            await self._send_sticker_cmd_reply(
-                chat_id, reply_to,
-                "请<b>回复一条贴纸消息</b>再发送 <code>/delsticker</code>。",
-                is_private=is_private, thread_id=thread_id, cmd_msg_id=getattr(msg, "id", None),
-            )
-            return
-
-        payload, fmt = await stickers.run_in_media_executor(
-            self._normalize_manual_sticker_payload, info["payload"], info["fmt"],
-        )
-        chash = hashlib.sha256(f"{fmt}:".encode("ascii") + payload).hexdigest()
-        raw_hash = hashlib.sha256(f"{info['fmt']}:".encode("ascii") + info["payload"]).hexdigest()
-
-        try:
-            updated = await self.remove_sticker_from_managed_packs(
-                set_name=info["set_name"],
-                file_id=info["file_id"],
-                file_unique_id=info["file_unique_id"],
-                tg_doc_id=info["tg_doc_id"],
-                content_hash=chash,
-            )
-            if updated is None and raw_hash != chash:
-                updated = await self.remove_sticker_from_managed_packs(
-                    set_name=info["set_name"],
-                    file_id=info["file_id"],
-                    file_unique_id=info["file_unique_id"],
-                    tg_doc_id=info["tg_doc_id"],
-                    content_hash=raw_hash,
-                )
-        except Exception as exc:
-            await self._send_sticker_cmd_reply(
-                chat_id, reply_to, f"⚠️ 删除贴纸失败：<code>{_esc(str(exc))}</code>",
-                is_private=is_private, thread_id=thread_id, cmd_msg_id=getattr(msg, "id", None),
-            )
-            return
-
-        if updated is None:
-            await self._send_sticker_cmd_reply(
-                chat_id, reply_to, "这张贴纸不在本机器人管理的贴纸包中。",
-                is_private=is_private, thread_id=thread_id, cmd_msg_id=getattr(msg, "id", None),
-            )
-            return
-
-        link = _format_pack_link(updated["short_name"], updated["title"])
-        await self._send_sticker_cmd_reply(
-            chat_id, reply_to,
-            f"🗑 已从贴纸包 {link} 移除（剩余 {updated['count']}/{STICKER_PACK_MAX_ITEMS}）。",
-            is_private=is_private, thread_id=thread_id, cmd_msg_id=getattr(msg, "id", None),
-            label="/delsticker reply",
-        )
-
-    def _render_sticker_packs_panel(self) -> tuple[str, list[list[Any]]]:
-        mode = self._effective_sticker_pack_auto()
-        mode_label = _AUTO_MODE_LABELS.get(mode, mode)
-        default_alias = self._default_manual_sticker_alias()
-        default_display = self._alias_display_name("manual", default_alias)
-        packs = self.store.list_sticker_packs()
-
-        lines = [
-            "🎨 <b>Telegram 贴纸包管理</b>",
-            f"自动归集：<b>{_esc(mode_label)}</b>",
-            f"默认收藏包：<b>{_esc(default_display)}</b>（回复贴纸发 <code>/addsticker [包名] [emoji]</code>）",
-        ]
-        auto_packs = [p for p in packs if p["kind"] == "auto"]
-        manual_packs = [p for p in packs if p["kind"] == "manual"]
-
-        if auto_packs:
-            lines.append("\n<b>自动归集卷包</b>")
-            for p in auto_packs:
-                full_tag = " · 已满" if p["is_full"] else ""
-                lines.append(
-                    f"• {_format_pack_link(p['short_name'], p['title'])} "
-                    f"({p['count']}/{STICKER_PACK_MAX_ITEMS}{full_tag})"
-                )
-
-        if manual_packs:
-            lines.append("\n<b>手动收藏包</b>")
-            for p in manual_packs:
-                is_def = p["alias"] == default_alias
-                def_tag = " ⭐默认" if is_def else ""
-                full_tag = " · 已满" if p["is_full"] else ""
-                alias_note = "" if p["alias"] == DEFAULT_MANUAL_ALIAS else f" <code>{_esc(p['alias'])}</code>"
-                lines.append(
-                    f"• {_format_pack_link(p['short_name'], p['title'])}{alias_note} "
-                    f"({p['count']}/{STICKER_PACK_MAX_ITEMS}{full_tag}){def_tag}"
-                )
-
-        if not packs:
-            lines.append("\n<i>暂无已创建的贴纸包。开启自动归集或回复任意贴纸发 <code>/addsticker</code> 即可自动创建。</i>")
-
-        lines.append(
-            "\n<i>命令：<code>/stickerpacks auto off|direct|all|reset</code> · "
-            "<code>/stickerpacks default 包名</code> · "
-            "<code>/stickerpacks rename 包名 新标题</code> · "
-            "<code>/stickerpacks sync</code></i>"
-        )
-
-        # Inline buttons: auto-collect switcher row
-        auto_row = [
-            Button.inline(
-                f"{'✓ ' if mode == m else ''}{lbl}",
-                f"sp:auto:{m}".encode("utf-8"),
-            )
-            for m, lbl in (("off", "关闭"), ("direct", "仅私聊"), ("all", "全部"))
-        ]
-        rows: list[list[Any]] = [auto_row]
-
-        # Quick switcher for manual aliases (up to 6)
-        manual_aliases: list[str] = []
-        seen_aliases: set[str] = set()
-        for a in (DEFAULT_MANUAL_ALIAS, *(p["alias"] for p in manual_packs)):
-            if a not in seen_aliases:
-                seen_aliases.add(a)
-                manual_aliases.append(a)
-        if len(manual_aliases) > 1:
-            alias_btns = [
-                Button.inline(
-                    f"{'⭐ ' if a == default_alias else ''}{self._alias_display_name('manual', a)[:16]}",
-                    f"sp:def:{self._token_for_alias(a)}".encode("utf-8"),
-                )
-                for a in manual_aliases[:6]
-            ]
-            for i in range(0, len(alias_btns), 2):
-                rows.append(alias_btns[i:i + 2])
-
-        rows.append([Button.inline("🔄 刷新", b"sp:refresh")])
-        return "\n".join(lines), rows
-
-    async def cmd_sticker_packs(
-        self,
-        chat_id: int,
-        reply_to: int | None,
-        arg: str,
-        *,
-        is_private: bool = False,
-        thread_id: str | None = None,
-        cmd_msg_id: int | None = None,
-    ) -> None:
-        raw = (arg or "").strip()
-        if not raw:
-            text, buttons = self._render_sticker_packs_panel()
-            await self.bot.send_message(
-                chat_id, text, parse_mode="html", reply_to=reply_to, buttons=buttons, link_preview=False,
-            )
-            return
-
-        sub, _, rest = raw.partition(" ")
-        sub_l = sub.lower()
-        rest = rest.strip()
-
-        if sub_l == "auto":
-            if not rest:
-                mode = self._effective_sticker_pack_auto()
-                await self._send_sticker_cmd_reply(
-                    chat_id, reply_to,
-                    f"当前自动归集模式：<b>{_esc(_AUTO_MODE_LABELS.get(mode, mode))}</b>\n"
-                    "用法：<code>/stickerpacks auto off|direct|all|reset</code>",
-                    is_private=is_private, thread_id=thread_id, cmd_msg_id=cmd_msg_id,
-                )
-                return
-            try:
-                new_mode = self._set_sticker_pack_auto_override(rest)
-            except ValueError:
-                await self._send_sticker_cmd_reply(
-                    chat_id, reply_to,
-                    "⚠️ 无效模式，可选值：<code>off</code>、<code>direct</code>、<code>all</code> 或 <code>reset</code>。",
-                    is_private=is_private, thread_id=thread_id, cmd_msg_id=cmd_msg_id,
-                )
-                return
-            note = "（已恢复跟随 config.toml）" if rest.lower() in ("reset", "default") else ""
-            await self._send_sticker_cmd_reply(
-                chat_id, reply_to,
-                f"✅ 贴纸包自动归集已切换为：<b>{_esc(_AUTO_MODE_LABELS.get(new_mode, new_mode))}</b>{note}",
-                is_private=is_private, thread_id=thread_id, cmd_msg_id=cmd_msg_id,
-            )
-            return
-
-        if sub_l in ("default", "use"):
-            if not rest:
-                cur = self._alias_display_name("manual", self._default_manual_sticker_alias())
-                await self._send_sticker_cmd_reply(
-                    chat_id, reply_to,
-                    f"当前默认手动收藏包：<b>{_esc(cur)}</b>\n用法：<code>/stickerpacks default 包名</code>（传 <code>default</code> 恢复默认包）",
-                    is_private=is_private, thread_id=thread_id, cmd_msg_id=cmd_msg_id,
-                )
-                return
-            try:
-                alias = self._set_default_manual_sticker_alias(rest)
-            except ValueError:
-                await self._send_sticker_cmd_reply(
-                    chat_id, reply_to,
-                    "⚠️ <code>auto / 自动</code> 为自动归集保留名称，不能设为默认手动收藏包。",
-                    is_private=is_private, thread_id=thread_id, cmd_msg_id=cmd_msg_id,
-                )
-                return
-            disp = self._alias_display_name("manual", alias)
-            await self._send_sticker_cmd_reply(
-                chat_id, reply_to,
-                f"✅ 默认手动收藏包已设为：<b>{_esc(disp)}</b>",
-                is_private=is_private, thread_id=thread_id, cmd_msg_id=cmd_msg_id,
-            )
-            return
-
-        if sub_l == "rename":
-            parts = rest.split(None, 1)
-            if len(parts) < 2 or not parts[1].strip():
-                await self._send_sticker_cmd_reply(
-                    chat_id, reply_to,
-                    "用法：<code>/stickerpacks rename &lt;包名或short_name&gt; &lt;新标题&gt;</code>",
-                    is_private=is_private, thread_id=thread_id, cmd_msg_id=cmd_msg_id,
-                )
-                return
-            try:
-                updated = await self.rename_sticker_pack(parts[0], parts[1].strip())
-            except Exception as exc:
-                await self._send_sticker_cmd_reply(
-                    chat_id, reply_to, f"⚠️ 修改标题失败：<code>{_esc(str(exc))}</code>",
-                    is_private=is_private, thread_id=thread_id, cmd_msg_id=cmd_msg_id,
-                )
-                return
-            if not updated:
-                await self._send_sticker_cmd_reply(
-                    chat_id, reply_to, f"找不到名为 <code>{_esc(parts[0])}</code> 的受管贴纸包。",
-                    is_private=is_private, thread_id=thread_id, cmd_msg_id=cmd_msg_id,
-                )
-                return
-            links = "、".join(_format_pack_link(p["short_name"], p["title"]) for p in updated)
-            await self._send_sticker_cmd_reply(
-                chat_id, reply_to, f"✅ 已更新贴纸包标题：{links}",
-                is_private=is_private, thread_id=thread_id, cmd_msg_id=cmd_msg_id,
-            )
-            return
-
-        if sub_l == "sync":
-            try:
-                synced, pruned = await self.sync_sticker_packs()
-            except Exception as exc:
-                await self._send_sticker_cmd_reply(
-                    chat_id, reply_to, f"⚠️ 同步贴纸包失败：<code>{_esc(str(exc))}</code>",
-                    is_private=is_private, thread_id=thread_id, cmd_msg_id=cmd_msg_id,
-                )
-                return
-            extra = f"，清理已删除的无效包 {pruned} 个" if pruned else ""
-            await self._send_sticker_cmd_reply(
-                chat_id, reply_to, f"✅ 已同步 {synced} 个贴纸包状态{extra}。",
-                is_private=is_private, thread_id=thread_id, cmd_msg_id=cmd_msg_id,
-            )
-            return
-
-        await self._send_sticker_cmd_reply(
-            chat_id, reply_to,
-            "未知子命令。可用：<code>/stickerpacks</code>、<code>/stickerpacks auto off|direct|all|reset</code>、"
-            "<code>/stickerpacks default 包名</code>、<code>/stickerpacks rename 包名 新标题</code>、<code>/stickerpacks sync</code>。",
-            is_private=is_private, thread_id=thread_id, cmd_msg_id=cmd_msg_id,
-        )
-
-    async def _handle_sticker_pack_callback(self, event: Any, data: str) -> None:
-        if getattr(event, "sender_id", None) != getattr(self, "owner_id", None):
-            await event.answer("无权操作", alert=True)
-            return
-        if data == "sp:refresh":
-            text, buttons = self._render_sticker_packs_panel()
-            try:
-                await event.edit(text, parse_mode="html", buttons=buttons, link_preview=False)
-            except errors.MessageNotModifiedError:
-                pass
-            await event.answer("已刷新")
-            return
-
-        if data.startswith("sp:auto:"):
-            target_mode = data[len("sp:auto:"):]
-            try:
-                new_mode = self._set_sticker_pack_auto_override(target_mode)
-            except ValueError:
-                await event.answer("无效模式", alert=True)
-                return
-            text, buttons = self._render_sticker_packs_panel()
-            try:
-                await event.edit(text, parse_mode="html", buttons=buttons, link_preview=False)
-            except errors.MessageNotModifiedError:
-                pass
-            await event.answer(f"已切换：{_AUTO_MODE_LABELS.get(new_mode, new_mode)}")
-            return
-
-        if data.startswith("sp:def:"):
-            tok = data[len("sp:def:"):]
-            alias = self._alias_for_token(tok)
-            if alias is None:
-                await event.answer("该贴纸包已失效，请刷新面板", alert=True)
-                return
-            self._set_default_manual_sticker_alias(alias)
-            text, buttons = self._render_sticker_packs_panel()
-            try:
-                await event.edit(text, parse_mode="html", buttons=buttons, link_preview=False)
-            except errors.MessageNotModifiedError:
-                pass
-            await event.answer(f"默认包：{self._alias_display_name('manual', alias)}")
-            return
-
-        await event.answer()

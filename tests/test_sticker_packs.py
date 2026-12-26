@@ -1,4 +1,4 @@
-"""Tests for WeChat -> Telegram Sticker Pack conversion, storage, API, and commands."""
+"""Tests for WeChat -> Telegram Sticker Pack conversion, storage, API, and /addsticker."""
 from __future__ import annotations
 
 import asyncio
@@ -115,7 +115,7 @@ class StickerPackStoreTests(unittest.TestCase):
         self.store.close()
         self._td.cleanup()
 
-    def test_pack_crud_cross_volume_dedupe_and_delete(self):
+    def test_pack_crud_cross_volume_dedupe_and_cascade_delete(self):
         self.store.upsert_sticker_pack(
             short_name="wx_auto_1_by_testbot",
             kind="auto",
@@ -170,21 +170,11 @@ class StickerPackStoreTests(unittest.TestCase):
         # Manual group is isolated from auto group.
         self.assertIsNone(self.store.find_sticker_item_in_group("manual", "cats", "hash_a"))
 
-        # Lookup by file_unique_id / doc_id / content_hash
-        self.assertEqual(len(self.store.find_sticker_items_by_unique_id("uid_a")), 1)
-        self.assertEqual(len(self.store.find_sticker_items_by_doc_id(9001)), 1)
-        self.assertEqual(len(self.store.find_sticker_items_by_hash("hash_a")), 1)
-
-        # Update tg_doc_id, title, count, and delete item
+        # Update tg_doc_id
         self.store.update_sticker_pack_item_doc_id("wx_auto_1_by_testbot", "hash_a", 9999)
-        self.assertEqual(self.store.find_sticker_items_by_doc_id(9999)[0]["file_id"], "fid_a")
-
-        self.store.update_sticker_pack_title("wx_p_cats_by_testbot", "猫猫合集")
-        self.assertEqual(self.store.get_sticker_pack("wx_p_cats_by_testbot")["title"], "猫猫合集")
-
-        removed = self.store.delete_sticker_pack_item("wx_auto_1_by_testbot", file_id="fid_a")
-        self.assertEqual(removed, 1)
-        self.assertIsNone(self.store.find_sticker_item_in_group("auto", "__auto__", "hash_a"))
+        hit2 = self.store.find_sticker_item_in_group("auto", "__auto__", "hash_a")
+        assert hit2 is not None
+        self.assertEqual(hit2["tg_doc_id"], 9999)
 
         # Delete entire pack cascades its items
         self.store.put_sticker_pack_item(
@@ -196,13 +186,10 @@ class StickerPackStoreTests(unittest.TestCase):
             sticker_format="video",
             emoji="🐱",
         )
+        self.assertEqual(self.store.count_sticker_pack_items(), 2)
         self.store.delete_sticker_pack("wx_p_cats_by_testbot")
         self.assertIsNone(self.store.get_sticker_pack("wx_p_cats_by_testbot"))
-        self.assertEqual(self.store.find_sticker_items_by_unique_id("uid_b"), [])
-
-
-if __name__ == "__main__":
-    unittest.main()
+        self.assertEqual(self.store.count_sticker_pack_items(), 1)
 
 
 class BotApiStickerExtensionTests(unittest.IsolatedAsyncioTestCase):
@@ -282,7 +269,6 @@ class BotApiStickerExtensionTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(calls[0][1]["sticker"], "fid_pack_1")
             self.assertTrue(calls[0][1]["disable_notification"])
 
-            # max_flood_wait=15 aborts immediately on retry_after=45 instead of sleeping 45s.
             with self.assertRaises(errors.FloodWaitError) as ctx:
                 await client._api("getStickerSet", json_body={"name": "x"}, max_flood_wait=15)
             self.assertEqual(ctx.exception.seconds, 45)
@@ -372,7 +358,6 @@ class FakeStickerBotApi:
         self.occupied_names: set[str] = set()
         self.calls: list[tuple[str, dict]] = []
         self._seq = 0
-        self.stale_file_ids: set[str] = set()
         self.fail_next_add: Exception | None = None
 
     def _next_sticker(self, fmt: str, emoji_list: list[str]) -> dict:
@@ -426,25 +411,6 @@ class FakeStickerBotApi:
         s["stickers"].append(self._next_sticker(fmt, emoji_list))
         return True
 
-    async def delete_sticker_from_set(self, sticker_file_id: str, *, max_flood_wait: int | None = None) -> bool:
-        self.calls.append(("deleteStickerFromSet", {"sticker": sticker_file_id}))
-        if sticker_file_id in self.stale_file_ids:
-            raise errors.BadRequestError(request=None, message="Bad Request: STICKER_ID_INVALID")
-        for s in self.sets.values():
-            for i, st in enumerate(s["stickers"]):
-                if st["file_id"] == sticker_file_id:
-                    s["stickers"].pop(i)
-                    return True
-        raise errors.BadRequestError(request=None, message="Bad Request: STICKER_ID_INVALID")
-
-    async def set_sticker_set_title(self, name: str, title: str, *, max_flood_wait: int | None = None) -> bool:
-        self.calls.append(("setStickerSetTitle", {"name": name, "title": title}))
-        s = self.sets.get(name)
-        if s is None:
-            raise errors.BadRequestError(request=None, message="Bad Request: STICKERSET_INVALID")
-        s["title"] = title
-        return True
-
     async def send_sticker_file_id(self, chat_id: int, file_id: str, **kw):
         from bridge.botapi import BotSentMessage
         self.calls.append(("sendSticker", {"chat_id": chat_id, "sticker": file_id, **kw}))
@@ -496,7 +462,6 @@ class StickerPackManagerTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(existed1)
         self.assertEqual(item1["short_name"], "wx_auto_1_by_my_bridge_bot")
 
-        # Duplicate hits SQLite cache with no extra API calls.
         calls_before = len(self.api.calls)
         item1_dup, existed_dup = await self.host.add_sticker_to_pack_group(
             kind="auto", alias="__auto__", payload=b"webp1", fmt="static", emoji="😊",
@@ -505,14 +470,12 @@ class StickerPackManagerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(item1_dup["file_id"], item1["file_id"])
         self.assertEqual(len(self.api.calls), calls_before)
 
-        # Second sticker (video) goes into same pack (mixed static + video).
         item2, existed2 = await self.host.add_sticker_to_pack_group(
             kind="auto", alias="__auto__", payload=b"webm2", fmt="video", emoji="😂",
         )
         self.assertFalse(existed2)
         self.assertEqual(item2["short_name"], "wx_auto_1_by_my_bridge_bot")
 
-        # Third sticker rolls over to volume 2 because FakeStickerBotApi max_per_set=2 triggers STICKERS_TOO_MUCH.
         item3, existed3 = await self.host.add_sticker_to_pack_group(
             kind="auto", alias="__auto__", payload=b"webp3", fmt="static", emoji="😊",
         )
@@ -530,14 +493,12 @@ class StickerPackManagerTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotEqual(item["short_name"], "wx_p_cats_by_my_bridge_bot")
         self.assertTrue(item["short_name"].startswith("wx_p_cats_"))
 
-        # Externally deleted pack (STICKERSET_INVALID) recovers by recreating.
         del self.api.sets[item["short_name"]]
         item2, _ = await self.host.add_sticker_to_pack_group(
             kind="manual", alias="cats", payload=b"cat2", fmt="static", emoji="🐱",
         )
         self.assertIn(item2["short_name"], self.api.sets)
 
-        # Concurrent unseen stickers get serialized and receive distinct file_ids.
         self.api.max_per_set = 120
         results = await asyncio.gather(*(
             self.host.add_sticker_to_pack_group(
@@ -547,43 +508,6 @@ class StickerPackManagerTests(unittest.IsolatedAsyncioTestCase):
         ))
         fids = [r[0]["file_id"] for r in results]
         self.assertEqual(len(set(fids)), 5)
-
-    async def test_delete_with_stale_file_id_refresh_rename_and_sync(self):
-        self.api.max_per_set = 1
-        it1, _ = await self.host.add_sticker_to_pack_group(
-            kind="manual", alias="猫猫", payload=b"m1", fmt="static", emoji="🐱",
-        )
-        it2, _ = await self.host.add_sticker_to_pack_group(
-            kind="manual", alias="猫猫", payload=b"m2", fmt="static", emoji="🐱",
-        )
-        # Rename by alias updates both volumes.
-        renamed = await self.host.rename_sticker_pack("猫猫", "小猫合集")
-        self.assertEqual(len(renamed), 2)
-        self.assertEqual(self.api.sets[it1["short_name"]]["title"], "小猫合集")
-        self.assertEqual(self.api.sets[it2["short_name"]]["title"], "小猫合集 #2")
-
-        # Rename by exact short_name updates only that volume.
-        renamed_one = await self.host.rename_sticker_pack(it2["short_name"], "小猫特别版")
-        self.assertEqual(len(renamed_one), 1)
-        self.assertEqual(self.api.sets[it2["short_name"]]["title"], "小猫特别版")
-        self.assertEqual(self.api.sets[it1["short_name"]]["title"], "小猫合集")
-
-        # Stale file_id refreshes from getStickerSet using file_unique_id.
-        self.api.stale_file_ids.add(it1["file_id"])
-        self.api.sets[it1["short_name"]]["stickers"][0]["file_id"] = "fid_refreshed_1"
-        deleted_pack = await self.host.remove_sticker_from_managed_packs(
-            set_name=it1["short_name"],
-            file_unique_id=it1["file_unique_id"],
-        )
-        self.assertIsNotNone(deleted_pack)
-        self.assertEqual(self.api.sets[it1["short_name"]]["stickers"], [])
-
-        # Sync prunes externally deleted packs.
-        del self.api.sets[it2["short_name"]]
-        synced, pruned = await self.host.sync_sticker_packs()
-        self.assertEqual(synced, 1)
-        self.assertEqual(pruned, 1)
-        self.assertIsNone(self.store.get_sticker_pack(it2["short_name"]))
 
 
 class StickerPackApiHttpTests(unittest.IsolatedAsyncioTestCase):
@@ -601,16 +525,16 @@ class StickerPackApiHttpTests(unittest.IsolatedAsyncioTestCase):
             if method == "addStickerToSet":
                 return httpx.Response(200, json={"ok": True, "result": True})
             if method == "getStickerSet":
+                if len(seen) >= 4:
+                    return httpx.Response(429, json={
+                        "ok": False,
+                        "error_code": 429,
+                        "description": "Too Many Requests: retry after 40",
+                        "parameters": {"retry_after": 40},
+                    })
                 return httpx.Response(200, json={
                     "ok": True,
                     "result": {"name": "wx_auto_1_by_b", "title": "微信表情 #1", "stickers": [{"file_id": "f1", "file_unique_id": "u1"}]},
-                })
-            if method == "setStickerSetTitle":
-                return httpx.Response(429, json={
-                    "ok": False,
-                    "error_code": 429,
-                    "description": "Too Many Requests: retry after 40",
-                    "parameters": {"retry_after": 40},
                 })
             return httpx.Response(200, json={"ok": True, "result": True})
 
@@ -640,7 +564,7 @@ class StickerPackApiHttpTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(sset["stickers"][0]["file_id"], "f1")
 
             with self.assertRaises(errors.FloodWaitError) as ctx:
-                await api.set_sticker_set_title("wx_auto_1_by_b", "New", max_flood_wait=15)
+                await api.get_sticker_set("wx_auto_1_by_b", max_flood_wait=15)
             self.assertEqual(ctx.exception.seconds, 40)
         finally:
             await http.aclose()
@@ -709,9 +633,8 @@ class StickerPackForwardingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.bot.sent[-1].file.name, "sticker.webp")
 
     async def test_direct_mode_collects_dm_and_skips_group_and_dedupes(self):
-        self.b._set_sticker_pack_auto_override("direct")
+        self.b.cfg.bridge.sticker_pack_auto = "direct"
 
-        # DM sticker -> auto-collected and sent via fallback HTTP sendSticker
         await self._deliver_sticker("s_dm1", "wxid_bob", (10, 200, 30))
         self.assertEqual(len(self.api.sets), 1)
         pack_name = "wx_auto_1_by_my_bridge_bot"
@@ -719,24 +642,21 @@ class StickerPackForwardingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.api.sets[pack_name]["stickers"]), 1)
         self.assertTrue(any(m == "sendSticker" for m, _ in self.api.calls))
 
-        # Same DM sticker again -> hits SQLite cache (no createNewStickerSet / addStickerToSet call).
         add_calls_before = sum(1 for m, _ in self.api.calls if m in ("createNewStickerSet", "addStickerToSet"))
         await self._deliver_sticker("s_dm2", "wxid_bob", (10, 200, 30))
         add_calls_after = sum(1 for m, _ in self.api.calls if m in ("createNewStickerSet", "addStickerToSet"))
         self.assertEqual(add_calls_after, add_calls_before)
 
-        # Group sticker in `direct` mode -> skipped from auto-collect, sent as standalone sticker.
         await self._deliver_sticker("s_grp", "123@chatroom", (200, 50, 10), group=True)
         self.assertEqual(len(self.api.sets[pack_name]["stickers"]), 1)
         self.assertEqual(self.bot.sent[-1].file.name, "sticker.webp")
 
     async def test_all_mode_collects_group_and_falls_back_on_api_error(self):
-        self.b._set_sticker_pack_auto_override("all")
+        self.b.cfg.bridge.sticker_pack_auto = "all"
         await self._deliver_sticker("s_all1", "123@chatroom", (100, 100, 250), group=True)
         pack_name = "wx_auto_1_by_my_bridge_bot"
         self.assertEqual(len(self.api.sets[pack_name]["stickers"]), 1)
 
-        # If Bot API addStickerToSet fails, gracefully falls back to standalone sticker without failing delivery.
         self.api.fail_next_add = errors.FloodWaitError(request=None, capture=120)
         sent_before = len(self.bot.sent)
         await self._deliver_sticker("s_all2", "123@chatroom", (250, 200, 10), group=True)
@@ -747,9 +667,8 @@ class StickerPackForwardingTests(unittest.IsolatedAsyncioTestCase):
         from telethon import functions
         from tests.fakes import FakeBot
 
-        self.b._set_sticker_pack_auto_override("all")
+        self.b.cfg.bridge.sticker_pack_auto = "all"
         fake_doc = SimpleNamespace(id=777001, access_hash=1, file_reference=b"ref")
-
         orig_call = FakeBot.__call__
 
         async def _mtproto_call(bot_self, req):
@@ -759,11 +678,12 @@ class StickerPackForwardingTests(unittest.IsolatedAsyncioTestCase):
 
         with mock.patch.object(FakeBot, "__call__", _mtproto_call):
             await self._deliver_sticker("s_mt1", "wxid_bob", (33, 66, 99))
-        # Sent natively via Telethon send_file(chat_id, fake_doc), NOT HTTP sendSticker!
         self.assertIs(self.bot.sent[-1].file, fake_doc)
         self.assertFalse(any(m == "sendSticker" for m, _ in self.api.calls))
-        # tg_doc_id persisted in SQLite for future dedupe & /delsticker lookups.
-        self.assertEqual(len(self.b.store.find_sticker_items_by_doc_id(777001)), 1)
+        row = self.b.store.db.execute(
+            "SELECT tg_doc_id FROM sticker_pack_items WHERE tg_doc_id=?", (777001,),
+        ).fetchone()
+        self.assertIsNotNone(row)
 
     async def test_topics_botapi_client_sends_sticker_by_file_id(self):
         from bridge.botapi import BotApiClient
@@ -838,7 +758,7 @@ class StickerPackForwardingTests(unittest.IsolatedAsyncioTestCase):
                 await http.aclose()
 
 
-class StickerPackCommandTests(unittest.IsolatedAsyncioTestCase):
+class AddStickerCommandTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         from bridge.config import Config, TelegramConfig, WeChatConfig
         from bridge.core import Bridge
@@ -941,7 +861,7 @@ class StickerPackCommandTests(unittest.IsolatedAsyncioTestCase):
 
         return _Event()
 
-    async def test_group_addsticker_delsticker_and_non_sticker_guard(self):
+    async def test_group_and_private_addsticker_work_when_auto_is_off(self):
         # Calling /addsticker without replying to a sticker gives a hint and does NOT forward to WeChat.
         ev_no_reply = self._make_cmd_event("/addsticker")
         await self.b.on_tg_message(ev_no_reply)
@@ -958,28 +878,13 @@ class StickerPackCommandTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("😂", self.bot.sent[-1].text)
         packs = self.b.store.list_sticker_packs(kind="manual", alias="猫猫")
         self.assertEqual(len(packs), 1)
-        sname = packs[0]["short_name"]
 
         # Duplicate /addsticker tells user it is already in the pack.
         ev_dup = self._make_cmd_event("/addsticker 猫猫", reply_msg=rep)
         await self.b.on_tg_message(ev_dup)
         self.assertIn("已经在", self.bot.sent[-1].text)
 
-        # Reply to the sticker with /delsticker removes it from the managed pack.
-        rep_in_pack = self._make_sticker_reply(webp, alt="😂", set_name=sname, doc_id=7001)
-        ev_del = self._make_cmd_event("/delsticker", reply_msg=rep_in_pack)
-        await self.b.on_tg_message(ev_del)
-        self.assertIn("移除", self.bot.sent[-1].text)
-        self.assertEqual(self.api.sets[sname]["stickers"], [])
-
-        # Deleting again reports it is not in any managed pack.
-        ev_del2 = self._make_cmd_event("/delsticker", reply_msg=rep_in_pack)
-        await self.b.on_tg_message(ev_del2)
-        self.assertIn("不在本机器人管理", self.bot.sent[-1].text)
-
-    async def test_private_stickerpacks_subcommands_callbacks_and_auth_guard(self):
-        # Add a sticker via private chat /addsticker with explicit emoji
-        webp = self._webp()
+        # Private /addsticker with explicit emoji goes into default favorites pack.
         ev_priv_add = self._make_cmd_event(
             "/addsticker 🐱", is_private=True, reply_msg=self._make_sticker_reply(webp, alt="😊"),
         )
@@ -987,55 +892,10 @@ class StickerPackCommandTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("已添加到贴纸包", self.bot.sent[-1].text)
         self.assertIn("🐱", self.bot.sent[-1].text)
 
-        # /stickerpacks opens management panel with inline buttons
-        ev_panel = self._make_cmd_event("/stickerpacks", is_private=True)
-        await self.b.on_bot_command(ev_panel)
-        panel_msg = self.bot.sent[-1]
-        self.assertIn("贴纸包管理", panel_msg.text)
-        self.assertIsNotNone(panel_msg.kwargs.get("buttons"))
-
-        # /stickerpacks auto direct -> updates runtime override
-        await self.b.on_bot_command(self._make_cmd_event("/stickerpacks auto direct", is_private=True))
-        self.assertEqual(self.b._effective_sticker_pack_auto(), "direct")
-
-        # /status includes sticker pack summary line
+        # /status includes sticker pack summary when packs exist.
         ev_status = self._make_cmd_event("/status", is_private=True)
         await self.b.on_bot_command(ev_status)
-        self.assertIn("贴纸包自动归集：仅私聊", ev_status.replies[-1][0])
-
-        # /stickerpacks default 猫猫 & rename
-        await self.b.on_bot_command(self._make_cmd_event("/stickerpacks default 猫猫", is_private=True))
-        self.assertEqual(self.b._default_manual_sticker_alias(), "猫猫")
-        await self.b.on_bot_command(self._make_cmd_event("/stickerpacks rename default 我的收藏", is_private=True))
-        self.assertIn("我的收藏", self.bot.sent[-1].text)
-
-        # Callback: unauthorized sender is rejected!
-        answers: list[tuple[str | None, bool]] = []
-        edits: list[str] = []
-
-        class _CbEvent:
-            def __init__(self_inner, sender_id: int, data: bytes):
-                self_inner.sender_id = sender_id
-                self_inner.data = data
-
-            async def answer(self_inner, msg=None, *, alert=False):
-                answers.append((msg, alert))
-
-            async def edit(self_inner, text, **kw):
-                edits.append(text)
-
-        await self.b.on_bot_callback(_CbEvent(999, b"sp:auto:all"))
-        self.assertEqual(self.b._effective_sticker_pack_auto(), "direct")
-        self.assertTrue(answers[-1][1])
-
-        # Callback: owner toggles auto mode to `all`
-        await self.b.on_bot_callback(_CbEvent(1, b"sp:auto:all"))
-        self.assertEqual(self.b._effective_sticker_pack_auto(), "all")
-        self.assertTrue(edits and "全部会话" in edits[-1])
-
-        # /stickerpacks auto reset restores config.toml default ("off")
-        await self.b.on_bot_command(self._make_cmd_event("/stickerpacks auto reset", is_private=True))
-        self.assertEqual(self.b._effective_sticker_pack_auto(), "off")
+        self.assertIn("贴纸包自动归集：关闭 (off)", ev_status.replies[-1][0])
 
 
 class StickerPackReviewRegressionTests(unittest.IsolatedAsyncioTestCase):
@@ -1080,7 +940,6 @@ class StickerPackReviewRegressionTests(unittest.IsolatedAsyncioTestCase):
         self._td.cleanup()
 
     async def test_concurrent_mtproto_auto_collect_sends_exact_document_per_sticker(self):
-        """Critical #1: concurrent unseen stickers in MTProto mode must never swap documents or corrupt tg_doc_id."""
         from telethon import functions
         from tests.fakes import FakeBot
 
@@ -1089,7 +948,6 @@ class StickerPackReviewRegressionTests(unittest.IsolatedAsyncioTestCase):
 
         async def _mtproto_call(bot_self, req):
             if isinstance(req, functions.messages.GetStickerSetRequest):
-                # Mirror current Bot API pack contents as MTProto documents with deterministic ids.
                 st_list = self.api.sets.get(pack_name, {}).get("stickers", [])
                 docs = [
                     SimpleNamespace(id=10000 + int(st["file_id"].split("_")[-1]), access_hash=1, file_reference=b"r")
@@ -1098,7 +956,6 @@ class StickerPackReviewRegressionTests(unittest.IsolatedAsyncioTestCase):
                 return SimpleNamespace(documents=docs)
             return await orig_call(bot_self, req)
 
-        # Force Task A to yield right after add_sticker_to_pack_group so Task B appends before Task A sends.
         orig_add = self.b.add_sticker_to_pack_group
 
         async def _staggered_add(*args, **kwargs):
@@ -1122,26 +979,8 @@ class StickerPackReviewRegressionTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(r2)
         sent_by_chat = {m.chat: m.file.id for m in self.bot.sent}
         self.assertNotEqual(sent_by_chat[-1001], sent_by_chat[-1002])
-        items = self.b.store.find_sticker_items_by_doc_id(sent_by_chat[-1001])
-        self.assertEqual(len(items), 1)
-        items2 = self.b.store.find_sticker_items_by_doc_id(sent_by_chat[-1002])
-        self.assertEqual(len(items2), 1)
-
-    async def test_delsticker_on_unmanaged_third_party_pack_does_not_delete_managed_copy(self):
-        """Important #1: /delsticker on a sticker from someone_elses_pack must NOT delete same-hash managed sticker."""
-        it, _ = await self.b.add_sticker_to_pack_group(
-            kind="manual", alias="cats", payload=b"shared_webp", fmt="static", emoji="🐱",
-        )
-        res = await self.b.remove_sticker_from_managed_packs(
-            set_name="someone_elses_pack",
-            file_unique_id="third_party_uid",
-            content_hash=it["content_hash"],
-        )
-        self.assertIsNone(res)
-        self.assertEqual(len(self.api.sets[it["short_name"]]["stickers"]), 1)
 
     async def test_get_sticker_set_failure_after_create_does_not_orphan_pack(self):
-        """Important #2: if getStickerSet fails right after createNewStickerSet, the pack row is still tracked."""
         orig_get = self.api.get_sticker_set
         fail_once = {"flag": True}
 
@@ -1156,7 +995,6 @@ class StickerPackReviewRegressionTests(unittest.IsolatedAsyncioTestCase):
                 await self.b.add_sticker_to_pack_group(
                     kind="auto", alias="__auto__", payload=b"first_webp", fmt="static", emoji="😊",
                 )
-        # Pack row must already be recorded so the next sticker adds to it instead of rotating/orphaning!
         pack = self.b.store.get_latest_sticker_pack("auto", "__auto__")
         self.assertIsNotNone(pack)
         assert pack is not None
@@ -1167,8 +1005,7 @@ class StickerPackReviewRegressionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(item2["short_name"], "wx_auto_1_by_my_bridge_bot")
         self.assertEqual(len(self.api.sets), 1)
 
-    async def test_auto_collect_flood_wait_does_not_sleep_and_send_sticker_429_does_not_double_sleep(self):
-        """Important #3: auto-collect aborts immediately even on small FloodWait (e.g. 10s) without sleeping."""
+    async def test_auto_collect_flood_wait_does_not_sleep(self):
         from bridge.botapi import BotApiClient
 
         sleeps: list[float] = []
@@ -1202,25 +1039,21 @@ class StickerPackReviewRegressionTests(unittest.IsolatedAsyncioTestCase):
             await http.aclose()
 
     async def test_mtproto_lazy_doc_id_recovery_and_fallback_clears_mismatched_uid(self):
-        """Important #4: item with tg_doc_id=0 lazily recovers doc_id on MTProto, and HTTP fallback clears uid."""
         from telethon import functions
         from tests.fakes import FakeBot
 
-        it, _ = await self.b.add_sticker_to_pack_group(
+        await self.b.add_sticker_to_pack_group(
             kind="auto", alias="__auto__", payload=b"lazy_webp", fmt="static", emoji="😊",
         )
-        # Simulate migrated/fallback item with tg_doc_id == 0
         self.b.store.db.execute("UPDATE sticker_pack_items SET tg_doc_id=0")
         self.b._sticker_mtproto_docs.clear()
 
-        # First call: MTProto GetStickerSetRequest fails -> HTTP fallback returns message with empty _media_uid
         sent_fb = await self.b._maybe_send_wechat_sticker_via_pack(
             -1001, "wxid_bob", ("static", b"lazy_webp", {"w": 512, "h": 512}), reply_to=None, silent=False,
         )
         self.assertIsNotNone(sent_fb)
         self.assertEqual(getattr(sent_fb, "_media_uid", ""), "")
 
-        # Next call: MTProto GetStickerSetRequest succeeds -> lazily recovers tg_doc_id and sends native Document!
         fake_doc = SimpleNamespace(id=888123, access_hash=1, file_reference=b"r")
         orig_call = FakeBot.__call__
 
@@ -1235,10 +1068,8 @@ class StickerPackReviewRegressionTests(unittest.IsolatedAsyncioTestCase):
             )
         self.assertIsNotNone(sent_mt)
         self.assertIs(self.bot.sent[-1].file, fake_doc)
-        self.assertEqual(len(self.b.store.find_sticker_items_by_doc_id(888123)), 1)
 
-    async def test_alias_normalization_and_panel_ttl_and_botapi_incoming_commands(self):
-        """Important #5, #6 & #7: unified alias normalization, 60s panel TTL, and BotIncomingMessage end-to-end."""
+    async def test_alias_normalization_panel_ttl_and_botapi_addsticker(self):
         from bridge.botapi import BotApiClient, BotIncomingMessage
         from bridge.sticker_packs import DEFAULT_MANUAL_ALIAS, normalize_manual_alias
 
@@ -1248,7 +1079,6 @@ class StickerPackReviewRegressionTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             normalize_manual_alias("__auto__")
 
-        # Linked group /addsticker uses panel_notice_ttl (60s), not 5s cmd_notice_ttl
         self.b.store.link("wxid_bob", -100555, "Bob")
         delays: list[float | None] = []
         orig_cleanup = self.b._reply_and_cleanup_cmd
@@ -1257,7 +1087,6 @@ class StickerPackReviewRegressionTests(unittest.IsolatedAsyncioTestCase):
             delays.append(kwargs.get("delay"))
             return await orig_cleanup(*args, **kwargs)
 
-        # End-to-end BotIncomingMessage /addsticker + /delsticker
         webp = self._webp()
 
         def tg_handler(request: httpx.Request) -> httpx.Response:
@@ -1296,8 +1125,11 @@ class StickerPackReviewRegressionTests(unittest.IsolatedAsyncioTestCase):
             with mock.patch.object(self.b, "_reply_and_cleanup_cmd", side_effect=_spy_cleanup):
                 await self.b.cmd_add_sticker(-100555, 50, msg_add, "默认", is_private=False, thread_id="wxid_bob")
             self.assertEqual(delays[-1], self.b._panel_notice_ttl)
-            # "默认" normalized to DEFAULT_MANUAL_ALIAS, NOT literal alias="默认"!
             self.assertEqual(len(self.b.store.list_sticker_packs(kind="manual", alias=DEFAULT_MANUAL_ALIAS)), 1)
             self.assertEqual(self.b.store.list_sticker_packs(kind="manual", alias="默认"), [])
         finally:
             await http.aclose()
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -174,10 +174,6 @@ class CommandsMixin:
             )
         elif cmd_name == "/addsticker":
             await self.cmd_add_sticker(event.chat_id, msg.id, msg, arg, is_private=False)
-        elif cmd_name == "/delsticker":
-            await self.cmd_del_sticker(event.chat_id, msg.id, msg, is_private=False)
-        elif cmd_name in ("/stickerpacks", "/packs"):
-            await self.cmd_sticker_packs(event.chat_id, msg.id, arg, is_private=False, cmd_msg_id=msg.id)
         elif cmd_name in ("/wx", "/unlink", "/members", "/at", "/recall", "/rename", "/title", "/avatar",
                           "/contact", "/info", "/card", "/sharecard",
                           "/pat", "/jielong",
@@ -1000,10 +996,6 @@ class CommandsMixin:
                 )
             elif cmd == "/addsticker":
                 await self.cmd_add_sticker(event.chat_id, event.message.id, event.message, arg, is_private=True)
-            elif cmd == "/delsticker":
-                await self.cmd_del_sticker(event.chat_id, event.message.id, event.message, is_private=True)
-            elif cmd in ("/stickerpacks", "/packs"):
-                await self.cmd_sticker_packs(event.chat_id, event.message.id, arg, is_private=True)
             elif cmd == "/status":
                 up = int(time.time() - self.started)
                 state = self._wx_state_text()

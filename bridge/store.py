@@ -1439,13 +1439,6 @@ class Store:
         ).fetchone()
         return self._sticker_pack_row(row)
 
-    def update_sticker_pack_title(self, short_name: str, title: str, *, now: int | None = None) -> None:
-        ts = int(time.time()) if now is None else int(now)
-        self.db.execute(
-            "UPDATE sticker_packs SET title=?, updated_at=? WHERE short_name=?",
-            (str(title), ts, str(short_name)),
-        )
-
     def update_sticker_pack_count(
         self, short_name: str, count: int, *, is_full: bool | None = None, now: int | None = None,
     ) -> None:
@@ -1509,67 +1502,6 @@ class Store:
             (str(kind), str(alias), str(content_hash)),
         ).fetchone()
         return self._sticker_pack_item_row(row)
-
-    def find_sticker_items_by_unique_id(self, file_unique_id: str) -> list[dict]:
-        uid = str(file_unique_id or "").strip()
-        if not uid:
-            return []
-        rows = self.db.execute(
-            "SELECT short_name, content_hash, file_id, file_unique_id, tg_doc_id, sticker_format, emoji, created_at "
-            "FROM sticker_pack_items WHERE file_unique_id=? ORDER BY created_at DESC",
-            (uid,),
-        ).fetchall()
-        return [rec for r in rows if (rec := self._sticker_pack_item_row(r)) is not None]
-
-    def find_sticker_items_by_doc_id(self, tg_doc_id: int) -> list[dict]:
-        did = int(tg_doc_id or 0)
-        if not did:
-            return []
-        rows = self.db.execute(
-            "SELECT short_name, content_hash, file_id, file_unique_id, tg_doc_id, sticker_format, emoji, created_at "
-            "FROM sticker_pack_items WHERE tg_doc_id=? ORDER BY created_at DESC",
-            (did,),
-        ).fetchall()
-        return [rec for r in rows if (rec := self._sticker_pack_item_row(r)) is not None]
-
-    def find_sticker_items_by_hash(self, content_hash: str) -> list[dict]:
-        h = str(content_hash or "").strip()
-        if not h:
-            return []
-        rows = self.db.execute(
-            "SELECT short_name, content_hash, file_id, file_unique_id, tg_doc_id, sticker_format, emoji, created_at "
-            "FROM sticker_pack_items WHERE content_hash=? ORDER BY created_at DESC",
-            (h,),
-        ).fetchall()
-        return [rec for r in rows if (rec := self._sticker_pack_item_row(r)) is not None]
-
-    def delete_sticker_pack_item(
-        self,
-        short_name: str,
-        *,
-        file_id: str | None = None,
-        file_unique_id: str | None = None,
-        content_hash: str | None = None,
-    ) -> int:
-        if file_id:
-            cur = self.db.execute(
-                "DELETE FROM sticker_pack_items WHERE short_name=? AND file_id=?",
-                (str(short_name), str(file_id)),
-            )
-            return max(0, cur.rowcount)
-        if file_unique_id:
-            cur = self.db.execute(
-                "DELETE FROM sticker_pack_items WHERE short_name=? AND file_unique_id=?",
-                (str(short_name), str(file_unique_id)),
-            )
-            return max(0, cur.rowcount)
-        if content_hash:
-            cur = self.db.execute(
-                "DELETE FROM sticker_pack_items WHERE short_name=? AND content_hash=?",
-                (str(short_name), str(content_hash)),
-            )
-            return max(0, cur.rowcount)
-        return 0
 
     def count_sticker_pack_items(self, *, kind: str | None = None) -> int:
         if kind is None:

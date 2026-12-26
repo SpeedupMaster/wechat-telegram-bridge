@@ -532,12 +532,12 @@ class DirectoryMiniAppTests(unittest.IsolatedAsyncioTestCase):
         grp = scopes[types.BotCommandScopeChats]
         self.assertEqual(
             priv,
-            ["contacts", "moments", "me", "fav", "stickerpacks", "open", "transfers", "chats", "link", "status", "wxlogin", "voip", "help"],
+            ["contacts", "moments", "me", "fav", "open", "transfers", "chats", "link", "status", "wxlogin", "voip", "help"],
         )
         self.assertEqual(
             grp,
             [
-                "info", "moments", "members", "call", "recall", "addsticker", "delsticker", "stickerpacks",
+                "info", "moments", "members", "call", "recall", "addsticker",
                 "pinmsg", "pat", "card", "jielong",
                 "transfers", "wx", "rename", "avatar", "link", "unlink", "oaforum", "help",
             ],

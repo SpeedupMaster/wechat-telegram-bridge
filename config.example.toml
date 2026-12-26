@@ -44,9 +44,8 @@ voip_restore_name = true
 # 可选：将 Telegram 发送的常见 Unicode Emoji 反向转为微信自带小黄脸代码（默认关闭）
 #   例如 😁 → [呲牙]、🤦‍♂️/🤦 → [捂脸]、🫡 → [社会社会]；关闭时原样发送 Unicode Emoji
 emoji_to_wechat = false
-# 可选：微信表情自动归集为 Telegram Sticker Pack（同时随时支持手动 /addsticker、/delsticker、/stickerpacks）
-#   sticker_pack_auto          "off"（默认，关闭自动归集）、"direct"（仅自动归集私聊，跳过群聊）或 "all"（私聊+群聊全部归集）；
-#                              也可在 Telegram 中通过 /stickerpacks auto <off|direct|all|reset> 实时切换
+# 可选：微信表情自动归集为 Telegram Sticker Pack（同时随时支持回复贴纸发 /addsticker 手动收藏）
+#   sticker_pack_auto          "off"（默认，关闭自动归集）、"direct"（仅自动归集私聊，跳过群聊）或 "all"（私聊+群聊全部归集）
 #   sticker_pack_title_prefix  新建贴纸包的默认标题前缀（如「微信表情 #1」「微信表情收藏」）
 #   sticker_pack_emoji         入包贴纸的默认关联 Emoji（手动 /addsticker 时可临时指定）
 sticker_pack_auto = "off"

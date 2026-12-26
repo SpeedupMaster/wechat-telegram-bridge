@@ -1003,9 +1003,6 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
         if data.startswith(b"rpnoop:"):
             await event.answer("正在拆开中，请稍候…")
             return
-        if data.startswith(b"sp:"):
-            await self._handle_sticker_pack_callback(event, data.decode("utf-8", errors="ignore"))
-            return
         if data.startswith(b"ui:"):
             await self._on_ui_callback(event, data[3:].decode("utf-8", errors="ignore"))
             return
@@ -4623,18 +4620,6 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
                 await self.cmd_add_sticker(
                     chat_id, await self._bot_reply_id(chat_id, msg.id), msg, arg,
                     is_private=False, thread_id=thread_id,
-                )
-                return
-            if cmd_name == "/delsticker":
-                await self.cmd_del_sticker(
-                    chat_id, await self._bot_reply_id(chat_id, msg.id), msg,
-                    is_private=False, thread_id=thread_id,
-                )
-                return
-            if cmd_name in ("/stickerpacks", "/packs"):
-                await self.cmd_sticker_packs(
-                    chat_id, await self._bot_reply_id(chat_id, msg.id), arg,
-                    is_private=False, thread_id=thread_id, cmd_msg_id=msg.id,
                 )
                 return
             if cmd_name == "/avatar" and is_topic:

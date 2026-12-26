@@ -227,7 +227,6 @@ HELP = (
     "• <code>/requests</code> — 查看待处理的微信好友请求，一键通过\n"
     "• <code>/transfers</code> [in | out] — 处理待收/待退的微信转账\n"
     "• <code>/fav</code>（<code>/favorites</code>）[关键词 | 类型 | tags] — 浏览与管理微信收藏夹\n"
-    "• <code>/stickerpacks</code>（<code>/packs</code>）— 管理微信转 Telegram 贴纸包与自动归集开关\n"
     "• <code>/labels</code> [add | rename | del | refresh] — 管理微信联系人标签\n"
     "• <code>/add</code> 微信号 [验证消息] — 按微信号添加微信好友\n"
     "• <code>/newgroup</code> 关键词 关键词 [| 群名] — 勾选好友新建微信群\n"
@@ -247,7 +246,7 @@ HELP = (
     "• <code>/card</code>（<code>/sharecard</code>）[关键词 | me] — 发送微信名片\n"
     "• <code>/jielong</code> 标题 | 第一条 — 发起或参与微信群接龙\n"
     "• <code>/fav</code> — 回复消息收藏（或 <code>/fav add 文字</code> 新建）\n"
-    "• <code>/addsticker</code> [包名] [emoji] · <code>/delsticker</code> · <code>/stickerpacks</code> — 收藏/移除贴纸与管理贴纸包\n"
+    "• <code>/addsticker</code> [包名] [emoji] — 回复贴纸加入 Telegram 贴纸包\n"
     "• <code>/pinmsg</code> — 回复群消息置顶到微信群顶部（<code>/pins</code> 查看置顶）\n"
     "• <code>/transfers</code> [in | out | all] — 查看当前会话待处理转账\n"
     "• <code>/recall</code> — 回复自己发的消息撤回（普通消息 2 分钟、文件 3 小时）\n\n"
@@ -284,7 +283,7 @@ GROUP_HELP = (
     "• <code>/card</code>（<code>/sharecard</code>）[关键词 | me] — 发送微信名片\n"
     "• <code>/jielong</code> 标题 | 第一条 — 发起或参与微信群接龙\n"
     "• <code>/fav</code> — 回复消息收藏（或 <code>/fav add 文字</code> 新建）\n"
-    "• <code>/addsticker</code> [包名] [emoji] · <code>/delsticker</code> · <code>/stickerpacks</code> — 收藏/移除贴纸与管理贴纸包\n"
+    "• <code>/addsticker</code> [包名] [emoji] — 回复贴纸加入 Telegram 贴纸包\n"
     "• <code>/pinmsg</code> — 回复群消息置顶到微信群顶部（<code>/pins</code> 查看置顶）\n"
     "• <code>/transfers</code> [in | out | all] — 查看当前会话待处理转账\n"
     "• <code>/recall</code> — 回复自己发的消息撤回（普通消息 2 分钟、文件 3 小时）\n\n"
@@ -316,7 +315,6 @@ TOPIC_HELP = (
     "• <code>/requests</code> — 查看待处理的微信好友请求，一键通过\n"
     "• <code>/transfers</code> [in | out] — 处理待收/待退的微信转账\n"
     "• <code>/fav</code>（<code>/favorites</code>）[关键词 | 类型 | tags] — 浏览与管理微信收藏夹\n"
-    "• <code>/stickerpacks</code>（<code>/packs</code>）— 管理微信转 Telegram 贴纸包与自动归集开关\n"
     "• <code>/labels</code> [add | rename | del | refresh] — 管理微信联系人标签\n"
     "• <code>/add</code> 微信号 [验证消息] — 按微信号添加微信好友\n"
     "• <code>/newgroup</code> 关键词 关键词 [| 群名] — 勾选好友新建微信群\n"
@@ -336,7 +334,7 @@ TOPIC_HELP = (
     "• <code>/card</code>（<code>/sharecard</code>）[关键词 | me] — 发送微信名片\n"
     "• <code>/jielong</code> 标题 | 第一条 — 发起或参与微信群接龙\n"
     "• <code>/fav</code> — 回复消息收藏（或 <code>/fav add 文字</code> 新建）\n"
-    "• <code>/addsticker</code> [包名] [emoji] · <code>/delsticker</code> · <code>/stickerpacks</code> — 收藏/移除贴纸与管理贴纸包\n"
+    "• <code>/addsticker</code> [包名] [emoji] — 回复贴纸加入 Telegram 贴纸包\n"
     "• <code>/pinmsg</code> — 回复群消息置顶到微信群顶部（<code>/pins</code> 查看置顶）\n"
     "• <code>/transfers</code> [in | out | all] — 查看当前会话待处理转账\n"
     "• <code>/recall</code> — 回复自己发的消息撤回（普通消息 2 分钟、文件 3 小时）\n\n"
@@ -373,7 +371,7 @@ TOPIC_GROUP_HELP = (
     "• <code>/card</code>（<code>/sharecard</code>）[关键词 | me] — 发送微信名片\n"
     "• <code>/jielong</code> 标题 | 第一条 — 发起或参与微信群接龙\n"
     "• <code>/fav</code> — 回复消息收藏（或 <code>/fav add 文字</code> 新建）\n"
-    "• <code>/addsticker</code> [包名] [emoji] · <code>/delsticker</code> · <code>/stickerpacks</code> — 收藏/移除贴纸与管理贴纸包\n"
+    "• <code>/addsticker</code> [包名] [emoji] — 回复贴纸加入 Telegram 贴纸包\n"
     "• <code>/pinmsg</code> — 回复群消息置顶到微信群顶部（<code>/pins</code> 查看置顶）\n"
     "• <code>/transfers</code> [in | out | all] — 查看当前会话待处理转账\n"
     "• <code>/recall</code> — 回复自己发的消息撤回（普通消息 2 分钟、文件 3 小时）\n\n"
@@ -403,7 +401,6 @@ WEBAPP_HELP = (
     "• <code>/moments</code>（<code>/pyq</code>）[好友 | me | ID] — 朋友圈动态或好友相册\n"
     "• <code>/me</code> [qr] — 个人资料 Mini App（昵称、头像、封面、拍一拍与个人二维码）\n"
     "• <code>/fav</code>（<code>/favorites</code>）[关键词 | 类型] — 微信收藏夹 Mini App\n"
-    "• <code>/stickerpacks</code>（<code>/packs</code>）— 管理微信转 Telegram 贴纸包与自动归集开关\n"
     "• <code>/open</code> [关键词] — 搜索联系人/群并建群发起聊天\n"
     "• <code>/chats</code>（<code>/list</code>）[关键词] — 查看已连接的会话列表\n"
     "• <code>/link</code> [关键词] — 绑定现有 Telegram 群与微信会话\n"
@@ -422,7 +419,7 @@ WEBAPP_HELP = (
     "• <code>/card</code>（<code>/sharecard</code>）[关键词 | me] — 发送微信名片\n"
     "• <code>/jielong</code> 标题 | 第一条 — 发起或参与微信群接龙\n"
     "• <code>/fav</code> — 回复消息收藏（或 <code>/fav add 文字</code> 新建）\n"
-    "• <code>/addsticker</code> [包名] [emoji] · <code>/delsticker</code> · <code>/stickerpacks</code> — 收藏/移除贴纸与管理贴纸包\n"
+    "• <code>/addsticker</code> [包名] [emoji] — 回复贴纸加入 Telegram 贴纸包\n"
     "• <code>/pinmsg</code> — 回复群消息置顶到微信群顶部（<code>/pins</code> 查看置顶）\n"
     "• <code>/transfers</code> [in | out | all] — 查看当前会话待处理转账\n"
     "• <code>/recall</code> — 回复自己发的消息撤回（普通消息 2 分钟、文件 3 小时）\n\n"
@@ -449,7 +446,7 @@ WEBAPP_GROUP_HELP = (
     "• <code>/card</code>（<code>/sharecard</code>）[关键词 | me] — 发送微信名片\n"
     "• <code>/jielong</code> 标题 | 第一条 — 发起或参与微信群接龙\n"
     "• <code>/fav</code> — 回复消息收藏（或 <code>/fav add 文字</code> 新建）\n"
-    "• <code>/addsticker</code> [包名] [emoji] · <code>/delsticker</code> · <code>/stickerpacks</code> — 收藏/移除贴纸与管理贴纸包\n"
+    "• <code>/addsticker</code> [包名] [emoji] — 回复贴纸加入 Telegram 贴纸包\n"
     "• <code>/pinmsg</code> — 回复群消息置顶到微信群顶部（<code>/pins</code> 查看置顶）\n"
     "• <code>/transfers</code> [in | out | all] — 查看当前会话待处理转账\n"
     "• <code>/recall</code> — 回复自己发的消息撤回（普通消息 2 分钟、文件 3 小时）\n\n"
@@ -470,7 +467,6 @@ WEBAPP_TOPIC_HELP = (
     "• <code>/moments</code>（<code>/pyq</code>）[好友 | me | ID] — 朋友圈动态或好友相册\n"
     "• <code>/me</code> [qr] — 个人资料 Mini App（昵称、头像、封面、拍一拍与个人二维码）\n"
     "• <code>/fav</code>（<code>/favorites</code>）[关键词 | 类型] — 微信收藏夹 Mini App\n"
-    "• <code>/stickerpacks</code>（<code>/packs</code>）— 管理微信转 Telegram 贴纸包与自动归集开关\n"
     "• <code>/open</code> [关键词] — 为联系人/群新建话题并发起聊天\n"
     "• <code>/chats</code>（<code>/list</code>）[关键词] — 查看已连接的会话列表\n"
     "• <code>/link</code> 微信ID TG群ID — 把微信会话绑定到独立普通群\n"
@@ -489,7 +485,7 @@ WEBAPP_TOPIC_HELP = (
     "• <code>/card</code>（<code>/sharecard</code>）[关键词 | me] — 发送微信名片\n"
     "• <code>/jielong</code> 标题 | 第一条 — 发起或参与微信群接龙\n"
     "• <code>/fav</code> — 回复消息收藏（或 <code>/fav add 文字</code> 新建）\n"
-    "• <code>/addsticker</code> [包名] [emoji] · <code>/delsticker</code> · <code>/stickerpacks</code> — 收藏/移除贴纸与管理贴纸包\n"
+    "• <code>/addsticker</code> [包名] [emoji] — 回复贴纸加入 Telegram 贴纸包\n"
     "• <code>/pinmsg</code> — 回复群消息置顶到微信群顶部（<code>/pins</code> 查看置顶）\n"
     "• <code>/transfers</code> [in | out | all] — 查看当前会话待处理转账\n"
     "• <code>/recall</code> — 回复自己发的消息撤回（普通消息 2 分钟、文件 3 小时）\n\n"
@@ -517,7 +513,7 @@ WEBAPP_TOPIC_GROUP_HELP = (
     "• <code>/card</code>（<code>/sharecard</code>）[关键词 | me] — 发送微信名片\n"
     "• <code>/jielong</code> 标题 | 第一条 — 发起或参与微信群接龙\n"
     "• <code>/fav</code> — 回复消息收藏（或 <code>/fav add 文字</code> 新建）\n"
-    "• <code>/addsticker</code> [包名] [emoji] · <code>/delsticker</code> · <code>/stickerpacks</code> — 收藏/移除贴纸与管理贴纸包\n"
+    "• <code>/addsticker</code> [包名] [emoji] — 回复贴纸加入 Telegram 贴纸包\n"
     "• <code>/pinmsg</code> — 回复群消息置顶到微信群顶部（<code>/pins</code> 查看置顶）\n"
     "• <code>/transfers</code> [in | out | all] — 查看当前会话待处理转账\n"
     "• <code>/recall</code> — 回复自己发的消息撤回（普通消息 2 分钟、文件 3 小时）\n\n"
@@ -639,7 +635,6 @@ PRIVATE_BOT_COMMANDS = [
     ("transfers", "查看待处理的微信转账（收款/退还）"),
     ("labels", "查看与管理微信联系人标签"),
     ("fav", "浏览、搜索与管理微信收藏夹"),
-    ("stickerpacks", "管理微信转 Telegram 贴纸包与自动归集"),
     ("moments", "浏览微信朋友圈动态与好友相册"),
     ("contacts", "打开微信通讯录（好友、新朋友、群聊、标签）"),
     ("me", "查看或管理个人资料与微信二维码"),
@@ -682,8 +677,6 @@ GROUP_BOT_COMMANDS = [
     ("leave", "退出微信群"),
     ("recall", "回复消息以撤回微信消息"),
     ("addsticker", "回复贴纸加入 Telegram 贴纸包"),
-    ("delsticker", "回复贴纸从受管贴纸包移除"),
-    ("stickerpacks", "查看与管理微信转 Telegram 贴纸包"),
     ("pinmsg", "回复消息以置顶到微信群顶部"),
     ("avatar", "同步微信头像到群头像"),
     ("rename", "同步最新微信名称到群标题"),
@@ -703,7 +696,6 @@ TOPIC_PRIVATE_BOT_COMMANDS = [
     ("transfers", "查看待处理的微信转账（收款/退还）"),
     ("labels", "查看与管理微信联系人标签"),
     ("fav", "浏览、搜索与管理微信收藏夹"),
-    ("stickerpacks", "管理微信转 Telegram 贴纸包与自动归集"),
     ("moments", "浏览微信朋友圈动态与好友相册"),
     ("contacts", "打开微信通讯录（好友、新朋友、群聊、标签）"),
     ("me", "查看或管理个人资料与微信二维码"),
@@ -746,8 +738,6 @@ TOPIC_GROUP_BOT_COMMANDS = [
     ("leave", "退出微信群"),
     ("recall", "回复消息以撤回微信消息"),
     ("addsticker", "回复贴纸加入 Telegram 贴纸包"),
-    ("delsticker", "回复贴纸从受管贴纸包移除"),
-    ("stickerpacks", "查看与管理微信转 Telegram 贴纸包"),
     ("pinmsg", "回复消息以置顶到微信群顶部"),
     ("avatar", "同步微信头像到独立群头像"),
     ("rename", "同步最新微信名称到群/话题标题"),
@@ -764,7 +754,6 @@ WEBAPP_PRIVATE_BOT_COMMANDS = [
     ("moments", "微信朋友圈动态与好友相册"),
     ("me", "个人资料、头像封面与我的二维码"),
     ("fav", "微信收藏夹"),
-    ("stickerpacks", "管理微信转 Telegram 贴纸包与自动归集"),
     ("open", "为微信会话建群发起聊天"),
     ("transfers", "查看待处理的微信转账（收款/退还）"),
     ("chats", "查看已连接的会话列表"),
@@ -780,7 +769,6 @@ WEBAPP_TOPIC_PRIVATE_BOT_COMMANDS = [
     ("moments", "微信朋友圈动态与好友相册"),
     ("me", "个人资料、头像封面与我的二维码"),
     ("fav", "微信收藏夹"),
-    ("stickerpacks", "管理微信转 Telegram 贴纸包与自动归集"),
     ("open", "为微信会话新建话题发起聊天"),
     ("transfers", "查看待处理的微信转账（收款/退还）"),
     ("chats", "查看已连接的会话列表"),
@@ -798,8 +786,6 @@ WEBAPP_GROUP_BOT_COMMANDS = [
     ("call", "发起微信语音/视频通话或群通话"),
     ("recall", "回复消息以撤回微信消息"),
     ("addsticker", "回复贴纸加入 Telegram 贴纸包"),
-    ("delsticker", "回复贴纸从受管贴纸包移除"),
-    ("stickerpacks", "查看与管理微信转 Telegram 贴纸包"),
     ("pinmsg", "回复消息以置顶到微信群顶部"),
     ("pat", "拍一拍好友或群成员"),
     ("card", "发送微信名片（好友、公众号或本人）"),
@@ -821,8 +807,6 @@ WEBAPP_TOPIC_GROUP_BOT_COMMANDS = [
     ("call", "发起微信语音/视频通话或群通话"),
     ("recall", "回复消息以撤回微信消息"),
     ("addsticker", "回复贴纸加入 Telegram 贴纸包"),
-    ("delsticker", "回复贴纸从受管贴纸包移除"),
-    ("stickerpacks", "查看与管理微信转 Telegram 贴纸包"),
     ("pinmsg", "回复消息以置顶到微信群顶部"),
     ("pat", "拍一拍好友或群成员"),
     ("card", "发送微信名片（好友、公众号或本人）"),
