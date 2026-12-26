@@ -887,7 +887,7 @@ class AddStickerCommandTests(unittest.IsolatedAsyncioTestCase):
         # Duplicate /addsticker tells user it is already in the pack and also attaches the pack URL button.
         ev_dup = self._make_cmd_event("/addsticker 猫猫", reply_msg=rep)
         await self.b.on_tg_message(ev_dup)
-        self.assertIn("已经在", self.bot.sent[-1].text)
+        self.assertIn("已存在于贴纸包", self.bot.sent[-1].text)
         dup_kb = serialize_buttons(self.bot.sent[-1].kwargs.get("buttons"))
         self.assertEqual(dup_kb, {"inline_keyboard": [[{"text": "🎨 查看贴纸包", "url": expected_url}]]})
 

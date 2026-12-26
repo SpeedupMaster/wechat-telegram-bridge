@@ -912,7 +912,7 @@ class StickerPacksMixin:
         count = pack["count"] if pack else 1
         buttons = [[Button.url("🎨 查看贴纸包", _pack_url(item["short_name"]))]]
         if already_existed:
-            text = f"ℹ️ 这张贴纸已经在「<b>{_esc(title)}</b>」里了（{count}/{STICKER_PACK_MAX_ITEMS}）。"
+            text = f"ℹ️ 已存在于贴纸包「<b>{_esc(title)}</b>」（{count}/{STICKER_PACK_MAX_ITEMS} · {_esc(item['emoji'])}）"
         else:
             text = f"✅ 已添加到贴纸包「<b>{_esc(title)}</b>」（{count}/{STICKER_PACK_MAX_ITEMS} · {_esc(item['emoji'])}）"
         await self._send_sticker_cmd_reply(
