@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 import unittest
+from unittest import mock
 
 from telethon import types
 
@@ -548,10 +549,12 @@ class TemplateReminderAndMultiArticleTests(BridgeTestMixin, unittest.IsolatedAsy
             },
             summary=summary,
         )
-        from unittest import mock
         from tests.fakes import AVATAR
 
-        with mock.patch("bridge.cards.render_link_card", return_value=AVATAR):
+        with (
+            mock.patch.object(self.b, "_fetch_oa_article_cover_url", new=mock.AsyncMock(return_value="")),
+            mock.patch("bridge.cards.render_link_card", return_value=AVATAR),
+        ):
             await self.event("m_oa_multi", "gh_tech")
         sent = self.b.bot.sent[-1]
         self.assertIsNotNone(sent.file)
@@ -579,7 +582,10 @@ class TemplateReminderAndMultiArticleTests(BridgeTestMixin, unittest.IsolatedAsy
             },
             summary=summary,
         )
-        with mock.patch("bridge.cards.render_link_card", return_value=None):
+        with (
+            mock.patch.object(self.b, "_fetch_oa_article_cover_url", new=mock.AsyncMock(return_value="")),
+            mock.patch("bridge.cards.render_link_card", return_value=None),
+        ):
             await self.event("m_oa_multi_text", "gh_tech")
         sent_txt = self.b.bot.sent[-1]
         self.assertIsNone(sent_txt.file)
