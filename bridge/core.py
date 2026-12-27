@@ -98,6 +98,7 @@ from .formatting import (
     format_due_reminder_footer,
     format_help,
     format_mini_program_meta,
+    format_oa_cover_caption,
     format_oa_secondary_articles,
     format_send_reason_display,
     format_start,  # noqa: F401
@@ -2628,6 +2629,164 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
             }
         return None
 
+    @staticmethod
+    def _extract_oa_cover_url(summary: dict, link: dict, raw_link_url: str) -> str:
+        """Pick the official article cover URL from an OA push payload when present."""
+        if isinstance(summary, dict) and summary.get("kind") == "official_account_articles":
+            raw_items = summary.get("items") if isinstance(summary.get("items"), list) else []
+            first_cover = ""
+            for raw in raw_items:
+                if not isinstance(raw, dict):
+                    continue
+                cov = str(raw.get("coverUrl") or "").strip()
+                if not cov.startswith(("http://", "https://")):
+                    continue
+                if raw_link_url and str(raw.get("url") or "").strip() == raw_link_url:
+                    return cov
+                if not first_cover:
+                    first_cover = cov
+            if first_cover:
+                return first_cover
+        if isinstance(link, dict):
+            for key in ("coverUrl", "thumbUrl", "thumbnailUrl"):
+                cov = str(link.get(key) or "").strip()
+                if cov.startswith(("http://", "https://")):
+                    return cov
+        return ""
+
+    async def _fetch_oa_cover_bytes(self, cover_url: str, *, referer: str = "") -> bytes | None:
+        """Safely fetch an Official Account article cover image (SSRF-checked, bounded, never blocks delivery)."""
+        from .webapp.directory import _OA_COVER_MAX_BYTES, _sniff_oa_cover_mime
+        from .webapp.moments import _fetch_public_bytes, _safe_http_url
+
+        clean_url = _safe_http_url(cover_url)
+        if not clean_url:
+            return None
+        try:
+            raw, ct, _ = await asyncio.wait_for(
+                _fetch_public_bytes(
+                    clean_url,
+                    max_bytes=_OA_COVER_MAX_BYTES,
+                    referer=referer,
+                    accept="image/jpeg,image/png,image/webp,image/*;q=0.5",
+                ),
+                timeout=8.0,
+            )
+        except Exception as e:
+            log.debug("Failed to fetch OA article cover %s: %s", clean_url, e)
+            return None
+        if not raw or not _sniff_oa_cover_mime(raw, ct):
+            return None
+        return raw
+
+    async def _resolve_oa_article_cover_bytes(
+        self,
+        thread: dict,
+        msg: dict,
+        summary: dict,
+        link: dict,
+        raw_link_url: str,
+        *,
+        is_native_link: bool,
+    ) -> tuple[bytes | None, bool]:
+        """Return `(cover_bytes, from_official_url)` for an Official Account push card."""
+        cover_url = self._extract_oa_cover_url(summary, link, raw_link_url)
+        if not cover_url and hasattr(self.wx, "official_accounts_feed"):
+            aid = str(
+                (summary.get("accountId") if isinstance(summary, dict) else "")
+                or (thread.get("id") if isinstance(thread, dict) else "")
+                or msg.get("threadId")
+                or ""
+            ).strip()
+            msg_id = str(msg.get("id") or "").strip()
+            if aid and (msg_id or raw_link_url):
+                try:
+                    feed = await asyncio.wait_for(
+                        self.wx.official_accounts_feed(account_id=aid, limit=5),
+                        timeout=3.0,
+                    )
+                except Exception:
+                    feed = None
+                if isinstance(feed, dict):
+                    items = feed.get("items") if isinstance(feed.get("items"), list) else []
+                    for push in items:
+                        if not isinstance(push, dict):
+                            continue
+                        arts = push.get("articles") if isinstance(push.get("articles"), list) else []
+                        if msg_id and str(push.get("messageId") or "").strip() == msg_id:
+                            for art in arts:
+                                if not isinstance(art, dict):
+                                    continue
+                                cov = str(art.get("coverUrl") or "").strip()
+                                if cov.startswith(("http://", "https://")):
+                                    cover_url = cov
+                                    break
+                            if cover_url:
+                                break
+                        if raw_link_url:
+                            for art in arts:
+                                if not isinstance(art, dict):
+                                    continue
+                                if str(art.get("url") or "").strip() == raw_link_url:
+                                    cov = str(art.get("coverUrl") or "").strip()
+                                    if cov.startswith(("http://", "https://")):
+                                        cover_url = cov
+                                        break
+                            if cover_url:
+                                break
+        if cover_url:
+            official_bytes = await self._fetch_oa_cover_bytes(cover_url, referer=raw_link_url)
+            if official_bytes:
+                return official_bytes, True
+        thumb_bytes = await self.wx.download_link_thumbnail(msg) if is_native_link else None
+        return thumb_bytes, False
+
+    @staticmethod
+    def _prepare_oa_cover_media(raw: bytes | None, *, require_wide: bool = False) -> Media | None:
+        """Validate/normalize raw OA cover bytes into a Telegram-safe photo Media (never `.webp` sticker)."""
+        if not raw:
+            return None
+        cards._ensure_pil()
+        try:
+            if raw.startswith(b"wxgf"):
+                im = cards._decode_thumb(raw)
+                if im is None:
+                    return None
+                w, h = im.size
+                transcode = True
+            else:
+                im = cards.Image.open(io.BytesIO(raw))
+                w, h = im.size
+                fmt = (im.format or "").upper()
+                transcode = fmt not in ("JPEG", "PNG")
+            if w <= 0 or h <= 0:
+                return None
+            if max(w, h) / min(w, h) > 15.0:
+                return None
+            if require_wide and (w < 240 or (w / h) < 1.35):
+                return None
+            if not transcode and (w + h) <= 10000:
+                if raw.startswith(b"\xff\xd8\xff"):
+                    return Media(raw, "image/jpeg", "oa-cover.jpg")
+                if raw.startswith(b"\x89PNG\r\n\x1a\n"):
+                    return Media(raw, "image/png", "oa-cover.png")
+            # Transcode WebP/GIF/wxgf/oversized images to JPEG so Telegram displays them as a photo.
+            rgb = cards._decode_thumb(raw) if not raw.startswith(b"wxgf") else im
+            if rgb is None:
+                return None
+            rw, rh = rgb.size
+            if rw + rh > 9600:
+                scale = 9600.0 / float(rw + rh)
+                rgb = rgb.resize(
+                    (max(1, int(round(rw * scale))), max(1, int(round(rh * scale)))),
+                    cards.Image.LANCZOS,
+                )
+            out = io.BytesIO()
+            rgb.save(out, "JPEG", quality=92, optimize=True)
+            return Media(out.getvalue(), "image/jpeg", "oa-cover.jpg")
+        except Exception:
+            return None
+
     # --- sending to Telegram ----------------------------------------------
     async def forward_to_tg(self, chat: int, thread: dict, msg: dict) -> bool:
         outgoing = self._is_user_outgoing(msg)
@@ -2722,19 +2881,60 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
                 card_app_type = link_app_type or (music.get("subtype") if music else None)
                 card_source = link.get("sourceName") or oa_source or (music.get("appName") if music else None)
                 card_desc = _music_summary_desc(link)
-                thumb_bytes = await self.wx.download_link_thumbnail(msg) if is_native_link else None
-                card_png = await asyncio.to_thread(
-                    cards.render_link_card,
-                    title=_normalize_wx_text(link.get("title")),
-                    description=_normalize_wx_text(card_desc),
-                    url=raw_link_url or link.get("url"),
-                    source_name=_normalize_wx_text(card_source),
-                    app_type=card_app_type,
-                    thumbnail_bytes=thumb_bytes,
+                is_oa_article_push = (
+                    (isinstance(summary, dict) and summary.get("kind") == "official_account_articles")
+                    or (
+                        self._is_oa(thread)
+                        and link_app_type not in (33, 36)
+                        and summary.get("kind") != "mini_program"
+                    )
                 )
-                self._schedule_card_cache_clear()
-                if card_png:
-                    media = Media(card_png, "image/png", "link-card.png")
+                if is_oa_article_push:
+                    cover_bytes, from_official_url = await self._resolve_oa_article_cover_bytes(
+                        thread,
+                        msg,
+                        summary,
+                        link,
+                        raw_link_url,
+                        is_native_link=is_native_link,
+                    )
+                    oa_media = (
+                        await asyncio.to_thread(
+                            self._prepare_oa_cover_media,
+                            cover_bytes,
+                            require_wide=not from_official_url,
+                        )
+                        if cover_bytes else None
+                    )
+                    if oa_media is not None:
+                        media = oa_media
+                    else:
+                        card_png = await asyncio.to_thread(
+                            cards.render_link_card,
+                            title=_normalize_wx_text(link.get("title")),
+                            description=_normalize_wx_text(card_desc),
+                            url=raw_link_url or link.get("url"),
+                            source_name=_normalize_wx_text(card_source),
+                            app_type=card_app_type,
+                            thumbnail_bytes=cover_bytes,
+                        )
+                        self._schedule_card_cache_clear()
+                        if card_png:
+                            media = Media(card_png, "image/png", "link-card.png")
+                else:
+                    thumb_bytes = await self.wx.download_link_thumbnail(msg) if is_native_link else None
+                    card_png = await asyncio.to_thread(
+                        cards.render_link_card,
+                        title=_normalize_wx_text(link.get("title")),
+                        description=_normalize_wx_text(card_desc),
+                        url=raw_link_url or link.get("url"),
+                        source_name=_normalize_wx_text(card_source),
+                        app_type=card_app_type,
+                        thumbnail_bytes=thumb_bytes,
+                    )
+                    self._schedule_card_cache_clear()
+                    if card_png:
+                        media = Media(card_png, "image/png", "link-card.png")
         elif is_contact_card:
             avatar_bytes: bytes | None = None
             if summary.get("avatarAvailable") is True:
@@ -3340,7 +3540,14 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
                     card_tail = contact_card_caption_tail(summary) if is_rendered_contact_card else ""
                     if is_link:
                         mp_meta_tail = format_mini_program_meta(msg.get("miniProgram"))
-                        extra_cap = "\n".join(p for p in (link_note.rstrip("\n"), oa_secondary_tail, mp_meta_tail) if p)
+                        is_oa_cover_photo = send_media.filename in ("oa-cover.jpg", "oa-cover.png")
+                        if is_oa_cover_photo:
+                            oa_cover_cap = format_oa_cover_caption(link.get("title"), _music_summary_desc(link))
+                            head_block = "\n".join(p for p in (link_note.rstrip("\n"), oa_cover_cap) if p)
+                            tail_block = "\n".join(p for p in (oa_secondary_tail, mp_meta_tail) if p)
+                            extra_cap = "\n\n".join(p for p in (head_block, tail_block) if p)
+                        else:
+                            extra_cap = "\n".join(p for p in (link_note.rstrip("\n"), oa_secondary_tail, mp_meta_tail) if p)
                     else:
                         extra_cap = card_tail
                     if sec_notice:

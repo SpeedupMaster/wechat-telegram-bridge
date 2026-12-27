@@ -2461,10 +2461,27 @@ def _extract_oa_article_items(summary: dict) -> list[dict]:
         url = raw_url if raw_url.startswith(("http://", "https://")) else ""
         if not (title or digest or url):
             continue
+        raw_cover = str(raw.get("coverUrl") or "").strip()
+        cover_url = raw_cover if raw_cover.startswith(("http://", "https://")) else ""
         raw_idx = raw.get("index")
         idx = raw_idx if (isinstance(raw_idx, int) and not isinstance(raw_idx, bool) and raw_idx >= 0) else pos
-        out.append({"index": idx, "title": title, "digest": digest, "url": url})
+        item = {"index": idx, "title": title, "digest": digest, "url": url}
+        if cover_url:
+            item["coverUrl"] = cover_url
+        out.append(item)
     return out
+
+
+def format_oa_cover_caption(title: str | None, description: str | None = None) -> str:
+    """Format Telegram-native HTML caption for an Official Account push sent with its raw cover photo."""
+    clean_title = " ".join(_normalize_wx_text(title).split()).strip()
+    clean_desc = " ".join(_normalize_wx_text(description).split()).strip()
+    lines: list[str] = []
+    if clean_title:
+        lines.append(f"<b>{_esc(clean_title)}</b>")
+    if clean_desc and clean_desc != clean_title:
+        lines.append(_esc(clean_desc))
+    return "\n".join(lines)
 
 
 def format_oa_secondary_articles(summary: object, *, wrap_url=None) -> str:

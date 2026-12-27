@@ -352,6 +352,218 @@ class OfficialAccountConfigAndIsolationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("/oaforum off", unbound_help)
         self.assertNotIn("/jielong", unbound_help)
 
+    async def test_oa_article_push_uses_raw_official_cover_photo_and_native_caption(self):
+        import io
+        from unittest import mock
+        from PIL import Image
+        from bridge.wechat import APP
+
+        def _make_img(w: int, h: int, color: tuple[int, int, int], fmt: str = "PNG") -> bytes:
+            im = Image.new("RGB", (w, h), color)
+            buf = io.BytesIO()
+            im.save(buf, fmt)
+            return buf.getvalue()
+
+        wide_official_jpg = _make_img(900, 383, (22, 165, 108), "JPEG")
+        wide_official_webp = _make_img(900, 383, (30, 110, 210), "WEBP")
+        wide_local_thumb = _make_img(470, 200, (240, 120, 40), "PNG")
+        small_square_thumb = _make_img(120, 120, (120, 120, 120), "PNG")
+
+        self.daemon.add_thread("gh_gzbdb", "广州本地宝")
+        self.daemon.threads["gh_gzbdb"]["classification"] = {"category": "business"}
+        self.daemon.add_thread("wxid_friend", "Alice")
+        self.b.store.link("wxid_friend", -701, "Alice")
+
+        # 1) OA push carrying summary.items[0].coverUrl sends raw JPEG cover + native Telegram HTML caption
+        self.daemon.add_message(
+            "oa_push_1",
+            "gh_gzbdb",
+            "[Link] 广州一批好岗位正在招人！",
+            type_=APP,
+            appMessageType=5,
+            link={
+                "title": "广州一批好岗位正在招人！",
+                "description": "好岗推荐！",
+                "url": "https://mp.weixin.qq.com/s/gz-job-1",
+            },
+            summary={
+                "kind": "official_account_articles",
+                "accountName": "广州本地宝",
+                "accountId": "gh_gzbdb",
+                "items": [{
+                    "index": 0,
+                    "title": "广州一批好岗位正在招人！",
+                    "digest": "好岗推荐！",
+                    "url": "https://mp.weixin.qq.com/s/gz-job-1",
+                    "coverUrl": "https://mmbiz.qpic.cn/sz_mmbiz_jpg/demo-cover-1/0?wx_fmt=jpeg",
+                }],
+            },
+        )
+        with (
+            mock.patch.object(self.b, "_fetch_oa_cover_bytes", new=mock.AsyncMock(return_value=wide_official_jpg)) as mock_fetch,
+            mock.patch("bridge.cards.render_link_card", return_value=_make_img(800, 240, (255, 255, 255))) as mock_link_card,
+        ):
+            await self.event("oa_push_1", "gh_gzbdb")
+            mock_fetch.assert_awaited_once_with(
+                "https://mmbiz.qpic.cn/sz_mmbiz_jpg/demo-cover-1/0?wx_fmt=jpeg",
+                referer="https://mp.weixin.qq.com/s/gz-job-1",
+            )
+            mock_link_card.assert_not_called()
+
+        sent1 = self.b.bot.sent[-1]
+        self.assertIsNotNone(sent1.file)
+        self.assertEqual(getattr(sent1.file, "name", ""), "oa-cover.jpg")
+        self.assertEqual(sent1.file.getvalue(), wide_official_jpg)
+        cap1 = sent1.kwargs.get("caption") or ""
+        self.assertIn("<b>广州一批好岗位正在招人！</b>", cap1)
+        self.assertIn("好岗推荐！", cap1)
+        self.assertIsNotNone(sent1.kwargs.get("buttons"))
+
+        # 2) WebP official cover from official_accounts_feed transcodes to JPEG photo (never sent as sticker),
+        #    and multi-article push renders title + digest + blank line + secondary articles in one native caption.
+        self.daemon.add_message(
+            "oa_push_2",
+            "gh_gzbdb",
+            "[Link] 12月28日起，广州坐高铁有新变化！",
+            type_=APP,
+            appMessageType=5,
+            link={
+                "title": "12月28日起，广州坐高铁有新变化！",
+                "description": "关注最新调图",
+                "url": "https://mp.weixin.qq.com/s/gz-rail-2",
+            },
+            summary={
+                "kind": "official_account_articles",
+                "accountName": "广州本地宝",
+                "accountId": "gh_gzbdb",
+                "totalCount": 2,
+                "items": [
+                    {
+                        "index": 0,
+                        "title": "12月28日起，广州坐高铁有新变化！",
+                        "digest": "关注最新调图",
+                        "url": "https://mp.weixin.qq.com/s/gz-rail-2",
+                    },
+                    {
+                        "index": 1,
+                        "title": "次条：飘雪打卡地",
+                        "url": "https://mp.weixin.qq.com/s/gz-snow-2",
+                    },
+                ],
+            },
+        )
+        feed_payload = {
+            "items": [{
+                "messageId": "oa_push_2",
+                "accountId": "gh_gzbdb",
+                "articles": [{
+                    "index": 0,
+                    "title": "12月28日起，广州坐高铁有新变化！",
+                    "url": "https://mp.weixin.qq.com/s/gz-rail-2",
+                    "coverUrl": "https://mmbiz.qpic.cn/sz_mmbiz_jpg/demo-rail-2/0?wx_fmt=webp",
+                }],
+            }],
+            "nextCursor": None,
+        }
+        with (
+            mock.patch.object(self.b.wx, "official_accounts_feed", new=mock.AsyncMock(return_value=feed_payload)) as mock_feed,
+            mock.patch.object(self.b, "_fetch_oa_cover_bytes", new=mock.AsyncMock(return_value=wide_official_webp)),
+            mock.patch("bridge.cards.render_link_card") as mock_link_card2,
+        ):
+            await self.event("oa_push_2", "gh_gzbdb")
+            mock_feed.assert_awaited_once()
+            mock_link_card2.assert_not_called()
+
+        sent2 = self.b.bot.sent[-1]
+        self.assertEqual(getattr(sent2.file, "name", ""), "oa-cover.jpg")
+        self.assertTrue(sent2.file.getvalue().startswith(b"\xff\xd8\xff"))
+        cap2 = sent2.kwargs.get("caption") or ""
+        self.assertIn("<b>12月28日起，广州坐高铁有新变化！</b>\n关注最新调图\n\n📰 <b>本期同推（共 2 篇）</b>", cap2)
+        self.assertIn("次条：飘雪打卡地", cap2)
+
+        # 3) When remote coverUrl fetch fails:
+        #    (a) wide local thumbnail still sends as raw photo + native caption;
+        #    (b) tiny/square local thumbnail falls back to compact render_link_card.
+        self.daemon.add_message(
+            "oa_push_3",
+            "gh_gzbdb",
+            "[Link] 飘雪打卡地",
+            type_=APP,
+            appMessageType=5,
+            link={
+                "title": "飘雪打卡地",
+                "description": "太好玩了！",
+                "url": "https://mp.weixin.qq.com/s/gz-snow-3",
+                "coverUrl": "https://mmbiz.qpic.cn/sz_mmbiz_jpg/broken-cover/0",
+            },
+            summary={
+                "kind": "official_account_articles",
+                "accountName": "广州本地宝",
+                "accountId": "gh_gzbdb",
+                "items": [],
+            },
+        )
+        with (
+            mock.patch.object(self.b, "_fetch_oa_cover_bytes", new=mock.AsyncMock(return_value=None)),
+            mock.patch.object(self.b.wx, "download_link_thumbnail", new=mock.AsyncMock(return_value=wide_local_thumb)),
+            mock.patch("bridge.cards.render_link_card") as mock_link_card3,
+        ):
+            await self.event("oa_push_3", "gh_gzbdb")
+            mock_link_card3.assert_not_called()
+        sent3 = self.b.bot.sent[-1]
+        self.assertEqual(getattr(sent3.file, "name", ""), "oa-cover.png")
+        self.assertEqual(sent3.file.getvalue(), wide_local_thumb)
+        self.assertIn("<b>飘雪打卡地</b>", sent3.kwargs.get("caption") or "")
+
+        self.daemon.add_message(
+            "oa_push_4",
+            "gh_gzbdb",
+            "[Link] 小方图回退测试",
+            type_=APP,
+            appMessageType=5,
+            link={
+                "title": "小方图回退测试",
+                "description": "测试回退",
+                "url": "https://mp.weixin.qq.com/s/gz-sq-4",
+            },
+            summary={
+                "kind": "official_account_articles",
+                "accountName": "广州本地宝",
+                "accountId": "gh_gzbdb",
+                "items": [],
+            },
+        )
+        with (
+            mock.patch.object(self.b.wx, "official_accounts_feed", new=mock.AsyncMock(return_value={"items": []})),
+            mock.patch.object(self.b.wx, "download_link_thumbnail", new=mock.AsyncMock(return_value=small_square_thumb)),
+            mock.patch("bridge.cards.render_link_card", return_value=_make_img(800, 220, (255, 255, 255))) as mock_sq_fb,
+        ):
+            await self.event("oa_push_4", "gh_gzbdb")
+            mock_sq_fb.assert_called_once()
+        sent4 = self.b.bot.sent[-1]
+        self.assertEqual(getattr(sent4.file, "name", ""), "link-card.png")
+
+        # 4) Ordinary 1-on-1 forwarded article link stays on compact render_link_card
+        self.daemon.add_message(
+            "friend_link_1",
+            "wxid_friend",
+            "[Link] 朋友转发的文章",
+            type_=APP,
+            appMessageType=5,
+            link={
+                "title": "朋友转发的文章",
+                "description": "随便看看",
+                "url": "https://mp.weixin.qq.com/s/friend-share",
+            },
+        )
+        with (
+            mock.patch("bridge.cards.render_link_card", return_value=_make_img(800, 220, (255, 255, 255))) as mock_compact,
+        ):
+            await self.event("friend_link_1", "wxid_friend")
+            mock_compact.assert_called_once()
+        sent_friend = self.b.bot.sent[-1]
+        self.assertEqual(getattr(sent_friend.file, "name", ""), "link-card.png")
+
 
 if __name__ == "__main__":
     unittest.main()
