@@ -88,6 +88,115 @@ def _halfwidth_units(text: str) -> int:
 
 _sniff_profile_image_mime = _sniff_upload_image_mime
 
+# Official WeChat 8.0+ text status group & label localization (English daemon locale -> zh-CN)
+_STATUS_GROUP_ZH: dict[str, str] = {
+    "feelings": "心情想法",
+    "mood": "心情想法",
+    "mood & thoughts": "心情想法",
+    "moods": "心情想法",
+    "work & study": "工作学习",
+    "work and study": "工作学习",
+    "work": "工作学习",
+    "study": "工作学习",
+    "activities": "活动",
+    "activity": "活动",
+    "breaks": "休息",
+    "break": "休息",
+    "rest": "休息",
+    "more": "更多",
+    "others": "更多",
+    "other": "更多",
+}
+
+# Maps normalized English / Chinese status labels -> (official zh-CN label, semantic iconKey)
+_STATUS_LABEL_SPEC: tuple[tuple[str, str, tuple[str, ...]], ...] = (
+    # 心情想法 (Feelings)
+    ("美滋滋", "happy", ("美滋滋", "开心", "happy", "joyful", "delighted", "cheerful")),
+    ("裂开", "broken", ("裂开", "broken", "cracked", "shattered", "heartbroken")),
+    ("求锦鲤", "koi", ("求锦鲤", "锦鲤附体", "好运", "luck come to me", "lucky", "good luck", "koi")),
+    ("等天晴", "sunny", ("等天晴", "we got this", "waiting for sunshine", "sunshine", "sunny", "stay strong")),
+    ("疲惫", "exhausted", ("疲惫", "累了", "exhausted", "tired", "worn out", "drained", "fatigued")),
+    ("发呆", "zoning", ("发呆", "zoning out", "spacing out", "daydreaming", "dazing", "blank")),
+    ("冲", "charge", ("冲", "冲鸭", "加油", "fighting", "go for it", "let's go", "lets go", "charge", "pumped")),
+    ("emo", "emo", ("emo", "郁闷", "难过", "low mood", "down", "blue", "sad", "gloomy")),
+    ("胡思乱想", "thinking", ("胡思乱想", "沉思", "思考", "thinking", "overthinking", "pondering", "wondering")),
+    ("元气满满", "energetic", ("元气满满", "充满活力", "energetic", "full of energy", "energized", "vitality")),
+    ("bot", "bot", ("bot", "机器人", "robot")),
+    # 工作学习 (Work & Study)
+    ("搬砖", "brick", ("搬砖", "打工", "working", "at work", "grinding", "working hard", "hard at work")),
+    ("沉迷学习", "study", ("沉迷学习", "学习中", "学习", "studying", "study", "in study", "hit the books", "learning")),
+    ("忙", "busy", ("忙", "忙碌", "busy", "swamped", "hectic")),
+    ("摸鱼", "slack", ("摸鱼", "划水", "slacking", "slacking off", "goofing off", "chilling at work", "idling")),
+    ("出差", "trip", ("出差", "旅行", "business trip", "on a trip", "traveling", "travelling", "flight")),
+    ("飞奔回家", "home", ("飞奔回家", "下班", "回家", "heading home", "rushing home", "going home", "on the way home", "off work")),
+    ("勿扰模式", "dnd", ("勿扰模式", "勿扰", "do not disturb", "dnd", "don't disturb", "dont disturb")),
+    # 活动 (Activities)
+    ("浪", "party", ("浪", "出去玩", "hanging out", "having fun", "out & about", "out and about", "party", "partying", "play")),
+    ("打卡", "checkin", ("打卡", "check-in", "check in", "checking in", "checked in")),
+    ("运动", "workout", ("运动", "健身", "跑步", "working out", "workout", "exercising", "exercise", "fitness", "sports", "running")),
+    ("喝咖啡", "coffee", ("喝咖啡", "咖啡", "coffee", "having coffee", "drinking coffee", "coffee time")),
+    ("喝奶茶", "milktea", ("喝奶茶", "奶茶", "milk tea", "bubble tea", "boba", "boba tea")),
+    ("干饭", "eat", ("干饭", "吃饭", "美食", "eating", "dining", "meal", "feasting", "foodie", "lunch", "dinner")),
+    ("带娃", "kids", ("带娃", "遛娃", "parenting", "with kids", "childcare", "babysitting", "taking care of kids")),
+    ("拯救世界", "hero", ("拯救世界", "saving the world", "save the world", "superhero", "hero")),
+    ("自拍", "selfie", ("自拍", "拍照", "selfie", "taking a selfie", "take a selfie")),
+    # 休息 (Breaks)
+    ("闭关", "meditate", ("闭关", "冥想", "静心", "meditating", "meditation", "retreat", "zen", "offline", "secluded")),
+    ("宅", "stayhome", ("宅", "躺平", "在家", "staying home", "stay home", "at home", "homebody", "couch potato", "chilling")),
+    ("睡觉", "sleep", ("睡觉", "睡了", "午休", "sleeping", "sleep", "asleep", "nap", "napping", "bedtime")),
+    ("吸猫", "cat", ("吸猫", "撸猫", "petting cat", "with cat", "cat time", "cat", "cuddling cat")),
+    ("遛狗", "dog", ("遛狗", "撸狗", "walking dog", "walk the dog", "with dog", "dog")),
+    ("玩游戏", "game", ("玩游戏", "打游戏", "开黑", "gaming", "playing games", "play games", "games", "video games")),
+    ("听歌", "music", ("听歌", "听音乐", "listening to music", "listen to music", "music", "jamming")),
+    # 更多 (More)
+    ("(未知)", "unknown", ("(未知)", "未知", "(unknown)", "unknown")),
+    ("自定义", "custom", ("自定义", "custom", "userdefine", "other")),
+)
+
+_STATUS_LABEL_LOOKUP: dict[str, tuple[str, str]] = {}
+for _zh_lbl, _ico_key, _aliases in _STATUS_LABEL_SPEC:
+    for _al in _aliases:
+        _STATUS_LABEL_LOOKUP[_al.strip().lower()] = (_zh_lbl, _ico_key)
+
+
+def _localize_status_group_name(name: str, gid: str = "") -> str:
+    raw = (name or "").strip()
+    if raw:
+        hit = _STATUS_GROUP_ZH.get(raw.lower())
+        if hit:
+            return hit
+        return raw
+    if gid:
+        return _STATUS_GROUP_ZH.get(gid.strip().lower(), gid.strip())
+    return "状态"
+
+
+def _resolve_status_icon_display(
+    icon_id: str,
+    raw_label: str,
+    *,
+    is_custom_value: bool = False,
+) -> tuple[str, str]:
+    """Return `(display_label, icon_key)` aligned with official WeChat Simplified Chinese labels.
+
+    When `is_custom_value=True` (an active `userdefine` status holding user-typed text), the user's
+    custom label is preserved verbatim while `icon_key` is `"custom"`.
+    """
+    iid = (icon_id or "").strip()
+    lbl = (raw_label or "").strip()
+    if is_custom_value and iid == "userdefine":
+        return lbl, "custom"
+    if lbl:
+        hit = _STATUS_LABEL_LOOKUP.get(lbl.lower())
+        if hit:
+            zh_lbl, ico_key = hit
+            # Preserve existing Chinese text verbatim (e.g. "开心" stays "开心" with iconKey="happy")
+            has_cjk = any("\u4e00" <= ch <= "\u9fff" for ch in lbl)
+            return (lbl if has_cjk else zh_lbl), ico_key
+    if iid == "userdefine":
+        return (lbl or "自定义"), "custom"
+    return (lbl or iid), "unknown"
+
 
 def _serialize_own_status(raw: object) -> dict | None:
     """Normalize an `OwnTextStatus` payload from `GET/PUT /profile/status` for the Me Mini App."""
@@ -97,7 +206,10 @@ def _serialize_own_status(raw: object) -> dict | None:
     icon_id = str(raw.get("iconId") or "").strip()
     if not status_id and not icon_id:
         return None
-    icon_label = str(raw.get("iconLabel") or "").strip()
+    raw_icon_label = str(raw.get("iconLabel") or "").strip()
+    icon_label, icon_key = _resolve_status_icon_display(
+        icon_id, raw_icon_label, is_custom_value=(icon_id == "userdefine"),
+    )
     text = str(raw.get("text") or "").replace("\r\n", "\n").replace("\r", "\n")
     raw_vis = raw.get("visibility") if isinstance(raw.get("visibility"), dict) else {}
     v_kind = str(raw_vis.get("kind") or "everyone").strip()
@@ -123,6 +235,7 @@ def _serialize_own_status(raw: object) -> dict | None:
     return {
         "statusId": status_id,
         "iconId": icon_id,
+        "iconKey": icon_key,
         "iconLabel": icon_label,
         "iconLabelRendered": replace_wx_emojis(icon_label) if icon_label else "",
         "text": text,
@@ -472,7 +585,7 @@ class MeWebMixin:
                     if not isinstance(grp, dict):
                         continue
                     gid = str(grp.get("id") or "").strip()
-                    gname = str(grp.get("name") or gid or "状态").strip()
+                    gname = _localize_status_group_name(str(grp.get("name") or ""), gid)
                     icons_list: list[dict] = []
                     for ic in grp.get("icons") or ():
                         if not isinstance(ic, dict):
@@ -480,12 +593,14 @@ class MeWebMixin:
                         iid = str(ic.get("id") or "").strip()
                         if not iid:
                             continue
-                        ilabel = str(ic.get("label") or iid).strip()
+                        raw_ilabel = str(ic.get("label") or iid).strip()
+                        ilabel, ikey = _resolve_status_icon_display(iid, raw_ilabel)
                         icons_list.append({
                             "id": iid,
+                            "iconKey": ikey,
                             "label": ilabel,
                             "groupId": str(ic.get("groupId") or gid).strip(),
-                            "groupName": str(ic.get("groupName") or gname).strip(),
+                            "groupName": _localize_status_group_name(str(ic.get("groupName") or gname), gid),
                             "customLabelAllowed": bool(ic.get("customLabelAllowed")) or iid == "userdefine",
                         })
                     if icons_list:
