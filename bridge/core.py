@@ -101,10 +101,13 @@ from .formatting import (
     extract_channels_meta,
     format_chat_history_chunks,
     format_chat_history_compact,
+    format_due_reminder_footer,
     format_help,
+    format_oa_secondary_articles,
     format_start,  # noqa: F401
     format_translation_language_label,
     format_wx_body,
+    format_wx_security_notice,
     format_xhs_caption,
     forum_setup_text,
     history_items_from_sources,
@@ -148,6 +151,7 @@ from .wechat import (
     APP_QUOTE,
     APP_SHARED_STICKER,
     APP_UPLOAD_NOTICE_TYPES,
+    CLAWBOT_MAX_FILE_BYTES,
     CONTACT_CARD_TYPES,
     IMAGE,
     LOCATION,
@@ -162,11 +166,13 @@ from .wechat import (
     TEXT,
     VIDEO,
     VOICE,
+    WX_MAX_TEXT_BYTES,
     CursorExpired,
     Media,
     WeChatClient,
     WeChatError,
     is_call_record_message,
+    is_clawbot_id,
     is_group_id,
     is_group_note_message,
     is_ordinary_red_packet,
@@ -639,6 +645,7 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
         self._media_dl_sem: _YieldingSemaphore | asyncio.Semaphore = _YieldingSemaphore(WX_MEDIA_DOWNLOAD_CONCURRENCY)
         self._media_ul_sem: _YieldingSemaphore | asyncio.Semaphore = _YieldingSemaphore(WX_MEDIA_UPLOAD_CONCURRENCY)
         self._failed_voice_msgs: dict[str, str] = {}  # wx_msg_id -> last failure reason (bounded)
+        self._security_notified_msgs: OrderedDict[str, str] = OrderedDict()  # wx_msg_id -> rendered security notice
         self._card_cache_handle: asyncio.TimerHandle | None = None
         self._card_cache_idle_seconds: float = CARD_CACHE_IDLE_SECONDS
         self._init_media_groups()
@@ -2401,6 +2408,19 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
         return ""
 
     async def _warm_summary_names(self, msg: dict) -> None:
+        reminder = msg.get("reminder")
+        if isinstance(reminder, dict):
+            rem_tid = str(reminder.get("threadId") or "").strip()
+            if rem_tid and not str(reminder.get("threadName") or "").strip():
+                if not is_group_id(rem_tid) and rem_tid != self._self_wxid:
+                    await self._contact_names(rem_tid)
+                elif is_group_id(rem_tid) and not self._link_title(rem_tid):
+                    try:
+                        t_info = await self.wx.thread(rem_tid)
+                        if isinstance(t_info, dict) and t_info.get("displayName"):
+                            self._names[("", rem_tid)] = str(t_info["displayName"])
+                    except Exception:
+                        pass
         summary = msg.get("summary")
         if not isinstance(summary, dict):
             return
@@ -2423,10 +2443,73 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
                 if isinstance(uid, str) and uid.strip() and uid.strip() != self._self_wxid:
                     await self._sender_name({"threadId": tid, "senderId": uid.strip()})
 
-    def _body(self, msg: dict, *, has_video: bool = False) -> str:
+    def _wrap_article_url(self, url: str | None) -> str:
+        clean = str(url or "").strip()
+        if not clean:
+            return ""
+        return self._reader_link({"url": clean}) or clean
+
+    def _resolve_thread_or_contact_name(self, context_tid: str, uid: str) -> str:
+        if is_group_id(uid):
+            return self._link_title(uid) or self._cached_display_name("", uid) or uid
+        return self._cached_display_name(context_tid, uid) or self._link_title(uid) or uid
+
+    def _reminder_jump_url(self, reminder: object) -> str:
+        """Build a `https://t.me/c/...` deep link when a due reminder's target message is bridged in a supergroup."""
+        if not isinstance(reminder, dict):
+            return ""
+        rem_tid = str(reminder.get("threadId") or "").strip()
+        if not rem_tid:
+            return ""
+        rem_mid = Store._norm_id(reminder.get("messageId"))
+        rem_sid = Store._norm_id(reminder.get("serverId"))
+        if not (rem_mid or rem_sid):
+            return ""
+        dest = self._dest_for_thread(rem_tid)
+        hit = self.store.tg_msgs_for_wx(rem_tid, rem_mid, rem_sid, tg_chat=dest[0] if dest else None)
+        if not hit:
+            return ""
+        target_chat_id, target_msg_ids = hit
+        if not target_msg_ids or target_chat_id >= -1000000000000:
+            return ""
+        chan_id = abs(int(target_chat_id)) - 1000000000000
+        if chan_id <= 0:
+            return ""
+        topic_id = self._topic_for(target_chat_id, rem_tid)
+        first_mid = int(target_msg_ids[0])
+        if topic_id:
+            return f"https://t.me/c/{chan_id}/{int(topic_id)}/{first_mid}"
+        return f"https://t.me/c/{chan_id}/{first_mid}"
+
+    def _template_notification_buttons(self, msg: dict) -> tuple[list | None, bool, str]:
+        """Return `(buttons, has_detail_url_btn, reminder_jump_url)` for `template_notification` messages."""
+        summary = msg.get("summary")
+        if not isinstance(summary, dict) or summary.get("kind") != "template_notification":
+            return None, False, ""
+        rows: list[list] = []
+        has_detail_btn = False
+        raw_url = str(summary.get("url") or "").strip()
+        if raw_url.startswith(("http://", "https://")):
+            link_btns = self._card_buttons({"url": raw_url, "sourceName": summary.get("accountName") or ""}, 5)
+            if link_btns:
+                rows.extend(link_btns)
+                has_detail_btn = True
+            else:
+                rows.append([Button.url("🔗 查看详情", raw_url)])
+                has_detail_btn = True
+        jump_url = self._reminder_jump_url(msg.get("reminder"))
+        if jump_url:
+            rows.append([Button.url("⏰ 定位原消息", jump_url)])
+        return (rows or None), has_detail_btn, jump_url
+
+    def _body(self, msg: dict, *, has_video: bool = False, inline_url: bool = True) -> str:
         tid = msg.get("threadId") or ""
         return format_wx_body(
-            msg, resolve_name=lambda uid: self._cached_display_name(tid, uid), has_video=has_video,
+            msg,
+            resolve_name=lambda uid: self._resolve_thread_or_contact_name(tid, uid),
+            has_video=has_video,
+            inline_url=inline_url,
+            wrap_url=self._wrap_article_url,
         )
 
     @staticmethod
@@ -2990,8 +3073,13 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
                     channels_cover = xhs_direct["cover"]
             if xhs_direct is None:
                 music = link.get("music") if isinstance(link.get("music"), dict) else None
+                oa_source = (
+                    summary.get("accountName")
+                    if (isinstance(summary, dict) and summary.get("kind") == "official_account_articles")
+                    else None
+                )
                 card_app_type = link_app_type or (music.get("subtype") if music else None)
-                card_source = link.get("sourceName") or (music.get("appName") if music else None)
+                card_source = link.get("sourceName") or oa_source or (music.get("appName") if music else None)
                 card_desc = _music_summary_desc(link)
                 thumb_bytes = await self.wx.download_link_thumbnail(msg) if is_native_link else None
                 card_png = await asyncio.to_thread(
@@ -3462,6 +3550,10 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
                 summary = msg.get("summary") if isinstance(msg.get("summary"), dict) else {}
                 is_contact_card = summary.get("kind") == "contact_card"
                 card_buttons = await self._contact_card_buttons(msg) if is_contact_card else None
+                is_template_notice = summary.get("kind") == "template_notification"
+                tmpl_buttons, tmpl_has_detail_btn, tmpl_jump_url = (
+                    self._template_notification_buttons(msg) if is_template_notice else (None, False, "")
+                )
                 is_group_note = is_group_note_message(msg)
                 gn_buttons = self._group_note_buttons(msg) if is_group_note else None
                 is_transfer = is_transfer_message(msg)
@@ -3482,6 +3574,10 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
                 link, link_app_type, _ = _msg_link(msg)
                 is_link = link is not None
                 link_note = f"{_fmt_wx_text(link['note'])}\n" if (link and link.get("note")) else ""
+                oa_secondary_tail = (
+                    format_oa_secondary_articles(summary, wrap_url=self._wrap_article_url)
+                    if is_link else ""
+                )
                 send_media = media
                 channels_err_note = (
                     f"\n<i>（视频无法获取：{_esc(MEDIA_REASONS.get(channels_video_err, channels_video_err))}）</i>"
@@ -3593,6 +3689,7 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
                     and isinstance(send_media, Media)
                     and send_media.filename == "transfer-card.png"
                 )
+                sec_notice = format_wx_security_notice(msg.get("security"))
                 if isinstance(send_media, Media) and not is_xhs_video and (
                     is_link
                     or is_chat_history
@@ -3602,7 +3699,13 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
                 ):
                     f = send_media.tg_file()
                     card_tail = contact_card_caption_tail(summary) if is_rendered_contact_card else ""
-                    extra_cap = link_note if is_link else card_tail
+                    if is_link:
+                        extra_cap = "\n".join(p for p in (link_note.rstrip("\n"), oa_secondary_tail) if p)
+                    else:
+                        extra_cap = card_tail
+                    if sec_notice:
+                        extra_cap = f"{extra_cap.rstrip(chr(10))}\n{sec_notice}".lstrip("\n")
+                        self._note_security_notified(msg.get("id"), sec_notice)
                     caption = (header + prefix + extra_cap).rstrip("\n")
                     cap_parts = _chunks(caption, TG_CAPTION_LIMIT, rest_size=TG_TEXT_LIMIT) if caption else [""]
                     buttons = (
@@ -3759,6 +3862,9 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
                                if (t == APP and msg.get("appMessageType") not in (*APP_FILE_TYPES, APP_SHARED_STICKER)) or is_contact_card else "")
                             + channels_err_note
                         )
+                    if sec_notice and not is_sticker:
+                        caption = f"{caption.rstrip(chr(10))}\n{sec_notice}".lstrip("\n")
+                        self._note_security_notified(msg.get("id"), sec_notice)
                     if is_sticker:
                         if sticker is not None:
                             sk_kind, sk_bytes, sk_meta = sticker
@@ -4092,18 +4198,31 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
                     parts = _chunks(text)
                 elif is_link:
                     buttons = self._card_buttons(link, link_app_type)
-                    text = header + prefix + link_note + _link_body(link, link_app_type, inline_url=not buttons)
+                    if oa_secondary_tail:
+                        text = header + prefix + link_note + self._body(msg, inline_url=True)
+                    else:
+                        text = header + prefix + link_note + _link_body(link, link_app_type, inline_url=not buttons)
+                    if sec_notice:
+                        text = f"{text.rstrip(chr(10))}\n{sec_notice}"
+                        self._note_security_notified(msg.get("id"), sec_notice)
                     parts = _chunks(text)
                 elif is_chat_history and hist_parsed is not None:
                     buttons = hist_buttons
                     if buttons:
                         text = header + prefix + format_chat_history_compact(hist_parsed)
+                        if sec_notice:
+                            text = f"{text.rstrip(chr(10))}\n{sec_notice}"
+                            self._note_security_notified(msg.get("id"), sec_notice)
                         parts = _chunks(text)
                     else:
                         parts = format_chat_history_chunks(hist_parsed, header=header, prefix=prefix)
                 else:
-                    buttons = card_buttons or gn_buttons or tx_buttons or rp_buttons
-                    text = header + prefix + self._body(msg) + channels_err_note
+                    buttons = card_buttons or tmpl_buttons or gn_buttons or tx_buttons or rp_buttons
+                    body_inline_url = not (is_template_notice and tmpl_has_detail_btn)
+                    text = header + prefix + self._body(msg, inline_url=body_inline_url) + channels_err_note
+                    if sec_notice:
+                        text = f"{text.rstrip(chr(10))}\n{sec_notice}"
+                        self._note_security_notified(msg.get("id"), sec_notice)
                     is_translatable_text = t == TEXT or (t == APP and msg.get("appMessageType") == APP_QUOTE)
                     if is_translatable_text and not buttons:
                         saved_tr_text, saved_tr_to = self._saved_msg_translation(msg)
@@ -4137,11 +4256,24 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
                             link_preview=False,
                         ))
                 except errors.RPCError as e:
-                    if _dead_chat(e) or _topic_gone(e) or is_transient_tg_error(e) or not ((is_link or is_contact_card or is_chat_history or is_group_note or is_transfer or is_red_packet or has_translate_btn) and buttons):
+                    if _dead_chat(e) or _topic_gone(e) or is_transient_tg_error(e) or not ((is_link or is_contact_card or is_template_notice or is_chat_history or is_group_note or is_transfer or is_red_packet or has_translate_btn) and buttons):
                         raise
                     out.clear()
                     if is_link:
-                        fallback_parts = _chunks(header + prefix + link_note + _link_body(link, link_app_type, inline_url=True))
+                        if oa_secondary_tail:
+                            fb_text = header + prefix + link_note + self._body(msg, inline_url=True)
+                        else:
+                            fb_text = header + prefix + link_note + _link_body(link, link_app_type, inline_url=True)
+                        if sec_notice:
+                            fb_text = f"{fb_text.rstrip(chr(10))}\n{sec_notice}"
+                        fallback_parts = _chunks(fb_text)
+                    elif is_template_notice:
+                        fb_text = header + prefix + self._body(msg, inline_url=True)
+                        if tmpl_jump_url:
+                            fb_text = f'{fb_text.rstrip(chr(10))}\n<a href="{_esc(tmpl_jump_url)}"><b>⏰ 定位原消息</b></a>'
+                        if sec_notice:
+                            fb_text = f"{fb_text.rstrip(chr(10))}\n{sec_notice}"
+                        fallback_parts = _chunks(fb_text)
                     elif is_chat_history and hist_parsed is not None:
                         fallback_parts = format_chat_history_chunks(hist_parsed, header=header, prefix=prefix)
                     else:
@@ -4185,6 +4317,15 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
             reply_to = None  # the message it replied to went away with the old group/topic
             return await go(new_chat)
 
+    def _note_security_notified(self, msg_id: object, notice: str) -> None:
+        mid = str(msg_id or "").strip()
+        if not mid or not notice:
+            return
+        self._security_notified_msgs[mid] = notice
+        self._security_notified_msgs.move_to_end(mid)
+        while len(self._security_notified_msgs) > 512:
+            self._security_notified_msgs.popitem(last=False)
+
     async def on_wx_message_updated(self, data: dict, *, event_created_at: str | None = None) -> None:
         """Handle in-place message updates:
         - v4.0.0 `file_upload_completed`: an upload notice (49/74 or 49/131) became its real file (49/6 or 49/130)
@@ -4193,6 +4334,9 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
         - v4.4.0 (#1164) explicit `change` hints (all handled in place alongside unspecified updates):
           `payment_status_changed` (transfers & red packets), `voice_note_finished` (streaming voice finalization),
           and `chat_history_expanded` (49/40 -> 49/19 big XML expansion).
+        - v4.17.0 (#1545) `security_checked`: WeChat `<sysmsg type="secmsg">` safety check saved on `msg["security"]`.
+          Benign `foldReduce` / `blockRange` hints are ignored so rendered PNG link cards keep their captions/buttons;
+          actionable risk flags (`riskFileFlag` / `riskWarningUrl`) surface a dedicated warning once.
         """
         message_id = data.get("messageId")
         if not message_id:
@@ -4228,11 +4372,66 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
             return
         if msg.get("recall"):
             self._failed_voice_msgs.pop(message_id, None)
+            self._security_notified_msgs.pop(str(message_id), None)
             return
         thread_id = msg.get("threadId") or data.get("threadId") or ""
         if thread_id and thread_id in self._pending_group_msgs:
             await self._refresh_pending_group_msg(thread_id, msg)
         t = msg.get("type")
+        if change == "security_checked":
+            sec_notice = format_wx_security_notice(msg.get("security"))
+            if not sec_notice or not thread_id:
+                return
+            mid_str = str(message_id)
+            if self._security_notified_msgs.get(mid_str) == sec_notice:
+                return
+            if self._is_user_outgoing(msg) and msg.get("serverId") and self.store.is_sent(thread_id, msg["serverId"]):
+                return
+            dest = self._dest_for_thread(thread_id)
+            hit = self.store.tg_msgs_for_wx(
+                thread_id, message_id, msg.get("serverId"), tg_chat=dest[0] if dest else None,
+            )
+            if not hit:
+                return
+            chat_id, msg_ids = hit
+            is_plain_editable = (
+                (t == TEXT or (t == APP and msg.get("appMessageType") == APP_QUOTE))
+                and not _is_link_card(msg)
+            )
+            if is_plain_editable:
+                try:
+                    thread = await self.wx.thread(thread_id)
+                except WeChatError:
+                    thread = {"id": thread_id, "kind": "group" if is_group_id(thread_id) else "direct"}
+                header = await self._msg_header(thread, msg)
+                _, prefix = await self._resolve_quote(chat_id, msg)
+                edited_text = f"{(header + prefix + self._body(msg)).rstrip(chr(10))}\n{sec_notice}"
+                parts_sec = [p for p in _chunks(edited_text) if tghtml.has_renderable_text(p)]
+                if parts_sec and len(parts_sec) <= len(msg_ids):
+                    try:
+                        for target_mid, part in zip(msg_ids, parts_sec, strict=False):
+                            await self.bot.edit_message(
+                                chat_id, target_mid, part, parse_mode="html", link_preview=False,
+                            )
+                        self._note_security_notified(mid_str, sec_notice)
+                        return
+                    except errors.MessageNotModifiedError:
+                        self._note_security_notified(mid_str, sec_notice)
+                        return
+                    except errors.RPCError as e:
+                        if _dead_chat(e) or _topic_gone(e) or is_transient_tg_error(e):
+                            raise
+                        log.info("Could not edit security notice onto %s/%s (%s); sending reply", chat_id, msg_ids, e)
+            reply_target = msg_ids[0] if msg_ids else self._topic_for(chat_id, thread_id)
+            sent_warn = await self.bot.send_message(
+                chat_id, sec_notice, parse_mode="html", reply_to=reply_target, silent=True, link_preview=False,
+            )
+            self._note_security_notified(mid_str, sec_notice)
+            if sent_warn is not None:
+                self._record_bridged_tg_msgs(
+                    chat_id, [sent_warn], thread_id, msg["id"], msg.get("serverId"),
+                )
+            return
         if t == VOICE:
             await self._on_wx_voice_updated(msg, data)
             return
@@ -4768,9 +4967,46 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
                 ref["partial"] = partial
         return ref
 
-    async def _send_wx_text_with_optional_quote(
+    @staticmethod
+    def _split_wx_text_bytes(wx_text: str, max_bytes: int = WX_MAX_TEXT_BYTES) -> list[str]:
+        """Split outbound WeChat text so every chunk stays within agent-wechat's 64 KiB UTF-8 limit."""
+        if not wx_text or len(wx_text.encode("utf-8")) <= max_bytes:
+            return [wx_text]
+        chunks: list[str] = []
+        cur_chars: list[str] = []
+        cur_bytes = 0
+        last_nl_idx = -1
+        for ch in wx_text:
+            ch_len = len(ch.encode("utf-8"))
+            if cur_bytes + ch_len > max_bytes and cur_chars:
+                if last_nl_idx >= 0 and last_nl_idx >= len(cur_chars) // 2:
+                    head = "".join(cur_chars[:last_nl_idx]).rstrip("\n")
+                    tail_chars = cur_chars[last_nl_idx + 1:]
+                    if head:
+                        chunks.append(head)
+                    cur_chars = tail_chars
+                    cur_bytes = sum(len(c.encode("utf-8")) for c in cur_chars)
+                else:
+                    chunks.append("".join(cur_chars))
+                    cur_chars = []
+                    cur_bytes = 0
+                last_nl_idx = -1
+                for i_c, existing_c in enumerate(cur_chars):
+                    if existing_c == "\n":
+                        last_nl_idx = i_c
+            cur_chars.append(ch)
+            cur_bytes += ch_len
+            if ch == "\n":
+                last_nl_idx = len(cur_chars) - 1
+        if cur_chars:
+            chunks.append("".join(cur_chars))
+        return [c for c in chunks if c] or [wx_text[:max_bytes // 4]]
+
+    async def _send_wx_text_single(
         self, thread_id: str, wx_text: str, key: str, quote_ref: dict | None, mentions: dict | None,
     ) -> dict:
+        if is_clawbot_id(thread_id):
+            quote_ref = None
         if not quote_ref:
             return await self.wx.send_text(thread_id, wx_text, key, mentions=mentions)
         attempts: list[tuple[dict | None, str]] = [(quote_ref, key)]
@@ -4806,6 +5042,21 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
             return result
         return await self.wx.send_text(thread_id, wx_text, key + "-plain", mentions=mentions)
 
+    async def _send_wx_text_with_optional_quote(
+        self, thread_id: str, wx_text: str, key: str, quote_ref: dict | None, mentions: dict | None,
+    ) -> dict:
+        parts = self._split_wx_text_bytes(wx_text)
+        if len(parts) <= 1:
+            return await self._send_wx_text_single(thread_id, wx_text, key, quote_ref, mentions)
+        last_res: dict = {}
+        for i, part in enumerate(parts):
+            part_key = key if i == 0 else f"{key}-p{i}"
+            part_quote = quote_ref if i == 0 else None
+            last_res = await self._send_wx_text_single(thread_id, part, part_key, part_quote, None)
+            if last_res.get("state") not in SEND_OK:
+                return last_res
+        return last_res
+
     async def _send_wx_media_with_optional_quote(
         self,
         thread_id: str,
@@ -4819,6 +5070,8 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
         Returns `(result, quote_handled)` where `quote_handled` is True when the media send attempted
         the quote (so any accompanying caption should not re-quote the same target).
         """
+        if is_clawbot_id(thread_id):
+            quote_ref = None
         if not (quote_ref and kind in QUOTED_MEDIA_SEND_KINDS):
             if kind == "sticker":
                 return await self.wx.send_sticker(thread_id, media, key), False
@@ -4912,7 +5165,8 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
 
     async def _send_tg_to_wx(self, chat_id: int, thread_id: str, msg, *, tg_side: str) -> None:
         text = msg.message or ""
-        quote_ref = await self._resolve_tg_reply_quote_ref(chat_id, thread_id, msg, tg_side=tg_side)
+        is_clawbot = is_clawbot_id(thread_id)
+        quote_ref = None if is_clawbot else await self._resolve_tg_reply_quote_ref(chat_id, thread_id, msg, tg_side=tg_side)
 
         dice_text = _dice_text(msg.media)
         if dice_text and not text:
@@ -4933,7 +5187,12 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
             result = None
             tg_loc = _extract_tg_location(msg.media) if has_send_media else None
             if tg_loc is not None:
-                if isinstance(tg_loc, str):
+                if is_clawbot:
+                    await self._report(
+                        chat_id, await self._bot_reply_id(chat_id, msg.id),
+                        f"{fail_prefix}{MEDIA_REASONS['clawbot_send_unsupported']}",
+                    )
+                elif isinstance(tg_loc, str):
                     await self._report(chat_id, await self._bot_reply_id(chat_id, msg.id), f"{fail_prefix}{tg_loc}")
                 else:
                     lat, lon, loc_name, loc_addr = tg_loc
@@ -4959,7 +5218,7 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
                     self._record_send(chat_id, msg.id, thread_id, result, tg_msg_obj=msg)
             elif has_send_media:
                 t_m0 = time.monotonic()
-                kind, media = await self._tg_media(msg)
+                kind, media = await self._tg_media(msg, thread_id=thread_id)
                 t_dl = time.monotonic() - t_m0
                 if kind is None:
                     await self._report(chat_id, await self._bot_reply_id(chat_id, msg.id), f"{fail_prefix}{media}")
@@ -5133,7 +5392,10 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
             log.info("Could not fetch the preview of wxgf sticker %s: %s", msg["id"], still)
         return still
 
-    async def _tg_media(self, msg) -> tuple[str | None, Media | str]:
+    async def _tg_media(self, msg, *, thread_id: str = "") -> tuple[str | None, Media | str]:
+        is_clawbot = is_clawbot_id(thread_id)
+        if is_clawbot and msg.sticker:
+            return None, MEDIA_REASONS["clawbot_send_unsupported"]
         f = msg.file
         size = f.size if f else 0
         if size and size > self.max_media:
@@ -5144,6 +5406,8 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
                 f"文件太大（{size / 1048576:.1f} MB），超过 Telegram Bot API 的 {bot_dl_limit // 1048576} MB 下载上限"
                 "（如需收发大文件可补充配置 TG_API_ID 和 TG_API_HASH）"
             )
+        if is_clawbot and size > CLAWBOT_MAX_FILE_BYTES and not (msg.video or msg.video_note or msg.gif):
+            return None, f"文件太大（{size / 1048576:.1f} MB），超过微信 ClawBot 会话的 25 MB 上限"
         mime = (f.mime_type if f and f.mime_type else "application/octet-stream").lower()
         raw_name = f.name if f and f.name else None
         raw_ext = (getattr(f, "ext", None) or "").lower()
@@ -5221,28 +5485,33 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
         if msg.gif:
             if mime in ("application/octet-stream", "") or not mime.startswith(("image/", "video/")):
                 mime = {".gif": "image/gif", ".mp4": "video/mp4", ".webm": "video/webm"}.get(ext, mime)
-            try:
-                if media_path is not None:
-                    if "path" in inspect.signature(stickers.gif_to_wechat_sticker).parameters:
-                        converted = await stickers.gif_to_wechat_sticker(b"", mime, cache=cache, path=media_path)
+            if not is_clawbot:
+                try:
+                    if media_path is not None:
+                        if "path" in inspect.signature(stickers.gif_to_wechat_sticker).parameters:
+                            converted = await stickers.gif_to_wechat_sticker(b"", mime, cache=cache, path=media_path)
+                        else:
+                            gif_bytes = await asyncio.to_thread(_read_file_bytes, media_path)
+                            converted = await stickers.gif_to_wechat_sticker(gif_bytes, mime, cache=cache)
                     else:
-                        gif_bytes = await asyncio.to_thread(_read_file_bytes, media_path)
-                        converted = await stickers.gif_to_wechat_sticker(gif_bytes, mime, cache=cache)
-                else:
-                    converted = await stickers.gif_to_wechat_sticker(data, mime, cache=cache)
-            except BaseException:
-                if media_path is not None:
-                    shutil.rmtree(os.path.dirname(media_path), ignore_errors=True)
-                raise
-            if not isinstance(converted, str):
-                if media_path is not None:
-                    shutil.rmtree(os.path.dirname(media_path), ignore_errors=True)
-                _, out = converted
-                out_mime, out_name = stickers.wechat_sticker_media_info(out)
-                return "sticker", Media(out, out_mime, out_name)
-            log.info("Telegram GIF -> WeChat sticker failed (%s); falling back to %s",
-                     converted, "file" if mime == "image/gif" else "video")
+                        converted = await stickers.gif_to_wechat_sticker(data, mime, cache=cache)
+                except BaseException:
+                    if media_path is not None:
+                        shutil.rmtree(os.path.dirname(media_path), ignore_errors=True)
+                    raise
+                if not isinstance(converted, str):
+                    if media_path is not None:
+                        shutil.rmtree(os.path.dirname(media_path), ignore_errors=True)
+                    _, out = converted
+                    out_mime, out_name = stickers.wechat_sticker_media_info(out)
+                    return "sticker", Media(out, out_mime, out_name)
+                log.info("Telegram GIF -> WeChat sticker failed (%s); falling back to %s",
+                         converted, "file" if mime == "image/gif" else "video")
             if mime == "image/gif":
+                if is_clawbot and actual_size > CLAWBOT_MAX_FILE_BYTES:
+                    if media_path is not None:
+                        shutil.rmtree(os.path.dirname(media_path), ignore_errors=True)
+                    return None, f"文件太大（{actual_size / 1048576:.1f} MB），超过微信 ClawBot 会话的 25 MB 上限"
                 return "file", Media(
                     data, mime, name if name.endswith(".gif") else "animation.gif", path=media_path,
                 )
@@ -5252,11 +5521,18 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
             if img := await asyncio.to_thread(_image_from_file, data, mime, name, ext, path=media_path):
                 if media_path is not None and img.path != media_path:
                     shutil.rmtree(os.path.dirname(media_path), ignore_errors=True)
+                if is_clawbot and img.size > CLAWBOT_MAX_FILE_BYTES:
+                    img.close()
+                    return None, f"图片太大（{img.size / 1048576:.1f} MB），超过微信 ClawBot 会话的 25 MB 上限"
                 return "image", img
         except BaseException:
             if media_path is not None:
                 shutil.rmtree(os.path.dirname(media_path), ignore_errors=True)
             raise
+        if is_clawbot and actual_size > CLAWBOT_MAX_FILE_BYTES:
+            if media_path is not None:
+                shutil.rmtree(os.path.dirname(media_path), ignore_errors=True)
+            return None, f"文件太大（{actual_size / 1048576:.1f} MB），超过微信 ClawBot 会话的 25 MB 上限"
         return "file", Media(data, mime, name, path=media_path)
 
     @staticmethod

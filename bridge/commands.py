@@ -1508,7 +1508,7 @@ class CommandsMixin:
         if not self.wx_ready:
             await say("🔐 微信尚未登录，登录后再发送拍一拍。")
             return
-        if _is_official_account(thread_id) or thread_id in _PAT_SYSTEM_THREADS:
+        if _is_official_account(thread_id) or thread_id.endswith("@weclaw") or thread_id in _PAT_SYSTEM_THREADS:
             await say("⚠️ 当前会话不支持拍一拍。")
             return
 

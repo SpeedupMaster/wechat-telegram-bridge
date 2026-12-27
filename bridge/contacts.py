@@ -894,14 +894,15 @@ class ContactsMixin:
         if note:
             lines += ["", note]
         extra_row: list = []
-        if relation != "non_contact" and version and not _is_openim(wx_id):
+        is_clawbot = wx_id.endswith("@weclaw")
+        if relation != "non_contact" and version and not _is_openim(wx_id) and not is_clawbot:
             extra_row.append(Button.inline("🏷 编辑标签", self._make_ui_token({"action": "lb_open", "wx_id": wx_id})))
-        if relation != "non_contact" and (wa := getattr(self, "web_app", None)) is not None:
+        if relation != "non_contact" and not is_clawbot and (wa := getattr(self, "web_app", None)) is not None:
             extra_row.append(Button.url("📸 朋友圈", wa.moments_link(author=wx_id)))
         if extra_row:
             buttons.append(extra_row)
         self_id = str(getattr(self, "_self_wxid", "") or "").strip()
-        if relation == "friend" and version and (not self_id or wx_id != self_id):
+        if relation == "friend" and version and not is_clawbot and (not self_id or wx_id != self_id):
             star_btn = Button.inline(
                 "☆ 取消星标" if starred else "⭐ 设为星标",
                 self._make_ui_token({"action": "ct_star", "wx_id": wx_id, "starred": not starred}),

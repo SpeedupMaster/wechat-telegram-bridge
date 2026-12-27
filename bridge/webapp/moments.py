@@ -352,7 +352,7 @@ def _is_ordinary_wx_user(uid: str) -> bool:
         return False
     if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in uid):
         return False
-    if is_group_id(uid) or _is_openim(uid) or _is_official_account(uid) or uid in _CARD_SYSTEM_IDS:
+    if is_group_id(uid) or _is_openim(uid) or uid.endswith("@weclaw") or _is_official_account(uid) or uid in _CARD_SYSTEM_IDS:
         return False
     return True
 

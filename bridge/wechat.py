@@ -237,12 +237,52 @@ def can_forward_message(msg: dict | None) -> bool:
     return False
 
 
+CLAWBOT_MAX_FILE_BYTES = 25 * 1024 * 1024
+WX_MAX_TEXT_BYTES = 64 * 1024
+
+
+def is_clawbot_id(wx_id: str | None) -> bool:
+    """True for WeChat ClawBot chat IDs (`…@weclaw`, agent-wechat >= 4.18.0 #1558)."""
+    return bool(wx_id) and wx_id.endswith("@weclaw")
+
+
 def can_combine_message(msg: dict | None) -> bool:
     """True when `msg` can be included in a combine-and-forward (`49/19`) record."""
     if not can_forward_message(msg):
         return False
     # Contact cards (42 personal/OA, 67 customer support) can be forwarded one-by-one, never combined.
     return msg.get("type") not in (CONTACT_CARD, KEFU_CARD)
+
+
+def can_forward_to_clawbot(msg: dict | None) -> bool:
+    """True when `agent-wechat >= 4.18.0` supports separate-forwarding `msg` into a `*@weclaw` chat.
+
+    ClawBot accepts separate forwards of text (including quoted text stripped to text), images,
+    videos, and files with a known size <= 25 MiB (`MAX_ORDINARY_SOURCE_BYTES`).
+    """
+    if not can_forward_message(msg):
+        return False
+    t = msg.get("type")
+    if t in (TEXT, IMAGE, VIDEO):
+        return True
+    if t == APP:
+        sub = msg.get("appMessageType")
+        if sub == APP_QUOTE:
+            return True
+        if sub in APP_FILE_TYPES:
+            summary = msg.get("summary") if isinstance(msg.get("summary"), dict) else {}
+            raw_size = summary.get("size")
+            if isinstance(raw_size, int) and not isinstance(raw_size, bool) and raw_size > 0:
+                return raw_size <= CLAWBOT_MAX_FILE_BYTES
+            for asset in (msg.get("media") or []):
+                if not isinstance(asset, dict):
+                    continue
+                for k in ("advertisedByteLength", "byteLength"):
+                    val = asset.get(k)
+                    if isinstance(val, int) and not isinstance(val, bool) and val > 0:
+                        return val <= CLAWBOT_MAX_FILE_BYTES
+            return False
+    return False
 
 
 def is_wecom_group_id(wx_id: str | None) -> bool:
@@ -2413,11 +2453,13 @@ class WeChatClient:
             "standardSourceId": None, "thumbnailSourceId": None,
             "playSeconds": None, "durationMs": None,
         }
+        clawbot = is_clawbot_id(thread_id)
         if kind == "image":
             body["imageQuality"] = "original"
         if kind == "video":
-            body["videoQuality"] = "original"  # 720p playback copy plus the untouched original
-        if quote_ref:
+            # ClawBot chats reject original-quality video (`clawbot_send_unsupported`); send normal playback copy.
+            body["videoQuality"] = "normal" if clawbot else "original"
+        if quote_ref and not clawbot:
             body["quote"] = quote_ref
         t1 = time.monotonic()
         job = await self._req("POST", self._a("sends"), json=body, headers={"Idempotency-Key": key},
