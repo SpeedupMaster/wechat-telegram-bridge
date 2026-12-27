@@ -2472,15 +2472,23 @@ def _extract_oa_article_items(summary: dict) -> list[dict]:
     return out
 
 
-def format_oa_cover_caption(title: str | None, description: str | None = None) -> str:
+def format_oa_cover_caption(
+    title: str | None,
+    description: str | None = None,
+    *,
+    source_name: str | None = None,
+) -> str:
     """Format Telegram-native HTML caption for an Official Account push sent with its raw cover photo."""
     clean_title = " ".join(_normalize_wx_text(title).split()).strip()
     clean_desc = " ".join(_normalize_wx_text(description).split()).strip()
+    clean_src = " ".join(_normalize_wx_text(source_name).split()).strip()
     lines: list[str] = []
     if clean_title:
         lines.append(f"<b>{_esc(clean_title)}</b>")
     if clean_desc and clean_desc != clean_title:
         lines.append(_esc(clean_desc))
+    if clean_src and clean_src not in (clean_title, clean_desc):
+        lines.append(f"<i>{_esc(clean_src)}</i>")
     return "\n".join(lines)
 
 

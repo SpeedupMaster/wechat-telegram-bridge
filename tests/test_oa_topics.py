@@ -535,6 +535,7 @@ class OfficialAccountConfigAndIsolationTests(unittest.IsolatedAsyncioTestCase):
         )
         with (
             mock.patch.object(self.b.wx, "official_accounts_feed", new=mock.AsyncMock(return_value={"items": []})),
+            mock.patch.object(self.b, "_fetch_oa_article_cover_url", new=mock.AsyncMock(return_value="")),
             mock.patch.object(self.b.wx, "download_link_thumbnail", new=mock.AsyncMock(return_value=small_square_thumb)),
             mock.patch("bridge.cards.render_link_card", return_value=_make_img(800, 220, (255, 255, 255))) as mock_sq_fb,
         ):
@@ -543,26 +544,84 @@ class OfficialAccountConfigAndIsolationTests(unittest.IsolatedAsyncioTestCase):
         sent4 = self.b.bot.sent[-1]
         self.assertEqual(getattr(sent4.file, "name", ""), "link-card.png")
 
-        # 4) Ordinary 1-on-1 forwarded article link stays on compact render_link_card
+        # 4) Forwarded WeChat Official Account article in an ordinary 1-on-1 chat ALSO resolves official
+        #    cover via article HTML metadata and sends raw cover photo + native caption (with source label).
         self.daemon.add_message(
-            "friend_link_1",
+            "friend_oa_1",
             "wxid_friend",
-            "[Link] 朋友转发的文章",
+            "[Link] 朋友转发的公众号文章",
             type_=APP,
             appMessageType=5,
             link={
-                "title": "朋友转发的文章",
-                "description": "随便看看",
-                "url": "https://mp.weixin.qq.com/s/friend-share",
+                "title": "朋友转发的公众号文章",
+                "description": "值得一看",
+                "url": "https://mp.weixin.qq.com/s/friend-share-oa",
+                "sourceName": "量子位",
             },
         )
         with (
+            mock.patch.object(
+                self.b,
+                "_fetch_oa_article_cover_url",
+                new=mock.AsyncMock(return_value="https://mmbiz.qpic.cn/sz_mmbiz_jpg/friend-oa/0?wx_fmt=jpeg"),
+            ) as mock_meta,
+            mock.patch.object(
+                self.b,
+                "_fetch_oa_cover_bytes",
+                new=mock.AsyncMock(return_value=wide_official_jpg),
+            ) as mock_cov,
+            mock.patch("bridge.cards.render_link_card") as mock_compact_unused,
+        ):
+            await self.event("friend_oa_1", "wxid_friend")
+            mock_meta.assert_awaited_once_with("https://mp.weixin.qq.com/s/friend-share-oa")
+            mock_cov.assert_awaited_once_with(
+                "https://mmbiz.qpic.cn/sz_mmbiz_jpg/friend-oa/0?wx_fmt=jpeg",
+                referer="https://mp.weixin.qq.com/s/friend-share-oa",
+            )
+            mock_compact_unused.assert_not_called()
+        sent_friend_oa = self.b.bot.sent[-1]
+        self.assertEqual(getattr(sent_friend_oa.file, "name", ""), "oa-cover.jpg")
+        self.assertEqual(sent_friend_oa.file.getvalue(), wide_official_jpg)
+        cap_foa = sent_friend_oa.kwargs.get("caption") or ""
+        self.assertIn("<b>朋友转发的公众号文章</b>", cap_foa)
+        self.assertIn("值得一看", cap_foa)
+        self.assertIn("<i>量子位</i>", cap_foa)
+
+        # 5) Ordinary non-OA link and Mini Program card in 1-on-1 chat stay on compact render_link_card
+        self.daemon.add_message(
+            "friend_link_1",
+            "wxid_friend",
+            "[Link] GitHub Repo",
+            type_=APP,
+            appMessageType=5,
+            link={
+                "title": "GitHub Repo",
+                "description": "Code repository",
+                "url": "https://github.com/octocat/Hello-World",
+            },
+        )
+        self.daemon.add_message(
+            "friend_mp_1",
+            "wxid_friend",
+            "[Mini Program] 瑞幸咖啡",
+            type_=APP,
+            appMessageType=36,
+            link={
+                "title": "瑞幸咖啡",
+                "description": "点单",
+                "url": "https://mp.weixin.qq.com/mp/waerrpage?appid=wx112233",
+            },
+            summary={"kind": "mini_program", "title": "瑞幸咖啡"},
+        )
+        with (
+            mock.patch.object(self.b, "_fetch_oa_article_cover_url") as mock_meta_unused,
             mock.patch("bridge.cards.render_link_card", return_value=_make_img(800, 220, (255, 255, 255))) as mock_compact,
         ):
             await self.event("friend_link_1", "wxid_friend")
-            mock_compact.assert_called_once()
-        sent_friend = self.b.bot.sent[-1]
-        self.assertEqual(getattr(sent_friend.file, "name", ""), "link-card.png")
+            await self.event("friend_mp_1", "wxid_friend")
+            mock_meta_unused.assert_not_called()
+            self.assertEqual(mock_compact.call_count, 2)
+        self.assertEqual(getattr(self.b.bot.sent[-1].file, "name", ""), "link-card.png")
 
 
 if __name__ == "__main__":

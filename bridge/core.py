@@ -17,7 +17,7 @@ from collections import OrderedDict, defaultdict
 from contextvars import ContextVar
 from datetime import datetime
 from typing import TYPE_CHECKING
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlsplit
 
 import httpx
 from telethon import Button, TelegramClient, errors, events, functions, types, utils
@@ -2654,6 +2654,51 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
                     return cov
         return ""
 
+    @staticmethod
+    def _is_oa_article_url(url: str) -> bool:
+        """Return True for WeChat Official Account article URLs (`mp.weixin.qq.com`, excluding Mini Program fallback)."""
+        if not url:
+            return False
+        try:
+            parts = urlsplit(url.strip())
+        except ValueError:
+            return False
+        if parts.scheme.lower() not in ("http", "https"):
+            return False
+        host = (parts.hostname or "").lower().rstrip(".")
+        if host != "mp.weixin.qq.com" and not host.endswith(".mp.weixin.qq.com"):
+            return False
+        path = (parts.path or "").lower()
+        if path.startswith("/mp/waerrpage"):
+            return False
+        return True
+
+    async def _fetch_oa_article_cover_url(self, article_url: str) -> str:
+        """Extract official `og:image` / `msg_cdn_url` cover URL from an `mp.weixin.qq.com` article page."""
+        from .webapp.moments import _extract_html_link_meta, _fetch_public_bytes, _safe_http_url
+
+        clean_url = _safe_http_url(article_url)
+        if not clean_url or not self._is_oa_article_url(clean_url):
+            return ""
+        if clean_url.lower().startswith("http://"):
+            clean_url = "https://" + clean_url[7:]
+        try:
+            body, ct, final_url = await asyncio.wait_for(
+                _fetch_public_bytes(
+                    clean_url,
+                    max_bytes=512 * 1024,
+                    accept="text/html,application/xhtml+xml,*/*;q=0.8",
+                ),
+                timeout=6.0,
+            )
+        except Exception as e:
+            log.debug("Failed to fetch OA article HTML metadata %s: %s", clean_url, e)
+            return ""
+        if not body or (ct and "html" not in ct and "xml" not in ct and "text/" not in ct):
+            return ""
+        meta = _extract_html_link_meta(body.decode("utf-8", errors="replace"), final_url)
+        return str(meta.get("coverUrl") or "").strip()
+
     async def _fetch_oa_cover_bytes(self, cover_url: str, *, referer: str = "") -> bytes | None:
         """Safely fetch an Official Account article cover image (SSRF-checked, bounded, never blocks delivery)."""
         from .webapp.directory import _OA_COVER_MAX_BYTES, _sniff_oa_cover_mime
@@ -2689,9 +2734,13 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
         *,
         is_native_link: bool,
     ) -> tuple[bytes | None, bool]:
-        """Return `(cover_bytes, from_official_url)` for an Official Account push card."""
+        """Return `(cover_bytes, from_official_url)` for an Official Account push or forwarded OA article."""
         cover_url = self._extract_oa_cover_url(summary, link, raw_link_url)
-        if not cover_url and hasattr(self.wx, "official_accounts_feed"):
+        is_oa_thread_push = (
+            (isinstance(summary, dict) and summary.get("kind") == "official_account_articles")
+            or self._is_oa(thread)
+        )
+        if not cover_url and is_oa_thread_push and hasattr(self.wx, "official_accounts_feed"):
             aid = str(
                 (summary.get("accountId") if isinstance(summary, dict) else "")
                 or (thread.get("id") if isinstance(thread, dict) else "")
@@ -2734,6 +2783,8 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
                                         break
                             if cover_url:
                                 break
+        if not cover_url and self._is_oa_article_url(raw_link_url):
+            cover_url = await self._fetch_oa_article_cover_url(raw_link_url)
         if cover_url:
             official_bytes = await self._fetch_oa_cover_bytes(cover_url, referer=raw_link_url)
             if official_bytes:
@@ -2884,9 +2935,9 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
                 is_oa_article_push = (
                     (isinstance(summary, dict) and summary.get("kind") == "official_account_articles")
                     or (
-                        self._is_oa(thread)
-                        and link_app_type not in (33, 36)
+                        link_app_type not in (33, 36)
                         and summary.get("kind") != "mini_program"
+                        and (self._is_oa(thread) or self._is_oa_article_url(raw_link_url))
                     )
                 )
                 if is_oa_article_push:
@@ -3542,7 +3593,15 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
                         mp_meta_tail = format_mini_program_meta(msg.get("miniProgram"))
                         is_oa_cover_photo = send_media.filename in ("oa-cover.jpg", "oa-cover.png")
                         if is_oa_cover_photo:
-                            oa_cover_cap = format_oa_cover_caption(link.get("title"), _music_summary_desc(link))
+                            fwd_oa_source = (
+                                str(link.get("sourceName") or "").strip()
+                                if not self._is_oa(thread) else ""
+                            )
+                            oa_cover_cap = format_oa_cover_caption(
+                                link.get("title"),
+                                _music_summary_desc(link),
+                                source_name=fwd_oa_source,
+                            )
                             head_block = "\n".join(p for p in (link_note.rstrip("\n"), oa_cover_cap) if p)
                             tail_block = "\n".join(p for p in (oa_secondary_tail, mp_meta_tail) if p)
                             extra_cap = "\n\n".join(p for p in (head_block, tail_block) if p)
