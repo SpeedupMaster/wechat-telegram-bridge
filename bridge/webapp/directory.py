@@ -2891,8 +2891,10 @@ class DirectoryWebMixin:
             b_kind = str(btn.get("kind") or "other").strip()
             b_url = str(btn.get("url") or "").strip()
             b_name = str(btn.get("name") or "").strip()
+            raw_id = btn.get("id")
+            b_id = "" if raw_id is None else str(raw_id).strip()
             item: dict = {
-                "id": str(btn.get("id") or "").strip(),
+                "id": b_id,
                 "name": b_name,
                 "nameRendered": replace_wx_emojis(b_name),
                 "kind": b_kind,

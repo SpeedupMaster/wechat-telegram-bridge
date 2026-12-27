@@ -5724,15 +5724,36 @@
     }
   }
 
+  function openExternalWebUrl(url) {
+    var u = String(url || '').trim();
+    if (!u || !/^https?:\/\//i.test(u)) return;
+    if (/^http:\/\/mp\.weixin\.qq\.com\//i.test(u)) u = 'https://' + u.slice(7);
+    if (inTg && /^https:\/\/t\.me(\/|$)/i.test(u)) {
+      var p = u.slice('https://t.me'.length) || '/';
+      if (postTg('web_app_open_tg_link', {path_full: p})) return;
+    }
+    if (inTg && postTg('web_app_open_link', {url: u})) return;
+    window.open(u, '_blank', 'noopener,noreferrer');
+  }
+
   function openReaderOrUrl(readerUrl, rawUrl) {
-    if (readerUrl) {
-      saveReturnState();
-      pushCrossPageBack();
-      window.location.href = readerUrl + (inTg ? location.hash : '');
+    var r = String(readerUrl || '').trim();
+    if (r) {
+      if (inTg && /^https:\/\/t\.me(\/|$)/i.test(r)) {
+        var rp = r.slice('https://t.me'.length) || '/';
+        if (postTg('web_app_open_tg_link', {path_full: rp})) return;
+      }
+      if (r.charAt(0) === '/' && r.charAt(1) !== '/') {
+        saveReturnState();
+        pushCrossPageBack();
+        window.location.href = r + (inTg ? location.hash : '');
+        return;
+      }
+      openExternalWebUrl(inTg ? r : (rawUrl || r));
       return;
     }
     if (rawUrl) {
-      openExternalTgLink(rawUrl);
+      openExternalWebUrl(rawUrl);
     }
   }
 
@@ -5808,14 +5829,21 @@
   }
 
   async function triggerOaMenuItem(uid, btn) {
-    if (!uid || !btn || state.busyAction) return;
+    if (!uid || !btn) return;
+    if (state.busyAction) {
+      showToast('正在处理上一条菜单指令，请稍候…');
+      return;
+    }
     haptic('light');
-    if (btn.kind === 'view' && (btn.readerUrl || btn.url)) {
+    if ((btn.kind === 'view' || !btn.kind) && (btn.readerUrl || btn.url)) {
       openReaderOrUrl(btn.readerUrl, btn.url);
       return;
     }
-    if (btn.kind === 'click' && btn.id && btn.key) {
+    var hasId = btn.id !== '' && btn.id !== null && btn.id !== undefined;
+    if (btn.kind === 'click' && hasId && btn.key) {
+      var label = btn.nameRendered || btn.name || '菜单';
       state.busyAction = true;
+      showToast('正在触发「' + label + '」…');
       try {
         var res = await apiCall({
           action: 'oa_menu_click',
@@ -5823,7 +5851,7 @@
           buttonId: btn.id,
           key: btn.key
         });
-        showToast(res.message || '已触发菜单指令');
+        showToast(res.message || ('已触发「' + label + '」，回复将同步到对应会话'));
       } catch (e) {
         showToast(e.message || '触发菜单失败');
       } finally {
@@ -5835,8 +5863,10 @@
       showToast('小程序菜单项请在微信客户端中打开');
       return;
     }
-    if (btn.url) {
+    if (btn.readerUrl || btn.url) {
       openReaderOrUrl(btn.readerUrl, btn.url);
+    } else if (btn.kind === 'click') {
+      showToast('该菜单项缺少触发参数，请点击右上角刷新菜单后重试');
     } else {
       showToast('暂不支持直接触发该菜单项');
     }
