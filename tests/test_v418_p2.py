@@ -376,6 +376,136 @@ class OfficialAccountsAndMeStatusWebTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(leg["status"])
         self.assertIn("profile", leg)
 
+    async def test_me_status_english_daemon_catalog_localized_to_official_wechat_zh(self):
+        url = f"{self.base}/me/self/data"
+        self.daemon.own_status_icon_groups = [
+            {
+                "id": "g_feelings",
+                "name": "Feelings",
+                "icons": [
+                    {"id": "1000", "label": "Happy"},
+                    {"id": "1001", "label": "Broken"},
+                    {"id": "1002", "label": "Luck Come to Me"},
+                    {"id": "1003", "label": "We Got This"},
+                    {"id": "1004", "label": "Exhausted"},
+                    {"id": "1005", "label": "Zoning Out"},
+                    {"id": "1006", "label": "Fighting"},
+                    {"id": "1007", "label": "Low Mood"},
+                    {"id": "1008", "label": "Thinking"},
+                    {"id": "1009", "label": "Energetic"},
+                    {"id": "1010", "label": "bot"},
+                ],
+            },
+            {
+                "id": "g_work",
+                "name": "Work & Study",
+                "icons": [
+                    {"id": "1021", "label": "Working"},
+                    {"id": "1022", "label": "Studying"},
+                    {"id": "1023", "label": "Busy"},
+                    {"id": "1024", "label": "Slacking"},
+                    {"id": "1025", "label": "Business Trip"},
+                    {"id": "1026", "label": "Heading Home"},
+                    {"id": "1027", "label": "Do Not Disturb"},
+                ],
+            },
+            {
+                "id": "g_act",
+                "name": "Activities",
+                "icons": [
+                    {"id": "1050", "label": "Hanging Out"},
+                    {"id": "1051", "label": "Check-in"},
+                    {"id": "1052", "label": "Working Out"},
+                    {"id": "1053", "label": "Coffee"},
+                    {"id": "1054", "label": "Milk Tea"},
+                    {"id": "1055", "label": "Eating"},
+                    {"id": "1056", "label": "Parenting"},
+                    {"id": "1057", "label": "Saving the World"},
+                    {"id": "1058", "label": "Selfie"},
+                ],
+            },
+            {
+                "id": "g_breaks",
+                "name": "Breaks",
+                "icons": [
+                    {"id": "1060", "label": "Meditating"},
+                    {"id": "1061", "label": "Staying Home"},
+                    {"id": "1062", "label": "Sleeping"},
+                    {"id": "1063", "label": "Petting Cat"},
+                    {"id": "1064", "label": "Walking Dog"},
+                    {"id": "1065", "label": "Gaming"},
+                    {"id": "1066", "label": "Listening to Music"},
+                ],
+            },
+            {
+                "id": "g_more",
+                "name": "More",
+                "icons": [
+                    {"id": "userdefine", "label": "(Unknown)", "customLabelAllowed": True},
+                ],
+            },
+        ]
+        self.daemon.own_status_data = {
+            "statusId": "st_en_1",
+            "iconId": "1002",
+            "iconLabel": "Luck Come to Me",
+            "text": "好运来",
+            "visibility": {"kind": "everyone"},
+        }
+
+        async with self.http.post(url, json={"initData": self.init_data}) as r:
+            self.assertEqual(r.status, 200)
+            init_res = await r.json()
+        self.assertEqual(init_res["status"]["iconLabel"], "求锦鲤")
+        self.assertEqual(init_res["status"]["iconKey"], "koi")
+        ticket = init_res["ticket"]
+
+        async with self.http.post(url, json={"ticket": ticket, "action": "status_icons"}) as r:
+            self.assertEqual(r.status, 200)
+            cat = await r.json()
+
+        groups = cat["groups"]
+        self.assertEqual(
+            [g["name"] for g in groups],
+            ["心情想法", "工作学习", "活动", "休息", "更多"],
+        )
+        self.assertEqual(
+            [ic["label"] for ic in groups[0]["icons"]],
+            ["美滋滋", "裂开", "求锦鲤", "等天晴", "疲惫", "发呆", "冲", "emo", "胡思乱想", "元气满满", "bot"],
+        )
+        self.assertEqual(
+            [ic["label"] for ic in groups[1]["icons"]],
+            ["搬砖", "沉迷学习", "忙", "摸鱼", "出差", "飞奔回家", "勿扰模式"],
+        )
+        self.assertEqual(
+            [ic["label"] for ic in groups[2]["icons"]],
+            ["浪", "打卡", "运动", "喝咖啡", "喝奶茶", "干饭", "带娃", "拯救世界", "自拍"],
+        )
+        self.assertEqual(
+            [ic["label"] for ic in groups[3]["icons"]],
+            ["闭关", "宅", "睡觉", "吸猫", "遛狗", "玩游戏", "听歌"],
+        )
+        self.assertEqual(groups[4]["icons"][0]["label"], "(未知)")
+        # Original daemon icon IDs are never mutated
+        self.assertEqual(groups[0]["icons"][0]["id"], "1000")
+        self.assertEqual(groups[0]["icons"][0]["iconKey"], "happy")
+        self.assertEqual(groups[0]["icons"][2]["iconKey"], "koi")
+        self.assertEqual(groups[3]["icons"][3]["iconKey"], "cat")
+
+        # userdefine custom English label is preserved verbatim (not force-translated)
+        self.daemon.own_status_data = {
+            "statusId": "st_custom",
+            "iconId": "userdefine",
+            "iconLabel": "Happy Coding",
+            "text": "",
+            "visibility": {"kind": "everyone"},
+        }
+        async with self.http.post(url, json={"ticket": ticket}) as r:
+            self.assertEqual(r.status, 200)
+            cust = await r.json()
+        self.assertEqual(cust["status"]["iconLabel"], "Happy Coding")
+        self.assertEqual(cust["status"]["iconKey"], "custom")
+
     def test_directory_and_me_inline_js_syntax(self):
         node = shutil.which("node")
         if not node:
