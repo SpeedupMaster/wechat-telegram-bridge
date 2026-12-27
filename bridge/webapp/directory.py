@@ -34,8 +34,34 @@ from .auth import (
 )
 from .contacts import _CONTACT_CACHE_MAX
 from .media import cached_binary_response
+from .moments import _fetch_public_bytes, _safe_http_url
 
 log = logging.getLogger(__name__)
+
+_OA_COVER_MAX_BYTES = 4 * 1024 * 1024
+_OA_COVER_CACHE_MAX = 96
+_OA_COVER_CACHE_MAX_BYTES = 16 * 1024 * 1024
+_OA_COVER_CACHE_TTL = 1800.0
+_OA_COVER_URLS_MAX = 512
+_OA_COVER_CID_RE = re.compile(r"^[0-9a-f]{16}$")
+
+
+def _sniff_oa_cover_mime(raw: bytes, content_type: str) -> str:
+    """Return a safe raster image MIME type for an OA cover, or `""` when not a valid image."""
+    if not raw:
+        return ""
+    if raw.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if raw.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if raw[:6] in (b"GIF87a", b"GIF89a"):
+        return "image/gif"
+    if len(raw) >= 12 and raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
+        return "image/webp"
+    ct = (content_type or "").split(";", 1)[0].strip().lower()
+    if ct in ("image/jpeg", "image/jpg", "image/png", "image/webp", "image/gif", "image/avif"):
+        return "image/jpeg" if ct == "image/jpg" else ct
+    return ""
 
 _DIR_TABS = frozenset({"main", "requests", "chats_only", "groups", "new_group", "labels", "oa", "wecom", "blocked", "add"})
 _DIR_SYSTEM_IDS = frozenset(_CARD_SYSTEM_IDS | _SYSTEM_IDS | {"weixin", "qmessage", "tmessage"})
@@ -740,6 +766,96 @@ class DirectoryWebMixin:
         return self._append_avatar_ver(
             f"{self.prefix}/directory/{quote(eid)}/avatar/{quote(uid, safe='')}?ticket={quote(ticket, safe='')}",
             uid,
+        )
+
+    def _register_oa_cover_url(self, eid: str, raw_cover_url: str, ticket: str, *, referer: str = "") -> str:
+        """Register an external OA article cover URL for same-origin proxying under `img-src 'self'`."""
+        clean = _safe_http_url(raw_cover_url)
+        if not clean:
+            return ""
+        cid = _digest(clean)[:16]
+        ref = _safe_http_url(referer) if referer else ""
+        self._oa_cover_urls[cid] = (clean, ref)
+        self._oa_cover_urls.move_to_end(cid)
+        while len(self._oa_cover_urls) > _OA_COVER_URLS_MAX:
+            self._oa_cover_urls.popitem(last=False)
+        allowed = self._oa_cover_allowed.get(eid)
+        if allowed is None:
+            while len(self._oa_cover_allowed) >= 40:
+                self._oa_cover_allowed.popitem(last=False)
+            allowed = set()
+            self._oa_cover_allowed[eid] = allowed
+        else:
+            self._oa_cover_allowed.move_to_end(eid)
+        allowed.add(cid)
+        if len(allowed) > _OA_COVER_URLS_MAX:
+            self._oa_cover_allowed[eid] = set(list(allowed)[-(_OA_COVER_URLS_MAX // 2):])
+        return f"{self.prefix}/directory/{quote(eid)}/oa-cover/{cid}?ticket={quote(ticket, safe='')}"
+
+    async def _fetch_oa_cover_cached(self, cid: str, cover_url: str, referer: str) -> tuple[bytes, str] | None:
+        now = time.monotonic()
+        hit = self._oa_cover_cache.get(cid)
+        if hit is not None:
+            raw, mime, ts = hit
+            if now - ts < _OA_COVER_CACHE_TTL:
+                self._oa_cover_cache.move_to_end(cid)
+                return raw, mime
+            self._oa_cover_cache.pop(cid, None)
+            self._oa_cover_cache_bytes = max(0, self._oa_cover_cache_bytes - len(raw))
+
+        inflight = self._oa_cover_inflight.get(cid)
+        if inflight is None or inflight.done():
+            async def _do_fetch() -> tuple[bytes, str] | None:
+                try:
+                    raw, ct, _ = await _fetch_public_bytes(
+                        cover_url,
+                        max_bytes=_OA_COVER_MAX_BYTES,
+                        referer=referer,
+                        accept="image/avif,image/webp,image/*,*/*;q=0.5",
+                    )
+                except Exception as e:
+                    log.debug("Failed to fetch OA article cover %s: %s", cover_url, e)
+                    return None
+                mime = _sniff_oa_cover_mime(raw, ct)
+                if not mime:
+                    return None
+                self._oa_cover_cache[cid] = (raw, mime, time.monotonic())
+                self._oa_cover_cache.move_to_end(cid)
+                self._oa_cover_cache_bytes += len(raw)
+                while (
+                    len(self._oa_cover_cache) > _OA_COVER_CACHE_MAX
+                    or self._oa_cover_cache_bytes > _OA_COVER_CACHE_MAX_BYTES
+                ):
+                    _, (ev_raw, _, _) = self._oa_cover_cache.popitem(last=False)
+                    self._oa_cover_cache_bytes = max(0, self._oa_cover_cache_bytes - len(ev_raw))
+                return raw, mime
+
+            inflight = asyncio.create_task(_do_fetch())
+            self._oa_cover_inflight[cid] = inflight
+            inflight.add_done_callback(lambda t, k=cid: self._oa_cover_inflight.pop(k, None) if self._oa_cover_inflight.get(k) is t else None)
+        return await asyncio.shield(inflight)
+
+    async def _directory_oa_cover(self, request: web.Request) -> web.Response:
+        eid = request.match_info["eid"]
+        cid = request.match_info["cid"]
+        if self._resolve_directory_entry(eid) is None or not _OA_COVER_CID_RE.match(cid):
+            return web.Response(status=404, text="not found")
+        t = request.query.get("ticket", "")
+        if not verify_handoff_ticket(t, f"d:{eid}", self.bridge.cfg.telegram.bot_token):
+            return web.Response(status=403, text="forbidden")
+        allowed = self._oa_cover_allowed.get(eid)
+        if not allowed or cid not in allowed:
+            return web.Response(status=403, text="forbidden")
+        entry = self._oa_cover_urls.get(cid)
+        if not entry:
+            return web.Response(status=404, text="not found")
+        cover_url, referer = entry
+        got = await self._fetch_oa_cover_cached(cid, cover_url, referer)
+        if got is None:
+            return web.Response(status=404, text="not found")
+        raw, mime = got
+        return cached_binary_response(
+            request, raw, mime, cache_control="private, max-age=1800",
         )
 
     def _stable_directory_ticket(self, eid: str, incoming: str = "") -> str:
@@ -2719,6 +2835,11 @@ class DirectoryWebMixin:
                         a_title = str(art.get("title") or "").strip()
                         a_digest = str(art.get("digest") or "").strip()
                         reader_url = self.reader_page_url(a_url, back=True) if a_url else ""
+                        raw_cover = str(art.get("coverUrl") or "").strip()
+                        proxy_cover = (
+                            self._register_oa_cover_url(eid, raw_cover, ticket, referer=a_url)
+                            if raw_cover else ""
+                        )
                         articles_out.append({
                             "index": int(art.get("index") or 0),
                             "title": a_title,
@@ -2727,7 +2848,7 @@ class DirectoryWebMixin:
                             "digestRendered": replace_wx_emojis(a_digest) if a_digest else "",
                             "url": a_url,
                             "readerUrl": reader_url,
-                            "coverUrl": str(art.get("coverUrl") or "").strip(),
+                            "coverUrl": proxy_cover,
                             "publishedAt": str(art.get("publishedAt") or "").strip(),
                             "articleReadable": bool(art.get("articleReadable")),
                         })
