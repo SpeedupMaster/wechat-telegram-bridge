@@ -650,27 +650,29 @@ border-top-color:#fff;animation:spin .8s linear infinite}
         const vsLong = Math.max(vs.maxWidth || 640, vs.maxHeight || 480);
         const vsShort = Math.min(vs.maxWidth || 640, vs.maxHeight || 480);
         const limW = Math.min(vsLong, capLimW), limH = Math.min(vsShort, capLimH);
-        // Portrait mobile camera (e.g. 480x640 or 1080x1920) rotated 90 deg CCW becomes 640x480 or 1920x1080,
-        // fitting maxWidth x maxHeight at full resolution.
-        const boxW = (useH264 && vw < vh) ? Math.min(limW, limH) : limW;
-        const boxH = (useH264 && vw < vh) ? Math.max(limW, limH) : limH;
+        // Portrait mobile camera (e.g. 480x640 or 1080x1920) fits maxWidth x maxHeight long/short edges.
+        const boxW = (vw < vh) ? Math.min(limW, limH) : limW;
+        const boxH = (vw < vh) ? Math.max(limW, limH) : limH;
         const scale = Math.min(1, boxW / vw, boxH / vh);
         const w = Math.max(16, Math.round((vw * scale) / 2) * 2);
         const h = Math.max(16, Math.round((vh * scale) / 2) * 2);
         if (useH264) {
-          // Pre-rotate outgoing H.264 90 deg CCW and signal FLAG_ROTATE_90 (+90 deg CW) per agent-wechat #661
-          const encW = h, encH = w;
+          // Pre-rotate outgoing H.264 90 deg CCW (`FLAG_ROTATE_90`) unless Call Protocol v5+ asks for 0 deg upright frames (desktop peers).
+          const preRotate = vs.rotationDegrees !== 0;
+          const encW = preRotate ? h : w, encH = preRotate ? w : h;
           const steppedDown = h264EncCap.w < vsLong || h264EncCap.h < vsShort;
           const sizeKbps = Math.max(600, Math.min(3375, Math.round((w * h * 500) / (640 * 480))));
           const targetKbps = steppedDown ? Math.min(vs.bitrateKbps || sizeKbps, sizeKbps) : (vs.bitrateKbps || sizeKbps);
-          if (ensureH264Encoder(encW, encH, fps, targetKbps, true) && videoEncoder.encodeQueueSize <= 2) {
+          if (ensureH264Encoder(encW, encH, fps, targetKbps, preRotate) && videoEncoder.encodeQueueSize <= 2) {
             let vf = null;
             try {
               if (capCanvas.width !== encW || capCanvas.height !== encH) { capCanvas.width = encW; capCanvas.height = encH; }
               capCtx.save();
               capCtx.setTransform(1, 0, 0, 1, 0, 0);
-              capCtx.translate(0, encH);
-              capCtx.rotate(-Math.PI / 2);
+              if (preRotate) {
+                capCtx.translate(0, encH);
+                capCtx.rotate(-Math.PI / 2);
+              }
               capCtx.drawImage(vid, 0, 0, w, h);
               capCtx.restore();
               vf = new VideoFrame(capCanvas, {timestamp: Math.round(performance.now() * 1000)});

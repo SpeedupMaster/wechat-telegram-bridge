@@ -1636,6 +1636,45 @@ def _media_failure_text(msg: dict, reason: str) -> str:
     return f"[{_esc(label)}，无法获取：{_esc(why)}]"
 
 
+def extract_send_service_code(res: dict | None) -> int | None:
+    """Extract WeChat's raw numeric `serviceCode` from a send intent, media job, or operation (`>= 4.17.0`)."""
+    if not isinstance(res, dict):
+        return None
+    raw = res.get("serviceCode")
+    if isinstance(raw, int) and not isinstance(raw, bool):
+        return raw
+    res_obj = res.get("result")
+    if isinstance(res_obj, dict):
+        raw2 = res_obj.get("serviceCode")
+        if isinstance(raw2, int) and not isinstance(raw2, bool):
+            return raw2
+        for it in res_obj.get("items") or ():
+            if isinstance(it, dict):
+                sc = it.get("serviceCode")
+                if isinstance(sc, int) and not isinstance(sc, bool):
+                    return sc
+    return None
+
+
+def format_send_reason_display(res: dict | None, *, fallback_state: str = "failed") -> str:
+    """Format a failed WeChat send/media job reason with Chinese description and optional `serviceCode`."""
+    if not isinstance(res, dict):
+        zh = MEDIA_REASONS.get(fallback_state, fallback_state)
+        return f"{zh}（{fallback_state}）" if zh != fallback_state else fallback_state
+    err_obj = res.get("error") if isinstance(res.get("error"), dict) else {}
+    state = str(res.get("state") or fallback_state)
+    raw_reason = (
+        str(res.get("errorCode") or res.get("code") or res.get("reason") or err_obj.get("code") or state).strip()
+        or fallback_state
+    )
+    zh = MEDIA_REASONS.get(raw_reason, raw_reason)
+    base = f"{zh}（{raw_reason}）" if zh != raw_reason else raw_reason
+    sc = extract_send_service_code(res)
+    if sc is not None:
+        return f"{base}（微信错误码 {sc}）"
+    return base
+
+
 _CHAT_HISTORY_PREFIX = "[Chat History]"
 _CHAT_HISTORY_UNAVAILABLE = "[Chat History unavailable]"
 _CHAT_HISTORY_UNAVAILABLE_ZH = "<i>（合并转发聊天记录暂不可用，加载成功后将自动更新，也可在手机微信查看）</i>"

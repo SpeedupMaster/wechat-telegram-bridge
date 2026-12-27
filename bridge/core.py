@@ -104,6 +104,7 @@ from .formatting import (
     format_due_reminder_footer,
     format_help,
     format_oa_secondary_articles,
+    format_send_reason_display,
     format_start,  # noqa: F401
     format_translation_language_label,
     format_wx_body,
@@ -5262,10 +5263,7 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
             if result is not None:
                 state = result.get("state")
                 if state not in SEND_OK:
-                    err_obj = result.get("error") if isinstance(result.get("error"), dict) else {}
-                    raw_reason = str(result.get("errorCode") or result.get("reason") or err_obj.get("code") or state)
-                    reason_text = MEDIA_REASONS.get(raw_reason, raw_reason)
-                    reason_display = f"{reason_text}（{raw_reason}）" if reason_text != raw_reason else raw_reason
+                    reason_display = format_send_reason_display(result, fallback_state=str(state or "failed"))
                     hint = "（结果未知，请在手机上确认，不要重复发送）" if state == "needs_review" else ""
                     await self._report(chat_id, await self._bot_reply_id(chat_id, msg.id),
                                        f"{fail_prefix}{reason_display}{hint}")

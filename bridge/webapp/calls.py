@@ -451,7 +451,7 @@ class CallSession:
         max_h = int(fmt.get("maxHeight") or _SD_VIDEO_HEIGHT)
         raw_bitrate = fmt.get("bitrateKbps")
         bitrate = int(raw_bitrate) if raw_bitrate else _video_send_bitrate_kbps(max_w, max_h)
-        return {
+        state = {
             "id": self.video_send_track,
             "generation": self.video_send_gen,
             "codec": fmt.get("codec") or "jpeg",
@@ -462,6 +462,10 @@ class CallSession:
             "bitrateKbps": bitrate,
             "active": bool(self.video_send_active),
         }
+        rot = fmt.get("rotationDegrees")
+        if isinstance(rot, int) and not isinstance(rot, bool):
+            state["rotationDegrees"] = (round(rot / 90) % 4) * 90
+        return state
 
     def video_tracks_state(self) -> list[dict]:
         return [

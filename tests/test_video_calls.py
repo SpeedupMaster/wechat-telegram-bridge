@@ -609,7 +609,7 @@ class CallWebVideoTests(unittest.IsolatedAsyncioTestCase):
             cws = web.WebSocketResponse()
             await cws.prepare(request)
             hello_req = await cws.receive_json()
-            self.assertEqual(hello_req["supportedProtocolVersions"], [3, 4])
+            self.assertEqual(hello_req["supportedProtocolVersions"], [3, 4, 5])
             await cws.send_json({"type": "hello", "protocolVersion": 2, "clientId": "ctl-v2"})
             await cws.close()
             return cws

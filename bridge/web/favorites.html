@@ -3114,7 +3114,7 @@
       footerEl.appendChild(empty);
       return;
     }
-    if (state.nextCursor && !state.search) {
+    if (state.nextCursor) {
       var more = document.createElement('button');
       more.type = 'button';
       more.className = 'load-more-btn';
@@ -3127,7 +3127,14 @@
       dot.textContent = '·';
       footerEl.appendChild(dot);
     }
-    if (state.usage && state.usage.text) {
+    if (state.search && state.searchCoverage && (!state.searchCoverage.synced || state.searchCoverage.pendingDetailsCount > 0)) {
+      var cline = document.createElement('div');
+      cline.className = 'usage-line';
+      cline.textContent = !state.searchCoverage.synced
+        ? '收藏仍在首次同步中，仅检索本地已同步内容'
+        : ('仍有 ' + state.searchCoverage.pendingDetailsCount + ' 条收藏详情同步中');
+      footerEl.appendChild(cline);
+    } else if (state.usage && state.usage.text) {
       var uline = document.createElement('div');
       uline.className = 'usage-line';
       uline.textContent = '已用空间 ' + state.usage.text;
@@ -5161,12 +5168,39 @@
     renderFooter('');
     try {
       var data;
+      var addedItems = [];
       if (state.search) {
-        data = await apiCall({action: 'search', query: state.search});
+        var sreq = {action: 'search', query: state.search, limit: 40};
+        if (!isReset && state.nextCursor) sreq.cursor = state.nextCursor;
+        if (state.tagId != null) sreq.tag = state.tagId;
+        if (state.cat && state.cat !== 'tags') sreq.type = state.cat;
+        data = await apiCall(sreq);
         if (seq !== loadSeq) return;
-        state.items = data.items || [];
-        state.nextCursor = null;
+        var sIncoming = data.items || [];
+        if (isReset) {
+          state.items = sIncoming;
+        } else {
+          var sSeen = {};
+          state.items.forEach(function (x) { sSeen[x.id] = true; });
+          sIncoming.forEach(function (x) {
+            if (!sSeen[x.id]) {
+              sSeen[x.id] = true;
+              state.items.push(x);
+              addedItems.push(x);
+            }
+          });
+        }
+        state.nextCursor = data.nextCursor || null;
+        if (typeof data.synced === 'boolean' || typeof data.pendingDetailsCount === 'number') {
+          state.searchCoverage = {
+            synced: data.synced !== false,
+            pendingDetailsCount: Number(data.pendingDetailsCount || 0)
+          };
+        } else if (isReset) {
+          state.searchCoverage = null;
+        }
       } else {
+        state.searchCoverage = null;
         var req = {action: 'list', limit: 20};
         if (!isReset && state.nextCursor) req.cursor = state.nextCursor;
         if (state.tagId != null) req.tag = state.tagId;
@@ -5175,7 +5209,6 @@
         if (seq !== loadSeq) return;
         if (data.usage) state.usage = data.usage;
         var incoming = data.items || [];
-        var addedItems = [];
         if (isReset) {
           state.items = incoming;
         } else {
@@ -5207,7 +5240,7 @@
       loadingMore = false;
       refreshBtn.classList.remove('spinning');
       state.hasLoaded = true;
-      if (isReset || state.search) renderListView();
+      if (isReset) renderListView();
       else appendListItems(addedItems);
     } catch (e) {
       if (seq !== loadSeq) return;
