@@ -253,6 +253,7 @@ class WebApp(
         app.router.add_get(p + "/moments/{eid}/cover", self._moments_cover)
         app.router.add_post(p + "/moments/{eid}/cover", self._moments_set_cover)
         app.router.add_get(p + "/moments/{eid}/draft-cover/{did}", self._moments_draft_cover)
+        app.router.add_get(p + "/moments/{eid}/share-cover/{cid}", self._moments_share_cover)
         app.router.add_get(p + "/favorites/{eid}", self._favorites_page)
         app.router.add_post(p + "/favorites/{eid}/data", self._favorites_data)
         app.router.add_post(p + "/favorites/{eid}/upload", self._favorites_upload)
