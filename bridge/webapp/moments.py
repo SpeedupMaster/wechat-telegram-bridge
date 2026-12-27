@@ -113,6 +113,76 @@ def _is_oa_article_url(url: str) -> bool:
     return host == "mp.weixin.qq.com" or host.endswith(".mp.weixin.qq.com")
 
 
+_MUSIC_HOST_PLATFORMS: tuple[tuple[str, str], ...] = (
+    ("music.163.com", "网易云音乐"),
+    ("163cn.tv", "网易云音乐"),
+    ("163cn.link", "网易云音乐"),
+    ("y.qq.com", "QQ音乐"),
+    ("qqmusic.qq.com", "QQ音乐"),
+    ("music.weixin.qq.com", "微信听一听"),
+    ("ting.weixin.qq.com", "微信听一听"),
+    ("qishui.douyin.com", "汽水音乐"),
+    ("luna.music.douyin.com", "汽水音乐"),
+    ("music.douyin.com", "汽水音乐"),
+    ("music.apple.com", "Apple Music"),
+    ("open.spotify.com", "Spotify"),
+    ("spotify.link", "Spotify"),
+    ("kugou.com", "酷狗音乐"),
+    ("kuwo.cn", "酷我音乐"),
+    ("migu.cn", "咪咕音乐"),
+    ("music.youtube.com", "YouTube Music"),
+)
+
+_MUSIC_SOURCE_PLATFORMS: tuple[tuple[str, str], ...] = (
+    ("网易云", "网易云音乐"),
+    ("qq音乐", "QQ音乐"),
+    ("qq music", "QQ音乐"),
+    ("汽水音乐", "汽水音乐"),
+    ("酷狗", "酷狗音乐"),
+    ("酷我", "酷我音乐"),
+    ("咪咕", "咪咕音乐"),
+    ("apple music", "Apple Music"),
+    ("spotify", "Spotify"),
+    ("听一听", "微信听一听"),
+)
+
+
+def _detect_music_platform(url: str, source: str = "") -> str:
+    """Return a clean platform name when a Moments share points to a known music service."""
+    raw_src = (source or "").strip()
+    if raw_src:
+        low_src = raw_src.lower()
+        for needle, label in _MUSIC_SOURCE_PLATFORMS:
+            if needle in low_src:
+                return label
+    if url:
+        try:
+            host = (urlsplit(url).hostname or "").lower().rstrip(".")
+        except ValueError:
+            host = ""
+        if host:
+            for suffix, label in _MUSIC_HOST_PLATFORMS:
+                if host == suffix or host.endswith("." + suffix):
+                    return label
+    return ""
+
+
+def _split_music_title_artist(title: str, subtitle: str) -> tuple[str, str]:
+    """Split `"Song - Artist"` music titles when the daemon omitted a separate `subtitle`."""
+    t = (title or "").strip()
+    s = (subtitle or "").strip()
+    if s or not t:
+        return t, s
+    for sep in (" - ", " — ", " – "):
+        idx = t.rfind(sep)
+        if idx > 0:
+            left = t[:idx].strip()
+            right = t[idx + len(sep):].strip()
+            if left and right:
+                return left, right
+    return t, s
+
+
 def _is_public_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
     if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
         ip_obj = ip_obj.ipv4_mapped
@@ -1152,18 +1222,41 @@ class MomentsWebMixin:
             s_icon, s_label, safe_url = _moment_share_meta(sh)
             audio_url = _safe_http_url(sh.get("audioUrl") or sh.get("lowAudioUrl"))
             open_target = safe_url or audio_url
+            raw_kind = str(sh.get("kind") or "link")
+            raw_source = str(sh.get("source") or "").strip()
+            music_platform = _detect_music_platform(safe_url or audio_url, raw_source)
+            eff_kind = raw_kind
+            if raw_kind == "link" and (
+                str(post.get("kind") or "") == "music"
+                or bool(audio_url)
+                or bool(music_platform)
+            ):
+                eff_kind = "music"
+                s_icon = "🎵"
+                s_label = "音乐"
+            raw_title = replace_wx_emojis(str(sh.get("title") or "").strip())
+            raw_sub = replace_wx_emojis(str(sh.get("subtitle") or "").strip())
+            if eff_kind in ("music", "ting_listen", "ting_category"):
+                raw_title, raw_sub = _split_music_title_artist(raw_title, raw_sub)
+                if not raw_source and music_platform:
+                    raw_source = music_platform
+            raw_cover_url = _safe_http_url(sh.get("coverUrl"))
+            proxy_cover = (
+                self._register_moment_share_cover_url(eid, raw_cover_url, ticket, referer=safe_url)
+                if raw_cover_url else ""
+            )
             share_out = {
-                "kind": str(sh.get("kind") or "link"),
+                "kind": eff_kind,
                 "icon": s_icon,
                 "kindLabel": s_label,
-                "title": replace_wx_emojis(str(sh.get("title") or "").strip()),
-                "subtitle": replace_wx_emojis(str(sh.get("subtitle") or "").strip()),
+                "title": raw_title,
+                "subtitle": raw_sub,
                 "album": replace_wx_emojis(str(sh.get("album") or "").strip()),
-                "source": str(sh.get("source") or "").strip(),
+                "source": raw_source,
                 "url": safe_url,
                 "readerUrl": self.reader_page_url(open_target, back=True) if open_target else "",
                 "audioUrl": audio_url,
-                "coverUrl": _safe_http_url(sh.get("coverUrl")),
+                "coverUrl": proxy_cover,
                 "appId": str(sh.get("appId") or "").strip(),
                 "itemId": str(sh.get("itemId") or "").strip(),
                 "liveStatus": str(sh.get("liveStatus") or "").strip(),
@@ -2578,6 +2671,61 @@ class MomentsWebMixin:
             draft["coverBytes"],
             draft.get("coverMime") or "image/jpeg",
             cache_control="private, max-age=300",
+        )
+
+    def _register_moment_share_cover_url(
+        self,
+        eid: str,
+        raw_cover_url: str,
+        ticket: str,
+        *,
+        referer: str = "",
+    ) -> str:
+        """Register an external Moments share `coverUrl` for same-origin proxying under `img-src 'self'`."""
+        clean = _safe_http_url(raw_cover_url)
+        if not clean:
+            return ""
+        cid = hashlib.sha256(clean.encode("utf-8")).hexdigest()[:16]
+        ref = _safe_http_url(referer) if referer else ""
+        self._oa_cover_urls[cid] = (clean, ref)
+        self._oa_cover_urls.move_to_end(cid)
+        while len(self._oa_cover_urls) > 512:
+            self._oa_cover_urls.popitem(last=False)
+        scope_key = f"m:{eid}"
+        allowed = self._oa_cover_allowed.get(scope_key)
+        if allowed is None:
+            while len(self._oa_cover_allowed) >= 40:
+                self._oa_cover_allowed.popitem(last=False)
+            allowed = set()
+            self._oa_cover_allowed[scope_key] = allowed
+        else:
+            self._oa_cover_allowed.move_to_end(scope_key)
+        allowed.add(cid)
+        if len(allowed) > 512:
+            self._oa_cover_allowed[scope_key] = set(list(allowed)[-256:])
+        return f"{self.prefix}/moments/{quote(eid)}/share-cover/{cid}?ticket={quote(ticket, safe='')}"
+
+    async def _moments_share_cover(self, request: web.Request) -> web.Response:
+        eid = request.match_info["eid"]
+        cid = request.match_info["cid"]
+        if not re.fullmatch(r"[0-9a-f]{16}", cid):
+            return web.Response(status=404, text="not found")
+        ticket = request.query.get("ticket", "")
+        if not verify_handoff_ticket(ticket, f"m:{eid}", self.bridge.cfg.telegram.bot_token):
+            return web.Response(status=403, text="forbidden")
+        allowed = self._oa_cover_allowed.get(f"m:{eid}")
+        if not allowed or cid not in allowed:
+            return web.Response(status=403, text="forbidden")
+        entry = self._oa_cover_urls.get(cid)
+        if not entry:
+            return web.Response(status=404, text="not found")
+        cover_url, referer = entry
+        got = await self._fetch_oa_cover_cached(cid, cover_url, referer)
+        if got is None:
+            return web.Response(status=404, text="not found")
+        raw, mime = got
+        return cached_binary_response(
+            request, raw, mime, cache_control="private, max-age=1800",
         )
 
     async def _moments_avatar(self, request: web.Request) -> web.Response:

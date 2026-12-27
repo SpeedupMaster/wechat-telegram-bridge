@@ -4104,6 +4104,141 @@ runTests().catch(err => { console.error(err); process.exit(1); });
         self.assertEqual(res.returncode, 0, f"Editor Node harness failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}")
         self.assertIn("EDITOR_OK", res.stdout)
 
+    async def test_music_share_enrichment_and_compact_card_ui(self):
+        from bridge.web import load_text
+
+        # 1) Third-party NetEase Cloud Music share sent as share.kind='link' is auto-upgraded to music,
+        #    with platform source and clean title/artist split.
+        self.daemon.add_post(
+            "10000000000181", BOB, text="", kind="share",
+            media=[{"index": 0, "kind": "image", "full": False, "width": 300, "height": 300, "durationSeconds": None}],
+            share={
+                "kind": "link",
+                "title": "寂静的天空 - 黛青塔娜/HAYA乐团",
+                "url": "https://music.163.com/song?id=28949129",
+            },
+        )
+        # 2) QQ Music link share without explicit source resolves platform cleanly
+        self.daemon.add_post(
+            "10000000000182", BOB, text="", kind="share",
+            media=[{"index": 0, "kind": "image", "full": False, "width": 300, "height": 300, "durationSeconds": None}],
+            share={
+                "kind": "link",
+                "title": "稻香 - 周杰伦",
+                "url": "https://c6.y.qq.com/base/fcgi-bin/u?__=demo",
+            },
+        )
+        # 3) Ordinary non-music web link with " - " in title stays kind='link' and does NOT split title
+        self.daemon.add_post(
+            "10000000000183", BOB, text="", kind="share",
+            media=[{"index": 0, "kind": "image", "full": False, "width": 300, "height": 300, "durationSeconds": None}],
+            share={
+                "kind": "link",
+                "title": "Release Notes - Example Docs",
+                "url": "https://example.com/docs/release",
+            },
+        )
+        # 4) Native kind='music' share with explicit subtitle & album preserves them untouched
+        self.daemon.add_post(
+            "10000000000184", BOB, text="循环", kind="music",
+            share={
+                "kind": "music",
+                "title": "晴天",
+                "subtitle": "周杰伦",
+                "album": "叶惠美",
+                "url": "https://y.qq.com/n/ryqq/songDetail/0039MnYb0qxYhV",
+                "audioUrl": "https://music.example/qingtian.mp3",
+            },
+        )
+
+        owner_init = _make_init_data(self.bot_token, 999)
+        self.b.web_app.invalidate_all_caches()
+        async with self.http.post(f"{self.base}/moments/feed/data", json={"initData": owner_init}) as r:
+            self.assertEqual(r.status, 200)
+            data = await r.json()
+        by_id = {p["id"]: p for p in data["items"]}
+
+        sh1 = by_id["10000000000181"]["share"]
+        self.assertEqual(sh1["kind"], "music")
+        self.assertEqual(sh1["icon"], "🎵")
+        self.assertEqual(sh1["kindLabel"], "音乐")
+        self.assertEqual(sh1["source"], "网易云音乐")
+        self.assertEqual(sh1["title"], "寂静的天空")
+        self.assertEqual(sh1["subtitle"], "黛青塔娜/HAYA乐团")
+
+        sh2 = by_id["10000000000182"]["share"]
+        self.assertEqual(sh2["kind"], "music")
+        self.assertEqual(sh2["source"], "QQ音乐")
+        self.assertEqual(sh2["title"], "稻香")
+        self.assertEqual(sh2["subtitle"], "周杰伦")
+
+        sh3 = by_id["10000000000183"]["share"]
+        self.assertEqual(sh3["kind"], "link")
+        self.assertEqual(sh3["title"], "Release Notes - Example Docs")
+        self.assertEqual(sh3["subtitle"], "")
+
+        sh4 = by_id["10000000000184"]["share"]
+        self.assertEqual(sh4["kind"], "music")
+        self.assertEqual(sh4["source"], "QQ音乐")
+        self.assertEqual(sh4["title"], "晴天")
+        self.assertEqual(sh4["subtitle"], "周杰伦")
+        self.assertEqual(sh4["album"], "叶惠美")
+
+        # moments.html implements compact Scheme A music card, cover absorption, inline audio toggle,
+        # and keeps Telegram WebView constraints (no backdrop-filter, no `.src !== `).
+        html_src = load_text("moments.html")
+        self.assertIn(".share-card.is-music", html_src)
+        self.assertIn(".music-cover-wrap", html_src)
+        self.assertIn("toggleMusicAudio", html_src)
+        self.assertIn("shareCoverUrl", html_src)
+        self.assertNotIn("backdrop-filter", html_src)
+        self.assertNotIn(".src !== ", html_src)
+
+    async def test_moment_share_cover_url_same_origin_proxy_for_articles_and_music(self):
+        from unittest import mock
+
+        # OA article share without media[0], carrying external official coverUrl
+        self.daemon.add_post(
+            "10000000000189", BOB, text="好文分享", kind="share",
+            media=[],
+            share={
+                "kind": "article",
+                "title": "12月28日起，广州坐高铁有新变化！",
+                "source": "广州本地宝",
+                "url": "https://mp.weixin.qq.com/s/gz-rail-cover",
+                "coverUrl": "https://mmbiz.qpic.cn/sz_mmbiz_jpg/moment-oa-cover/0?wx_fmt=jpeg",
+            },
+        )
+        owner_init = _make_init_data(self.bot_token, 999)
+        self.b.web_app.invalidate_all_caches()
+        async with self.http.post(f"{self.base}/moments/feed/data", json={"initData": owner_init}) as r:
+            self.assertEqual(r.status, 200)
+            data = await r.json()
+        p_art = next(p for p in data["items"] if p["id"] == "10000000000189")
+        proxy_cov = p_art["share"]["coverUrl"]
+        self.assertIn("/moments/feed/share-cover/", proxy_cov)
+        self.assertIn("ticket=", proxy_cov)
+
+        fake_jpg = b"\xff\xd8\xff\xe0\x00\x10JFIF_OA_COVER"
+        with mock.patch(
+            "bridge.webapp.directory._fetch_public_bytes",
+            new=mock.AsyncMock(return_value=(fake_jpg, "image/jpeg", "https://mmbiz.qpic.cn/sz_mmbiz_jpg/moment-oa-cover/0?wx_fmt=jpeg")),
+        ) as mock_fetch:
+            async with self.http.get(f"http://127.0.0.1:{self.b.web_app.bound_port}{proxy_cov}") as r:
+                self.assertEqual(r.status, 200)
+                self.assertEqual(r.content_type, "image/jpeg")
+                self.assertEqual(await r.read(), fake_jpg)
+            mock_fetch.assert_awaited_once()
+            self.assertEqual(mock_fetch.call_args.kwargs.get("referer"), "https://mp.weixin.qq.com/s/gz-rail-cover")
+
+        # Invalid ticket -> 403; unregistered cid -> 403
+        bad_ticket_url = proxy_cov.split("?")[0] + "?ticket=bogus"
+        async with self.http.get(f"http://127.0.0.1:{self.b.web_app.bound_port}{bad_ticket_url}") as r:
+            self.assertEqual(r.status, 403)
+        good_ticket = data["ticket"]
+        async with self.http.get(f"{self.base}/moments/feed/share-cover/0000000000000000?ticket={good_ticket}") as r:
+            self.assertEqual(r.status, 403)
+
 
 if __name__ == "__main__":
     unittest.main()

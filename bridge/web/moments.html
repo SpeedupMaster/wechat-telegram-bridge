@@ -75,6 +75,8 @@
     --accent-soft: rgba(7, 193, 96, 0.12);
     --channels: #e88c28;
     --channels-soft: rgba(232, 140, 40, 0.14);
+    --music: #7c5ce6;
+    --music-soft: rgba(124, 92, 230, 0.11);
     --sheet-bg: #ffffff;
     --sheet-tile-bg: #f4f5f7;
     --sheet-tile-active: #e8eaef;
@@ -124,6 +126,8 @@
       --accent-soft: rgba(7, 193, 96, 0.16);
       --channels: #f59e3d;
       --channels-soft: rgba(245, 158, 61, 0.16);
+      --music: #9c7cf8;
+      --music-soft: rgba(139, 92, 246, 0.14);
       --sheet-bg: #19191f;
       --sheet-tile-bg: #23232a;
       --sheet-tile-active: #2d2d36;
@@ -172,6 +176,8 @@
     --accent-soft: rgba(7, 193, 96, 0.16);
     --channels: #f59e3d;
     --channels-soft: rgba(245, 158, 61, 0.16);
+    --music: #9c7cf8;
+    --music-soft: rgba(139, 92, 246, 0.14);
     --sheet-bg: #19191f;
     --sheet-tile-bg: #23232a;
     --sheet-tile-active: #2d2d36;
@@ -1502,9 +1508,137 @@
   }
   .share-icon.kind-article { background: var(--accent-soft); color: var(--accent); }
   .share-icon.kind-channels { background: var(--channels-soft); color: var(--channels); }
-  .share-icon.kind-music { background: rgba(139, 92, 246, 0.14); color: #9c7cf8; }
+  .share-icon.kind-music { background: var(--music-soft); color: var(--music); }
   .share-icon.kind-mini { background: rgba(59, 130, 246, 0.14); color: #5b9cf5; }
   .share-icon.kind-note { background: rgba(245, 158, 11, 0.14); color: #eab308; }
+  .share-icon.has-thumb {
+    width: 48px;
+    height: 48px;
+    border-radius: 9px;
+    background: var(--surface);
+  }
+  .share-icon.has-thumb img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+  }
+
+  /* Compact WeChat-native Music Share Card (Scheme A) */
+  .share-card.is-music {
+    padding: 10px 12px 10px 10px;
+    gap: 12px;
+    position: relative;
+    overflow: hidden;
+  }
+  .music-cover-wrap {
+    width: 56px;
+    height: 56px;
+    border-radius: 9px;
+    position: relative;
+    flex: 0 0 auto;
+    overflow: hidden;
+    background: var(--music-soft);
+    color: var(--music);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+    border: none;
+    cursor: inherit;
+  }
+  .music-cover-wrap.is-playable { cursor: pointer; }
+  .music-cover-wrap img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+  }
+  .music-play-overlay {
+    position: absolute;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.28);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .music-play-dot {
+    width: 26px;
+    height: 26px;
+    border-radius: 50%;
+    background: rgba(20, 22, 28, 0.72);
+    border: 1px solid rgba(255, 255, 255, 0.42);
+    color: #ffffff;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    transition: transform 0.16s var(--ease), background-color 0.16s var(--ease), border-color 0.16s var(--ease);
+  }
+  .share-card.is-music.is-playing .music-play-dot {
+    background: var(--accent);
+    border-color: rgba(255, 255, 255, 0.72);
+  }
+  .share-card.is-music .share-title {
+    font-size: 14.5px;
+    font-weight: 600;
+    line-height: 1.32;
+    -webkit-line-clamp: 1;
+  }
+  .share-card.is-music .share-sub {
+    margin-top: 2px;
+    font-size: 12.5px;
+    line-height: 1.32;
+  }
+  .share-card.is-music .share-src {
+    margin-top: 4px;
+    font-size: 11px;
+  }
+  .music-src-ico {
+    width: 12px;
+    height: 12px;
+    color: var(--music);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 auto;
+  }
+  .music-eq {
+    display: none;
+    align-items: flex-end;
+    gap: 2px;
+    height: 11px;
+    margin-left: 3px;
+    flex: 0 0 auto;
+  }
+  .share-card.is-music.is-playing .music-eq { display: inline-flex; }
+  .music-eq span {
+    width: 2px;
+    border-radius: 1px;
+    background: var(--accent);
+    animation: musicEqBar 0.9s ease-in-out infinite;
+  }
+  .music-eq span:nth-child(1) { height: 6px; animation-delay: 0s; }
+  .music-eq span:nth-child(2) { height: 11px; animation-delay: 0.2s; }
+  .music-eq span:nth-child(3) { height: 8px; animation-delay: 0.4s; }
+  @keyframes musicEqBar {
+    0%, 100% { transform: scaleY(0.42); }
+    50% { transform: scaleY(1); }
+  }
+  .music-prog {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 2px;
+    background: transparent;
+    pointer-events: none;
+  }
+  .music-prog-bar {
+    height: 100%;
+    width: 0%;
+    background: var(--accent);
+    transition: width 0.2s linear;
+  }
   .share-info {
     flex: 1 1 auto;
     min-width: 0;
@@ -4929,7 +5063,79 @@
     }
   }, {threshold: 0}) : null;
 
+  var activeMusic = null;
+  var MUSIC_PLAY_ICON_SVG = '<svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><polygon points="7 4 20 12 7 20 7 4"/></svg>';
+  var MUSIC_PAUSE_ICON_SVG = '<svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>';
+  var MUSIC_NOTE_TINY_SVG = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>';
+
+  function stopActiveMusic() {
+    if (!activeMusic) return;
+    var cur = activeMusic;
+    activeMusic = null;
+    try { cur.audio.pause(); } catch (e) {}
+    try { cur.audio.removeAttribute('src'); cur.audio.load(); } catch (e) {}
+    if (cur.card) cur.card.classList.remove('is-playing');
+    if (cur.dot) cur.dot.innerHTML = MUSIC_PLAY_ICON_SVG;
+    if (cur.bar) cur.bar.style.width = '0%';
+  }
+
+  function toggleMusicAudio(card, dot, bar, audioUrl, fallbackUrl, readerUrl) {
+    if (!audioUrl) return;
+    if (activeMusic && activeMusic.card === card) {
+      stopActiveMusic();
+      return;
+    }
+    stopActiveVideo();
+    var audio = new Audio();
+    audio.preload = 'none';
+    audio.src = audioUrl;
+    var entry = {card: card, dot: dot, bar: bar, audio: audio};
+    activeMusic = entry;
+    card.classList.add('is-playing');
+    if (dot) dot.innerHTML = MUSIC_PAUSE_ICON_SVG;
+    if (bar) bar.style.width = '4%';
+
+    audio.addEventListener('timeupdate', function () {
+      if (activeMusic !== entry || !bar) return;
+      if (audio.duration > 0 && isFinite(audio.duration)) {
+        var pct = Math.max(4, Math.min(100, (audio.currentTime / audio.duration) * 100));
+        bar.style.width = pct.toFixed(1) + '%';
+      }
+    });
+    audio.addEventListener('ended', function () {
+      if (activeMusic === entry) stopActiveMusic();
+    });
+    audio.addEventListener('error', function () {
+      if (activeMusic !== entry) return;
+      stopActiveMusic();
+      if (fallbackUrl && fallbackUrl !== audioUrl) {
+        openShareUrl(fallbackUrl, readerUrl || '');
+      } else {
+        showToast('暂无法直接播放，请打开原页面');
+      }
+    });
+    try {
+      var p = audio.play();
+      if (p && typeof p.catch === 'function') {
+        p.catch(function () {
+          if (activeMusic !== entry) return;
+          stopActiveMusic();
+          if (fallbackUrl && fallbackUrl !== audioUrl) {
+            openShareUrl(fallbackUrl, readerUrl || '');
+          } else {
+            showToast('暂无法直接播放，请打开原页面');
+          }
+        });
+      }
+    } catch (e) {
+      if (activeMusic === entry) stopActiveMusic();
+    }
+  }
+
+  window.addEventListener('pagehide', stopActiveMusic);
+
   function stopActiveVideo() {
+    stopActiveMusic();
     if (!activeVideo) return;
     var cur = activeVideo;
     activeVideo = null;
@@ -9750,7 +9956,15 @@
     var photos = media.filter(function (m) { return m && !(m.kind === 'video' && m.full !== false && !!m.fullUrl); });
     var share = post.share;
     var skind = (share && share.kind) ? share.kind : 'link';
+    var isMusicShare = !!(share && (skind === 'music' || skind === 'ting_listen' || skind === 'ting_category' || share.audioUrl));
     var isChannelsVideo = !!(share && (skind === 'channels' || skind === 'channels_live') && videos.length);
+    var shareCoverUrl = '';
+    if (share && !isChannelsVideo && !videos.length && photos.length === 1 && (photos[0].full === false || isMusicShare)) {
+      shareCoverUrl = photos[0].thumbUrl || photos[0].fullUrl || '';
+      photos = [];
+    } else if (share && !isChannelsVideo && share.coverUrl && share.coverUrl.charAt(0) === '/' && share.coverUrl.charAt(1) !== '/') {
+      shareCoverUrl = share.coverUrl;
+    }
     var liveStatus = (share && skind === 'channels_live' && share.liveStatus) ? share.liveStatus : '';
     function makeLiveBadge(status) {
       if (status !== 'live' && status !== 'ended') return null;
@@ -9965,12 +10179,81 @@
       var skindLabel = share.kindLabel || SHARE_LABELS[skind] || '分享';
       var skindCls = SHARE_KIND_CLASS[skind] || 'kind-link';
       var openTarget = share.url || share.audioUrl || '';
+      var canPlayInlineAudio = !!(
+        isMusicShare
+        && share.audioUrl
+        && ((share.audioUrl.charAt(0) === '/' && share.audioUrl.charAt(1) !== '/')
+          || share.audioUrl.indexOf(location.origin + '/') === 0)
+      );
       var scard = document.createElement('div');
-      scard.className = 'share-card' + (openTarget ? '' : ' no-link');
-      var sico = document.createElement('div');
-      sico.className = 'share-icon ' + skindCls;
-      sico.innerHTML = SHARE_KIND_SVGS[skind] || SHARE_KIND_SVGS.link;
-      scard.appendChild(sico);
+      scard.className = 'share-card' + (isMusicShare ? ' is-music' : '') + (openTarget ? '' : ' no-link');
+
+      var playDot = null;
+      var progBar = null;
+      if (isMusicShare) {
+        var mcov = document.createElement('div');
+        mcov.className = 'music-cover-wrap' + (canPlayInlineAudio ? ' is-playable' : '');
+        function renderMusicFallbackIcon() {
+          mcov.innerHTML = '';
+          if (canPlayInlineAudio) {
+            playDot = document.createElement('span');
+            playDot.className = 'music-play-dot';
+            playDot.innerHTML = MUSIC_PLAY_ICON_SVG;
+            mcov.appendChild(playDot);
+          } else {
+            playDot = null;
+            mcov.innerHTML = SHARE_KIND_SVGS[skind] || SHARE_KIND_SVGS.music;
+          }
+        }
+        if (shareCoverUrl) {
+          var mcimg = document.createElement('img');
+          mcimg.loading = isTopPost ? 'eager' : 'lazy';
+          mcimg.decoding = 'async';
+          mcimg.alt = share.title || '专辑封面';
+          mcimg.onerror = function () {
+            mcimg.onerror = null;
+            renderMusicFallbackIcon();
+          };
+          mcimg.src = shareCoverUrl;
+          mcov.appendChild(mcimg);
+          var ov = document.createElement('div');
+          ov.className = 'music-play-overlay';
+          playDot = document.createElement('span');
+          playDot.className = 'music-play-dot';
+          playDot.innerHTML = MUSIC_PLAY_ICON_SVG;
+          ov.appendChild(playDot);
+          mcov.appendChild(ov);
+        } else {
+          renderMusicFallbackIcon();
+        }
+        if (canPlayInlineAudio) {
+          mcov.addEventListener('click', function (e) {
+            e.stopPropagation();
+            toggleMusicAudio(scard, playDot, progBar, share.audioUrl, share.url || '', share.readerUrl || '');
+          });
+        }
+        scard.appendChild(mcov);
+      } else {
+        var sico = document.createElement('div');
+        sico.className = 'share-icon ' + skindCls + (shareCoverUrl ? ' has-thumb' : '');
+        if (shareCoverUrl) {
+          var scimg = document.createElement('img');
+          scimg.loading = isTopPost ? 'eager' : 'lazy';
+          scimg.decoding = 'async';
+          scimg.alt = share.title || '封面';
+          scimg.onerror = function () {
+            scimg.onerror = null;
+            sico.classList.remove('has-thumb');
+            sico.innerHTML = SHARE_KIND_SVGS[skind] || SHARE_KIND_SVGS.link;
+          };
+          scimg.src = shareCoverUrl;
+          sico.appendChild(scimg);
+        } else {
+          sico.innerHTML = SHARE_KIND_SVGS[skind] || SHARE_KIND_SVGS.link;
+        }
+        scard.appendChild(sico);
+      }
+
       var sinfo = document.createElement('div');
       sinfo.className = 'share-info';
       var stitle = document.createElement('div');
@@ -9991,14 +10274,27 @@
       }
       var srcParts = [];
       if (skind !== 'link') srcParts.push(skindLabel);
-      if (share.source) srcParts.push(share.source);
+      if (share.source && share.source !== skindLabel) srcParts.push(share.source);
       if (srcParts.length) {
         var ssrc = document.createElement('div');
         ssrc.className = 'share-src';
-        var sdot = document.createElement('span');
-        sdot.className = 'share-src-dot ' + skindCls;
-        ssrc.appendChild(sdot);
+        if (isMusicShare) {
+          var mnote = document.createElement('span');
+          mnote.className = 'music-src-ico';
+          mnote.innerHTML = MUSIC_NOTE_TINY_SVG;
+          ssrc.appendChild(mnote);
+        } else {
+          var sdot = document.createElement('span');
+          sdot.className = 'share-src-dot ' + skindCls;
+          ssrc.appendChild(sdot);
+        }
         ssrc.appendChild(document.createTextNode(srcParts.join(' · ')));
+        if (isMusicShare) {
+          var eq = document.createElement('span');
+          eq.className = 'music-eq';
+          eq.innerHTML = '<span></span><span></span><span></span>';
+          ssrc.appendChild(eq);
+        }
         sinfo.appendChild(ssrc);
       }
       scard.appendChild(sinfo);
@@ -10007,7 +10303,21 @@
         schev.className = 'share-chev';
         schev.innerHTML = CHEVRON_RIGHT_SVG;
         scard.appendChild(schev);
-        scard.addEventListener('click', function () { openShareUrl(openTarget, share.readerUrl || ''); });
+        scard.addEventListener('click', function () {
+          if (canPlayInlineAudio && !share.url) {
+            toggleMusicAudio(scard, playDot, progBar, share.audioUrl, '', '');
+            return;
+          }
+          openShareUrl(openTarget, share.readerUrl || '');
+        });
+      }
+      if (canPlayInlineAudio) {
+        var prog = document.createElement('div');
+        prog.className = 'music-prog';
+        progBar = document.createElement('div');
+        progBar.className = 'music-prog-bar';
+        prog.appendChild(progBar);
+        scard.appendChild(prog);
       }
       body.appendChild(scard);
     }
