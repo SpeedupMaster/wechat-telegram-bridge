@@ -13,6 +13,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 import aiohttp
 import httpx
@@ -21,7 +22,7 @@ from bridge.config import BridgeConfig, Config, TelegramConfig, WeChatConfig
 from bridge.core import Bridge
 from bridge.formatting import format_mini_program_meta, format_wx_body
 from bridge.webapp import WebApp
-from tests.fakes import ACC, AVATAR, OWNER, BridgeTestMixin, FakeBot, FakeDaemon, FakeUser, _init_data
+from tests.fakes import ACC, AVATAR, OWNER, BridgeTestMixin, FakeBot, FakeDaemon, FakeUser, _init_data, _png
 
 BOT_TOKEN = "123456:TEST_P2_BOT_TOKEN"
 
@@ -449,14 +450,27 @@ class MiniProgramCardDetailsTests(BridgeTestMixin, unittest.IsolatedAsyncioTestC
         slim_msg = dict(self.daemon.messages["mp-card-1"])
         slim_msg.pop("miniProgram", None)
 
-        ok = await self.b.forward_to_tg(-100999888, self.daemon.threads["wxid_alice"], slim_msg)
+        # 1) Rendered PNG card path: miniProgram metadata appears in card caption
+        with mock.patch("bridge.cards.render_link_card", return_value=_png(800, 220, (255, 255, 255))):
+            ok = await self.b.forward_to_tg(-100999888, self.daemon.threads["wxid_alice"], slim_msg)
         self.assertTrue(ok)
-        self.assertTrue(self.b.bot.sent)
-        sent = self.b.bot.sent[-1]
-        cap = sent.kwargs.get("caption") or sent.text or ""
+        sent_card = self.b.bot.sent[-1]
+        self.assertIsNotNone(sent_card.file)
+        cap = sent_card.kwargs.get("caption") or ""
         self.assertIn("AppID：<code>wx1122334455</code>", cap)
         self.assertIn("原始ID：<code>gh_luckin@app</code>", cap)
         self.assertIn("路径：<code>pages/menu/index.html?shopId=88</code>", cap)
+
+        # 2) Text-fallback path (no CJK font / card render unavailable): metadata still preserved in text body
+        with mock.patch("bridge.cards.render_link_card", return_value=None):
+            ok_txt = await self.b.forward_to_tg(-100999888, self.daemon.threads["wxid_alice"], slim_msg)
+        self.assertTrue(ok_txt)
+        sent_txt = self.b.bot.sent[-1]
+        self.assertIsNone(sent_txt.file)
+        body = sent_txt.text or ""
+        self.assertIn("AppID：<code>wx1122334455</code>", body)
+        self.assertIn("原始ID：<code>gh_luckin@app</code>", body)
+        self.assertIn("路径：<code>pages/menu/index.html?shopId=88</code>", body)
 
 
 if __name__ == "__main__":

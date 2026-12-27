@@ -3819,6 +3819,8 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
                         text = header + prefix + link_note + self._body(msg, inline_url=True)
                     else:
                         text = header + prefix + link_note + _link_body(link, link_app_type, inline_url=not buttons)
+                        if mp_meta_tail := format_mini_program_meta(msg.get("miniProgram")):
+                            text = f"{text.rstrip(chr(10))}\n{mp_meta_tail}"
                     if sec_notice:
                         text = f"{text.rstrip(chr(10))}\n{sec_notice}"
                         self._note_security_notified(msg.get("id"), sec_notice)

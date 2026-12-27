@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 import unittest
+from unittest import mock
 
 from telethon import types
 
@@ -563,7 +564,9 @@ class TemplateReminderAndMultiArticleTests(BridgeTestMixin, unittest.IsolatedAsy
             },
             summary=summary,
         )
-        await self.event("m_oa_multi", "gh_tech")
+        # Ubuntu CI runners have no CJK system fonts, so mock PNG cover-card rendering explicitly
+        with mock.patch("bridge.cards.render_link_card", return_value=_png(800, 220, (255, 255, 255))):
+            await self.event("m_oa_multi", "gh_tech")
         sent = self.b.bot.sent[-1]
         self.assertIsNotNone(sent.file)
         cap = sent.kwargs.get("caption") or ""
