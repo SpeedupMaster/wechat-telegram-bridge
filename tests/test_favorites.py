@@ -230,21 +230,84 @@ class FavDaemon(FakeDaemon):
             if self.http_error:
                 st, code = self.http_error
                 return httpx.Response(st, json={"error": {"code": code}})
+            if getattr(self, "legacy_pre_417", False) and ("starred" in params or "search" in params):
+                return httpx.Response(400, json={"error": {"code": "invalid_favorite_query"}})
             items = list(self.fav_items)
             if "type" in params:
                 items = [it for it in items if it["type"] == params["type"]]
             if "tag" in params:
                 tid = int(params["tag"])
                 items = [it for it in items if any(t.get("id") == tid for t in it.get("tags") or [])]
+            if params.get("starred") == "true":
+                items = [it for it in items if it.get("starred") is True]
+            elif params.get("starred") == "false":
+                items = [it for it in items if not it.get("starred")]
             offset = int(params["cursor"]) if params.get("cursor") else 0
             limit = int(params.get("limit") or 50)
+            q_search = (params.get("search") or "").strip().lower()
+            scan_complete: bool | None = None
+            if q_search:
+                def _fav_hit(it: dict) -> bool:
+                    src = it.get("source") or {}
+                    lnk = it.get("link") or {}
+                    loc = it.get("location") or {}
+                    parts = [
+                        it.get("title") or "",
+                        it.get("description") or "",
+                        src.get("from") or "",
+                        src.get("chat") or "",
+                        lnk.get("title") or "",
+                        lnk.get("description") or "",
+                        lnk.get("sourceName") or "",
+                        lnk.get("url") or "",
+                        loc.get("poiName") or "",
+                        loc.get("label") or "",
+                        " ".join(str(t.get("name") or "") for t in (it.get("tags") or [])),
+                        " ".join(
+                            f"{d.get('title') or ''} {d.get('description') or ''}"
+                            for d in (it.get("dataItems") or [])
+                            if isinstance(d, dict)
+                        ),
+                        " ".join(
+                            f"{c.get('senderName') or ''} {c.get('content') or ''}"
+                            for c in (it.get("chatHistory") or [])
+                            if isinstance(c, dict)
+                        ),
+                    ]
+                    return q_search in " ".join(str(p) for p in parts).lower()
+
+                win = getattr(self, "search_scan_window", None)
+                if isinstance(win, int) and win > 0:
+                    window = items[offset:offset + win]
+                    matched = [it for it in window if _fav_hit(it)]
+                    end_pos = offset + win
+                    scan_complete = end_pos >= len(items)
+                    raw_page = matched[:limit]
+                    nxt = str(end_pos) if not scan_complete else None
+                else:
+                    matched = [it for it in items[offset:] if _fav_hit(it)]
+                    raw_page = matched[:limit]
+                    if len(matched) > limit and raw_page:
+                        last_idx = items.index(raw_page[-1])
+                        nxt = str(last_idx + 1)
+                        scan_complete = False
+                    else:
+                        nxt = None
+                        scan_complete = True
+            else:
+                raw_page = items[offset:offset + limit]
+                nxt = str(offset + limit) if offset + limit < len(items) else None
             # Match real agent-wechat FavoriteSummary: list entries omit detail-only `dataItems`
             page = [
                 {k: v for k, v in it.items() if k not in ("dataItems", "link", "location", "chatHistory")}
-                for it in items[offset:offset + limit]
+                for it in raw_page
             ]
-            nxt = str(offset + limit) if offset + limit < len(items) else None
-            return httpx.Response(200, json={"items": page, "nextCursor": nxt, "usage": self.usage})
+            payload: dict = {"items": page, "nextCursor": nxt, "usage": self.usage}
+            if scan_complete is not None:
+                payload["scanComplete"] = scan_complete
+                payload["synced"] = getattr(self, "fav_synced", True)
+                payload["pendingDetailsCount"] = getattr(self, "fav_pending_details", 0)
+            return httpx.Response(200, json=payload)
 
         if rest == ["favorites"] and m == "POST":
             self.calls.append((m, "favorites", body, params))

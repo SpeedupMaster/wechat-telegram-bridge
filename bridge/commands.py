@@ -26,6 +26,7 @@ from .formatting import (
     _short,
     _topic_gone,
     format_help,
+    format_send_reason_display,
     format_start,
 )
 from .groups import GROUP_COMMANDS
@@ -921,10 +922,7 @@ class CommandsMixin:
             display = f"{reason}（{res_or_err.code}）" if reason != res_or_err.code else res_or_err.code
             return _esc(display)
         state = str(res_or_err.get("state") or "failed")
-        err_obj = res_or_err.get("error") if isinstance(res_or_err.get("error"), dict) else {}
-        raw_reason = str(res_or_err.get("errorCode") or res_or_err.get("reason") or err_obj.get("code") or state)
-        reason = MEDIA_REASONS.get(raw_reason) or raw_reason
-        display = f"{reason}（{raw_reason}）" if reason != raw_reason else raw_reason
+        display = format_send_reason_display(res_or_err, fallback_state=state)
         hint = "（结果未知，请在手机上确认，不要重复发送）" if state == "needs_review" else ""
         return _esc(display + hint)
 

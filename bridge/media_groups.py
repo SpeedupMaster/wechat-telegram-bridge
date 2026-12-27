@@ -33,7 +33,14 @@ from typing import Any
 from telethon import Button, TelegramClient, errors, types
 
 from . import stickers, tgtransfer
-from .formatting import MEDIA_REASONS, TG_CAPTION_LIMIT, _chunks, _esc
+from .formatting import (
+    MEDIA_REASONS,
+    TG_CAPTION_LIMIT,
+    _chunks,
+    _esc,
+    extract_send_service_code,
+    format_send_reason_display,
+)
 from .mem import maybe_trim_memory
 from .outbox import SessionDeferredError, is_transient_tg_error
 from .wechat import (
@@ -84,10 +91,13 @@ def _numeric_server_id_key(msg: dict) -> tuple[int, int, str]:
     return (1, 0, raw)
 
 
-def _format_reason_zh(raw_reason: str | None) -> str:
+def _format_reason_zh(raw_reason: str | None, *, service_code: int | None = None) -> str:
     code = str(raw_reason or "failed").strip() or "failed"
     zh = MEDIA_REASONS.get(code, code)
-    return f"{zh}（{code}）" if zh != code else code
+    base = f"{zh}（{code}）" if zh != code else code
+    if service_code is not None:
+        return f"{base}（微信错误码 {service_code}）"
+    return base
 
 
 def _summarize_batch_outcomes(
@@ -111,15 +121,16 @@ def _summarize_batch_outcomes(
             continue
         idx = int(out.get("index", 0))
         st = str(out.get("state") or "")
-        reason = out.get("reason")
+        reason = out.get("reason") or out.get("errorCode")
+        sc = extract_send_service_code(out)
         if st == "accepted":
             accepted += 1
         elif st == "needs_review":
             needs_review_indices.append(idx + 1)
         elif out.get("retryable") and st in ("failed", "cancelled"):
-            retryable_items.append((idx + 1, _format_reason_zh(reason)))
+            retryable_items.append((idx + 1, _format_reason_zh(reason, service_code=sc)))
         elif st in ("failed", "cancelled"):
-            non_retryable_failed.append((idx + 1, _format_reason_zh(reason)))
+            non_retryable_failed.append((idx + 1, _format_reason_zh(reason, service_code=sc)))
 
     total = max(total_count, len(outcomes))
     retryable_count = len(retryable_items)
@@ -360,11 +371,10 @@ class MediaGroupsMixin:
         )
         self._record_send(chat_id, caption_msg.id, thread_id, result, tg_msg_obj=caption_msg)
         if result.get("state") not in SEND_OK:
-            raw_reason = str(result.get("errorCode") or result.get("reason") or result.get("state"))
             await self._report(
                 chat_id,
                 await self._bot_reply_id(chat_id, caption_msg.id),
-                f"发送相册附言到微信失败：{_format_reason_zh(raw_reason)}",
+                f"发送相册附言到微信失败：{format_send_reason_display(result)}",
             )
             return False
         return True
@@ -405,11 +415,10 @@ class MediaGroupsMixin:
                 if res.get("state") in SEND_OK:
                     any_ok = True
                 else:
-                    raw_reason = str(res.get("errorCode") or res.get("reason") or res.get("state"))
                     await self._report(
                         chat_id,
                         await self._bot_reply_id(chat_id, m.id),
-                        f"发送媒体到微信失败：{_format_reason_zh(raw_reason)}",
+                        f"发送媒体到微信失败：{format_send_reason_display(res)}",
                     )
             except WeChatError as e:
                 await self._report(

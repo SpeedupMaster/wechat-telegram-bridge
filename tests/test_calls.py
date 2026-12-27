@@ -1159,18 +1159,20 @@ class CallBridgeTests(unittest.IsolatedAsyncioTestCase):
             wx = WeChatClient(f"http://127.0.0.1:{port}", "secret-token", ACC)
             try:
                 sock, hello = await wx.calls_socket()
-                self.assertEqual(hello["protocolVersion"], 3)
-                self.assertEqual(received_client_msgs[0]["supportedProtocolVersions"], [3, 4])
-                events_iter = sock.events()
-                ev = await anext(events_iter)
-                self.assertEqual(ev["type"], "call.offered")
-                await asyncio.wait_for(pong_received.wait(), timeout=2.0)
-                res = await sock.command({"type": "call.reject", "callId": "ws-call", "expectedRevision": 3})
-                self.assertEqual(res["status"], "accepted")
-                # Close frame from server terminates sock.events() cleanly
-                rest = [e async for e in events_iter]
-                self.assertEqual(rest, [])
-                await sock.close()
+                try:
+                    self.assertEqual(hello["protocolVersion"], 3)
+                    self.assertEqual(received_client_msgs[0]["supportedProtocolVersions"], [3, 4, 5])
+                    events_iter = sock.events()
+                    ev = await anext(events_iter)
+                    self.assertEqual(ev["type"], "call.offered")
+                    await asyncio.wait_for(pong_received.wait(), timeout=2.0)
+                    res = await sock.command({"type": "call.reject", "callId": "ws-call", "expectedRevision": 3})
+                    self.assertEqual(res["status"], "accepted")
+                    # Close frame from server terminates sock.events() cleanly
+                    rest = [e async for e in events_iter]
+                    self.assertEqual(rest, [])
+                finally:
+                    await sock.close()
                 self.assertEqual([m["type"] for m in received_client_msgs], ["call.hello", "call.reject"])
             finally:
                 await wx.close()
@@ -1248,7 +1250,7 @@ class CallMediaSocketTests(unittest.IsolatedAsyncioTestCase):
             events = [ev async for ev in sock.events()]
             await sock.close()
             self.assertEqual(auth[0], "Bearer tok")
-            self.assertEqual(seen[0], {"type": "media.attach", "supportedProtocolVersions": [3, 4],
+            self.assertEqual(seen[0], {"type": "media.attach", "supportedProtocolVersions": [3, 4, 5],
                                        "clientId": "ctl-1", "ownerToken": "own-1"})
             self.assertEqual([m["type"] for m in seen[1:]], ["track.start"])
             self.assertEqual(events[0]["pcm"], pcm)

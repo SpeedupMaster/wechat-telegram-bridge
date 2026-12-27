@@ -976,9 +976,98 @@ class FavoritesWebMixin:
                 )
 
             if action == "search":
-                kw = str(payload.get("query") or "").strip().lower()
-                page = await self.bridge.wx.favorites(limit=200)
+                raw_q = str(payload.get("query") or "").strip()
+                kw = raw_q.lower()
+                s_cursor = str(payload.get("cursor") or "").strip() or None
+                s_tag_val = payload.get("tag")
+                s_tag_int = int(s_tag_val) if isinstance(s_tag_val, int) and not isinstance(s_tag_val, bool) else None
+                s_ftype = str(payload.get("type") or "").strip()
+                try:
+                    s_limit = max(1, min(100, int(payload.get("limit") or 40)))
+                except (TypeError, ValueError):
+                    s_limit = 40
+
+                native_ok = bool(raw_q)
+                raw_items: list[dict] = []
+                next_cur: str | None = None
+                scan_complete: bool | None = None
+                synced_flag: bool | None = None
+                pending_details: int | None = None
+                if native_ok:
+                    q_starred = True if s_ftype == "starred" else None
+                    q_fav_type = (
+                        s_ftype
+                        if (s_ftype and s_ftype not in ("starred", "media", "tags"))
+                        else None
+                    )
+                    cur = s_cursor
+                    seen_curs: set[str] = set()
+                    try:
+                        for _ in range(5):
+                            s_page = await self.bridge.wx.favorites(
+                                limit=100 if s_ftype == "media" else s_limit,
+                                cursor=cur,
+                                tag=s_tag_int,
+                                fav_type=q_fav_type,
+                                starred=q_starred,
+                                search=raw_q,
+                            )
+                            batch = s_page.get("items") or []
+                            if s_ftype == "media":
+                                batch = [it for it in batch if it.get("type") in ("image", "video", "sight")]
+                            raw_items.extend(batch)
+                            next_cur = s_page.get("nextCursor")
+                            if isinstance(s_page.get("scanComplete"), bool):
+                                scan_complete = s_page["scanComplete"]
+                            if isinstance(s_page.get("synced"), bool):
+                                synced_flag = s_page["synced"]
+                            if isinstance(s_page.get("pendingDetailsCount"), int) and not isinstance(
+                                s_page.get("pendingDetailsCount"), bool
+                            ):
+                                pending_details = int(s_page["pendingDetailsCount"])
+                            if raw_items or not next_cur or scan_complete is not False or next_cur in seen_curs:
+                                break
+                            seen_curs.add(str(next_cur))
+                            cur = str(next_cur)
+                    except WeChatError as e:
+                        if e.status == 400:
+                            native_ok = False
+                        else:
+                            raise
+
+                if native_ok:
+                    note_summaries, previews = await asyncio.gather(
+                        self._hydrate_fav_note_summaries(raw_items),
+                        self._hydrate_fav_list_previews(raw_items),
+                    )
+                    hits = await self._enrich_fav_items_batch(
+                        raw_items,
+                        note_summaries=note_summaries,
+                        previews=previews,
+                        eid=eid,
+                        ticket=ticket,
+                    )
+                    out_resp: dict[str, Any] = {
+                        "ticket": ticket,
+                        "items": hits,
+                        "nextCursor": next_cur,
+                    }
+                    if scan_complete is not None:
+                        out_resp["scanComplete"] = scan_complete
+                    if synced_flag is not None:
+                        out_resp["synced"] = synced_flag
+                    if pending_details is not None:
+                        out_resp["pendingDetailsCount"] = pending_details
+                    return web.json_response(out_resp, headers={"Cache-Control": "no-store"})
+
+                page = await self.bridge.wx.favorites(limit=200, tag=s_tag_int)
                 raw_items = page.get("items") or []
+                if s_ftype == "starred":
+                    raw_items = [it for it in raw_items if it.get("starred") is True]
+                elif s_ftype == "media":
+                    raw_items = [it for it in raw_items if it.get("type") in ("image", "video", "sight")]
+                elif s_ftype and s_ftype != "tags":
+                    raw_items = [it for it in raw_items if it.get("type") == s_ftype]
                 note_summaries, previews = await asyncio.gather(
                     self._hydrate_fav_note_summaries(raw_items),
                     self._hydrate_fav_list_previews(raw_items),
@@ -1006,6 +1095,7 @@ class FavoritesWebMixin:
                     {
                         "ticket": ticket,
                         "items": hits[:80],
+                        "nextCursor": None,
                     },
                     headers={"Cache-Control": "no-store"},
                 )
@@ -1534,8 +1624,16 @@ class FavoritesWebMixin:
                 page = await self.bridge.wx.favorites(limit=100, cursor=cursor, tag=tag_int)
                 raw_items = [it for it in (page.get("items") or []) if it.get("type") in ("image", "video", "sight")]
             elif ftype == "starred":
-                page = await self.bridge.wx.favorites(limit=200, cursor=cursor, tag=tag_int)
-                raw_items = [it for it in (page.get("items") or []) if it.get("starred") is True]
+                try:
+                    page = await self.bridge.wx.favorites(
+                        limit=limit, cursor=cursor, tag=tag_int, starred=True,
+                    )
+                    raw_items = page.get("items") or []
+                except WeChatError as e:
+                    if e.status != 400:
+                        raise
+                    page = await self.bridge.wx.favorites(limit=200, cursor=cursor, tag=tag_int)
+                    raw_items = [it for it in (page.get("items") or []) if it.get("starred") is True]
             else:
                 page = await self.bridge.wx.favorites(
                     limit=limit, cursor=cursor, tag=tag_int, fav_type=ftype or None,
@@ -1560,17 +1658,33 @@ class FavoritesWebMixin:
                 except WeChatError:
                     return None
 
+            async def _probe_has_starred() -> bool:
+                if cursor is not None or cached_avail is not None:
+                    return False
+                if ftype == "starred":
+                    return bool(raw_items)
+                if any(it.get("starred") is True for it in raw_items):
+                    return True
+                if not need_scan and not page.get("nextCursor"):
+                    return False
+                try:
+                    st_page = await self.bridge.wx.favorites(limit=1, starred=True)
+                    return bool(st_page.get("items"))
+                except WeChatError:
+                    return False
+
             async def _noop_tags() -> list[dict] | None:
                 return None
 
             async def _noop_scan() -> list[dict] | None:
                 return None
 
-            note_summaries, previews, tags, scanned_items = await asyncio.gather(
+            note_summaries, previews, tags, scanned_items, probed_starred = await asyncio.gather(
                 self._hydrate_fav_note_summaries(raw_items),
                 self._hydrate_fav_list_previews(raw_items),
                 _safe_tags() if cursor is None else _noop_tags(),
                 _fetch_avail_scan() if need_scan else _noop_scan(),
+                _probe_has_starred(),
             )
             items = await self._enrich_fav_items_batch(
                 raw_items,
@@ -1592,7 +1706,7 @@ class FavoritesWebMixin:
                 else:
                     scan_items = scanned_items if scanned_items is not None else raw_items
                     avail_set = {cid for it in scan_items if (cid := _fav_cat_id(it.get("type")))}
-                    if any(it.get("starred") is True for it in scan_items):
+                    if probed_starred or any(it.get("starred") is True for it in scan_items):
                         avail_set.add("starred")
                     avail_types = [c for c in _FAV_CAT_ORDER if c in avail_set]
                     if not need_scan or scanned_items is not None:

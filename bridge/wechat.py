@@ -33,8 +33,8 @@ _WS_PONG_TIMEOUT_SECONDS = 15.0
 _WS_MAX_QUEUED_MEDIA_FRAMES = 256
 _NO_EARLY_RETURN = object()
 
-# Calls Protocol v3 and v4 (adds call.clear_video).
-CALL_PROTOCOL_VERSIONS = (3, 4)
+# Calls Protocol v3, v4 (adds call.clear_video), and v5 (adds CallVideoFormat.rotationDegrees).
+CALL_PROTOCOL_VERSIONS = (3, 4, 5)
 
 
 _CHINA_TZ = timezone(timedelta(hours=8))
@@ -336,9 +336,9 @@ def is_typing_supported_thread(thread_id: str | None, own_username: str | None =
         return False
     return thread_id not in _TYPING_SYSTEM_PEERS
 
-SEND_DONE = {"accepted", "completed", "succeeded", "available", "failed", "needs_review", "cancelled"}
+SEND_DONE = {"accepted", "completed", "succeeded", "available", "failed", "refused", "rejected", "needs_review", "cancelled"}
 SEND_OK = {"accepted", "completed", "succeeded", "available"}
-JOB_DONE = {"accepted", "completed", "succeeded", "available", "failed", "partial", "cancelled",
+JOB_DONE = {"accepted", "completed", "succeeded", "available", "failed", "refused", "rejected", "partial", "cancelled",
             "expired", "needs_review", "unsupported"}
 MEDIA_BATCH_MIN_ITEMS = 2
 MEDIA_BATCH_SET_MIN_ITEMS = 3
@@ -1487,6 +1487,21 @@ class WeChatClient:
         return res if isinstance(res, dict) else {}
 
     # --- favorites (agent-wechat >= 4.1.0) ---------------------------------
+    @staticmethod
+    def _trim_search_query(raw: str | None, max_bytes: int = 256) -> str:
+        s = (raw or "").strip()
+        if not s or len(s.encode("utf-8")) <= max_bytes:
+            return s
+        out: list[str] = []
+        used = 0
+        for ch in s:
+            nb = len(ch.encode("utf-8"))
+            if used + nb > max_bytes:
+                break
+            out.append(ch)
+            used += nb
+        return "".join(out).strip()
+
     async def favorites(
         self,
         *,
@@ -1494,8 +1509,10 @@ class WeChatClient:
         cursor: str | None = None,
         tag: int | None = None,
         fav_type: str | None = None,
+        starred: bool | None = None,
+        search: str | None = None,
     ) -> dict:
-        """List saved favorites, newest change first (`read` scope)."""
+        """List or locally search saved favorites (`read` scope; `starred` & `search` >= 4.17.0)."""
         params: dict[str, Any] = {"limit": max(1, min(200, int(limit)))}
         if cursor:
             params["cursor"] = cursor
@@ -1503,14 +1520,23 @@ class WeChatClient:
             params["tag"] = int(tag)
         if fav_type:
             params["type"] = fav_type
+        if starred is not None:
+            params["starred"] = "true" if starred else "false"
+        q = self._trim_search_query(search)
+        if q:
+            params["search"] = q
         data = await self._req("GET", self._a("favorites"), params=params)
         if not isinstance(data, dict):
             return {"items": [], "nextCursor": None, "usage": None}
-        return {
+        out: dict[str, Any] = {
             "items": [it for it in (data.get("items") or []) if isinstance(it, dict)],
             "nextCursor": data.get("nextCursor"),
             "usage": data.get("usage") if isinstance(data.get("usage"), dict) else None,
         }
+        for key in ("scanComplete", "pendingDetailsCount", "synced"):
+            if key in data:
+                out[key] = data[key]
+        return out
 
     async def favorite(self, fav_id: int | str) -> dict:
         """Read one saved favorite with type-specific details (`read` scope)."""
@@ -3042,7 +3068,7 @@ def _log_send_failure(kind: str, label: str, key: str, res: Any) -> None:
         parts.append(f"phase={phase}")
     err = res.get("error") if isinstance(res.get("error"), dict) else None
     res_obj = res.get("result") if isinstance(res.get("result"), dict) else None
-    reason = res.get("reason") or res.get("errorCode") or (err.get("code") if err else None)
+    reason = res.get("reason") or res.get("errorCode") or res.get("code") or (err.get("code") if err else None)
     if reason:
         parts.append(f"reason={reason}")
     service_stage = res.get("serviceStage") or (res_obj.get("serviceStage") if res_obj else None)

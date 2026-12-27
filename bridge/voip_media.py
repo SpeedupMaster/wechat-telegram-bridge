@@ -1687,6 +1687,13 @@ def _clamp_oriented_dims(width: int, height: int, long_cap: int, short_cap: int)
 
 _ENCODER_RESTART_DEBOUNCE_SECONDS = 1.0
 _ENCODER_PIPE_READ_BYTES = 262144
+_ROT_UNSET = object()
+
+
+def _normalize_target_rotation(val: Any) -> int | None:
+    if isinstance(val, int) and not isinstance(val, bool):
+        return (round(val / 90) % 4) * 90
+    return None
 
 
 class FFmpegVideoEncoder:
@@ -1700,6 +1707,7 @@ class FFmpegVideoEncoder:
         max_height: int = 720,
         max_fps: int = 20,
         bitrate_kbps: int | None = None,
+        target_rotation_deg: int | None = None,
         on_packet: Callable[[int, int, bytes], Awaitable[None]],
         ffmpeg_path: str | None = None,
     ) -> None:
@@ -1715,6 +1723,7 @@ class FFmpegVideoEncoder:
             self.max_width, self.max_height = _clamp_oriented_dims(max_width, max_height, 1920, 1080)
             self.max_fps = min(24, max(5, int(max_fps)))
         self.bitrate_kbps = bitrate_kbps
+        self.target_rotation_deg: int | None = _normalize_target_rotation(target_rotation_deg)
         self.on_packet = on_packet
 
         self._proc: asyncio.subprocess.Process | None = None
@@ -1749,6 +1758,7 @@ class FFmpegVideoEncoder:
         max_height: int | None = None,
         max_fps: int | None = None,
         bitrate_kbps: int | None = None,
+        target_rotation_deg: Any = _ROT_UNSET,
     ) -> None:
         changed = False
         if codec is not None:
@@ -1772,9 +1782,24 @@ class FFmpegVideoEncoder:
         if bitrate_kbps is not None and bitrate_kbps != self.bitrate_kbps:
             self.bitrate_kbps = bitrate_kbps
             changed = True
+        if target_rotation_deg is not _ROT_UNSET:
+            norm_rot = _normalize_target_rotation(target_rotation_deg)
+            if norm_rot != self.target_rotation_deg:
+                self.target_rotation_deg = norm_rot
+                changed = True
         if changed:
             self._limits_dirty = True
             self._force_kf = True
+
+    def _resolve_rotations(self, rotation_deg: int) -> tuple[int, int]:
+        """Return `(filter_rot_cw, out_wxcm_rot_cw)` for an incoming frame needing `rotation_deg` CW to stand upright."""
+        in_rot = (round(int(rotation_deg) / 90) % 4) * 90
+        if self.codec == "jpeg":
+            return in_rot, 0
+        if self.target_rotation_deg is None:
+            return 0, in_rot
+        out_rot = self.target_rotation_deg
+        return (in_rot - out_rot) % 360, out_rot
 
     def submit_i420(self, data: bytes, width: int, height: int, rotation_deg: int = 0) -> None:
         if self._closed or width <= 0 or height <= 0:
@@ -1795,8 +1820,8 @@ class FFmpegVideoEncoder:
         self.submit_i420(data, width, height, rotation_deg)
 
     async def _ensure_proc(self, src_w: int, src_h: int, rotation_deg: int) -> asyncio.subprocess.Process | None:
-        # H.264 signals rotation via WXCM header flags (zero pixel transpose); JPEG rotates pixels upright.
-        filter_rot = rotation_deg if self.codec == "jpeg" else 0
+        # Align coded frame orientation with negotiated CallVideoFormat.rotationDegrees (0° desktop / 90° mobile on v5+).
+        filter_rot, _ = self._resolve_rotations(rotation_deg)
         sig = (src_w, src_h, filter_rot)
         now = time.monotonic()
         want_kf_restart = (
@@ -1909,7 +1934,7 @@ class FFmpegVideoEncoder:
             and (time.monotonic() - self._last_restart_at) >= _ENCODER_RESTART_DEBOUNCE_SECONDS
         ):
             return None
-        filter_rot = rotation_deg if self.codec == "jpeg" else 0
+        filter_rot, _ = self._resolve_rotations(rotation_deg)
         pw, ph, prot = self._proc_sig
         if prot != filter_rot or (src_w, src_h) == (pw, ph):
             return None
@@ -1949,8 +1974,9 @@ class FFmpegVideoEncoder:
                 proc = await self._ensure_proc(sw, sh, rot)
                 if proc is None or proc.stdin is None:
                     continue
-                self._cur_meta = (rot, cap_at)
-                self._rot_queue.append((rot, cap_at))
+                _, out_rot = self._resolve_rotations(rot)
+                self._cur_meta = (out_rot, cap_at)
+                self._rot_queue.append((out_rot, cap_at))
                 try:
                     proc.stdin.write(raw)
                     await proc.stdin.drain()
@@ -2260,11 +2286,13 @@ class VoipCallSession:
         if self.video_send_track is None:
             return "none"
         fmt = self.video_send_format or {}
+        rot = fmt.get("rotationDegrees")
+        rot_tag = f" rot={rot}" if isinstance(rot, int) and not isinstance(rot, bool) else ""
         return (
             f"{self.video_send_track}({fmt.get('codec') or self.preferred_video_codec}/"
             f"{fmt.get('mode') or '?'} "
             f"{int(fmt.get('maxWidth') or self.tg_video_width)}x{int(fmt.get('maxHeight') or self.tg_video_height)}"
-            f" active={self.video_send_active})"
+            f"{rot_tag} active={self.video_send_active})"
         )
 
     def _media_summary_text(self, elapsed_s: float) -> str:
@@ -2800,6 +2828,7 @@ class VoipCallSession:
                 max_height=enc_h,
                 max_fps=enc_fps,
                 bitrate_kbps=int(vfmt["bitrateKbps"]) if vfmt.get("bitrateKbps") else None,
+                target_rotation_deg=vfmt.get("rotationDegrees"),
                 on_packet=self._on_encoded_tx_video,
             )
 
@@ -3812,6 +3841,7 @@ class VoipCallSession:
                             max_height=upd_h,
                             max_fps=upd_fps,
                             bitrate_kbps=vfmt.get("bitrateKbps"),
+                            target_rotation_deg=vfmt.get("rotationDegrees"),
                         )
                 self.video_send_active = bool(track.get("active", self.camera_enabled))
                 log.info(

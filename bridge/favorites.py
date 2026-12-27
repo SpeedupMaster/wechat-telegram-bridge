@@ -722,15 +722,21 @@ class FavoritesMixin:
     """WeChat Favorites `/fav` browser, details, tag editor, and deletion. Mixed into Bridge."""
 
     def _favorites_web_url(
-        self, *, fav_id: int | None = None, tag: int | None = None, fav_type: str = "",
+        self, *, fav_id: int | None = None, tag: int | None = None, fav_type: str = "", starred: bool = False,
     ) -> str | None:
         wa = getattr(self, "web_app", None)
         if not wa:
             return None
-        return wa.favorites_link(fav_id=fav_id, tag=tag, fav_type=fav_type)
+        eff_type = "starred" if (starred and not fav_type) else fav_type
+        return wa.favorites_link(fav_id=fav_id, tag=tag, fav_type=eff_type)
 
     def _new_fav_session(
-        self, *, tag: int | None = None, tag_name: str = "", fav_type: str | None = None,
+        self,
+        *,
+        tag: int | None = None,
+        tag_name: str = "",
+        fav_type: str | None = None,
+        starred: bool | None = None,
     ) -> str:
         while len(self._fav_sessions) >= 40:
             self._fav_sessions.pop(next(iter(self._fav_sessions)))
@@ -739,6 +745,7 @@ class FavoritesMixin:
             "tag": tag,
             "tag_name": tag_name,
             "fav_type": fav_type,
+            "starred": starred,
             "cursors": [None],
             "page": 0,
         }
@@ -814,9 +821,22 @@ class FavoritesMixin:
         tag_id = st.get("tag")
         tag_name = str(st.get("tag_name") or "")
         fav_type = st.get("fav_type")
+        starred_only = st.get("starred") is True
 
-        data = await self.wx.favorites(limit=FAV_PAGE_SIZE, cursor=cursor, tag=tag_id, fav_type=fav_type)
-        items: list[dict] = data.get("items") or []
+        if starred_only:
+            try:
+                data = await self.wx.favorites(
+                    limit=FAV_PAGE_SIZE, cursor=cursor, tag=tag_id, fav_type=fav_type, starred=True,
+                )
+                items: list[dict] = data.get("items") or []
+            except WeChatError as e:
+                if e.status != 400:
+                    raise
+                data = await self.wx.favorites(limit=200, cursor=cursor, tag=tag_id, fav_type=fav_type)
+                items = [it for it in (data.get("items") or []) if it.get("starred") is True]
+        else:
+            data = await self.wx.favorites(limit=FAV_PAGE_SIZE, cursor=cursor, tag=tag_id, fav_type=fav_type)
+            items = data.get("items") or []
         next_cursor = data.get("nextCursor")
         usage = data.get("usage")
         if next_cursor:
@@ -828,6 +848,8 @@ class FavoritesMixin:
             del st["cursors"][cur_page + 1:]
 
         title_parts = ["⭐ <b>微信收藏夹</b>"]
+        if starred_only:
+            title_parts.append("🌟 星标")
         if tag_name:
             title_parts.append(f"🏷 {_esc(tag_name)}")
         elif tag_id is not None:
@@ -846,11 +868,11 @@ class FavoritesMixin:
             lines.append(f"已用空间：{used_s} / {tot_s}")
 
         buttons: list = []
-        if web_url := self._favorites_web_url(tag=tag_id, fav_type=fav_type or ""):
+        if web_url := self._favorites_web_url(tag=tag_id, fav_type=fav_type or "", starred=starred_only):
             buttons.append([Button.url("⭐ 在 Mini App 浏览收藏夹", web_url)])
         if not items:
             lines += ["", "当前条件下没有找到收藏条目。"]
-            if cur_page == 0 and tag_id is None and not fav_type:
+            if cur_page == 0 and tag_id is None and not fav_type and not starred_only:
                 lines.append("<i>首次读取会在后台向微信同步收藏，稍后点「🔄 刷新」再看。</i>")
         else:
             lines.append("")
@@ -883,15 +905,16 @@ class FavoritesMixin:
             for idx, it in enumerate(items, 1):
                 fid = int(it.get("id") or 0)
                 icon, _ = _fav_type_meta(it.get("type"))
+                star_mark = "⭐ " if it.get("starred") is True else ""
                 preview_item = hydrated.get(fid, it)
                 preview = _short(_fav_preview_title(preview_item), 36)
                 when = _fmt_fav_time(it.get("updatedAt") or it.get("createdAt"))
                 tag_list = [str(t.get("name")) for t in (it.get("tags") or []) if isinstance(t, dict) and t.get("name")]
                 tag_str = f" [{'、'.join(_esc(n) for n in tag_list[:3])}]" if tag_list else ""
                 when_str = f" · {when[:10]}" if when else ""
-                lines.append(f"{idx}. {icon} <b>{_fmt_wx_text(preview)}</b>{tag_str}{when_str} (<code>{fid}</code>)")
+                lines.append(f"{idx}. {star_mark}{icon} <b>{_fmt_wx_text(preview)}</b>{tag_str}{when_str} (<code>{fid}</code>)")
                 buttons.append([Button.inline(
-                    f"{idx}. {icon} {_short(preview, 22)}",
+                    f"{idx}. {star_mark}{icon} {_short(preview, 22)}",
                     self._make_ui_token({"action": "fv_view", "fid": fid, "sid": sid}),
                 )])
 
@@ -907,19 +930,22 @@ class FavoritesMixin:
             buttons.append(nav)
 
         filter_row = [
+            Button.inline("🌟 星标", self._make_ui_token({"action": "fv_starred"})),
             Button.inline("🏷 按标签", self._make_ui_token({"action": "fv_tags", "sid": sid})),
             Button.inline("📂 按类型", self._make_ui_token({"action": "fv_types", "sid": sid})),
             Button.inline("🔄 刷新", self._make_ui_token({"action": "fv_list", "sid": sid, "page": cur_page})),
         ]
         buttons.append(filter_row)
-        if tag_id is not None or fav_type:
+        if tag_id is not None or fav_type or starred_only:
             buttons.append([Button.inline("📋 显示全部收藏", self._make_ui_token({"action": "fv_all"}))])
         return "\n".join(lines), buttons
 
     async def _render_fav_detail(self, fid: int, *, sid: str = "", note: str = "") -> tuple[str, list]:
         fav = await self.wx.favorite(fid)
         icon, tlabel = _fav_type_meta(fav.get("type"))
-        lines = [f"{icon} <b>{tlabel}收藏</b> · ID <code>{fid}</code>"]
+        is_starred = fav.get("starred") is True
+        star_badge = " · 🌟 已标星" if is_starred else ""
+        lines = [f"{icon} <b>{tlabel}收藏</b> · ID <code>{fid}</code>{star_badge}"]
 
         title = str(fav.get("title") or "").strip()
         desc = str(fav.get("description") or "").strip()
@@ -1020,7 +1046,9 @@ class FavoritesMixin:
             buttons.append([Button.url("⭐ 在 Mini App 查看详情", web_url)])
         if link_url:
             buttons.append([Button.url("🔗 打开链接", link_url)])
+        star_btn_lbl = "☆ 取消星标" if is_starred else "🌟 标星"
         buttons.append([
+            Button.inline(star_btn_lbl, self._make_ui_token({"action": "fv_star", "fid": fid, "star": not is_starred, "sid": sid})),
             Button.inline("🏷 编辑标签", self._make_ui_token({"action": "fv_item_tags", "fid": fid, "sid": sid})),
             Button.inline("🔄 刷新", self._make_ui_token({"action": "fv_view", "fid": fid, "sid": sid})),
         ])
@@ -1179,25 +1207,64 @@ class FavoritesMixin:
         return "\n".join(lines), buttons
 
     async def _search_favorites(self, keyword: str) -> tuple[str, list]:
-        kw = keyword.strip().lower()
-        data = await self.wx.favorites(limit=200)
-        items = data.get("items") or []
+        raw_kw = keyword.strip()
+        kw = raw_kw.lower()
         hits: list[dict] = []
-        for it in items:
-            tags_txt = " ".join(str(t.get("name") or "") for t in (it.get("tags") or []) if isinstance(t, dict))
-            _, tlabel = _fav_type_meta(it.get("type"))
-            hay = " ".join((
-                str(it.get("title") or ""),
-                str(it.get("description") or ""),
-                tags_txt,
-                tlabel,
-                str(it.get("id") or ""),
-            )).lower()
-            if kw in hay:
-                hits.append(it)
+        native_ok = bool(raw_kw)
+        synced_flag: bool | None = None
+        pending_details: int | None = None
+        scanned_total = 0
+        if native_ok:
+            cur: str | None = None
+            seen_curs: set[str] = set()
+            try:
+                for _ in range(4):
+                    s_page = await self.wx.favorites(limit=50, cursor=cur, search=raw_kw)
+                    hits.extend(s_page.get("items") or [])
+                    nxt = s_page.get("nextCursor")
+                    if isinstance(s_page.get("synced"), bool):
+                        synced_flag = s_page["synced"]
+                    if isinstance(s_page.get("pendingDetailsCount"), int) and not isinstance(
+                        s_page.get("pendingDetailsCount"), bool
+                    ):
+                        pending_details = int(s_page["pendingDetailsCount"])
+                    scan_done = s_page.get("scanComplete")
+                    if len(hits) >= 20 or not nxt or scan_done is not False or nxt in seen_curs:
+                        break
+                    seen_curs.add(str(nxt))
+                    cur = str(nxt)
+            except WeChatError as e:
+                if e.status == 400:
+                    native_ok = False
+                else:
+                    raise
+
+        if not native_ok:
+            data = await self.wx.favorites(limit=200)
+            items = data.get("items") or []
+            scanned_total = len(items)
+            for it in items:
+                tags_txt = " ".join(str(t.get("name") or "") for t in (it.get("tags") or []) if isinstance(t, dict))
+                _, tlabel = _fav_type_meta(it.get("type"))
+                hay = " ".join((
+                    str(it.get("title") or ""),
+                    str(it.get("description") or ""),
+                    tags_txt,
+                    tlabel,
+                    str(it.get("id") or ""),
+                )).lower()
+                if kw in hay:
+                    hits.append(it)
+
         if not hits:
+            scope_txt = "收藏夹" if native_ok else f"最近 {scanned_total} 条收藏"
+            cov_tail = ""
+            if synced_flag is False:
+                cov_tail = "\n<i>注：收藏仍在首次同步中，仅检索本地已同步条目。</i>"
+            elif pending_details:
+                cov_tail = f"\n<i>注：仍有 {pending_details} 条收藏详情同步中。</i>"
             return (
-                f"没有在最近 {len(items)} 条收藏中找到匹配「<b>{_esc(keyword)}</b>」的内容。",
+                f"没有在{scope_txt}中找到匹配「<b>{_esc(keyword)}</b>」的内容。{cov_tail}",
                 [[Button.inline("📋 查看全部收藏", self._make_ui_token({"action": "fv_all"}))]],
             )
         lines = [f"🔎 <b>搜索收藏「{_esc(keyword)}」</b>（找到 {len(hits)} 条）", ""]
@@ -1205,22 +1272,27 @@ class FavoritesMixin:
         for idx, it in enumerate(hits[:10], 1):
             fid = int(it.get("id") or 0)
             icon, _ = _fav_type_meta(it.get("type"))
+            star_mark = "⭐ " if it.get("starred") is True else ""
             preview = _short(_fav_preview_title(it), 36)
             when = _fmt_fav_time(it.get("updatedAt") or it.get("createdAt"))
             when_str = f" · {when[:10]}" if when else ""
-            lines.append(f"{idx}. {icon} <b>{_fmt_wx_text(preview)}</b>{when_str} (<code>{fid}</code>)")
+            lines.append(f"{idx}. {star_mark}{icon} <b>{_fmt_wx_text(preview)}</b>{when_str} (<code>{fid}</code>)")
             buttons.append([Button.inline(
-                f"{idx}. {icon} {_short(preview, 22)}",
+                f"{idx}. {star_mark}{icon} {_short(preview, 22)}",
                 self._make_ui_token({"action": "fv_view", "fid": fid, "sid": ""}),
             )])
         if len(hits) > 10:
             lines.append(f"\n（仅显示前 10 条，共匹配 {len(hits)} 条）")
+        if synced_flag is False:
+            lines.append("<i>注：收藏仍在首次同步中，仅检索本地已同步条目。</i>")
+        elif pending_details:
+            lines.append(f"<i>注：仍有 {pending_details} 条收藏详情同步中。</i>")
         buttons.append([Button.inline("📋 查看全部收藏", self._make_ui_token({"action": "fv_all"}))])
         return "\n".join(lines), buttons
 
     # --- /fav private command -----------------------------------------------------
     async def cmd_favorites(self, event, arg: str = "") -> None:
-        """Private `/fav [关键词 | 类型 | 收藏ID | tags | tag ... | del <ID>]` command."""
+        """Private `/fav [关键词 | 类型 | starred | star/unstar <ID> | 收藏ID | tags | tag ... | del <ID>]` command."""
         raw = (arg or "").strip()
         try:
             if not raw:
@@ -1248,12 +1320,14 @@ class FavoritesMixin:
             if sub_l in ("help", "?", "帮助"):
                 await event.reply(
                     "⭐ <b>微信收藏夹使用说明</b>\n\n"
-                    "• <code>/fav</code> — 分页浏览最近收藏，支持按标签/类型筛选\n"
+                    "• <code>/fav</code> — 分页浏览最近收藏，支持按星标/标签/类型筛选\n"
+                    "• <code>/fav starred</code>（或 <code>/fav 星标</code>）— 筛选全部已标星收藏\n"
+                    "• <code>/fav star 收藏ID</code> / <code>/fav unstar 收藏ID</code> — 标星或取消星标\n"
                     "• <code>/fav note 笔记内容</code> — 新建一条微信原生笔记（支持多行，最多 10 万字）\n"
                     "• <code>/fav edit 收藏ID 新的笔记正文</code> — 替换一条无标题纯文本微信笔记的正文\n"
                     "• <code>/fav add 文字内容</code> — 新建一条纯文本收藏（最大 512 KiB）\n"
                     "• 在桥接聊天中回复消息并发送 <code>/fav</code> — 收藏该条消息（文本/链接/位置/图片/视频）\n"
-                    "• <code>/fav 关键词</code> — 在最近 200 条收藏中按标题/正文/标签搜索\n"
+                    "• <code>/fav 关键词</code> — 在本地已同步收藏中全文搜索\n"
                     "• <code>/fav 链接</code> / <code>/fav 笔记</code> / <code>/fav 文件</code> — 按类型筛选\n"
                     "• <code>/fav 1024</code> — 按收藏 ID 查看详情\n"
                     "• <code>/fav tags</code> — 查看全部收藏标签\n"
@@ -1264,6 +1338,26 @@ class FavoritesMixin:
                     "• <code>/fav del 收藏ID</code> — 删除收藏条目",
                     parse_mode="html",
                 )
+                return
+
+            if not rest and sub_l in ("starred", "star", "stars", "星标", "已标星", "标星"):
+                sid = self._new_fav_session(starred=True)
+                text, buttons = await self._render_fav_list(sid)
+                await event.reply(text, parse_mode="html", buttons=buttons, link_preview=False)
+                return
+
+            if rest and sub_l in ("star", "unstar", "标星", "取消星标"):
+                fid_s = rest.strip()
+                if not fid_s.isdigit():
+                    await event.reply("用法：<code>/fav star 收藏ID</code> 或 <code>/fav unstar 收藏ID</code>", parse_mode="html")
+                    return
+                want_star = sub_l in ("star", "标星")
+                fid = int(fid_s)
+                res = await self.wx.set_favorite_starred(fid, want_star)
+                new_star = res["starred"] if isinstance(res.get("starred"), bool) else want_star
+                note_txt = "🌟 已标星该收藏。" if new_star else "✅ 已取消星标。"
+                text, buttons = await self._render_fav_detail(fid, note=note_txt)
+                await event.reply(text, parse_mode="html", buttons=buttons, link_preview=False)
                 return
 
             if sub_l in ("note", "笔记") and rest:
@@ -1592,6 +1686,8 @@ class FavoritesMixin:
             "fv_all": self._ui_fv_all,
             "fv_list": self._ui_fv_list,
             "fv_view": self._ui_fv_view,
+            "fv_starred": self._ui_fv_starred,
+            "fv_star": self._ui_fv_star,
             "fv_tags": self._ui_fv_tags,
             "fv_by_tag": self._ui_fv_by_tag,
             "fv_types": self._ui_fv_types,
@@ -1621,6 +1717,23 @@ class FavoritesMixin:
         await event.answer()
         sid = self._new_fav_session()
         text, buttons = await self._render_fav_list(sid)
+        await self._edit_ui_msg(event, text, buttons)
+
+    async def _ui_fv_starred(self, event, _p: dict) -> None:
+        await event.answer()
+        sid = self._new_fav_session(starred=True)
+        text, buttons = await self._render_fav_list(sid)
+        await self._edit_ui_msg(event, text, buttons)
+
+    async def _ui_fv_star(self, event, p: dict) -> None:
+        fid = int(p["fid"])
+        want_star = bool(p.get("star", True))
+        sid = str(p.get("sid") or "")
+        await event.answer("正在标星…" if want_star else "正在取消星标…")
+        res = await self.wx.set_favorite_starred(fid, want_star)
+        new_star = res["starred"] if isinstance(res.get("starred"), bool) else want_star
+        note_txt = "🌟 已标星该收藏。" if new_star else "✅ 已取消星标。"
+        text, buttons = await self._render_fav_detail(fid, sid=sid, note=note_txt)
         await self._edit_ui_msg(event, text, buttons)
 
     async def _ui_fv_list(self, event, p: dict) -> None:

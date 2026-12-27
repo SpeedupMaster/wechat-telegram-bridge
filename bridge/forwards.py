@@ -39,6 +39,7 @@ from .formatting import (
     _topic_gone,
     enrich_history_items_from_sources,
     extract_channels_meta,
+    extract_send_service_code,
     format_chat_history_chunks,
     format_chat_history_compact,
     history_items_from_sources,
@@ -1479,7 +1480,9 @@ class ForwardsMixin:
                     if code in _FALLBACK_FORWARD_CODES:
                         fallback_all = True
                     else:
-                        err_report = f"转发到微信失败：{_forward_err_text(code)}"
+                        sc = extract_send_service_code(op)
+                        sc_tail = f"（微信错误码 {sc}）" if sc is not None else ""
+                        err_report = f"转发到微信失败：{_forward_err_text(code)}{sc_tail}"
                 else:
                     # Partial or needs_review: preserve accepted outputs and warn user.
                     first_loc = ""
