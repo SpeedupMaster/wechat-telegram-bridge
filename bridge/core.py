@@ -3622,6 +3622,7 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
                     format_oa_secondary_articles(summary, wrap_url=self._wrap_article_url)
                     if is_link else ""
                 )
+                mp_meta_tail = format_mini_program_meta(msg.get("miniProgram")) if is_link else ""
                 send_media = media
                 channels_err_note = (
                     f"\n<i>（视频无法获取：{_esc(MEDIA_REASONS.get(channels_video_err, channels_video_err))}）</i>"
@@ -3744,7 +3745,6 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
                     f = send_media.tg_file()
                     card_tail = contact_card_caption_tail(summary) if is_rendered_contact_card else ""
                     if is_link:
-                        mp_meta_tail = format_mini_program_meta(msg.get("miniProgram"))
                         extra_cap = "\n".join(p for p in (link_note.rstrip("\n"), oa_secondary_tail, mp_meta_tail) if p)
                     else:
                         extra_cap = card_tail
@@ -4247,6 +4247,8 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
                         text = header + prefix + link_note + self._body(msg, inline_url=True)
                     else:
                         text = header + prefix + link_note + _link_body(link, link_app_type, inline_url=not buttons)
+                        if mp_meta_tail:
+                            text = f"{text.rstrip(chr(10))}\n{mp_meta_tail}"
                     if sec_notice:
                         text = f"{text.rstrip(chr(10))}\n{sec_notice}"
                         self._note_security_notified(msg.get("id"), sec_notice)

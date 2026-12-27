@@ -448,17 +448,34 @@ class MiniProgramCardDetailsTests(BridgeTestMixin, unittest.IsolatedAsyncioTestC
             },
         )
         # Simulate incoming payload without inline miniProgram -> forward_to_tg fetches GET /messages/mp-card-1
+        from unittest import mock
+
         slim_msg = dict(self.daemon.messages["mp-card-1"])
         slim_msg.pop("miniProgram", None)
 
-        ok = await self.b.forward_to_tg(-100999888, self.daemon.threads["wxid_alice"], slim_msg)
+        # 1) Rendered PNG link-card path
+        with mock.patch("bridge.cards.render_link_card", return_value=AVATAR):
+            ok = await self.b.forward_to_tg(-100999888, self.daemon.threads["wxid_alice"], slim_msg)
         self.assertTrue(ok)
-        self.assertTrue(self.b.bot.sent)
         sent = self.b.bot.sent[-1]
-        cap = sent.kwargs.get("caption") or sent.text or ""
+        self.assertIsNotNone(sent.file)
+        cap = sent.kwargs.get("caption") or ""
         self.assertIn("AppID：<code>wx1122334455</code>", cap)
         self.assertIn("原始ID：<code>gh_luckin@app</code>", cap)
         self.assertIn("路径：<code>pages/menu/index.html?shopId=88</code>", cap)
+
+        # 2) Pure-text fallback path (e.g. headless host without CJK fonts where render_link_card returns None)
+        slim_msg_txt = {**slim_msg, "id": "mp-card-1"}
+        with mock.patch("bridge.cards.render_link_card", return_value=None):
+            ok_txt = await self.b.forward_to_tg(-100999888, self.daemon.threads["wxid_alice"], slim_msg_txt)
+        self.assertTrue(ok_txt)
+        sent_txt = self.b.bot.sent[-1]
+        self.assertIsNone(sent_txt.file)
+        txt = sent_txt.text or ""
+        self.assertIn("瑞幸咖啡点单", txt)
+        self.assertIn("AppID：<code>wx1122334455</code>", txt)
+        self.assertIn("原始ID：<code>gh_luckin@app</code>", txt)
+        self.assertIn("路径：<code>pages/menu/index.html?shopId=88</code>", txt)
 
 
 if __name__ == "__main__":

@@ -548,7 +548,11 @@ class TemplateReminderAndMultiArticleTests(BridgeTestMixin, unittest.IsolatedAsy
             },
             summary=summary,
         )
-        await self.event("m_oa_multi", "gh_tech")
+        from unittest import mock
+        from tests.fakes import AVATAR
+
+        with mock.patch("bridge.cards.render_link_card", return_value=AVATAR):
+            await self.event("m_oa_multi", "gh_tech")
         sent = self.b.bot.sent[-1]
         self.assertIsNotNone(sent.file)
         cap = sent.kwargs.get("caption") or ""
@@ -559,6 +563,28 @@ class TemplateReminderAndMultiArticleTests(BridgeTestMixin, unittest.IsolatedAsy
         self.assertIn("3. ", cap)
         self.assertIn("第三条：周末极客指南", cap)
         self.assertEqual(_button_urls(sent), ["https://mp.weixin.qq.com/s?mid=1&idx=1"])
+
+        # Fontless CI / card fallback path renders all 3 articles cleanly in text message too
+        self.daemon.add_message(
+            "m_oa_multi_text",
+            "gh_tech",
+            "[Link] 头条：AI 芯片新突破",
+            type_=APP,
+            appMessageType=5,
+            server="8202",
+            link={
+                "title": "头条：AI 芯片新突破",
+                "description": "性能翻倍功耗减半",
+                "url": "https://mp.weixin.qq.com/s?mid=1&idx=1",
+            },
+            summary=summary,
+        )
+        with mock.patch("bridge.cards.render_link_card", return_value=None):
+            await self.event("m_oa_multi_text", "gh_tech")
+        sent_txt = self.b.bot.sent[-1]
+        self.assertIsNone(sent_txt.file)
+        self.assertIn("次条：开源生态周报", sent_txt.text or "")
+        self.assertIn("第三条：周末极客指南", sent_txt.text or "")
 
         # Pure-text body fallback and quote summary include all articles / article count
         body_html = format_wx_body(self.daemon.messages["m_oa_multi"])
