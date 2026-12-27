@@ -4403,6 +4403,246 @@ console.log('OK');
             async with self.http.get(f"{origin}{cov2}") as r:
                 self.assertEqual(r.status, 404)
 
+    async def test_oa_custom_menu_view_and_click_links_work_in_telegram_webview(self):
+        import os
+        import re
+        import shutil
+        import subprocess
+        from bridge.web import load_text
+
+        # 1) Backend _serialize_oa_menu_items must preserve numeric id=0 (not drop via `0 or ""`)
+        serialized = self.b.web_app._serialize_oa_menu_items([
+            {"id": 0, "name": "广州限行规定", "kind": "click", "key": "GZ_XIANXING", "subItems": []},
+            {"id": 1, "name": "微信办事", "kind": "view", "url": "https://mp.weixin.qq.com/s/banshi", "subItems": []},
+        ])
+        self.assertEqual(serialized[0]["id"], "0")
+        self.assertEqual(serialized[0]["key"], "GZ_XIANXING")
+        self.assertTrue(serialized[1]["readerUrl"].startswith("https://t.me/mybot/app?startapp=r_"))
+
+        # 2) Frontend directory.html openReaderOrUrl & triggerOaMenuItem inside Telegram Mini App WebView
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node is not installed")
+        dir_html = load_text("directory.html")
+        scripts = re.findall(r"<script[^>]*>([\s\S]*?)</script>", dir_html)
+        self.assertGreaterEqual(len(scripts), 2)
+        dir_js = scripts[1].replace("__CFG__", '{"base":"/wxcall","eid":"oa","sig":"s","initialTab":"oa"}')
+
+        harness = r"""
+const assert = require('assert');
+const vm = require('vm');
+const dirJs = process.env.DIR_JS;
+
+function makeEl(tag, id) {
+  const attrs = {};
+  const listeners = {};
+  const classes = new Set();
+  const el = {
+    tagName: String(tag || 'DIV').toUpperCase(),
+    id: id || '',
+    hidden: false,
+    disabled: false,
+    value: '',
+    style: {},
+    children: [],
+    parentNode: null,
+    _text: '',
+    get textContent() {
+      if (this.children.length) return this.children.map(c => c.textContent || '').join('');
+      return this._text;
+    },
+    set textContent(v) { this._text = String(v == null ? '' : v); this.children = []; },
+    get innerHTML() { return this._text; },
+    set innerHTML(v) { this._text = String(v == null ? '' : v); this.children = []; },
+    get className() { return Array.from(classes).join(' '); },
+    set className(v) { classes.clear(); String(v || '').split(/\s+/).filter(Boolean).forEach(c => classes.add(c)); },
+    classList: {
+      add(...xs) { xs.forEach(x => classes.add(x)); },
+      remove(...xs) { xs.forEach(x => classes.delete(x)); },
+      toggle(x, f) { const on = f === undefined ? !classes.has(x) : !!f; on ? classes.add(x) : classes.delete(x); return on; },
+      contains(x) { return classes.has(x); },
+    },
+    setAttribute(k, v) { attrs[k] = String(v); },
+    getAttribute(k) { return attrs[k]; },
+    removeAttribute(k) { delete attrs[k]; },
+    appendChild(c) {
+      if (c && c.isFragment) { c.children.forEach(x => this.appendChild(x)); return c; }
+      if (c) { c.parentNode = this; this.children.push(c); }
+      return c;
+    },
+    replaceChild(n, o) {
+      const i = this.children.indexOf(o);
+      if (i >= 0) { n.parentNode = this; this.children[i] = n; }
+      return o;
+    },
+    removeChild(c) { const i = this.children.indexOf(c); if (i >= 0) this.children.splice(i, 1); return c; },
+    addEventListener(type, fn) { (listeners[type] = listeners[type] || []).push(fn); },
+    click() { (listeners.click || []).forEach(fn => fn({ preventDefault() {}, stopPropagation() {}, target: this })); },
+    focus() {}, blur() {}, select() {},
+    querySelector() { return null; },
+    querySelectorAll() { return []; },
+  };
+  return el;
+}
+
+function findAll(root, pred, out = []) {
+  if (!root) return out;
+  if (pred(root)) out.push(root);
+  for (const c of root.children || []) findAll(c, pred, out);
+  return out;
+}
+
+async function flush() {
+  for (let i = 0; i < 20; i++) await Promise.resolve();
+}
+
+(async () => {
+  const tgPosted = [];
+  const winOpened = [];
+  const apiBodies = [];
+  let resolveMenuClick = null;
+  const byId = {};
+  const body = makeEl('body');
+  ['viewStage', 'edgeBackPill', 'main', 'azRail', 'azHud', 'modalMask', 'modalSheet', 'toast'].forEach(id => {
+    const el = makeEl('div', id);
+    if (['modalMask', 'azRail', 'azHud', 'toast'].includes(id)) el.hidden = true;
+    byId[id] = el;
+    body.appendChild(el);
+  });
+  const doc = {
+    documentElement: makeEl('html'),
+    body,
+    hidden: false,
+    getElementById(id) { return byId[id] || null; },
+    createElement(tag) { return makeEl(tag); },
+    createTextNode(t) { return { tagName: '#TEXT', textContent: String(t), children: [] }; },
+    createDocumentFragment() { return { isFragment: true, children: [], appendChild(c) { this.children.push(c); return c; } }; },
+    addEventListener() {},
+    querySelector() { return null; },
+  };
+  const loc = {
+    origin: 'https://example.com',
+    href: 'https://example.com/wxcall/directory/oa#tgWebAppData=fake&tgWebAppVersion=8.0',
+    hash: '#tgWebAppData=fake&tgWebAppVersion=8.0',
+    search: '',
+    replace() {},
+  };
+  const fakeParent = { postMessage(raw) { try { tgPosted.push(JSON.parse(raw)); } catch (e) {} } };
+  const storeMap = {};
+  const ctx = {
+    console, URL, URLSearchParams, Date, Math, JSON, Promise, Set, Map, Array, Object, RegExp, Error,
+    Number, String, Boolean, parseInt, parseFloat, decodeURIComponent, encodeURIComponent,
+    setTimeout() { return 1; },
+    clearTimeout() {},
+    document: doc,
+    location: loc,
+    sessionStorage: {
+      getItem(k) { return Object.prototype.hasOwnProperty.call(storeMap, k) ? storeMap[k] : null; },
+      setItem(k, v) { storeMap[k] = String(v); },
+      removeItem(k) { delete storeMap[k]; },
+    },
+    history: { length: 2, back() {} },
+    innerWidth: 390,
+    innerHeight: 844,
+    scrollY: 0,
+    scrollTo() {},
+    matchMedia() { return { matches: true }; },
+    navigator: { clipboard: null },
+    parent: fakeParent,
+    open(u) { winOpened.push(u); },
+    addEventListener() {},
+    fetch: async (_url, opts) => {
+      const b = JSON.parse(opts && opts.body ? opts.body : '{}');
+      apiBodies.push(b);
+      if (b.action === 'oa_detail') {
+        return {
+          ok: true, status: 200,
+          json: async () => ({
+            ticket: 't2',
+            oa: {
+              id: 'gh_demo_oa',
+              name: '广州本地宝',
+              alias: 'bdbguangzhou',
+              kind: 'subscription',
+              verified: true,
+              hasMenu: true,
+              buttons: [
+                { id: '1', name: '微信办事', kind: 'view', url: 'https://mp.weixin.qq.com/s/banshi', readerUrl: 'https://t.me/mybot/app?startapp=r_banshi', subItems: [] },
+                { id: '2', name: '直链外跳', kind: 'view', url: 'http://mp.weixin.qq.com/s/raw', readerUrl: '', subItems: [] },
+                { id: '0', name: '广州限行规定', kind: 'click', key: 'GZ_XIANXING', url: '', readerUrl: '', subItems: [] },
+              ],
+            },
+          }),
+        };
+      }
+      if (b.action === 'oa_menu_click') {
+        await new Promise(r => { resolveMenuClick = r; });
+        return { ok: true, status: 200, json: async () => ({ ticket: 't2', ok: true, message: '已点击菜单，若公众号下发回复将同步到对应会话' }) };
+      }
+      return {
+        ok: true, status: 200,
+        json: async () => ({
+          ticket: 't2', pending: false, stale: false,
+          friends: [], groups: [], labels: [], wecom: [], blocked: [],
+          officialAccounts: [{ id: 'gh_demo_oa', name: '广州本地宝', alias: 'bdbguangzhou', kind: 'subscription', hasMenu: true }],
+          counts: { friends: 0, starred: 0, blocked: 0, pendingRequests: 0, chatsOnly: 0, groups: 0, savedGroups: 0, foldedGroups: 0, labels: 0, oa: 1, wecom: 0 },
+        }),
+      };
+    },
+  };
+  ctx.window = ctx;
+  vm.createContext(ctx);
+  vm.runInContext(dirJs, ctx);
+  await flush();
+
+  // Open OA detail for 广州本地宝
+  const oaRows = findAll(byId.main, el => el.classList && el.classList.contains('person-row'));
+  assert(oaRows.length === 1, 'Expected OA list row');
+  oaRows[0].click();
+  await flush();
+
+  const menuBtns = findAll(byId.main, el => el.tagName === 'BUTTON' && el.classList && el.classList.contains('oa-cell'));
+  const viewBtn = menuBtns.find(b => b.textContent.includes('微信办事'));
+  const rawBtn = menuBtns.find(b => b.textContent.includes('直链外跳'));
+  const clickBtn = menuBtns.find(b => b.textContent.includes('广州限行规定'));
+  assert(viewBtn && rawBtn && clickBtn, 'Expected all 3 OA custom menu buttons');
+
+  // A) t.me readerUrl must invoke Telegram web_app_open_tg_link (NOT window.location.href!)
+  const origHref = loc.href;
+  viewBtn.click();
+  assert.strictEqual(loc.href, origHref, 't.me readerUrl must not navigate window.location.href directly');
+  const tgEv = tgPosted.find(m => m.eventType === 'web_app_open_tg_link');
+  assert(tgEv && tgEv.eventData && tgEv.eventData.path_full === '/mybot/app?startapp=r_banshi',
+    'Expected web_app_open_tg_link with path_full, got: ' + JSON.stringify(tgPosted));
+
+  // B) Plain external URL without readerUrl must invoke Telegram web_app_open_link (upgrading http mp.weixin.qq.com -> https)
+  rawBtn.click();
+  const linkEv = tgPosted.find(m => m.eventType === 'web_app_open_link');
+  assert(linkEv && linkEv.eventData && linkEv.eventData.url === 'https://mp.weixin.qq.com/s/raw',
+    'Expected web_app_open_link with https URL, got: ' + JSON.stringify(tgPosted));
+  assert.strictEqual(winOpened.length, 0, 'Should not fall back to window.open when web_app_open_link succeeded');
+
+  // C) click menu with id="0" must show immediate triggering toast, send oa_menu_click with buttonId="0", and update toast on finish
+  clickBtn.click();
+  await flush();
+  assert(byId.toast.textContent.includes('正在触发'), 'Expected immediate triggering toast, got: ' + byId.toast.textContent);
+  const mc = apiBodies.find(b => b.action === 'oa_menu_click');
+  assert(mc && mc.buttonId === '0' && mc.key === 'GZ_XIANXING', 'Expected oa_menu_click with buttonId=0, got: ' + JSON.stringify(apiBodies));
+  resolveMenuClick();
+  await flush();
+  assert(byId.toast.textContent.includes('已点击菜单'), 'Expected completion toast, got: ' + byId.toast.textContent);
+})().catch(e => { console.error(e); process.exit(1); });
+"""
+        proc = subprocess.run(
+            [node, "-e", harness],
+            env={**os.environ, "DIR_JS": dir_js},
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=15,
+        )
+        self.assertEqual(proc.returncode, 0, f"Node VM check failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}")
+
 
 if __name__ == "__main__":
     unittest.main()
