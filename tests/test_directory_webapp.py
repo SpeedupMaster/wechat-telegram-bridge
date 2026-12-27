@@ -4404,7 +4404,7 @@ console.log('OK');
                 self.assertEqual(r.status, 404)
 
     async def test_oa_custom_menu_view_and_click_links_work_in_telegram_webview(self):
-        import os
+        import json
         import re
         import shutil
         import subprocess
@@ -4431,7 +4431,7 @@ console.log('OK');
         harness = r"""
 const assert = require('assert');
 const vm = require('vm');
-const dirJs = process.env.DIR_JS;
+const dirJs = __DIR_JS__;
 
 function makeEl(tag, id) {
   const attrs = {};
@@ -4632,10 +4632,10 @@ async function flush() {
   await flush();
   assert(byId.toast.textContent.includes('已点击菜单'), 'Expected completion toast, got: ' + byId.toast.textContent);
 })().catch(e => { console.error(e); process.exit(1); });
-"""
+""".replace("__DIR_JS__", json.dumps(dir_js))
         proc = subprocess.run(
-            [node, "-e", harness],
-            env={**os.environ, "DIR_JS": dir_js},
+            [node, "-"],
+            input=harness,
             capture_output=True,
             text=True,
             encoding="utf-8",
