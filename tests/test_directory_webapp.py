@@ -4315,6 +4315,94 @@ console.log('OK');
         self.assertIn("open_group", dir_html)
         self.assertIn("status === 403", dir_html)
 
+    async def test_oa_feed_cover_url_same_origin_proxy_and_auth(self):
+        from unittest.mock import AsyncMock, patch
+
+        owner_init = _make_init_data(self.bot_token, 999)
+        fake_jpeg = b"\xff\xd8\xff\xe0" + b"\x00" * 64 + b"\xff\xd9"
+        self.daemon.oa_feed_pages = [{
+            "items": [{
+                "messageId": "m-oa-1",
+                "accountId": OA_ID,
+                "accountName": "广州本地宝",
+                "accountKind": "subscription",
+                "createdAt": "2026-12-27T07:00:00Z",
+                "articles": [
+                    {
+                        "index": 0,
+                        "title": "12月28日起，广州坐高铁有新变化！",
+                        "digest": "关注",
+                        "url": "https://mp.weixin.qq.com/s/demo1",
+                        "coverUrl": "https://mmbiz.qpic.cn/sz_mmbiz_jpg/demo1/0?wx_fmt=jpeg",
+                    },
+                    {
+                        "index": 1,
+                        "title": "危险协议封面应被过滤",
+                        "digest": "",
+                        "url": "https://mp.weixin.qq.com/s/demo2",
+                        "coverUrl": "javascript:alert(1)",
+                    },
+                    {
+                        "index": 2,
+                        "title": "非图片返回应降级 404",
+                        "digest": "",
+                        "url": "https://mp.weixin.qq.com/s/demo3",
+                        "coverUrl": "https://mmbiz.qpic.cn/sz_mmbiz_jpg/not_an_image/0",
+                    },
+                ],
+            }],
+            "nextCursor": None,
+            "scanComplete": True,
+        }]
+
+        async with self.http.post(
+            f"{self.base}/directory/oa/data",
+            json={"initData": owner_init, "action": "oa_feed"},
+        ) as r:
+            self.assertEqual(r.status, 200)
+            feed = await r.json()
+
+        arts = feed["items"][0]["articles"]
+        self.assertEqual(len(arts), 3)
+        pref = self.b.web_app.prefix
+        origin = self.base[:-len(pref)] if pref and self.base.endswith(pref) else self.base
+        cov0 = arts[0]["coverUrl"]
+        self.assertTrue(cov0.startswith(f"{pref}/directory/oa/oa-cover/"), f"Expected same-origin proxy URL, got: {cov0}")
+        self.assertIn("ticket=", cov0)
+        self.assertEqual(arts[1]["coverUrl"], "")
+        cov2 = arts[2]["coverUrl"]
+        self.assertTrue(cov2.startswith(f"{pref}/directory/oa/oa-cover/"))
+
+        # 1) Missing or bad ticket is rejected with 403
+        bare_path = cov0.split("?", 1)[0]
+        async with self.http.get(f"{origin}{bare_path}") as r:
+            self.assertEqual(r.status, 403)
+        async with self.http.get(f"{origin}{bare_path}?ticket=invalid") as r:
+            self.assertEqual(r.status, 403)
+
+        # 2) Unknown cover id with valid ticket is rejected with 403/404
+        ticket_q = cov0.split("?", 1)[1]
+        async with self.http.get(f"{self.base}/directory/oa/oa-cover/deadbeef00000000?{ticket_q}") as r:
+            self.assertIn(r.status, (403, 404))
+
+        # 3) Valid ticket fetches upstream once and serves cached image on second call
+        mock_fetch = AsyncMock(return_value=(fake_jpeg, "image/jpeg", "https://mmbiz.qpic.cn/sz_mmbiz_jpg/demo1/0"))
+        with patch("bridge.webapp.directory._fetch_public_bytes", mock_fetch):
+            async with self.http.get(f"{origin}{cov0}") as r:
+                self.assertEqual(r.status, 200)
+                self.assertEqual(r.headers.get("Content-Type"), "image/jpeg")
+                self.assertEqual(await r.read(), fake_jpeg)
+            async with self.http.get(f"{origin}{cov0}") as r:
+                self.assertEqual(r.status, 200)
+                self.assertEqual(await r.read(), fake_jpeg)
+        self.assertEqual(mock_fetch.await_count, 1)
+
+        # 4) Non-image upstream body degrades cleanly to 404
+        mock_html = AsyncMock(return_value=(b"<html>blocked</html>", "text/html; charset=utf-8", "https://mmbiz.qpic.cn/x"))
+        with patch("bridge.webapp.directory._fetch_public_bytes", mock_html):
+            async with self.http.get(f"{origin}{cov2}") as r:
+                self.assertEqual(r.status, 404)
+
 
 if __name__ == "__main__":
     unittest.main()

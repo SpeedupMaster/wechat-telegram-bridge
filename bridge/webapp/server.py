@@ -198,6 +198,11 @@ class WebApp(
         self._group_allowed_avatars: OrderedDict[str, set[str]] = OrderedDict()
         self._directory_allowed_avatars: OrderedDict[str, set[str]] = OrderedDict()
         self._directory_snapshot_allowed: frozenset[str] = frozenset()
+        self._oa_cover_urls: OrderedDict[str, tuple[str, str]] = OrderedDict()
+        self._oa_cover_allowed: OrderedDict[str, set[str]] = OrderedDict()
+        self._oa_cover_cache: OrderedDict[str, tuple[bytes, str, float]] = OrderedDict()
+        self._oa_cover_cache_bytes: int = 0
+        self._oa_cover_inflight: dict[str, asyncio.Task] = {}
         self._red_packet_allowed_avatars: OrderedDict[str, tuple[set[str], str]] = OrderedDict()
         # In-memory TTL caches & singleflight tasks for instant Mini App loading
         self._bg_prewarm_enabled: bool = False
@@ -277,6 +282,7 @@ class WebApp(
         app.router.add_get(p + "/directory/{eid}", self._directory_page)
         app.router.add_post(p + "/directory/{eid}/data", self._directory_data)
         app.router.add_get(p + "/directory/{eid}/avatar/{uid}", self._directory_avatar)
+        app.router.add_get(p + "/directory/{eid}/oa-cover/{cid}", self._directory_oa_cover)
         app.router.add_get(p + "/red-packet/{eid}", self._red_packet_page)
         app.router.add_post(p + "/red-packet/{eid}/data", self._red_packet_data)
         app.router.add_get(p + "/red-packet/{eid}/avatar/{uid}", self._red_packet_avatar)
@@ -316,6 +322,7 @@ class WebApp(
             *self._contact_inflight.values(),
             *self._group_inflight.values(),
             *self._moments_media_inflight.values(),
+            *self._oa_cover_inflight.values(),
             *self._own_avatar_inflight.values(),
             *self._own_cover_inflight.values(),
         ]
@@ -344,6 +351,7 @@ class WebApp(
         self._contact_inflight.clear()
         self._group_inflight.clear()
         self._moments_media_inflight.clear()
+        self._oa_cover_inflight.clear()
         self._own_avatar_inflight.clear()
         self._own_cover_inflight.clear()
         await self.article_fetcher.close()

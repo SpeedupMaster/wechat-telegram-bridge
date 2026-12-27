@@ -55,8 +55,17 @@
     --accent: #07c160;
     --accent-soft: rgba(7, 193, 96, 0.12);
     --accent-border: rgba(7, 193, 96, 0.44);
+    --warn: #d48806;
+    --warn-soft: rgba(245, 184, 61, 0.16);
+    --info: #2b7cd3;
+    --info-soft: rgba(59, 130, 246, 0.13);
     --danger: #e5484d;
     --danger-soft: rgba(229, 72, 77, 0.11);
+    --act-pri-bg: #06ad56;
+    --act-pri-shadow: 0 1px 3px rgba(6, 173, 86, 0.24);
+    --act-sec-bg: #e8ecf2;
+    --act-sec-border: rgba(15, 23, 42, 0.1);
+    --act-sec-fg: #141517;
     --divider: rgba(15, 23, 42, 0.075);
     --chip-bg: #eef0f4;
     --chip-border: rgba(15, 23, 42, 0.12);
@@ -97,8 +106,17 @@
       --accent: #07c160;
       --accent-soft: rgba(7, 193, 96, 0.17);
       --accent-border: rgba(7, 193, 96, 0.48);
+      --warn: #f5b83d;
+      --warn-soft: rgba(245, 184, 61, 0.16);
+      --info: #58a6ff;
+      --info-soft: rgba(88, 166, 255, 0.16);
       --danger: #ff5c5c;
       --danger-soft: rgba(255, 92, 92, 0.16);
+      --act-pri-bg: #07c160;
+      --act-pri-shadow: 0 1px 4px rgba(7, 193, 96, 0.22);
+      --act-sec-bg: #23232c;
+      --act-sec-border: rgba(255, 255, 255, 0.12);
+      --act-sec-fg: #f2f3f5;
       --divider: rgba(255, 255, 255, 0.068);
       --chip-bg: #23232b;
       --chip-border: rgba(255, 255, 255, 0.11);
@@ -139,8 +157,17 @@
     --accent: #07c160;
     --accent-soft: rgba(7, 193, 96, 0.17);
     --accent-border: rgba(7, 193, 96, 0.48);
+    --warn: #f5b83d;
+    --warn-soft: rgba(245, 184, 61, 0.16);
+    --info: #58a6ff;
+    --info-soft: rgba(88, 166, 255, 0.16);
     --danger: #ff5c5c;
     --danger-soft: rgba(255, 92, 92, 0.16);
+    --act-pri-bg: #07c160;
+    --act-pri-shadow: 0 1px 4px rgba(7, 193, 96, 0.22);
+    --act-sec-bg: #23232c;
+    --act-sec-border: rgba(255, 255, 255, 0.12);
+    --act-sec-fg: #f2f3f5;
     --divider: rgba(255, 255, 255, 0.068);
     --chip-bg: #23232b;
     --chip-border: rgba(255, 255, 255, 0.11);
@@ -1388,74 +1415,610 @@
     transform: translateZ(0);
   }
   /* Official Accounts management, custom menu & article feed */
-  .oa-mode-tabs {
-    display: flex; gap: 6px; padding: 10px 12px 4px;
+  .oa-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
   }
-  .oa-mode-tab {
-    flex: 1 1 0; height: 34px; border-radius: 9px; border: 0.5px solid var(--card-border, rgba(128,128,128,0.16));
-    background: var(--card); color: var(--sub); font: inherit; font-size: 13.5px; font-weight: 500;
-    cursor: pointer; transition: background 0.14s ease, color 0.14s ease;
+  .oa-stack .seg-bar { margin-top: 2px; }
+  .oa-stack .person-list { margin-top: 0; }
+  .oa-stack .card-box + .card-box { margin-top: 0; }
+
+  .oa-filter-bar {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    overflow-x: auto;
+    scrollbar-width: none;
+    padding: 0 0 2px;
   }
-  .oa-mode-tab.active {
-    background: var(--accent); color: #fff; border-color: transparent; font-weight: 600;
+  .oa-filter-bar::-webkit-scrollbar { display: none; }
+  .oa-chip {
+    flex: 0 0 auto;
+    height: 30px;
+    padding: 0 11px;
+    border-radius: 999px;
+    border: 0.5px solid var(--card-border);
+    background: var(--card);
+    color: var(--sub);
+    font: inherit;
+    font-size: 12.5px;
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
   }
-  .oa-filter-pills {
-    display: flex; flex-wrap: wrap; gap: 6px; padding: 4px 12px 8px;
+  .oa-chip.active {
+    background: var(--accent-soft);
+    border-color: var(--accent-border);
+    color: var(--accent);
+    font-weight: 600;
   }
-  .oa-pill {
-    height: 27px; padding: 0 11px; border-radius: 999px; border: 0.5px solid rgba(128,128,128,0.18);
-    background: var(--card); color: var(--sub); font: inherit; font-size: 12.5px; cursor: pointer;
+  .oa-chip:active { opacity: 0.78; }
+
+  .oa-tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    height: 19px;
+    padding: 0 7px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 1;
+    flex: 0 0 auto;
+    background: var(--chip-bg);
+    color: var(--sub);
   }
-  .oa-pill.active {
-    background: rgba(7, 193, 96, 0.14); color: var(--accent); border-color: rgba(7, 193, 96, 0.42); font-weight: 600;
+  .oa-tag.service { background: var(--info-soft); color: var(--info); }
+  .oa-tag.verified { background: var(--warn-soft); color: var(--warn); }
+  .oa-tag.pin { background: var(--accent-soft); color: var(--accent); }
+
+  .oa-sec-block {
+    display: flex;
+    flex-direction: column;
   }
-  .oa-badge {
-    display: inline-flex; align-items: center; height: 18px; padding: 0 6px; margin-left: 5px;
-    border-radius: 4px; font-size: 11px; font-weight: 500; vertical-align: middle;
-    background: rgba(128,128,128,0.13); color: var(--sub);
+  .oa-sec-hd {
+    padding: 2px 4px 6px;
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--sub);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
   }
-  .oa-badge.service { background: rgba(45, 130, 240, 0.13); color: #2b7de9; }
-  .oa-badge.verified { background: rgba(250, 157, 59, 0.15); color: #d98218; }
-  .oa-badge.star { background: rgba(250, 180, 30, 0.16); color: #d48b00; }
-  .oa-detail-card, .oa-feed-card, .oa-search-card {
-    margin: 10px 12px; padding: 14px; border-radius: 14px; background: var(--card);
-    border: 0.5px solid rgba(128,128,128,0.12);
+  .oa-sec-hd-left {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
   }
-  .oa-detail-head { display: flex; align-items: center; gap: 12px; }
-  .oa-detail-meta { margin-top: 10px; font-size: 13px; color: var(--sub); line-height: 1.5; }
-  .oa-detail-meta div + div { margin-top: 4px; }
-  .oa-actions-grid {
-    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 12px;
+  .oa-sec-hd-hint {
+    font-size: 11.5px;
+    font-weight: 400;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
   }
-  .oa-act-btn {
-    min-height: 36px; padding: 6px 10px; border-radius: 9px; border: 0.5px solid rgba(128,128,128,0.18);
-    background: var(--bg); color: var(--fg); font: inherit; font-size: 13px; font-weight: 500; cursor: pointer;
+
+  /* OA Detail hero profile card (aligned with contact.html) */
+  .oa-hero-card {
+    background: var(--card);
+    border: 0.5px solid var(--card-border);
+    border-radius: 14px;
+    padding: 14px;
   }
-  .oa-act-btn.primary { background: var(--accent); color: #fff; border-color: transparent; }
-  .oa-act-btn.active { border-color: rgba(7, 193, 96, 0.5); color: var(--accent); background: rgba(7, 193, 96, 0.1); }
-  .oa-act-btn.danger { color: #e5484d; border-color: rgba(229, 72, 77, 0.28); }
-  .oa-menu-group { margin-top: 8px; border-top: 0.5px solid rgba(128,128,128,0.12); padding-top: 8px; }
-  .oa-menu-group-title { font-size: 12.5px; font-weight: 600; color: var(--sub); margin-bottom: 6px; }
-  .oa-menu-btns { display: flex; flex-wrap: wrap; gap: 7px; }
-  .oa-menu-btn {
-    min-height: 33px; padding: 5px 11px; border-radius: 8px; border: 0.5px solid rgba(128,128,128,0.2);
-    background: var(--bg); color: var(--fg); font: inherit; font-size: 13px; cursor: pointer;
+  .oa-hero-top {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
   }
-  .oa-feed-head {
-    display: flex; align-items: center; gap: 9px; margin-bottom: 10px; cursor: pointer;
+  .oa-hero-card .av-box.oa-av-lg {
+    width: 56px;
+    height: 56px;
+    border-radius: 12px;
+    flex: 0 0 56px;
+    font-size: 21px;
   }
-  .oa-feed-pub { font-size: 13.5px; font-weight: 600; color: var(--fg); flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .oa-feed-time { font-size: 12px; color: var(--sub); flex: 0 0 auto; }
-  .oa-art-item {
-    display: block; width: 100%; text-align: left; padding: 9px 0; border: 0; background: transparent;
-    color: var(--fg); font: inherit; cursor: pointer; border-top: 0.5px solid rgba(128,128,128,0.11);
+  .oa-hero-card .av-box.oa-av-md {
+    width: 48px;
+    height: 48px;
+    border-radius: 11px;
+    flex: 0 0 48px;
+    font-size: 18px;
   }
-  .oa-art-item:first-of-type { border-top: 0; padding-top: 2px; }
-  .oa-art-title { font-size: 15px; font-weight: 600; line-height: 1.4; color: var(--fg); }
-  .oa-art-sub { margin-top: 4px; font-size: 13px; color: var(--sub); line-height: 1.42; }
+  .oa-hero-body {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+  .oa-hero-name-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .oa-hero-name {
+    font-size: 18px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    line-height: 1.28;
+    color: var(--fg);
+    word-break: break-word;
+  }
+  .oa-hero-name.sm { font-size: 16px; }
+  .oa-meta-stack {
+    margin-top: 5px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .oa-meta-copy {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    max-width: 100%;
+    padding: 1px 0;
+    border: 0;
+    background: transparent;
+    color: var(--sub);
+    font: inherit;
+    font-size: 12.5px;
+    line-height: 1.45;
+    text-align: left;
+    cursor: pointer;
+  }
+  .oa-meta-copy span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .oa-meta-copy .ico-wrap { opacity: 0.55; flex: 0 0 auto; }
+  .oa-meta-copy:active { opacity: 0.6; }
+  .oa-hero-bio {
+    margin-top: 11px;
+    padding-top: 10px;
+    border-top: 0.5px solid var(--divider);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .oa-bio-row {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    font-size: 12.5px;
+    line-height: 1.5;
+  }
+  .oa-bio-k {
+    color: var(--muted);
+    flex: 0 0 54px;
+  }
+  .oa-bio-v {
+    color: var(--sub);
+    flex: 1 1 auto;
+    min-width: 0;
+    word-break: break-word;
+  }
+
+  /* 2-col primary / secondary action bar */
+  .oa-hero-acts {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .oa-hero-btn {
+    height: 44px;
+    padding: 0 12px;
+    border-radius: 12px;
+    border: 0.5px solid var(--act-sec-border);
+    background: var(--act-sec-bg);
+    color: var(--act-sec-fg);
+    font: inherit;
+    font-size: 14.5px;
+    font-weight: 600;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    transition: opacity 0.14s ease, background 0.14s ease;
+  }
+  .oa-hero-btn.primary {
+    border-color: transparent;
+    background: var(--act-pri-bg);
+    box-shadow: var(--act-pri-shadow);
+    color: #ffffff;
+  }
+  .oa-hero-btn:active { opacity: 0.8; }
+  .oa-hero-btn:disabled { opacity: 0.55; cursor: default; }
+
+  /* Grouped cells for settings switches & structured custom menu */
+  .oa-cell {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    min-height: 48px;
+    padding: 10px 14px;
+    width: 100%;
+    border: 0;
+    background: transparent;
+    color: var(--fg);
+    font: inherit;
+    font-size: 15px;
+    text-align: left;
+    transition: background 0.12s ease;
+  }
+  .oa-cell.tap { cursor: pointer; }
+  .oa-cell.tap:active { background: var(--card-active); }
+  .oa-cell + .oa-cell::before,
+  .oa-cell-subhd + .oa-cell::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    left: 14px;
+    right: 0;
+    height: 0.5px;
+    background: var(--divider);
+  }
+  .oa-cell.sub-item {
+    padding-left: 22px;
+  }
+  .oa-cell.sub-item + .oa-cell.sub-item::before {
+    left: 22px;
+  }
+  .oa-cell-subhd {
+    position: relative;
+    padding: 9px 14px 4px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--muted);
+  }
+  .oa-cell-subhd::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 0.5px;
+    background: var(--divider);
+  }
+  .oa-cell-left {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+  .oa-cell-label {
+    font-size: 15px;
+    font-weight: 450;
+    color: var(--fg);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .oa-cell-right {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 12.5px;
+    color: var(--muted);
+    flex: 0 0 auto;
+  }
+  .oa-cell-danger {
+    justify-content: center;
+    color: var(--danger);
+    font-weight: 500;
+  }
+  .oa-menu-ico {
+    width: 24px;
+    height: 24px;
+    border-radius: 7px;
+    background: var(--chip-bg);
+    color: var(--sub);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 24px;
+  }
+  .oa-menu-ico.link { color: var(--wx-blue); background: rgba(125, 155, 198, 0.14); }
+  .oa-menu-ico.cmd { color: var(--accent); background: var(--accent-soft); }
+  .oa-menu-ico.mini { color: var(--info); background: var(--info-soft); }
+  .oa-menu-empty {
+    padding: 16px 14px;
+    font-size: 13px;
+    color: var(--sub);
+    line-height: 1.5;
+  }
+
+  /* Article Feed (feed-b: WeChat Subscription hero cover stream + graceful text fallback) */
   .oa-filter-banner {
-    display: flex; align-items: center; justify-content: space-between; margin: 6px 12px 2px;
-    padding: 6px 11px; border-radius: 9px; background: rgba(7, 193, 96, 0.11); font-size: 12.5px; color: var(--accent);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 7px 12px;
+    border-radius: 11px;
+    background: var(--accent-soft);
+    border: 0.5px solid var(--accent-border);
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--accent);
+  }
+  .oa-banner-clear {
+    height: 26px;
+    padding: 0 10px;
+    border-radius: 999px;
+    border: 0.5px solid var(--accent-border);
+    background: var(--card);
+    color: var(--accent);
+    font: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    flex: 0 0 auto;
+  }
+  .oa-feed-card {
+    background: var(--card);
+    border: 0.5px solid var(--card-border);
+    border-radius: 14px;
+    overflow: hidden;
+  }
+  .oa-feed-hd {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 14px;
+    cursor: pointer;
+    transition: background 0.12s ease;
+  }
+  .oa-feed-hd:active { background: var(--card-active); }
+  .oa-feed-hd .av-box {
+    width: 24px;
+    height: 24px;
+    border-radius: 6px;
+    flex: 0 0 24px;
+    font-size: 11px;
+  }
+  .oa-feed-pub {
+    flex: 1 1 auto;
+    min-width: 0;
+    font-size: 13.5px;
+    font-weight: 600;
+    color: var(--fg);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .oa-feed-time {
+    font-size: 12px;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+    flex: 0 0 auto;
+  }
+  .oa-hero-cover {
+    position: relative;
+    display: block;
+    width: 100%;
+    aspect-ratio: 2.08 / 1;
+    min-height: 152px;
+    max-height: 204px;
+    border: 0;
+    padding: 0;
+    text-align: left;
+    cursor: pointer;
+    overflow: hidden;
+    background: var(--card-raised);
+    color: #ffffff;
+    font: inherit;
+  }
+  .oa-hero-cover img {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+  }
+  .oa-hero-scrim {
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(180deg, rgba(14, 14, 17, 0.04) 22%, rgba(14, 14, 17, 0.84) 100%);
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-end;
+    padding: 14px;
+  }
+  .oa-hero-cover-title {
+    font-size: 16px;
+    font-weight: 600;
+    line-height: 1.38;
+    color: #ffffff;
+    text-shadow: 0 1px 3px rgba(0, 0, 0, 0.36);
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+  .oa-hero-cover-sub {
+    margin-top: 3px;
+    font-size: 12.5px;
+    line-height: 1.38;
+    color: rgba(255, 255, 255, 0.78);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .oa-hero-text {
+    position: relative;
+    display: block;
+    width: 100%;
+    padding: 11px 14px 13px;
+    border: 0;
+    background: transparent;
+    color: var(--fg);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+    transition: background 0.12s ease;
+  }
+  .oa-hero-text::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    left: 14px;
+    right: 14px;
+    height: 0.5px;
+    background: var(--divider);
+  }
+  .oa-hero-text:active { background: var(--card-active); }
+  .oa-hero-text-title {
+    font-size: 15.5px;
+    font-weight: 600;
+    line-height: 1.42;
+    color: var(--fg);
+  }
+  .oa-hero-text-sub {
+    margin-top: 5px;
+    font-size: 13px;
+    line-height: 1.45;
+    color: var(--sub);
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+  .oa-art-sub-row {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    width: 100%;
+    min-height: 54px;
+    padding: 10px 14px;
+    border: 0;
+    background: transparent;
+    color: var(--fg);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+    transition: background 0.12s ease;
+  }
+  .oa-art-sub-row::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    left: 14px;
+    right: 14px;
+    height: 0.5px;
+    background: var(--divider);
+  }
+  .oa-art-sub-row:active { background: var(--card-active); }
+  .oa-art-sub-title {
+    flex: 1 1 auto;
+    min-width: 0;
+    font-size: 14.5px;
+    font-weight: 500;
+    line-height: 1.4;
+    color: var(--fg);
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+  .oa-art-mini-thumb {
+    width: 46px;
+    height: 46px;
+    border-radius: 7px;
+    flex: 0 0 46px;
+    overflow: hidden;
+    background: var(--card-raised);
+    border: 0.5px solid var(--card-border);
+  }
+  .oa-art-mini-thumb img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+  }
+
+  /* Discover guide card (discover-a) */
+  .oa-guide-card {
+    background: var(--card);
+    border: 0.5px solid var(--card-border);
+    border-radius: 14px;
+    padding: 16px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .oa-guide-head {
+    display: flex;
+    align-items: center;
+    gap: 11px;
+  }
+  .oa-guide-ico {
+    width: 38px;
+    height: 38px;
+    border-radius: 10px;
+    background: var(--accent-soft);
+    color: var(--accent);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 38px;
+  }
+  .oa-guide-title {
+    font-size: 14.5px;
+    font-weight: 600;
+    color: var(--fg);
+  }
+  .oa-guide-sub {
+    margin-top: 2px;
+    font-size: 12.5px;
+    color: var(--sub);
+    line-height: 1.45;
+  }
+  .oa-guide-rows {
+    border-top: 0.5px solid var(--divider);
+    padding-top: 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .oa-guide-row {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 10px;
+    font-size: 13px;
+  }
+  .oa-guide-k { color: var(--sub); }
+  .oa-guide-v {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 12px;
+    color: var(--fg);
+    background: var(--chip-bg);
+    padding: 2px 8px;
+    border-radius: 6px;
+  }
+  .oa-err-card {
+    background: var(--card);
+    border: 0.5px solid var(--card-border);
+    border-radius: 14px;
+    padding: 14px;
+    font-size: 14px;
+    color: var(--danger);
+  }
+  .oa-skel-cover {
+    width: 100%;
+    height: 152px;
+    animation: skelPulse 1.4s ease-in-out infinite;
   }
 </style>
 </head>
@@ -5113,6 +5676,54 @@
     return '公众号';
   }
 
+  function makeOaCopySvg() {
+    return makeSvg(13, 13, '<rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>', '', 1.9);
+  }
+  function makeOaBadgeCheckSvg() {
+    return makeSvg(12, 12, '<path d="M12 2.5l2.2 1.8 2.8-.2.9 2.7 2.4 1.5-.8 2.7.8 2.7-2.4 1.5-.9 2.7-2.8-.2L12 21.5l-2.2-1.8-2.8.2-.9-2.7-2.4-1.5.8-2.7-.8-2.7 2.4-1.5.9-2.7 2.8.2z"/><path d="M9 12l2 2 4-4"/>', '', 2.0);
+  }
+  function makeOaChatSvg() {
+    return makeSvg(16, 16, '<path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/>', '', 1.9);
+  }
+  function makeOaArticleSvg() {
+    return makeSvg(16, 16, '<path d="M4 22h16a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2H8a2 2 0 0 0-2 2v16a2 2 0 0 1-2 2Zm0 0a2 2 0 0 1-2-2v-9c0-1.1.9-2 2-2h2"/><path d="M18 14h-8"/><path d="M15 18h-5"/><path d="M10 6h8v4h-8z"/>', '', 1.85);
+  }
+  function makeOaLinkSvg() {
+    return makeSvg(13, 13, '<path d="M15 3h6v6"/><path d="M10 14L21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>', '', 2.0);
+  }
+  function makeOaBoltSvg() {
+    return makeSvg(13, 13, '<polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>', '', 2.0);
+  }
+  function makeOaMiniSvg() {
+    return makeSvg(13, 13, '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/>', '', 1.9);
+  }
+
+  function copyOaText(val, label) {
+    if (!val) return;
+    haptic('light');
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(val).then(function () {
+        showToast('已复制' + (label || '内容'));
+      }, function () {
+        showToast(val);
+      });
+      return;
+    }
+    try {
+      var ta = document.createElement('textarea');
+      ta.value = val;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+      showToast('已复制' + (label || '内容'));
+    } catch (e) {
+      showToast(val);
+    }
+  }
+
   function openReaderOrUrl(readerUrl, rawUrl) {
     if (readerUrl) {
       saveReturnState();
@@ -5307,6 +5918,53 @@
     }
   }
 
+  function makeOaListRow(o) {
+    var row = document.createElement('div');
+    row.className = 'person-row';
+    row.appendChild(makeAvatar(o.avatarUrl, o.nameRendered || o.name, o.id));
+    var bd = document.createElement('div');
+    bd.className = 'row-body';
+    var tl = document.createElement('div');
+    tl.className = 'row-title-line';
+    var tt = document.createElement('span');
+    tt.className = 'row-title';
+    tt.textContent = o.nameRendered || o.name;
+    tl.appendChild(tt);
+    if (o.kind === 'service' || o.kind === 'subscription') {
+      var kb = document.createElement('span');
+      kb.className = 'oa-tag' + (o.kind === 'service' ? ' service' : '');
+      kb.textContent = oaKindLabel(o.kind);
+      tl.appendChild(kb);
+    } else if (o.pinned) {
+      var pb = document.createElement('span');
+      pb.className = 'oa-tag pin';
+      pb.textContent = '置顶';
+      tl.appendChild(pb);
+    }
+    bd.appendChild(tl);
+    var subText = o.verifyInfoRendered || o.verifyInfo || o.signatureRendered || o.signature || o.alias || '';
+    if (subText) {
+      var sub = document.createElement('div');
+      sub.className = 'row-sub';
+      sub.textContent = subText;
+      bd.appendChild(sub);
+    }
+    row.appendChild(bd);
+    var btn = document.createElement('button');
+    btn.className = 'quick-chat-btn';
+    btn.type = 'button';
+    btn.textContent = '聊天';
+    btn.title = o.hasChat ? '打开聊天话题' : '进入公众号话题';
+    btn.addEventListener('click', function (ev) {
+      ev.stopPropagation();
+      openTelegramChat(o.id, o.name);
+    });
+    row.appendChild(btn);
+    row.appendChild(makeChevron());
+    row.addEventListener('click', function () { openOaDetail(o.id, false); });
+    return row;
+  }
+
   function buildOaHost() {
     var frag = document.createDocumentFragment();
     var q = state.oaQuery.trim().toLowerCase();
@@ -5318,73 +5976,163 @@
       return matchesItem(o, q);
     });
     if (!list.length) {
-      var em = document.createElement('div'); em.className = 'empty-hint';
+      var em = document.createElement('div');
+      em.className = 'empty-hint';
       em.textContent = (q || filter !== 'all') ? '没有匹配的公众号或服务号' : '暂未关注任何公众号或服务号。';
       frag.appendChild(em);
       return frag;
     }
-    var box = document.createElement('div'); box.className = 'person-list';
-    frag.appendChild(renderChunkedList(box, list, function (o) {
-      var row = document.createElement('div'); row.className = 'person-row';
-      row.appendChild(makeAvatar(o.avatarUrl, o.nameRendered || o.name, o.id));
-      var bd = document.createElement('div'); bd.className = 'row-body';
-      var tl = document.createElement('div'); tl.className = 'row-title-line';
-      var tt = document.createElement('span'); tt.className = 'row-title'; tt.textContent = o.nameRendered || o.name;
-      tl.appendChild(tt);
-      if (o.starred) {
-        var sb = document.createElement('span'); sb.className = 'oa-badge star'; sb.textContent = '★ 星标';
-        tl.appendChild(sb);
+
+    var starredList = (!q && filter === 'all') ? list.filter(function (o) { return !!o.starred; }) : [];
+    var regularList = (!q && filter === 'all' && starredList.length)
+      ? list.filter(function (o) { return !o.starred; })
+      : list;
+
+    if (starredList.length) {
+      var sBlock = document.createElement('section');
+      sBlock.className = 'oa-sec-block';
+      var sHd = document.createElement('div');
+      sHd.className = 'oa-sec-hd';
+      var sLeft = document.createElement('span');
+      sLeft.className = 'oa-sec-hd-left';
+      sLeft.appendChild(makeStarSvg(13, 1.8));
+      sLeft.appendChild(document.createTextNode('星标公众号'));
+      sHd.appendChild(sLeft);
+      sBlock.appendChild(sHd);
+      var sBox = document.createElement('div');
+      sBox.className = 'person-list';
+      starredList.forEach(function (o) { sBox.appendChild(makeOaListRow(o)); });
+      sBlock.appendChild(sBox);
+      frag.appendChild(sBlock);
+    }
+
+    if (regularList.length) {
+      var wrap = document.createElement('section');
+      wrap.className = 'oa-sec-block';
+      if (starredList.length) {
+        var rHd = document.createElement('div');
+        rHd.className = 'oa-sec-hd';
+        rHd.textContent = '全部公众号';
+        wrap.appendChild(rHd);
       }
-      if (o.kind === 'service' || o.kind === 'subscription') {
-        var kb = document.createElement('span');
-        kb.className = 'oa-badge' + (o.kind === 'service' ? ' service' : '');
-        kb.textContent = oaKindLabel(o.kind);
-        tl.appendChild(kb);
-      }
-      if (o.pinned) {
-        var pb = document.createElement('span'); pb.className = 'oa-badge'; pb.textContent = '置顶';
-        tl.appendChild(pb);
-      }
-      bd.appendChild(tl);
-      var subText = o.verifyInfoRendered || o.verifyInfo || o.signatureRendered || o.signature || o.alias || '';
-      if (subText) {
-        var sub = document.createElement('div'); sub.className = 'row-sub'; sub.textContent = subText;
-        bd.appendChild(sub);
-      }
-      row.appendChild(bd);
-      var btn = document.createElement('button'); btn.className = 'quick-chat-btn'; btn.type = 'button';
-      btn.textContent = o.hasChat ? '打开聊天' : '发起聊天';
-      btn.addEventListener('click', function (ev) {
-        ev.stopPropagation();
-        openTelegramChat(o.id, o.name);
-      });
-      row.appendChild(btn);
-      row.appendChild(makeChevron());
-      row.addEventListener('click', function () { openOaDetail(o.id, false); });
-      return row;
-    }));
+      var box = document.createElement('div');
+      box.className = 'person-list';
+      wrap.appendChild(renderChunkedList(box, regularList, makeOaListRow));
+      frag.appendChild(wrap);
+    }
     return frag;
+  }
+
+  function makeOaHeroTextBtn(art) {
+    var btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'oa-hero-text';
+    var tt = document.createElement('div');
+    tt.className = 'oa-hero-text-title';
+    tt.textContent = art.titleRendered || art.title || '（无标题文章）';
+    btn.appendChild(tt);
+    if (art.digestRendered || art.digest) {
+      var dg = document.createElement('div');
+      dg.className = 'oa-hero-text-sub';
+      dg.textContent = art.digestRendered || art.digest;
+      btn.appendChild(dg);
+    }
+    btn.addEventListener('click', function () { openReaderOrUrl(art.readerUrl, art.url); });
+    return btn;
+  }
+
+  function makeOaHeroCoverBtn(art) {
+    if (!art.coverUrl) return makeOaHeroTextBtn(art);
+    var slot = document.createElement('div');
+    var btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'oa-hero-cover';
+    var img = document.createElement('img');
+    img.loading = 'lazy';
+    img.decoding = 'async';
+    img.alt = '';
+    img.src = art.coverUrl;
+    img.addEventListener('error', function () {
+      if (slot.parentNode) {
+        slot.textContent = '';
+        slot.appendChild(makeOaHeroTextBtn(art));
+      }
+    });
+    btn.appendChild(img);
+    var scrim = document.createElement('div');
+    scrim.className = 'oa-hero-scrim';
+    var tt = document.createElement('div');
+    tt.className = 'oa-hero-cover-title';
+    tt.textContent = art.titleRendered || art.title || '（无标题文章）';
+    scrim.appendChild(tt);
+    if (art.digestRendered || art.digest) {
+      var dg = document.createElement('div');
+      dg.className = 'oa-hero-cover-sub';
+      dg.textContent = art.digestRendered || art.digest;
+      scrim.appendChild(dg);
+    }
+    btn.appendChild(scrim);
+    btn.addEventListener('click', function () { openReaderOrUrl(art.readerUrl, art.url); });
+    slot.appendChild(btn);
+    return slot;
+  }
+
+  function makeOaSecondaryArtRow(art) {
+    var btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'oa-art-sub-row';
+    var tt = document.createElement('div');
+    tt.className = 'oa-art-sub-title';
+    tt.textContent = art.titleRendered || art.title || '（无标题文章）';
+    btn.appendChild(tt);
+    if (art.coverUrl) {
+      var thumb = document.createElement('div');
+      thumb.className = 'oa-art-mini-thumb';
+      var img = document.createElement('img');
+      img.loading = 'lazy';
+      img.decoding = 'async';
+      img.alt = '';
+      img.src = art.coverUrl;
+      img.addEventListener('error', function () {
+        if (thumb.parentNode) {
+          var chev = makeChevron();
+          thumb.parentNode.replaceChild(chev, thumb);
+        }
+      });
+      thumb.appendChild(img);
+      btn.appendChild(thumb);
+    } else {
+      btn.appendChild(makeChevron());
+    }
+    btn.addEventListener('click', function () { openReaderOrUrl(art.readerUrl, art.url); });
+    return btn;
   }
 
   function buildOaFeedPane() {
     var frag = document.createDocumentFragment();
+
+    var bar = document.createElement('div');
+    bar.className = 'add-bar';
     var sb = makeSearchBox(state.oaFeedQuery, '搜索文章标题或公众号', true, function (v) {
+      var prevHad = !!state.oaFeedQuery.trim();
       state.oaFeedQuery = v;
+      var goBtn = document.getElementById('oaFeedGoBtn');
+      if (goBtn) goBtn.hidden = !v.trim();
+      if (prevHad && !v.trim()) loadOaFeed(false);
     }, function () {
       loadOaFeed(false);
     }, 0);
-    frag.appendChild(sb.box);
-
-    var actRow = document.createElement('div');
-    actRow.className = 'oa-filter-pills';
-    var searchBtn = document.createElement('button');
-    searchBtn.type = 'button';
-    searchBtn.className = 'oa-pill active';
-    searchBtn.textContent = state.oaFeedLoading ? '正在加载…' : (state.oaFeedQuery.trim() ? '搜索文章' : '刷新文章流');
-    searchBtn.disabled = state.oaFeedLoading;
-    searchBtn.addEventListener('click', function () { loadOaFeed(false); });
-    actRow.appendChild(searchBtn);
-    frag.appendChild(actRow);
+    var go = document.createElement('button');
+    go.id = 'oaFeedGoBtn';
+    go.type = 'button';
+    go.className = 'add-go-btn';
+    go.textContent = state.oaFeedLoading ? '搜索中' : '搜索';
+    go.hidden = !state.oaFeedQuery.trim();
+    go.disabled = state.oaFeedLoading;
+    go.addEventListener('click', function () { loadOaFeed(false); });
+    bar.appendChild(sb.box);
+    bar.appendChild(go);
+    frag.appendChild(bar);
 
     if (state.oaFeedAccountId) {
       var banner = document.createElement('div');
@@ -5394,7 +6142,7 @@
       banner.appendChild(bTxt);
       var clr = document.createElement('button');
       clr.type = 'button';
-      clr.className = 'oa-pill';
+      clr.className = 'oa-banner-clear';
       clr.textContent = '查看全部';
       clr.addEventListener('click', function () {
         state.oaFeedAccountId = '';
@@ -5406,26 +6154,42 @@
     }
 
     if (state.oaFeedLoading && !state.oaFeedItems.length) {
-      var ld = document.createElement('div'); ld.className = 'empty-hint'; ld.textContent = '正在读取公众号文章流…';
-      frag.appendChild(ld);
+      for (var si = 0; si < 2; si++) {
+        var skCard = document.createElement('div');
+        skCard.className = 'oa-feed-card';
+        var skHd = document.createElement('div');
+        skHd.className = 'skel-row';
+        skHd.innerHTML = '<div class="skel-av" style="width:24px;height:24px;border-radius:6px;flex:0 0 24px"></div><div class="skel-line" style="width:36%"></div>';
+        skCard.appendChild(skHd);
+        var skCov = document.createElement('div');
+        skCov.className = 'oa-skel-cover';
+        skCard.appendChild(skCov);
+        frag.appendChild(skCard);
+      }
       return frag;
     }
     if (!state.oaFeedItems.length) {
-      var em = document.createElement('div'); em.className = 'empty-hint';
+      var em = document.createElement('div');
+      em.className = 'empty-hint';
       em.textContent = state.oaFeedQuery.trim() ? '未搜到匹配的公众号历史文章' : '本地暂无已缓存的公众号文章推送。';
       frag.appendChild(em);
       return frag;
     }
 
     state.oaFeedItems.forEach(function (push) {
-      var card = document.createElement('div'); card.className = 'oa-feed-card';
-      var hd = document.createElement('div'); hd.className = 'oa-feed-head';
+      var card = document.createElement('article');
+      card.className = 'oa-feed-card';
+      var hd = document.createElement('div');
+      hd.className = 'oa-feed-hd';
       hd.appendChild(makeAvatar(push.avatarUrl, push.accountNameRendered || push.accountName, push.accountId));
-      var pub = document.createElement('div'); pub.className = 'oa-feed-pub';
+      var pub = document.createElement('div');
+      pub.className = 'oa-feed-pub';
       pub.textContent = push.accountNameRendered || push.accountName || push.accountId;
       hd.appendChild(pub);
       if (push.when) {
-        var tm = document.createElement('span'); tm.className = 'oa-feed-time'; tm.textContent = push.when;
+        var tm = document.createElement('span');
+        tm.className = 'oa-feed-time';
+        tm.textContent = push.when;
         hd.appendChild(tm);
       }
       if (push.accountId) {
@@ -5433,97 +6197,129 @@
       }
       card.appendChild(hd);
 
-      (push.articles || []).forEach(function (art) {
-        var btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = 'oa-art-item';
-        var tt = document.createElement('div'); tt.className = 'oa-art-title';
-        tt.textContent = art.titleRendered || art.title || '（无标题文章）';
-        btn.appendChild(tt);
-        if (art.digestRendered || art.digest) {
-          var dg = document.createElement('div'); dg.className = 'oa-art-sub';
-          dg.textContent = art.digestRendered || art.digest;
-          btn.appendChild(dg);
+      var arts = Array.isArray(push.articles) ? push.articles : [];
+      if (arts.length) {
+        card.appendChild(makeOaHeroCoverBtn(arts[0]));
+        for (var ai = 1; ai < arts.length; ai++) {
+          card.appendChild(makeOaSecondaryArtRow(arts[ai]));
         }
-        btn.addEventListener('click', function () { openReaderOrUrl(art.readerUrl, art.url); });
-        card.appendChild(btn);
-      });
+      }
       frag.appendChild(card);
     });
 
     if (state.oaFeedCursor) {
+      var moreWrap = document.createElement('div');
+      moreWrap.className = 'card-box';
       var more = document.createElement('button');
       more.type = 'button';
       more.className = 'load-more-row';
       more.disabled = state.oaFeedLoading;
       more.textContent = state.oaFeedLoading ? '加载中…' : '加载更多文章';
       more.addEventListener('click', function () { loadOaFeed(true); });
-      frag.appendChild(more);
+      moreWrap.appendChild(more);
+      frag.appendChild(moreWrap);
     }
     return frag;
   }
 
   function buildOaDiscoverPane() {
     var frag = document.createDocumentFragment();
-    var sb = makeSearchBox(state.oaDiscoverQuery, '输入公众号微信号或 gh_ 原始 ID', true, function (v) {
+    var bar = document.createElement('div');
+    bar.className = 'add-bar';
+    var sb = makeSearchBox(state.oaDiscoverQuery, '微信号或 gh_ 原始 ID', true, function (v) {
       state.oaDiscoverQuery = v;
+      var btn = document.getElementById('oaDiscoverGoBtn');
+      if (btn) btn.disabled = !v.trim() || state.oaDiscoverLoading;
     }, function () {
       searchDiscoverOa();
     }, 0);
-    frag.appendChild(sb.box);
-
-    var btnWrap = document.createElement('div');
-    btnWrap.style.padding = '4px 12px 8px';
-    var sBtn = document.createElement('button');
-    sBtn.type = 'button';
-    sBtn.className = 'primary-full-btn';
-    sBtn.disabled = state.oaDiscoverLoading || !state.oaDiscoverQuery.trim();
-    sBtn.textContent = state.oaDiscoverLoading ? '正在查找…' : '查找公众号';
-    sBtn.addEventListener('click', searchDiscoverOa);
-    btnWrap.appendChild(sBtn);
-    frag.appendChild(btnWrap);
+    var go = document.createElement('button');
+    go.id = 'oaDiscoverGoBtn';
+    go.type = 'button';
+    go.className = 'add-go-btn';
+    go.textContent = state.oaDiscoverLoading ? '查找中' : '搜索';
+    go.disabled = state.oaDiscoverLoading || !state.oaDiscoverQuery.trim();
+    go.addEventListener('click', searchDiscoverOa);
+    bar.appendChild(sb.box);
+    bar.appendChild(go);
+    frag.appendChild(bar);
 
     if (state.oaDiscoverError) {
-      var err = document.createElement('div'); err.className = 'empty-hint'; err.textContent = state.oaDiscoverError;
+      var err = document.createElement('div');
+      err.className = 'oa-err-card';
+      err.textContent = state.oaDiscoverError;
       frag.appendChild(err);
     } else if (state.oaDiscoverResult) {
       var r = state.oaDiscoverResult;
-      var card = document.createElement('div'); card.className = 'oa-search-card';
-      var hd = document.createElement('div'); hd.className = 'oa-detail-head';
-      hd.appendChild(makeAvatar(r.avatarUrl, r.displayNameRendered || r.displayName, r.existingAccountId || r.query));
-      var hBody = document.createElement('div'); hBody.className = 'row-body';
-      var hTitle = document.createElement('div'); hTitle.className = 'row-title';
+      var card = document.createElement('section');
+      card.className = 'oa-hero-card';
+      var hd = document.createElement('div');
+      hd.className = 'oa-hero-top';
+      var av = makeAvatar(r.avatarUrl, r.displayNameRendered || r.displayName, r.existingAccountId || r.query);
+      av.classList.add('oa-av-md');
+      hd.appendChild(av);
+      var hBody = document.createElement('div');
+      hBody.className = 'oa-hero-body';
+      var hRow = document.createElement('div');
+      hRow.className = 'oa-hero-name-row';
+      var hTitle = document.createElement('span');
+      hTitle.className = 'oa-hero-name sm';
       hTitle.textContent = r.displayNameRendered || r.displayName;
+      hRow.appendChild(hTitle);
       if (r.kind === 'service' || r.kind === 'subscription') {
         var kb = document.createElement('span');
-        kb.className = 'oa-badge' + (r.kind === 'service' ? ' service' : '');
+        kb.className = 'oa-tag' + (r.kind === 'service' ? ' service' : '');
         kb.textContent = oaKindLabel(r.kind);
-        hTitle.appendChild(kb);
+        hRow.appendChild(kb);
       }
       if (r.verified) {
-        var vb = document.createElement('span'); vb.className = 'oa-badge verified'; vb.textContent = '已认证';
-        hTitle.appendChild(vb);
+        var vb = document.createElement('span');
+        vb.className = 'oa-tag verified';
+        vb.appendChild(makeOaBadgeCheckSvg());
+        vb.appendChild(document.createTextNode('已认证'));
+        hRow.appendChild(vb);
       }
-      hBody.appendChild(hTitle);
-      if (r.alias) {
-        var al = document.createElement('div'); al.className = 'row-sub'; al.textContent = '微信号：' + r.alias;
-        hBody.appendChild(al);
+      hBody.appendChild(hRow);
+      if (r.alias || r.existingAccountId) {
+        var ms = document.createElement('div');
+        ms.className = 'oa-meta-stack';
+        if (r.alias) {
+          var al = document.createElement('div');
+          al.className = 'row-sub';
+          al.textContent = '微信号：' + r.alias;
+          ms.appendChild(al);
+        }
+        hBody.appendChild(ms);
       }
       hd.appendChild(hBody);
       card.appendChild(hd);
 
-      var meta = document.createElement('div'); meta.className = 'oa-detail-meta';
-      if (r.verifyInfoRendered || r.verifyInfo) {
-        var vd = document.createElement('div'); vd.textContent = '认证主体：' + (r.verifyInfoRendered || r.verifyInfo);
-        meta.appendChild(vd);
+      if (r.verifyInfoRendered || r.verifyInfo || r.signatureRendered || r.signature) {
+        var bio = document.createElement('div');
+        bio.className = 'oa-hero-bio';
+        if (r.verifyInfoRendered || r.verifyInfo) {
+          var vr = document.createElement('div');
+          vr.className = 'oa-bio-row';
+          vr.innerHTML = '<span class="oa-bio-k">认证主体</span>';
+          var vv = document.createElement('span');
+          vv.className = 'oa-bio-v';
+          vv.textContent = r.verifyInfoRendered || r.verifyInfo;
+          vr.appendChild(vv);
+          bio.appendChild(vr);
+        }
+        if (r.signatureRendered || r.signature) {
+          var sr = document.createElement('div');
+          sr.className = 'oa-bio-row';
+          sr.innerHTML = '<span class="oa-bio-k">功能介绍</span>';
+          var sv = document.createElement('span');
+          sv.className = 'oa-bio-v';
+          sv.textContent = r.signatureRendered || r.signature;
+          sr.appendChild(sv);
+          bio.appendChild(sr);
+        }
+        card.appendChild(bio);
       }
-      if (r.signatureRendered || r.signature) {
-        var sd = document.createElement('div'); sd.textContent = '简介：' + (r.signatureRendered || r.signature);
-        meta.appendChild(sd);
-      }
-      if (meta.childNodes.length) card.appendChild(meta);
 
-      var act = document.createElement('div'); act.style.marginTop = '12px';
       var fBtn = document.createElement('button');
       fBtn.type = 'button';
       fBtn.className = 'primary-full-btn';
@@ -5535,23 +6331,77 @@
         fBtn.textContent = state.busyAction ? '正在关注…' : '关注公众号';
         fBtn.addEventListener('click', function () { followDiscoveredOa(r); });
       }
-      act.appendChild(fBtn);
-      card.appendChild(act);
+      card.appendChild(fBtn);
       frag.appendChild(card);
     } else {
-      var hint = document.createElement('div'); hint.className = 'empty-hint';
-      hint.textContent = '支持按公众号微信号（alias）或 gh_ 原始 ID 精确查找并一键关注。';
-      frag.appendChild(hint);
+      var guide = document.createElement('section');
+      guide.className = 'oa-guide-card';
+      var gh = document.createElement('div');
+      gh.className = 'oa-guide-head';
+      var gi = document.createElement('span');
+      gi.className = 'oa-guide-ico';
+      gi.appendChild(makeUserPlusSvg());
+      gh.appendChild(gi);
+      var gt = document.createElement('div');
+      var gTitle = document.createElement('div');
+      gTitle.className = 'oa-guide-title';
+      gTitle.textContent = '精确查找并一键关注公众号';
+      var gSub = document.createElement('div');
+      gSub.className = 'oa-guide-sub';
+      gSub.textContent = '与「添加朋友」一致，输入完整标识后点击右侧搜索（暂不支持按名称模糊查找）';
+      gt.appendChild(gTitle);
+      gt.appendChild(gSub);
+      gh.appendChild(gt);
+      guide.appendChild(gh);
+
+      var grows = document.createElement('div');
+      grows.className = 'oa-guide-rows';
+      [
+        ['公众号微信号（alias）', 'wx-pai'],
+        ['微信原始 ID', 'gh_9cd1f683a204']
+      ].forEach(function (pair) {
+        var rEl = document.createElement('div');
+        rEl.className = 'oa-guide-row';
+        var rk = document.createElement('span');
+        rk.className = 'oa-guide-k';
+        rk.textContent = pair[0];
+        var rv = document.createElement('span');
+        rv.className = 'oa-guide-v';
+        rv.textContent = pair[1];
+        rEl.appendChild(rk);
+        rEl.appendChild(rv);
+        grows.appendChild(rEl);
+      });
+      guide.appendChild(grows);
+      frag.appendChild(guide);
     }
     return frag;
   }
 
   function renderOaView() {
     var frag = document.createDocumentFragment();
-    frag.appendChild(makeSubbar('公众号 (' + state.officialAccounts.length + ')', null, false));
-    var body = document.createElement('div'); body.className = 'sub-body';
+    var rightEl = null;
+    if (state.oaMode === 'feed') {
+      var refBtn = document.createElement('button');
+      refBtn.type = 'button';
+      refBtn.className = 'ghost-icon-btn muted' + (state.oaFeedLoading ? ' spinning' : '');
+      refBtn.title = '刷新文章流';
+      refBtn.setAttribute('aria-label', '刷新文章流');
+      refBtn.disabled = state.oaFeedLoading;
+      refBtn.appendChild(makeRefreshSvg(16));
+      refBtn.addEventListener('click', function () {
+        haptic('light');
+        loadOaFeed(false);
+      });
+      rightEl = refBtn;
+    }
+    frag.appendChild(makeSubbar('公众号 (' + state.officialAccounts.length + ')', rightEl, false));
 
-    var tabs = document.createElement('div'); tabs.className = 'oa-mode-tabs';
+    var body = document.createElement('div');
+    body.className = 'sub-body oa-stack';
+
+    var seg = document.createElement('div');
+    seg.className = 'seg-bar cols-3';
     [
       {id: 'followed', label: '已关注 (' + state.officialAccounts.length + ')'},
       {id: 'feed', label: '文章流'},
@@ -5559,7 +6409,7 @@
     ].forEach(function (t) {
       var b = document.createElement('button');
       b.type = 'button';
-      b.className = 'oa-mode-tab' + (state.oaMode === t.id ? ' active' : '');
+      b.className = 'seg-btn' + (state.oaMode === t.id ? ' active' : '');
       b.textContent = t.label;
       b.addEventListener('click', function () {
         if (state.oaMode === t.id) return;
@@ -5570,9 +6420,9 @@
           loadOaFeed(false);
         }
       });
-      tabs.appendChild(b);
+      seg.appendChild(b);
     });
-    body.appendChild(tabs);
+    body.appendChild(seg);
 
     if (state.oaMode === 'feed') {
       body.appendChild(buildOaFeedPane());
@@ -5601,30 +6451,103 @@
     }, null, 90);
     body.appendChild(sb.box);
 
-    var pills = document.createElement('div'); pills.className = 'oa-filter-pills';
+    var starCnt = 0;
+    var subCnt = 0;
+    var srvCnt = 0;
+    for (var ci = 0; ci < state.officialAccounts.length; ci++) {
+      var it = state.officialAccounts[ci];
+      if (it.starred) starCnt++;
+      if (it.kind === 'subscription') subCnt++;
+      else if (it.kind === 'service') srvCnt++;
+    }
+    var chips = document.createElement('div');
+    chips.className = 'oa-filter-bar';
     [
-      {id: 'all', label: '全部'},
-      {id: 'starred', label: '星标'},
-      {id: 'service', label: '服务号'},
-      {id: 'subscription', label: '订阅号'}
+      {id: 'all', label: '全部 ' + state.officialAccounts.length},
+      {id: 'starred', label: '星标 ' + starCnt},
+      {id: 'subscription', label: '订阅号 ' + subCnt},
+      {id: 'service', label: '服务号 ' + srvCnt}
     ].forEach(function (p) {
       var pb = document.createElement('button');
       pb.type = 'button';
-      pb.className = 'oa-pill' + (state.oaFilter === p.id ? ' active' : '');
+      pb.className = 'oa-chip' + (state.oaFilter === p.id ? ' active' : '');
       pb.textContent = p.label;
       pb.addEventListener('click', function () {
+        if (state.oaFilter === p.id) return;
+        haptic('select');
         state.oaFilter = p.id;
         render();
       });
-      pills.appendChild(pb);
+      chips.appendChild(pb);
     });
-    body.appendChild(pills);
+    body.appendChild(chips);
 
-    var host = document.createElement('div'); host.id = 'oaHost';
+    var host = document.createElement('div');
+    host.id = 'oaHost';
+    host.className = 'oa-stack';
     host.appendChild(buildOaHost());
     body.appendChild(host);
     frag.appendChild(body);
     return frag;
+  }
+
+  function makeOaSwitchCell(labelText, checked, disabled, onToggle) {
+    var row = document.createElement('div');
+    row.className = 'oa-cell';
+    var lbl = document.createElement('span');
+    lbl.className = 'oa-cell-label';
+    lbl.textContent = labelText;
+    var sw = document.createElement('button');
+    sw.type = 'button';
+    sw.className = 'wx-switch';
+    sw.setAttribute('role', 'switch');
+    sw.setAttribute('aria-label', labelText);
+    sw.setAttribute('aria-checked', checked ? 'true' : 'false');
+    sw.disabled = !!disabled;
+    sw.addEventListener('click', onToggle);
+    row.appendChild(lbl);
+    row.appendChild(sw);
+    return row;
+  }
+
+  function makeOaMenuRow(uid, btn, isSub) {
+    var row = document.createElement('button');
+    row.type = 'button';
+    row.className = 'oa-cell tap' + (isSub ? ' sub-item' : '');
+    var left = document.createElement('span');
+    left.className = 'oa-cell-left';
+    var ico = document.createElement('span');
+    var kindHint = '操作';
+    if (btn.kind === 'view' || (!btn.kind && btn.url)) {
+      ico.className = 'oa-menu-ico link';
+      ico.appendChild(makeOaLinkSvg());
+      kindHint = '网页';
+    } else if (btn.kind === 'click') {
+      ico.className = 'oa-menu-ico cmd';
+      ico.appendChild(makeOaBoltSvg());
+      kindHint = '指令';
+    } else if (btn.kind === 'mini_program') {
+      ico.className = 'oa-menu-ico mini';
+      ico.appendChild(makeOaMiniSvg());
+      kindHint = '小程序';
+    } else {
+      ico.className = 'oa-menu-ico';
+      ico.appendChild(makeOaBoltSvg());
+    }
+    left.appendChild(ico);
+    var lbl = document.createElement('span');
+    lbl.className = 'oa-cell-label';
+    lbl.textContent = btn.nameRendered || btn.name;
+    left.appendChild(lbl);
+    row.appendChild(left);
+
+    var right = document.createElement('span');
+    right.className = 'oa-cell-right';
+    right.appendChild(document.createTextNode(kindHint));
+    right.appendChild(makeChevron());
+    row.appendChild(right);
+    row.addEventListener('click', function () { triggerOaMenuItem(uid, btn); });
+    return row;
   }
 
   function renderOaDetailView() {
@@ -5633,77 +6556,142 @@
     var titleText = oa ? (oa.nameRendered || oa.name) : '公众号详情';
     var refBtn = document.createElement('button');
     refBtn.type = 'button';
-    refBtn.className = 'nav-icon-btn';
+    refBtn.className = 'ghost-icon-btn muted' + (state.oaDetailLoading ? ' spinning' : '');
     refBtn.title = '从微信刷新资料与菜单';
+    refBtn.setAttribute('aria-label', '刷新资料与菜单');
     refBtn.disabled = state.oaDetailLoading || state.busyAction || !state.activeOaId;
-    refBtn.appendChild(makeRefreshSvg(18));
+    refBtn.appendChild(makeRefreshSvg(16));
     refBtn.addEventListener('click', function () {
       if (state.activeOaId) openOaDetail(state.activeOaId, true);
     });
     frag.appendChild(makeSubbar(titleText, refBtn, false));
 
-    var body = document.createElement('div'); body.className = 'sub-body';
+    var body = document.createElement('div');
+    body.className = 'sub-body oa-stack';
     if (!oa && state.oaDetailLoading) {
-      var ld = document.createElement('div'); ld.className = 'empty-hint'; ld.textContent = '正在加载公众号详情…';
+      var ld = document.createElement('div');
+      ld.className = 'state-box';
+      var sp = document.createElement('div');
+      sp.className = 'spinner';
+      ld.appendChild(sp);
+      ld.appendChild(document.createTextNode('正在加载公众号详情…'));
       body.appendChild(ld);
       frag.appendChild(body);
       return frag;
     }
     if (!oa) {
-      var em = document.createElement('div'); em.className = 'empty-hint'; em.textContent = '未找到该公众号信息';
+      var em = document.createElement('div');
+      em.className = 'empty-hint';
+      em.textContent = '未找到该公众号信息';
       body.appendChild(em);
       frag.appendChild(body);
       return frag;
     }
 
-    var card = document.createElement('div'); card.className = 'oa-detail-card';
-    var hd = document.createElement('div'); hd.className = 'oa-detail-head';
-    hd.appendChild(makeAvatar(oa.avatarUrl, oa.nameRendered || oa.name, oa.id));
-    var hBody = document.createElement('div'); hBody.className = 'row-body';
-    var hTitle = document.createElement('div'); hTitle.className = 'row-title';
+    // 1) Hero Profile Card (aligned with contact.html)
+    var card = document.createElement('section');
+    card.className = 'oa-hero-card';
+    var hd = document.createElement('div');
+    hd.className = 'oa-hero-top';
+    var av = makeAvatar(oa.avatarUrl, oa.nameRendered || oa.name, oa.id);
+    av.classList.add('oa-av-lg');
+    hd.appendChild(av);
+    var hBody = document.createElement('div');
+    hBody.className = 'oa-hero-body';
+    var hRow = document.createElement('div');
+    hRow.className = 'oa-hero-name-row';
+    var hTitle = document.createElement('span');
+    hTitle.className = 'oa-hero-name';
     hTitle.textContent = oa.nameRendered || oa.name;
+    hRow.appendChild(hTitle);
     if (oa.kind === 'service' || oa.kind === 'subscription') {
       var kb = document.createElement('span');
-      kb.className = 'oa-badge' + (oa.kind === 'service' ? ' service' : '');
+      kb.className = 'oa-tag' + (oa.kind === 'service' ? ' service' : '');
       kb.textContent = oaKindLabel(oa.kind);
-      hTitle.appendChild(kb);
+      hRow.appendChild(kb);
     }
     if (oa.verified) {
-      var vb = document.createElement('span'); vb.className = 'oa-badge verified'; vb.textContent = '已认证';
-      hTitle.appendChild(vb);
+      var vb = document.createElement('span');
+      vb.className = 'oa-tag verified';
+      vb.appendChild(makeOaBadgeCheckSvg());
+      vb.appendChild(document.createTextNode('已认证'));
+      hRow.appendChild(vb);
     }
-    hBody.appendChild(hTitle);
-    var subId = document.createElement('div'); subId.className = 'row-sub';
-    subId.textContent = oa.alias ? ('微信号：' + oa.alias + ' · ID：' + oa.id) : ('原始 ID：' + oa.id);
-    hBody.appendChild(subId);
+    hBody.appendChild(hRow);
+
+    var mStack = document.createElement('div');
+    mStack.className = 'oa-meta-stack';
+    if (oa.alias) {
+      var cAlias = document.createElement('button');
+      cAlias.type = 'button';
+      cAlias.className = 'oa-meta-copy';
+      var caTxt = document.createElement('span');
+      caTxt.textContent = '微信号：' + oa.alias;
+      cAlias.appendChild(caTxt);
+      cAlias.appendChild(makeOaCopySvg());
+      cAlias.addEventListener('click', function () { copyOaText(oa.alias, '微信号'); });
+      mStack.appendChild(cAlias);
+    }
+    if (oa.id) {
+      var cId = document.createElement('button');
+      cId.type = 'button';
+      cId.className = 'oa-meta-copy';
+      var ciTxt = document.createElement('span');
+      ciTxt.textContent = '原始 ID：' + oa.id;
+      cId.appendChild(ciTxt);
+      cId.appendChild(makeOaCopySvg());
+      cId.addEventListener('click', function () { copyOaText(oa.id, '原始 ID'); });
+      mStack.appendChild(cId);
+    }
+    hBody.appendChild(mStack);
     hd.appendChild(hBody);
     card.appendChild(hd);
 
-    var meta = document.createElement('div'); meta.className = 'oa-detail-meta';
-    if (oa.verifyInfoRendered || oa.verifyInfo) {
-      var vd = document.createElement('div'); vd.textContent = '认证主体：' + (oa.verifyInfoRendered || oa.verifyInfo);
-      meta.appendChild(vd);
+    if (oa.verifyInfoRendered || oa.verifyInfo || oa.signatureRendered || oa.signature) {
+      var bio = document.createElement('div');
+      bio.className = 'oa-hero-bio';
+      if (oa.verifyInfoRendered || oa.verifyInfo) {
+        var vr = document.createElement('div');
+        vr.className = 'oa-bio-row';
+        vr.innerHTML = '<span class="oa-bio-k">认证主体</span>';
+        var vv = document.createElement('span');
+        vv.className = 'oa-bio-v';
+        vv.textContent = oa.verifyInfoRendered || oa.verifyInfo;
+        vr.appendChild(vv);
+        bio.appendChild(vr);
+      }
+      if (oa.signatureRendered || oa.signature) {
+        var sr = document.createElement('div');
+        sr.className = 'oa-bio-row';
+        sr.innerHTML = '<span class="oa-bio-k">功能介绍</span>';
+        var sv = document.createElement('span');
+        sv.className = 'oa-bio-v';
+        sv.textContent = oa.signatureRendered || oa.signature;
+        sr.appendChild(sv);
+        bio.appendChild(sr);
+      }
+      card.appendChild(bio);
     }
-    if (oa.signatureRendered || oa.signature) {
-      var sd = document.createElement('div'); sd.textContent = '功能介绍：' + (oa.signatureRendered || oa.signature);
-      meta.appendChild(sd);
-    }
-    if (meta.childNodes.length) card.appendChild(meta);
+    body.appendChild(card);
 
-    var grid = document.createElement('div'); grid.className = 'oa-actions-grid';
+    // 2) Primary / Secondary Action Row
+    var acts = document.createElement('div');
+    acts.className = 'oa-hero-acts';
 
     var chatBtn = document.createElement('button');
     chatBtn.type = 'button';
-    chatBtn.className = 'oa-act-btn primary';
+    chatBtn.className = 'oa-hero-btn primary';
     chatBtn.disabled = state.busyAction;
-    chatBtn.textContent = oa.hasChat ? '打开聊天话题' : '进入公众号话题';
+    chatBtn.appendChild(makeOaChatSvg());
+    chatBtn.appendChild(document.createTextNode(oa.hasChat ? '打开聊天话题' : '进入公众号话题'));
     chatBtn.addEventListener('click', function () { openTelegramChat(oa.id, oa.name); });
-    grid.appendChild(chatBtn);
+    acts.appendChild(chatBtn);
 
     var feedBtn = document.createElement('button');
     feedBtn.type = 'button';
-    feedBtn.className = 'oa-act-btn';
-    feedBtn.textContent = '近期推送文章';
+    feedBtn.className = 'oa-hero-btn';
+    feedBtn.appendChild(makeOaArticleSvg());
+    feedBtn.appendChild(document.createTextNode('近期推送文章'));
     feedBtn.addEventListener('click', function () {
       state.oaMode = 'feed';
       state.oaFeedAccountId = oa.id;
@@ -5715,89 +6703,94 @@
       render();
       loadOaFeed(false);
     });
-    grid.appendChild(feedBtn);
+    acts.appendChild(feedBtn);
+    body.appendChild(acts);
 
-    var starBtn = document.createElement('button');
-    starBtn.type = 'button';
-    starBtn.className = 'oa-act-btn' + (oa.starred ? ' active' : '');
-    starBtn.disabled = state.busyAction;
-    starBtn.textContent = oa.starred ? '★ 已设为星标' : '☆ 设为星标';
-    starBtn.addEventListener('click', function () { toggleOaFlag(oa.id, 'oa_star', 'starred', !oa.starred); });
-    grid.appendChild(starBtn);
+    // 3) Grouped Settings Switches (aligned with contact.html & group.html)
+    var setSec = document.createElement('section');
+    setSec.className = 'oa-sec-block';
+    var setHd = document.createElement('div');
+    setHd.className = 'oa-sec-hd';
+    setHd.textContent = '消息与关注设置';
+    setSec.appendChild(setHd);
+    var setBox = document.createElement('div');
+    setBox.className = 'card-box';
+    setBox.appendChild(makeOaSwitchCell('设为星标公众号', !!oa.starred, state.busyAction, function () {
+      toggleOaFlag(oa.id, 'oa_star', 'starred', !oa.starred);
+    }));
+    setBox.appendChild(makeOaSwitchCell('置顶公众号', !!oa.pinned, state.busyAction, function () {
+      toggleOaFlag(oa.id, 'oa_pin', 'pinned', !oa.pinned);
+    }));
+    setBox.appendChild(makeOaSwitchCell('消息免打扰', !!oa.muted, state.busyAction, function () {
+      toggleOaFlag(oa.id, 'oa_mute', 'muted', !oa.muted);
+    }));
+    setSec.appendChild(setBox);
+    body.appendChild(setSec);
 
-    var pinBtn = document.createElement('button');
-    pinBtn.type = 'button';
-    pinBtn.className = 'oa-act-btn' + (oa.pinned ? ' active' : '');
-    pinBtn.disabled = state.busyAction;
-    pinBtn.textContent = oa.pinned ? '已置顶公众号' : '置顶公众号';
-    pinBtn.addEventListener('click', function () { toggleOaFlag(oa.id, 'oa_pin', 'pinned', !oa.pinned); });
-    grid.appendChild(pinBtn);
+    // 4) Structured Custom Menu List
+    var buttons = Array.isArray(oa.buttons) ? oa.buttons : [];
+    var menuSec = document.createElement('section');
+    menuSec.className = 'oa-sec-block';
+    var menuHd = document.createElement('div');
+    menuHd.className = 'oa-sec-hd';
+    var mhTitle = document.createElement('span');
+    mhTitle.textContent = '自定义菜单';
+    menuHd.appendChild(mhTitle);
+    if (buttons.length) {
+      var itemTotal = 0;
+      buttons.forEach(function (tb) {
+        var subs = Array.isArray(tb.subItems) ? tb.subItems : [];
+        itemTotal += subs.length ? subs.length : 1;
+      });
+      var mhHint = document.createElement('span');
+      mhHint.className = 'oa-sec-hd-hint';
+      mhHint.textContent = buttons.length + ' 组 · ' + itemTotal + ' 项';
+      menuHd.appendChild(mhHint);
+    }
+    menuSec.appendChild(menuHd);
 
-    var muteBtn = document.createElement('button');
-    muteBtn.type = 'button';
-    muteBtn.className = 'oa-act-btn' + (oa.muted ? ' active' : '');
-    muteBtn.disabled = state.busyAction;
-    muteBtn.textContent = oa.muted ? '已开启免打扰' : '开启免打扰';
-    muteBtn.addEventListener('click', function () { toggleOaFlag(oa.id, 'oa_mute', 'muted', !oa.muted); });
-    grid.appendChild(muteBtn);
+    var menuBox = document.createElement('div');
+    menuBox.className = 'card-box';
+    if (state.oaDetailLoading && !buttons.length) {
+      var mLoad = document.createElement('div');
+      mLoad.className = 'oa-menu-empty';
+      mLoad.textContent = '正在同步自定义菜单…';
+      menuBox.appendChild(mLoad);
+    } else if (!buttons.length) {
+      var mEmpty = document.createElement('div');
+      mEmpty.className = 'oa-menu-empty';
+      mEmpty.textContent = oa.hasMenu ? '暂未读取到菜单项，可点击右上角刷新重试。' : '该公众号未配置自定义底部菜单。';
+      menuBox.appendChild(mEmpty);
+    } else {
+      buttons.forEach(function (topBtn) {
+        var subs = Array.isArray(topBtn.subItems) ? topBtn.subItems : [];
+        if (subs.length) {
+          var subHd = document.createElement('div');
+          subHd.className = 'oa-cell-subhd';
+          subHd.textContent = topBtn.nameRendered || topBtn.name;
+          menuBox.appendChild(subHd);
+          subs.forEach(function (subBtn) {
+            menuBox.appendChild(makeOaMenuRow(oa.id, subBtn, true));
+          });
+        } else {
+          menuBox.appendChild(makeOaMenuRow(oa.id, topBtn, false));
+        }
+      });
+    }
+    menuSec.appendChild(menuBox);
+    body.appendChild(menuSec);
 
+    // 5) Separated Destructive Unfollow Action
+    var unfBox = document.createElement('div');
+    unfBox.className = 'card-box';
     var unfBtn = document.createElement('button');
     unfBtn.type = 'button';
-    unfBtn.className = 'oa-act-btn danger';
+    unfBtn.className = 'oa-cell tap oa-cell-danger';
     unfBtn.disabled = state.busyAction;
     unfBtn.textContent = '不再关注';
     unfBtn.addEventListener('click', function () { askUnfollowOa(oa); });
-    grid.appendChild(unfBtn);
-
-    card.appendChild(grid);
-    body.appendChild(card);
-
-    var menuCard = document.createElement('div'); menuCard.className = 'oa-detail-card';
-    var mTitle = document.createElement('div'); mTitle.className = 'row-title';
-    mTitle.textContent = '自定义菜单';
-    menuCard.appendChild(mTitle);
-
-    var buttons = Array.isArray(oa.buttons) ? oa.buttons : [];
-    if (state.oaDetailLoading && !buttons.length) {
-      var mLoad = document.createElement('div'); mLoad.className = 'oa-detail-meta';
-      mLoad.textContent = '正在同步自定义菜单…';
-      menuCard.appendChild(mLoad);
-    } else if (!buttons.length) {
-      var mEmpty = document.createElement('div'); mEmpty.className = 'oa-detail-meta';
-      mEmpty.textContent = oa.hasMenu ? '暂未读取到菜单项，可点击右上角刷新重试。' : '该公众号未配置自定义底部菜单。';
-      menuCard.appendChild(mEmpty);
-    } else {
-      buttons.forEach(function (topBtn) {
-        var grp = document.createElement('div'); grp.className = 'oa-menu-group';
-        var subs = Array.isArray(topBtn.subItems) ? topBtn.subItems : [];
-        if (subs.length) {
-          var gt = document.createElement('div'); gt.className = 'oa-menu-group-title';
-          gt.textContent = topBtn.nameRendered || topBtn.name;
-          grp.appendChild(gt);
-          var rowBtns = document.createElement('div'); rowBtns.className = 'oa-menu-btns';
-          subs.forEach(function (subBtn) {
-            var b = document.createElement('button');
-            b.type = 'button';
-            b.className = 'oa-menu-btn';
-            b.textContent = (subBtn.nameRendered || subBtn.name) + (subBtn.kind === 'view' ? ' ↗' : '');
-            b.addEventListener('click', function () { triggerOaMenuItem(oa.id, subBtn); });
-            rowBtns.appendChild(b);
-          });
-          grp.appendChild(rowBtns);
-        } else {
-          var singleWrap = document.createElement('div'); singleWrap.className = 'oa-menu-btns';
-          var sb2 = document.createElement('button');
-          sb2.type = 'button';
-          sb2.className = 'oa-menu-btn';
-          sb2.textContent = (topBtn.nameRendered || topBtn.name) + (topBtn.kind === 'view' ? ' ↗' : '');
-          sb2.addEventListener('click', function () { triggerOaMenuItem(oa.id, topBtn); });
-          singleWrap.appendChild(sb2);
-          grp.appendChild(singleWrap);
-        }
-        menuCard.appendChild(grp);
-      });
-    }
-    body.appendChild(menuCard);
+    unfBox.appendChild(unfBtn);
+    body.appendChild(unfBox);
 
     frag.appendChild(body);
     return frag;
