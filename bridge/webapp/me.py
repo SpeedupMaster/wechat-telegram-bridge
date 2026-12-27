@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import secrets
 from urllib.parse import quote
 
@@ -123,40 +124,85 @@ _STATUS_LABEL_SPEC: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ("元气满满", "energetic", ("元气满满", "充满活力", "energetic", "full of energy", "energized", "vitality")),
     ("bot", "bot", ("bot", "机器人", "robot")),
     # 工作学习 (Work & Study)
-    ("搬砖", "brick", ("搬砖", "打工", "working", "at work", "grinding", "working hard", "hard at work")),
+    ("搬砖", "brick", (
+        "搬砖", "打工", "working", "at work", "grinding", "working hard", "hard at work",
+        "hardworking", "hardworker", "hard work", "hustling",
+    )),
     ("沉迷学习", "study", ("沉迷学习", "学习中", "学习", "studying", "study", "in study", "hit the books", "learning")),
     ("忙", "busy", ("忙", "忙碌", "busy", "swamped", "hectic")),
-    ("摸鱼", "slack", ("摸鱼", "划水", "slacking", "slacking off", "goofing off", "chilling at work", "idling")),
-    ("出差", "trip", ("出差", "旅行", "business trip", "on a trip", "traveling", "travelling", "flight")),
+    ("摸鱼", "slack", (
+        "摸鱼", "划水", "slacking", "slacking off", "slackin'", "slackin",
+        "goofing off", "chilling at work", "idling",
+    )),
+    ("出差", "trip", ("出差", "旅行", "business trip", "work trip", "on a trip", "traveling", "travelling", "flight")),
     ("飞奔回家", "home", ("飞奔回家", "下班", "回家", "heading home", "rushing home", "going home", "on the way home", "off work")),
     ("勿扰模式", "dnd", ("勿扰模式", "勿扰", "do not disturb", "dnd", "don't disturb", "dont disturb")),
     # 活动 (Activities)
     ("浪", "party", ("浪", "出去玩", "hanging out", "having fun", "out & about", "out and about", "party", "partying", "play")),
-    ("打卡", "checkin", ("打卡", "check-in", "check in", "checking in", "checked in")),
+    ("打卡", "checkin", ("打卡", "check-in", "check in", "checking in", "checking-in", "checking out", "checked in")),
     ("运动", "workout", ("运动", "健身", "跑步", "working out", "workout", "exercising", "exercise", "fitness", "sports", "running")),
     ("喝咖啡", "coffee", ("喝咖啡", "咖啡", "coffee", "having coffee", "drinking coffee", "coffee time")),
     ("喝奶茶", "milktea", ("喝奶茶", "奶茶", "milk tea", "bubble tea", "boba", "boba tea")),
     ("干饭", "eat", ("干饭", "吃饭", "美食", "eating", "dining", "meal", "feasting", "foodie", "lunch", "dinner")),
-    ("带娃", "kids", ("带娃", "遛娃", "parenting", "with kids", "childcare", "babysitting", "taking care of kids")),
+    ("带娃", "kids", (
+        "带娃", "遛娃", "parenting", "super parent", "super parents", "super mom", "super dad",
+        "with kids", "childcare", "babysitting", "taking care of kids",
+    )),
     ("拯救世界", "hero", ("拯救世界", "saving the world", "save the world", "superhero", "hero")),
-    ("自拍", "selfie", ("自拍", "拍照", "selfie", "taking a selfie", "take a selfie")),
+    ("自拍", "selfie", ("自拍", "拍照", "selfie", "selfies", "taking selfie", "taking selfies", "taking a selfie", "take a selfie")),
     # 休息 (Breaks)
     ("闭关", "meditate", ("闭关", "冥想", "静心", "meditating", "meditation", "retreat", "zen", "offline", "secluded")),
-    ("宅", "stayhome", ("宅", "躺平", "在家", "staying home", "stay home", "at home", "homebody", "couch potato", "chilling")),
+    ("宅", "stayhome", (
+        "宅", "躺平", "在家", "staying home", "stay home", "staying at home", "at home",
+        "chillin' at home", "chillin at home", "chilling at home", "homebody", "couch potato", "chilling",
+    )),
     ("睡觉", "sleep", ("睡觉", "睡了", "午休", "sleeping", "sleep", "asleep", "nap", "napping", "bedtime")),
-    ("吸猫", "cat", ("吸猫", "撸猫", "petting cat", "with cat", "cat time", "cat", "cuddling cat")),
-    ("遛狗", "dog", ("遛狗", "撸狗", "walking dog", "walk the dog", "with dog", "dog")),
-    ("玩游戏", "game", ("玩游戏", "打游戏", "开黑", "gaming", "playing games", "play games", "games", "video games")),
-    ("听歌", "music", ("听歌", "听音乐", "listening to music", "listen to music", "music", "jamming")),
+    ("吸猫", "cat", (
+        "吸猫", "撸猫", "petting cat", "with cat", "cat time", "cat", "cuddling cat",
+        "playing with cat", "playing with cats", "playing with a cat", "playing with my cat", "playing with the cat",
+    )),
+    ("遛狗", "dog", (
+        "遛狗", "撸狗", "walking dog", "walking the dog", "walkin' the dog", "walking my dog",
+        "walk the dog", "with dog", "dog", "playing with dog", "playing with dogs", "playing with my dog",
+    )),
+    ("玩游戏", "game", ("玩游戏", "打游戏", "开黑", "gaming", "playing game", "playing games", "play games", "games", "video games")),
+    ("听歌", "music", ("听歌", "听音乐", "listening to music", "listenin' to music", "listen to music", "music", "jamming")),
     # 更多 (More)
     ("(未知)", "unknown", ("(未知)", "未知", "(unknown)", "unknown")),
     ("自定义", "custom", ("自定义", "custom", "userdefine", "other")),
 )
 
+
+def _normalize_status_lookup_key(raw: str) -> str:
+    s = (raw or "").strip().lower()
+    if not s:
+        return ""
+    s = s.replace("\u2019", "'").replace("\u2018", "'").replace("`", "'")
+    s = re.sub(r"[-–—]+", " ", s)
+    s = re.sub(r"\s+", " ", s).strip(" .!。！？")
+    return s
+
+
 _STATUS_LABEL_LOOKUP: dict[str, tuple[str, str]] = {}
 for _zh_lbl, _ico_key, _aliases in _STATUS_LABEL_SPEC:
     for _al in _aliases:
-        _STATUS_LABEL_LOOKUP[_al.strip().lower()] = (_zh_lbl, _ico_key)
+        _k = _normalize_status_lookup_key(_al)
+        if _k:
+            _STATUS_LABEL_LOOKUP[_k] = (_zh_lbl, _ico_key)
+
+_STATUS_EN_FALLBACK_PATTERNS: tuple[tuple[re.Pattern[str], tuple[str, str]], ...] = (
+    (re.compile(r"\bhardwork\w*\b"), ("搬砖", "brick")),
+    (re.compile(r"\bslackin'?g?\b"), ("摸鱼", "slack")),
+    (re.compile(r"\b(work|business)\s+trip\b"), ("出差", "trip")),
+    (re.compile(r"\bcheck(?:ing|ed)?\s+(?:in|out)\b"), ("打卡", "checkin")),
+    (re.compile(r"\b(?:super\s+)?parent\w*\b"), ("带娃", "kids")),
+    (re.compile(r"\bselfie\w*\b"), ("自拍", "selfie")),
+    (re.compile(r"\bchillin'?g?\s+at\s+home\b"), ("宅", "stayhome")),
+    (re.compile(r"\b(?:cat|cats|kitty)\b"), ("吸猫", "cat")),
+    (re.compile(r"\b(?:dog|dogs|puppy)\b"), ("遛狗", "dog")),
+    (re.compile(r"\bgam(?:e|es|ing)\b"), ("玩游戏", "game")),
+    (re.compile(r"\bmusic\b"), ("听歌", "music")),
+)
 
 
 def _localize_status_group_name(name: str, gid: str = "") -> str:
@@ -187,7 +233,13 @@ def _resolve_status_icon_display(
     if is_custom_value and iid == "userdefine":
         return lbl, "custom"
     if lbl:
-        hit = _STATUS_LABEL_LOOKUP.get(lbl.lower())
+        norm = _normalize_status_lookup_key(lbl)
+        hit = _STATUS_LABEL_LOOKUP.get(norm)
+        if not hit and norm and iid != "userdefine":
+            for pat, target in _STATUS_EN_FALLBACK_PATTERNS:
+                if pat.search(norm):
+                    hit = target
+                    break
         if hit:
             zh_lbl, ico_key = hit
             # Preserve existing Chinese text verbatim (e.g. "开心" stays "开心" with iconKey="happy")

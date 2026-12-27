@@ -506,6 +506,38 @@ class OfficialAccountsAndMeStatusWebTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(cust["status"]["iconLabel"], "Happy Coding")
         self.assertEqual(cust["status"]["iconKey"], "custom")
 
+    def test_me_status_live_english_daemon_variants_localized(self):
+        from bridge.webapp.me import _resolve_status_icon_display
+
+        cases = [
+            ("1021", "Hardworking", ("搬砖", "brick")),
+            ("1021", "Hardworker", ("搬砖", "brick")),
+            ("1024", "Slackin'", ("摸鱼", "slack")),
+            ("1024", "Slackin’", ("摸鱼", "slack")),
+            ("1025", "Work Trip", ("出差", "trip")),
+            ("1051", "Checking-in", ("打卡", "checkin")),
+            ("1051", "Checking In", ("打卡", "checkin")),
+            ("1051", "Checking Out", ("打卡", "checkin")),
+            ("1056", "Super Parent", ("带娃", "kids")),
+            ("1058", "Taking Selfie", ("自拍", "selfie")),
+            ("1058", "Taking Selfies", ("自拍", "selfie")),
+            ("1061", "Chillin' at Home", ("宅", "stayhome")),
+            ("1061", "Chillin’ at Home", ("宅", "stayhome")),
+            ("1063", "Playing with Cat", ("吸猫", "cat")),
+            ("1063", "Playing with Cats", ("吸猫", "cat")),
+            ("1063", "Playing with a Cat", ("吸猫", "cat")),
+            ("1064", "Walking the Dog", ("遛狗", "dog")),
+            ("1064", "Playing with Dog", ("遛狗", "dog")),
+            ("1065", "Playing Games", ("玩游戏", "game")),
+            ("1066", "Listening to Music", ("听歌", "music")),
+        ]
+        for icon_id, raw_label, expected in cases:
+            self.assertEqual(
+                _resolve_status_icon_display(icon_id, raw_label),
+                expected,
+                f"Mismatch for {raw_label!r}",
+            )
+
     def test_directory_and_me_inline_js_syntax(self):
         node = shutil.which("node")
         if not node:
