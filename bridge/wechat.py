@@ -810,6 +810,218 @@ class WeChatClient:
         qr_footer = unquote((r.headers.get("x-qr-code-footer") or "").strip())
         return r.content, ct, qr_url, qr_footer
 
+    # --- 24h personal text status (agent-wechat >= 4.17.0) -----------------
+    async def own_status(self) -> dict:
+        """Read the logged-in account's active 24-hour personal text status (`GET /profile/status`)."""
+        data = await self._req("GET", self._a("profile/status"))
+        return data if isinstance(data, dict) else {"status": None}
+
+    async def own_status_icons(self) -> dict:
+        """Fetch active personal text-status icon groups from WeChat (`GET /profile/status/icons`)."""
+        data = await self._req("GET", self._a("profile/status/icons"))
+        return data if isinstance(data, dict) else {"groups": []}
+
+    async def set_own_status(
+        self,
+        *,
+        icon_id: str,
+        visibility: dict[str, Any],
+        icon_label: str | None = None,
+        text: str | None = None,
+        key: str,
+    ) -> dict:
+        """Publish or replace the logged-in account's 24-hour personal text status (`PUT /profile/status`)."""
+        body: dict[str, Any] = {
+            "iconId": str(icon_id).strip(),
+            "visibility": visibility,
+        }
+        if icon_label is not None and str(icon_label).strip():
+            body["iconLabel"] = str(icon_label).strip()
+        if text is not None:
+            body["text"] = str(text)
+        res = await self._req(
+            "PUT",
+            self._a("profile/status"),
+            json=body,
+            headers={"Idempotency-Key": key},
+            timeout=_SEND_TIMEOUT,
+        )
+        return res if isinstance(res, dict) else {}
+
+    async def clear_own_status(self) -> dict:
+        """End the logged-in account's active 24-hour personal text status (`DELETE /profile/status`)."""
+        res = await self._req("DELETE", self._a("profile/status"), timeout=_SEND_TIMEOUT)
+        return res if isinstance(res, dict) else {}
+
+    # --- official accounts (agent-wechat >= 4.17.0) ------------------------
+    async def official_accounts(
+        self,
+        *,
+        q: str | None = None,
+        kind: str | None = None,
+        starred: bool | None = None,
+        limit: int = 50,
+        cursor: str | None = None,
+    ) -> dict:
+        """List followed Official Accounts (`GET /official-accounts`, `read` scope)."""
+        params: dict[str, Any] = {"limit": max(1, min(200, int(limit)))}
+        if cursor:
+            params["cursor"] = cursor
+        q_clean = self._trim_search_query(q)
+        if q_clean:
+            params["q"] = q_clean
+        if kind in ("subscription", "service", "other"):
+            params["kind"] = kind
+        if starred is not None:
+            params["starred"] = "true" if starred else "false"
+        data = await self._req("GET", self._a("official-accounts"), params=params)
+        if not isinstance(data, dict):
+            return {"items": [], "nextCursor": None, "total": 0}
+        items = [it for it in (data.get("items") or []) if isinstance(it, dict)]
+        raw_total = data.get("total")
+        total = raw_total if (isinstance(raw_total, int) and not isinstance(raw_total, bool)) else len(items)
+        return {
+            "items": items,
+            "nextCursor": data.get("nextCursor"),
+            "total": total,
+        }
+
+    async def list_all_official_accounts(
+        self,
+        *,
+        q: str | None = None,
+        kind: str | None = None,
+        starred: bool | None = None,
+        limit: int = 200,
+        max_pages: int = 10,
+    ) -> list[dict]:
+        """Paginate `GET /official-accounts` up to `max_pages` pages."""
+        out: list[dict] = []
+        cursor: str | None = None
+        seen_cursors: set[str] = set()
+        for _ in range(max(1, int(max_pages))):
+            page = await self.official_accounts(
+                q=q, kind=kind, starred=starred, limit=limit, cursor=cursor,
+            )
+            out.extend(page.get("items") or [])
+            nxt = page.get("nextCursor")
+            if not nxt or str(nxt) in seen_cursors:
+                break
+            seen_cursors.add(str(nxt))
+            cursor = str(nxt)
+        return out
+
+    async def official_account(self, account_id: str) -> dict:
+        """Fetch one followed Official Account's saved profile (`GET /official-accounts/{id}`)."""
+        res = await self._req("GET", self._a(f"official-accounts/{_id(account_id)}"))
+        return res if isinstance(res, dict) else {}
+
+    async def refresh_official_account(self, account_id: str) -> dict:
+        """Refresh public attributes & menu metadata for a followed Official Account (`POST /official-accounts/{id}/refresh`)."""
+        res = await self._req(
+            "POST", self._a(f"official-accounts/{_id(account_id)}/refresh"), timeout=_SEND_TIMEOUT,
+        )
+        return res if isinstance(res, dict) else {}
+
+    async def official_account_menu(self, account_id: str) -> dict:
+        """Read the parsed custom menu tree for one Official Account (`GET /official-accounts/{id}/menu`)."""
+        res = await self._req("GET", self._a(f"official-accounts/{_id(account_id)}/menu"))
+        return res if isinstance(res, dict) else {"buttons": [], "hasMenu": False}
+
+    async def click_official_account_menu(
+        self, account_id: str, button_id: int, menu_key: str, key: str,
+    ) -> dict:
+        """Trigger a `click` custom menu button (`POST /official-accounts/{id}/menu-clicks`, `send` scope)."""
+        op = await self._req(
+            "POST",
+            self._a(f"official-accounts/{_id(account_id)}/menu-clicks"),
+            json={"buttonId": int(button_id), "key": str(menu_key)},
+            headers={"Idempotency-Key": key},
+            timeout=_SEND_TIMEOUT,
+        )
+        return await self._wait_operation(op)
+
+    async def set_official_account_starred(self, account_id: str, starred: bool) -> dict:
+        """Star or unstar a followed Official Account (`PUT /official-accounts/{id}/star`, `admin` scope)."""
+        op = await self._req(
+            "PUT",
+            self._a(f"official-accounts/{_id(account_id)}/star"),
+            json={"starred": bool(starred)},
+            timeout=_SEND_TIMEOUT,
+        )
+        return await self._wait_operation(op)
+
+    async def search_official_account(self, query: str) -> dict:
+        """Search an Official Account by exact public WeChat ID or alias (`POST /official-accounts/search`)."""
+        res = await self._req(
+            "POST",
+            self._a("official-accounts/search"),
+            json={"query": str(query).strip()},
+            timeout=_SEND_TIMEOUT,
+        )
+        return res if isinstance(res, dict) else {}
+
+    async def follow_official_account(
+        self,
+        *,
+        account_id: str | None = None,
+        target_ref: str | None = None,
+        key: str,
+    ) -> dict:
+        """Follow an Official Account by `targetRef` or direct `id` (`POST /official-accounts`, `admin` scope)."""
+        if bool(account_id) == bool(target_ref):
+            raise ValueError("Specify exactly one of account_id or target_ref")
+        body: dict[str, Any] = (
+            {"targetRef": str(target_ref).strip()}
+            if target_ref
+            else {"id": str(account_id).strip()}
+        )
+        op = await self._req(
+            "POST",
+            self._a("official-accounts"),
+            json=body,
+            headers={"Idempotency-Key": key},
+            timeout=_SEND_TIMEOUT,
+        )
+        return await self._wait_operation(op)
+
+    async def unfollow_official_account(self, account_id: str) -> dict:
+        """Unfollow a saved Official Account while retaining chat history (`DELETE /official-accounts/{id}`)."""
+        op = await self._req(
+            "DELETE",
+            self._a(f"official-accounts/{_id(account_id)}"),
+            timeout=_SEND_TIMEOUT,
+        )
+        return await self._wait_operation(op)
+
+    async def official_accounts_feed(
+        self,
+        *,
+        account_id: str | None = None,
+        search: str | None = None,
+        limit: int = 20,
+        cursor: str | None = None,
+    ) -> dict:
+        """Read saved Official Account article pushes newest-first (`GET /official-accounts/feed`, `read` scope)."""
+        params: dict[str, Any] = {"limit": max(1, min(200, int(limit)))}
+        if account_id:
+            params["accountId"] = str(account_id).strip()
+        q_clean = self._trim_search_query(search)
+        if q_clean:
+            params["search"] = q_clean
+        if cursor:
+            params["cursor"] = str(cursor)
+        data = await self._req("GET", self._a("official-accounts/feed"), params=params)
+        if not isinstance(data, dict):
+            return {"items": [], "nextCursor": None}
+        out: dict[str, Any] = {
+            "items": [it for it in (data.get("items") or []) if isinstance(it, dict)],
+            "nextCursor": data.get("nextCursor"),
+        }
+        if isinstance(data.get("scanComplete"), bool):
+            out["scanComplete"] = data["scanComplete"]
+        return out
+
     async def connect(self) -> dict:
         return await self._req("POST", self._a("connect"), json={})
 

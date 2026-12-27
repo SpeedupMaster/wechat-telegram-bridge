@@ -429,16 +429,43 @@ def _build_directory_snapshot_sync(
         cid = str(raw.get("id") or raw.get("username") or "").strip()
         if not cid or cid in oa_map or is_group_id(cid) or _is_system(cid, raw):
             return
-        if not (_is_official_account(raw) or _is_official_account(cid)):
+        is_native_oa = raw.get("_nativeOa") is True
+        if not (is_native_oa or _is_official_account(raw) or _is_official_account(cid)):
+            return
+        if is_native_oa and raw.get("followed") is False:
             return
         name = _contact_display_name(raw, cid)
         py_hint = _extract_py_hint(raw)
         allowed_uids.add(cid)
+        oa_kind = str(raw.get("kind") or "").strip()
+        if oa_kind not in ("subscription", "service", "other"):
+            oa_kind = ""
+        verify_info = str(raw.get("verifyInfo") or "").strip()
+        signature = str(raw.get("signature") or "").strip()
+        menu_cnt_raw = raw.get("menuItemCount")
+        menu_cnt = int(menu_cnt_raw) if isinstance(menu_cnt_raw, int) and not isinstance(menu_cnt_raw, bool) else 0
+        t_muted, t_pinned, _ = thread_prefs.get(cid, (None, None, None))
+        muted = bool(raw["muted"]) if isinstance(raw.get("muted"), bool) else bool(t_muted)
+        pinned = bool(raw["pinned"]) if isinstance(raw.get("pinned"), bool) else bool(t_pinned)
+        starred = bool(raw.get("starred"))
         oa_map[cid] = {
             "id": cid,
             "name": name,
             "nameRendered": replace_wx_emojis(name),
+            "nickname": str(raw.get("nickname") or "").strip(),
             "alias": str(raw.get("alias") or "").strip(),
+            "kind": oa_kind,
+            "followed": bool(raw.get("followed", True)),
+            "verified": bool(raw.get("verified")),
+            "verifyInfo": verify_info,
+            "verifyInfoRendered": replace_wx_emojis(verify_info) if verify_info else "",
+            "signature": signature,
+            "signatureRendered": replace_wx_emojis(signature) if signature else "",
+            "starred": starred,
+            "muted": muted,
+            "pinned": pinned,
+            "hasMenu": bool(raw.get("hasMenu")),
+            "menuItemCount": menu_cnt,
             "letter": pinyin_initial(name, py_hint=py_hint),
             "py": pinyin_initials(name, py_hint=py_hint),
             "_sort": pinyin_sort_key(name, py_hint=py_hint),
@@ -479,13 +506,17 @@ def _build_directory_snapshot_sync(
             "_sort": pinyin_sort_key(name, py_hint=py_hint),
         }
 
+    for raw in raw_oa:
+        if isinstance(raw, dict) and raw.get("kind") != "group":
+            _record_oa(raw)
+
     for raw in raw_friends:
         if not isinstance(raw, dict):
             continue
         cid = str(raw.get("id") or raw.get("username") or "").strip()
         if not cid or is_group_id(cid) or _is_system(cid, raw):
             continue
-        if _is_official_account(raw) or _is_official_account(cid):
+        if cid in oa_map or _is_official_account(raw) or _is_official_account(cid):
             _record_oa(raw)
             continue
         if _is_openim(cid):
@@ -527,14 +558,14 @@ def _build_directory_snapshot_sync(
     for item in friends_out:
         item.pop("_sort", None)
 
-    for raw in (*raw_oa, *raw_threads):
+    for raw in raw_threads:
         if isinstance(raw, dict) and raw.get("kind") != "group":
             _record_oa(raw)
     for raw in extra_wecom:
         if isinstance(raw, dict):
             _record_wecom(raw)
 
-    oa_out = sorted(oa_map.values(), key=lambda item: item["_sort"])
+    oa_out = sorted(oa_map.values(), key=lambda item: (0 if item.get("starred") else 1, item["_sort"]))
     for item in oa_out:
         item.pop("_sort", None)
 
@@ -737,7 +768,7 @@ class DirectoryWebMixin:
             for wx, tg_topic, _, _ in store.list_topics(oa_forum_chat):
                 dest_map[wx] = (oa_forum_chat, tg_topic)
         for wx, tg_chat, _, _ in store.list_threads():
-            if wx not in dest_map and not _is_official_account(wx):
+            if wx not in dest_map and not b._is_oa(wx):
                 dest_map[wx] = (tg_chat, None)
         return dest_map.get
 
@@ -1466,6 +1497,17 @@ class DirectoryWebMixin:
 
                 async def _safe_oa_search() -> list[dict]:
                     async with catalog_sem:
+                        try:
+                            native_oas = await wx.list_all_official_accounts(limit=200, max_pages=10)
+                            marked: list[dict] = []
+                            for oa in native_oas:
+                                if isinstance(oa, dict):
+                                    self.bridge._note_official_account(oa, followed=bool(oa.get("followed", True)))
+                                    marked.append({**oa, "_nativeOa": True})
+                            return marked
+                        except WeChatError as e:
+                            if e.status not in (400, 404, 405, 501):
+                                return []
                         try:
                             return await wx.list_contacts(search="gh_", relation="all", limit=200, max_pages=5)
                         except WeChatError:
@@ -2419,7 +2461,7 @@ class DirectoryWebMixin:
                         "kind": "group" if is_group_id(wx_id) else "direct",
                         "displayName": fallback_name,
                     }
-                    if _is_official_account(wx_id):
+                    if self.bridge._is_oa(wx_id):
                         thread["classification"] = {"category": "business"}
                     elif not is_group_id(wx_id):
                         try:
@@ -2448,8 +2490,330 @@ class DirectoryWebMixin:
                     ),
                 })
 
+            if action == "oa_detail":
+                uid = str(body.get("uid") or "").strip()
+                if not uid or is_group_id(uid):
+                    return web.json_response({"error": "公众号 ID 无效"}, status=400)
+                if not self._is_directory_uid_allowed(eid, uid):
+                    return web.json_response({"error": "无权查看该公众号"}, status=403)
+                want_refresh = bool(body.get("refresh"))
+                oa_raw = (
+                    await self.bridge.wx.refresh_official_account(uid)
+                    if want_refresh
+                    else await self.bridge.wx.official_account(uid)
+                )
+                self.bridge._note_official_account(oa_raw, followed=bool(oa_raw.get("followed", True)))
+                menu_buttons: list[dict] = []
+                if oa_raw.get("hasMenu") or want_refresh:
+                    try:
+                        menu_raw = await self.bridge.wx.official_account_menu(uid)
+                        menu_buttons = self._serialize_oa_menu_items(menu_raw.get("buttons") or [])
+                    except WeChatError:
+                        menu_buttons = []
+                oa_out = self._serialize_oa_detail(eid, ticket, oa_raw, menu_buttons=menu_buttons)
+                if want_refresh:
+                    self.invalidate_directory()
+                return web.json_response({"ticket": ticket, "oa": oa_out})
+
+            if action == "oa_star":
+                uid = str(body.get("uid") or "").strip()
+                if not uid or is_group_id(uid) or not isinstance(body.get("starred"), bool):
+                    return web.json_response({"error": "公众号标星参数无效"}, status=400)
+                if not self._is_directory_uid_allowed(eid, uid):
+                    return web.json_response({"error": "无权操作该公众号"}, status=403)
+                want_star = bool(body["starred"])
+                op = await self.bridge.wx.set_official_account_starred(uid, want_star)
+                if op.get("state") not in OP_OK:
+                    return web.json_response({"error": f"修改公众号星标失败：{op_error(op)}"}, status=502)
+                self.invalidate_directory()
+                state = await self._build_directory_state(eid, ticket, force=True)
+                return await self._directory_json_response(request, {
+                    "ticket": ticket,
+                    **state,
+                    "starred": want_star,
+                    "message": "已设为星标公众号" if want_star else "已取消公众号星标",
+                })
+
+            if action == "oa_pin":
+                uid = str(body.get("uid") or "").strip()
+                if not uid or is_group_id(uid) or not isinstance(body.get("pinned"), bool):
+                    return web.json_response({"error": "公众号置顶参数无效"}, status=400)
+                if not self._is_directory_uid_allowed(eid, uid):
+                    return web.json_response({"error": "无权操作该公众号"}, status=403)
+                want_pin = bool(body["pinned"])
+                op = await self.bridge.wx.set_thread_pinned(uid, want_pin)
+                if op.get("state") not in OP_OK:
+                    return web.json_response({"error": f"修改公众号置顶失败：{op_error(op)}"}, status=502)
+                self.invalidate_directory()
+                state = await self._build_directory_state(eid, ticket, force=True)
+                return await self._directory_json_response(request, {
+                    "ticket": ticket,
+                    **state,
+                    "pinned": want_pin,
+                    "message": "已置顶该公众号" if want_pin else "已取消置顶",
+                })
+
+            if action == "oa_mute":
+                uid = str(body.get("uid") or "").strip()
+                if not uid or is_group_id(uid) or not isinstance(body.get("muted"), bool):
+                    return web.json_response({"error": "公众号免打扰参数无效"}, status=400)
+                if not self._is_directory_uid_allowed(eid, uid):
+                    return web.json_response({"error": "无权操作该公众号"}, status=403)
+                want_mute = bool(body["muted"])
+                op = await self.bridge.wx.set_thread_muted(uid, want_mute)
+                if op.get("state") not in OP_OK:
+                    return web.json_response({"error": f"修改公众号免打扰失败：{op_error(op)}"}, status=502)
+                self.invalidate_directory()
+                state = await self._build_directory_state(eid, ticket, force=True)
+                return await self._directory_json_response(request, {
+                    "ticket": ticket,
+                    **state,
+                    "muted": want_mute,
+                    "message": "已开启消息免打扰" if want_mute else "已关闭消息免打扰",
+                })
+
+            if action == "oa_menu_click":
+                uid = str(body.get("uid") or "").strip()
+                raw_btn_id = body.get("buttonId")
+                menu_key = str(body.get("key") or "").strip()
+                try:
+                    btn_id = int(str(raw_btn_id).strip())
+                except (TypeError, ValueError):
+                    btn_id = -1
+                if not uid or is_group_id(uid) or btn_id < 0 or not menu_key:
+                    return web.json_response({"error": "公众号菜单按钮参数无效"}, status=400)
+                if not self._is_directory_uid_allowed(eid, uid):
+                    return web.json_response({"error": "无权操作该公众号"}, status=403)
+                idem = f"dir-oa-menu-{secrets.token_hex(8)}"
+                op = await self.bridge.wx.click_official_account_menu(uid, btn_id, menu_key, idem)
+                if op.get("state") not in OP_OK:
+                    return web.json_response({"error": f"触发公众号菜单失败：{op_error(op)}"}, status=502)
+                return web.json_response({
+                    "ticket": ticket,
+                    "ok": True,
+                    "message": "已点击菜单，若公众号下发回复将同步到对应会话",
+                })
+
+            if action == "oa_search":
+                query = str(body.get("query") or "").strip()
+                if not query:
+                    return web.json_response({"error": "请输入公众号微信号或原始 ID"}, status=400)
+                res = await self.bridge.wx.search_official_account(query)
+                existing_id = str(res.get("existingAccountId") or "").strip()
+                if existing_id:
+                    self._note_directory_allowed_avatars(eid, {existing_id})
+                    self.bridge._note_official_account(existing_id, followed=True)
+                disp = str(res.get("displayName") or res.get("nickname") or res.get("alias") or query).strip()
+                vinfo = str(res.get("verifyInfo") or "").strip()
+                sig_txt = str(res.get("signature") or "").strip()
+                return web.json_response({
+                    "ticket": ticket,
+                    "result": {
+                        "query": query,
+                        "displayName": disp,
+                        "displayNameRendered": replace_wx_emojis(disp),
+                        "nickname": str(res.get("nickname") or "").strip(),
+                        "alias": str(res.get("alias") or "").strip(),
+                        "kind": str(res.get("kind") or "other").strip(),
+                        "verified": bool(res.get("verified")),
+                        "verifyInfo": vinfo,
+                        "verifyInfoRendered": replace_wx_emojis(vinfo) if vinfo else "",
+                        "signature": sig_txt,
+                        "signatureRendered": replace_wx_emojis(sig_txt) if sig_txt else "",
+                        "hasMenu": bool(res.get("hasMenu")),
+                        "menuItemCount": int(res.get("menuItemCount") or 0),
+                        "followed": bool(res.get("followed")),
+                        "existingAccountId": existing_id,
+                        "targetRef": str(res.get("targetRef") or "").strip(),
+                        "expiresAt": int(res.get("expiresAt") or 0),
+                        "avatarUrl": self._directory_avatar_url(eid, existing_id, ticket) if existing_id else "",
+                    },
+                })
+
+            if action == "oa_follow":
+                target_ref = str(body.get("targetRef") or "").strip() or None
+                account_id = str(body.get("id") or body.get("uid") or "").strip() or None
+                if bool(target_ref) == bool(account_id):
+                    return web.json_response({"error": "请提供有效的公众号关注凭据"}, status=400)
+                idem = f"dir-oa-follow-{_digest(target_ref or account_id or '')}"
+                op = await self.bridge.wx.follow_official_account(
+                    account_id=account_id, target_ref=target_ref, key=idem,
+                )
+                if op.get("state") not in OP_OK:
+                    return web.json_response({"error": f"关注公众号失败：{op_error(op)}"}, status=502)
+                res_obj = op.get("result") if isinstance(op.get("result"), dict) else {}
+                followed_id = str(
+                    res_obj.get("accountId") or res_obj.get("id") or account_id or ""
+                ).strip()
+                if followed_id:
+                    self.bridge._note_official_account(followed_id, followed=True)
+                    self._note_directory_allowed_avatars(eid, {followed_id})
+                self.invalidate_directory()
+                state = await self._build_directory_state(eid, ticket, force=True)
+                return await self._directory_json_response(request, {
+                    "ticket": ticket,
+                    **state,
+                    "followedId": followed_id,
+                    "message": "已关注该公众号",
+                })
+
+            if action == "oa_unfollow":
+                uid = str(body.get("uid") or "").strip()
+                if not uid or is_group_id(uid):
+                    return web.json_response({"error": "公众号 ID 无效"}, status=400)
+                if not self._is_directory_uid_allowed(eid, uid):
+                    return web.json_response({"error": "无权取关该公众号"}, status=403)
+                op = await self.bridge.wx.unfollow_official_account(uid)
+                if op.get("state") not in OP_OK:
+                    return web.json_response({"error": f"取消关注失败：{op_error(op)}"}, status=502)
+                self.bridge._note_official_account(uid, followed=False)
+                self.invalidate_directory()
+                state = await self._build_directory_state(eid, ticket, force=True)
+                return await self._directory_json_response(request, {
+                    "ticket": ticket,
+                    **state,
+                    "unfollowedId": uid,
+                    "message": "已取消关注（本地历史消息已保留）",
+                })
+
+            if action == "oa_feed":
+                acc_filter = str(body.get("accountId") or "").strip() or None
+                if acc_filter and not self._is_directory_uid_allowed(eid, acc_filter):
+                    return web.json_response({"error": "无权读取该公众号文章流"}, status=403)
+                search_q = str(body.get("search") or body.get("query") or "").strip() or None
+                cursor_in = str(body.get("cursor") or "").strip() or None
+                raw_lim = body.get("limit")
+                lim = max(1, min(50, int(raw_lim))) if isinstance(raw_lim, int) and not isinstance(raw_lim, bool) else 20
+                feed_raw_items: list[dict] = []
+                next_cur: str | None = cursor_in
+                scan_done: bool | None = None
+                seen_cur: set[str] = set()
+                max_hops = 4 if search_q else 1
+                cur_arg = cursor_in
+                for _ in range(max_hops):
+                    page = await self.bridge.wx.official_accounts_feed(
+                        account_id=acc_filter, search=search_q, limit=lim, cursor=cur_arg,
+                    )
+                    feed_raw_items.extend(page.get("items") or [])
+                    next_cur = page.get("nextCursor")
+                    if isinstance(page.get("scanComplete"), bool):
+                        scan_done = page["scanComplete"]
+                    if feed_raw_items or not next_cur or scan_done is not False or str(next_cur) in seen_cur:
+                        break
+                    seen_cur.add(str(next_cur))
+                    cur_arg = str(next_cur)
+
+                feed_uids: set[str] = set()
+                feed_items: list[dict] = []
+                for push in feed_raw_items:
+                    aid_u = str(push.get("accountId") or "").strip()
+                    if aid_u:
+                        feed_uids.add(aid_u)
+                        self.bridge._note_official_account(aid_u, followed=True)
+                    aname = str(push.get("accountName") or aid_u).strip()
+                    articles_out: list[dict] = []
+                    for art in push.get("articles") or ():
+                        if not isinstance(art, dict):
+                            continue
+                        a_url = str(art.get("url") or "").strip()
+                        a_title = str(art.get("title") or "").strip()
+                        a_digest = str(art.get("digest") or "").strip()
+                        reader_url = self.reader_page_url(a_url, back=True) if a_url else ""
+                        articles_out.append({
+                            "index": int(art.get("index") or 0),
+                            "title": a_title,
+                            "titleRendered": replace_wx_emojis(a_title) if a_title else "",
+                            "digest": a_digest,
+                            "digestRendered": replace_wx_emojis(a_digest) if a_digest else "",
+                            "url": a_url,
+                            "readerUrl": reader_url,
+                            "coverUrl": str(art.get("coverUrl") or "").strip(),
+                            "publishedAt": str(art.get("publishedAt") or "").strip(),
+                            "articleReadable": bool(art.get("articleReadable")),
+                        })
+                    if not articles_out:
+                        continue
+                    created_iso = str(push.get("createdAt") or "").strip()
+                    feed_items.append({
+                        "messageId": str(push.get("messageId") or "").strip(),
+                        "accountId": aid_u,
+                        "accountName": aname,
+                        "accountNameRendered": replace_wx_emojis(aname),
+                        "accountKind": str(push.get("accountKind") or "other").strip(),
+                        "createdAt": created_iso,
+                        "when": ago(created_iso) if created_iso else "",
+                        "avatarUrl": self._directory_avatar_url(eid, aid_u, ticket) if aid_u else "",
+                        "articles": articles_out,
+                    })
+                if feed_uids:
+                    self._note_directory_allowed_avatars(eid, feed_uids)
+                resp_feed: dict = {
+                    "ticket": ticket,
+                    "items": feed_items,
+                    "nextCursor": next_cur,
+                }
+                if scan_done is not None:
+                    resp_feed["scanComplete"] = scan_done
+                return web.json_response(resp_feed, headers={"Cache-Control": "no-store"})
+
             return web.json_response({"error": f"不支持的操作：{action}"}, status=400)
         except WeChatError as e:
-            status = 403 if e.status == 403 else (404 if e.status == 404 else 502)
+            status = 403 if e.status == 403 else (404 if e.status == 404 else (400 if e.status == 400 else 502))
             msg = friendly(e.code) if e.code != _api_error(e) else _api_error(e)
-            return web.json_response({"error": msg}, status=status)
+            return web.json_response({"error": msg, "code": e.code}, status=status)
+
+    def _serialize_oa_menu_items(self, raw_buttons: list) -> list[dict]:
+        out: list[dict] = []
+        for btn in raw_buttons:
+            if not isinstance(btn, dict):
+                continue
+            b_kind = str(btn.get("kind") or "other").strip()
+            b_url = str(btn.get("url") or "").strip()
+            b_name = str(btn.get("name") or "").strip()
+            item: dict = {
+                "id": str(btn.get("id") or "").strip(),
+                "name": b_name,
+                "nameRendered": replace_wx_emojis(b_name),
+                "kind": b_kind,
+                "key": str(btn.get("key") or "").strip(),
+                "url": b_url,
+                "readerUrl": self.reader_page_url(b_url, back=True) if b_url else "",
+            }
+            subs_raw = btn.get("subItems")
+            if isinstance(subs_raw, list) and subs_raw:
+                item["subItems"] = self._serialize_oa_menu_items(subs_raw)
+            else:
+                item["subItems"] = []
+            out.append(item)
+        return out
+
+    def _serialize_oa_detail(
+        self, eid: str, ticket: str, raw: dict, *, menu_buttons: list[dict] | None = None,
+    ) -> dict:
+        cid = str(raw.get("id") or raw.get("username") or "").strip()
+        name = _contact_display_name(raw, cid)
+        vinfo = str(raw.get("verifyInfo") or "").strip()
+        sig_txt = str(raw.get("signature") or "").strip()
+        dest_for = self._build_dest_lookup()
+        return {
+            "id": cid,
+            "name": name,
+            "nameRendered": replace_wx_emojis(name),
+            "nickname": str(raw.get("nickname") or "").strip(),
+            "alias": str(raw.get("alias") or "").strip(),
+            "kind": str(raw.get("kind") or "other").strip(),
+            "followed": bool(raw.get("followed", True)),
+            "verified": bool(raw.get("verified")),
+            "verifyInfo": vinfo,
+            "verifyInfoRendered": replace_wx_emojis(vinfo) if vinfo else "",
+            "signature": sig_txt,
+            "signatureRendered": replace_wx_emojis(sig_txt) if sig_txt else "",
+            "starred": bool(raw.get("starred")),
+            "muted": bool(raw.get("muted")),
+            "pinned": bool(raw.get("pinned")),
+            "hasMenu": bool(raw.get("hasMenu")),
+            "menuItemCount": int(raw.get("menuItemCount") or 0),
+            "avatarUrl": self._directory_avatar_url(eid, cid, ticket) if cid else "",
+            "hasChat": dest_for(cid) is not None if cid else False,
+            "buttons": menu_buttons or [],
+        }

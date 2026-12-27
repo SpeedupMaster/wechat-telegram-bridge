@@ -1387,6 +1387,76 @@
     -webkit-transform: translateZ(0);
     transform: translateZ(0);
   }
+  /* Official Accounts management, custom menu & article feed */
+  .oa-mode-tabs {
+    display: flex; gap: 6px; padding: 10px 12px 4px;
+  }
+  .oa-mode-tab {
+    flex: 1 1 0; height: 34px; border-radius: 9px; border: 0.5px solid var(--card-border, rgba(128,128,128,0.16));
+    background: var(--card); color: var(--sub); font: inherit; font-size: 13.5px; font-weight: 500;
+    cursor: pointer; transition: background 0.14s ease, color 0.14s ease;
+  }
+  .oa-mode-tab.active {
+    background: var(--accent); color: #fff; border-color: transparent; font-weight: 600;
+  }
+  .oa-filter-pills {
+    display: flex; flex-wrap: wrap; gap: 6px; padding: 4px 12px 8px;
+  }
+  .oa-pill {
+    height: 27px; padding: 0 11px; border-radius: 999px; border: 0.5px solid rgba(128,128,128,0.18);
+    background: var(--card); color: var(--sub); font: inherit; font-size: 12.5px; cursor: pointer;
+  }
+  .oa-pill.active {
+    background: rgba(7, 193, 96, 0.14); color: var(--accent); border-color: rgba(7, 193, 96, 0.42); font-weight: 600;
+  }
+  .oa-badge {
+    display: inline-flex; align-items: center; height: 18px; padding: 0 6px; margin-left: 5px;
+    border-radius: 4px; font-size: 11px; font-weight: 500; vertical-align: middle;
+    background: rgba(128,128,128,0.13); color: var(--sub);
+  }
+  .oa-badge.service { background: rgba(45, 130, 240, 0.13); color: #2b7de9; }
+  .oa-badge.verified { background: rgba(250, 157, 59, 0.15); color: #d98218; }
+  .oa-badge.star { background: rgba(250, 180, 30, 0.16); color: #d48b00; }
+  .oa-detail-card, .oa-feed-card, .oa-search-card {
+    margin: 10px 12px; padding: 14px; border-radius: 14px; background: var(--card);
+    border: 0.5px solid rgba(128,128,128,0.12);
+  }
+  .oa-detail-head { display: flex; align-items: center; gap: 12px; }
+  .oa-detail-meta { margin-top: 10px; font-size: 13px; color: var(--sub); line-height: 1.5; }
+  .oa-detail-meta div + div { margin-top: 4px; }
+  .oa-actions-grid {
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 12px;
+  }
+  .oa-act-btn {
+    min-height: 36px; padding: 6px 10px; border-radius: 9px; border: 0.5px solid rgba(128,128,128,0.18);
+    background: var(--bg); color: var(--fg); font: inherit; font-size: 13px; font-weight: 500; cursor: pointer;
+  }
+  .oa-act-btn.primary { background: var(--accent); color: #fff; border-color: transparent; }
+  .oa-act-btn.active { border-color: rgba(7, 193, 96, 0.5); color: var(--accent); background: rgba(7, 193, 96, 0.1); }
+  .oa-act-btn.danger { color: #e5484d; border-color: rgba(229, 72, 77, 0.28); }
+  .oa-menu-group { margin-top: 8px; border-top: 0.5px solid rgba(128,128,128,0.12); padding-top: 8px; }
+  .oa-menu-group-title { font-size: 12.5px; font-weight: 600; color: var(--sub); margin-bottom: 6px; }
+  .oa-menu-btns { display: flex; flex-wrap: wrap; gap: 7px; }
+  .oa-menu-btn {
+    min-height: 33px; padding: 5px 11px; border-radius: 8px; border: 0.5px solid rgba(128,128,128,0.2);
+    background: var(--bg); color: var(--fg); font: inherit; font-size: 13px; cursor: pointer;
+  }
+  .oa-feed-head {
+    display: flex; align-items: center; gap: 9px; margin-bottom: 10px; cursor: pointer;
+  }
+  .oa-feed-pub { font-size: 13.5px; font-weight: 600; color: var(--fg); flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .oa-feed-time { font-size: 12px; color: var(--sub); flex: 0 0 auto; }
+  .oa-art-item {
+    display: block; width: 100%; text-align: left; padding: 9px 0; border: 0; background: transparent;
+    color: var(--fg); font: inherit; cursor: pointer; border-top: 0.5px solid rgba(128,128,128,0.11);
+  }
+  .oa-art-item:first-of-type { border-top: 0; padding-top: 2px; }
+  .oa-art-title { font-size: 15px; font-weight: 600; line-height: 1.4; color: var(--fg); }
+  .oa-art-sub { margin-top: 4px; font-size: 13px; color: var(--sub); line-height: 1.42; }
+  .oa-filter-banner {
+    display: flex; align-items: center; justify-content: space-between; margin: 6px 12px 2px;
+    padding: 6px 11px; border-radius: 9px; background: rgba(7, 193, 96, 0.11); font-size: 12.5px; color: var(--accent);
+  }
 </style>
 </head>
 <body>
@@ -1871,6 +1941,22 @@
     labelMemberInitial: {}, // uid -> true
     // OA & WeCom
     oaQuery: '',
+    oaMode: 'followed', // 'followed' | 'feed' | 'discover'
+    oaFilter: 'all', // 'all' | 'starred' | 'service' | 'subscription'
+    activeOaId: '',
+    oaDetail: null,
+    oaDetailLoading: false,
+    oaFeedQuery: '',
+    oaFeedAccountId: '',
+    oaFeedAccountName: '',
+    oaFeedItems: [],
+    oaFeedCursor: '',
+    oaFeedLoading: false,
+    oaFeedLoaded: false,
+    oaDiscoverQuery: '',
+    oaDiscoverLoading: false,
+    oaDiscoverResult: null,
+    oaDiscoverError: '',
     wecomQuery: ''
   };
 
@@ -2158,7 +2244,15 @@
     mixNum(oas.length);
     for (i = 0; i < oas.length; i++) {
       var o = oas[i];
-      mixStr(o.id); mixStr(o.name); mixNum(o.hasChat ? 1 : 0); mixStr(o.avatarUrl);
+      mixStr(o.id); mixStr(o.name); mixStr(o.kind); mixStr(o.verifyInfo);
+      mixNum(
+        (o.hasChat ? 1 : 0) |
+        (o.starred ? 2 : 0) |
+        (o.pinned ? 4 : 0) |
+        (o.muted ? 8 : 0) |
+        (o.verified ? 16 : 0)
+      );
+      mixStr(o.avatarUrl);
     }
     var wecom = state.wecom;
     mixNum(wecom.length);
@@ -2246,6 +2340,8 @@
         view: state.view,
         groupTab: state.groupTab,
         activeLabelId: state.activeLabelId,
+        oaMode: state.oaMode,
+        activeOaId: state.activeOaId,
         scrollY: typeof scrollYOverride === 'number' ? scrollYOverride : (window.scrollY || 0),
         ts: Date.now()
       };
@@ -2684,6 +2780,12 @@
     }
     if (state.view === 'label_detail') {
       state.view = 'labels';
+      window.scrollTo(0, 0);
+      render();
+      return true;
+    }
+    if (state.view === 'oa_detail') {
+      state.view = 'oa';
       window.scrollTo(0, 0);
       render();
       return true;
@@ -3365,7 +3467,8 @@
     if (!q) return true;
     if (item._q === undefined) {
       item._q = [
-        item.nameRendered, item.name, item.remark, item.nickname, item.alias, item.id, item.py, item.company
+        item.nameRendered, item.name, item.remark, item.nickname, item.alias, item.id, item.py, item.company,
+        item.verifyInfoRendered, item.verifyInfo, item.signatureRendered, item.signature
       ].join(' ').toLowerCase();
     }
     return item._q.indexOf(q) !== -1;
@@ -3801,16 +3904,27 @@
         resWrap.appendChild(oh);
         var ol = document.createElement('div'); ol.className = 'card-box';
         oHits.slice(0, 30).forEach(function (o) {
-          var row = document.createElement('button'); row.className = 'wx-row no-index'; row.type = 'button';
+          var row = document.createElement('div'); row.className = 'wx-row no-index';
           row.appendChild(makeAvatar(o.avatarUrl, o.nameRendered || o.name, o.id));
           var bd = document.createElement('div'); bd.className = 'row-body';
           var tt = document.createElement('div'); tt.className = 'row-title';
           appendHighlightedText(tt, o.nameRendered || o.name, q);
           bd.appendChild(tt);
+          if (o.verifyInfoRendered || o.verifyInfo) {
+            var osub = document.createElement('div'); osub.className = 'row-sub';
+            appendHighlightedText(osub, o.verifyInfoRendered || o.verifyInfo, q);
+            bd.appendChild(osub);
+          }
           row.appendChild(bd);
-          var cBtn = document.createElement('span'); cBtn.className = 'quick-chat-btn'; cBtn.textContent = o.hasChat ? '打开聊天' : '发起聊天';
+          var cBtn = document.createElement('button'); cBtn.className = 'quick-chat-btn'; cBtn.type = 'button';
+          cBtn.textContent = o.hasChat ? '打开聊天' : '发起聊天';
+          cBtn.addEventListener('click', function (ev) {
+            ev.stopPropagation();
+            openTelegramChat(o.id, o.name);
+          });
           row.appendChild(cBtn);
-          row.addEventListener('click', function () { openTelegramChat(o.id, o.name); });
+          row.appendChild(makeChevron());
+          row.addEventListener('click', function () { openOaDetail(o.id); });
           ol.appendChild(row);
         });
         resWrap.appendChild(ol);
@@ -4992,34 +5106,443 @@
     return frag;
   }
 
-  // Sub-view: 公众号 / 服务号
+  // Sub-view: 公众号 / 服务号 (已关注列表、聚合文章流、搜索关注、详情与自定义菜单)
+  function oaKindLabel(kind) {
+    if (kind === 'service') return '服务号';
+    if (kind === 'subscription') return '订阅号';
+    return '公众号';
+  }
+
+  function openReaderOrUrl(readerUrl, rawUrl) {
+    if (readerUrl) {
+      saveReturnState();
+      pushCrossPageBack();
+      window.location.href = readerUrl + (inTg ? location.hash : '');
+      return;
+    }
+    if (rawUrl) {
+      openExternalTgLink(rawUrl);
+    }
+  }
+
+  async function openOaDetail(uid, forceRefresh) {
+    if (!uid) return;
+    haptic('light');
+    state.activeOaId = uid;
+    var cachedItem = null;
+    for (var i = 0; i < state.officialAccounts.length; i++) {
+      if (state.officialAccounts[i].id === uid) { cachedItem = state.officialAccounts[i]; break; }
+    }
+    if (!forceRefresh && (!state.oaDetail || state.oaDetail.id !== uid)) {
+      state.oaDetail = cachedItem ? Object.assign({}, cachedItem, {buttons: []}) : null;
+    }
+    state.oaDetailLoading = true;
+    if (state.view !== 'oa_detail') {
+      navigateTo('oa_detail', {from: 'oa'});
+    } else {
+      render();
+    }
+    try {
+      var res = await apiCall({action: 'oa_detail', uid: uid, refresh: !!forceRefresh});
+      if (state.activeOaId === uid && res && res.oa) {
+        state.oaDetail = res.oa;
+      }
+      if (forceRefresh) showToast('已刷新公众号资料与菜单');
+    } catch (e) {
+      showToast(e.message || '加载公众号详情失败');
+    } finally {
+      if (state.activeOaId === uid) state.oaDetailLoading = false;
+      if (state.view === 'oa_detail') render();
+    }
+  }
+
+  async function toggleOaFlag(uid, actionName, field, nextVal) {
+    if (!uid || state.busyAction) return;
+    haptic('light');
+    state.busyAction = true;
+    render();
+    try {
+      var payload = {action: actionName, uid: uid};
+      payload[field] = !!nextVal;
+      var data = await apiCall(payload);
+      applyDirState(data);
+      if (state.oaDetail && state.oaDetail.id === uid) {
+        state.oaDetail[field] = !!nextVal;
+      }
+      showToast(data.message || '已更新设置');
+    } catch (e) {
+      showToast(e.message || '操作失败');
+    } finally {
+      state.busyAction = false;
+      render();
+    }
+  }
+
+  function askUnfollowOa(oa) {
+    if (!oa || !oa.id) return;
+    openConfirmModal({
+      title: '不再关注「' + (oa.nameRendered || oa.name) + '」？',
+      desc: '取消关注后将不再接收该公众号推送，本地已有历史消息仍会保留。',
+      confirmLabel: '不再关注',
+      onConfirm: async function () {
+        var data = await apiCall({action: 'oa_unfollow', uid: oa.id});
+        applyDirState(data);
+        if (state.oaDetail && state.oaDetail.id === oa.id) state.oaDetail = null;
+        state.activeOaId = '';
+        state.view = 'oa';
+        window.scrollTo(0, 0);
+        showToast(data.message || '已取消关注');
+      }
+    });
+  }
+
+  async function triggerOaMenuItem(uid, btn) {
+    if (!uid || !btn || state.busyAction) return;
+    haptic('light');
+    if (btn.kind === 'view' && (btn.readerUrl || btn.url)) {
+      openReaderOrUrl(btn.readerUrl, btn.url);
+      return;
+    }
+    if (btn.kind === 'click' && btn.id && btn.key) {
+      state.busyAction = true;
+      try {
+        var res = await apiCall({
+          action: 'oa_menu_click',
+          uid: uid,
+          buttonId: btn.id,
+          key: btn.key
+        });
+        showToast(res.message || '已触发菜单指令');
+      } catch (e) {
+        showToast(e.message || '触发菜单失败');
+      } finally {
+        state.busyAction = false;
+      }
+      return;
+    }
+    if (btn.kind === 'mini_program') {
+      showToast('小程序菜单项请在微信客户端中打开');
+      return;
+    }
+    if (btn.url) {
+      openReaderOrUrl(btn.readerUrl, btn.url);
+    } else {
+      showToast('暂不支持直接触发该菜单项');
+    }
+  }
+
+  async function loadOaFeed(append) {
+    if (state.oaFeedLoading) return;
+    state.oaFeedLoading = true;
+    if (!append) {
+      state.oaFeedCursor = '';
+    }
+    render();
+    try {
+      var res = await apiCall({
+        action: 'oa_feed',
+        accountId: state.oaFeedAccountId || '',
+        search: state.oaFeedQuery.trim(),
+        cursor: append ? (state.oaFeedCursor || '') : '',
+        limit: 20
+      });
+      var items = Array.isArray(res.items) ? res.items : [];
+      state.oaFeedItems = append ? state.oaFeedItems.concat(items) : items;
+      state.oaFeedCursor = res.nextCursor || '';
+      state.oaFeedLoaded = true;
+    } catch (e) {
+      showToast(e.message || '加载公众号文章流失败');
+    } finally {
+      state.oaFeedLoading = false;
+      if (state.view === 'oa') render();
+    }
+  }
+
+  async function searchDiscoverOa() {
+    var q = state.oaDiscoverQuery.trim();
+    if (!q || state.oaDiscoverLoading) return;
+    haptic('light');
+    state.oaDiscoverLoading = true;
+    state.oaDiscoverError = '';
+    state.oaDiscoverResult = null;
+    render();
+    try {
+      var res = await apiCall({action: 'oa_search', query: q});
+      state.oaDiscoverResult = res.result || null;
+      if (!state.oaDiscoverResult) state.oaDiscoverError = '未找到匹配的公众号';
+    } catch (e) {
+      state.oaDiscoverError = e.message || '搜索公众号失败';
+    } finally {
+      state.oaDiscoverLoading = false;
+      render();
+    }
+  }
+
+  async function followDiscoveredOa(item) {
+    if (!item || state.busyAction) return;
+    haptic('light');
+    state.busyAction = true;
+    render();
+    try {
+      var payload = {action: 'oa_follow'};
+      if (item.targetRef) payload.targetRef = item.targetRef;
+      else if (item.existingAccountId) payload.id = item.existingAccountId;
+      var data = await apiCall(payload);
+      applyDirState(data);
+      showToast(data.message || '已关注公众号');
+      var nextId = data.followedId || item.existingAccountId || '';
+      state.oaDiscoverResult = null;
+      state.oaDiscoverQuery = '';
+      state.oaMode = 'followed';
+      if (nextId) {
+        state.busyAction = false;
+        openOaDetail(nextId, false);
+        return;
+      }
+    } catch (e) {
+      showToast(e.message || '关注公众号失败');
+    } finally {
+      state.busyAction = false;
+      render();
+    }
+  }
+
   function buildOaHost() {
     var frag = document.createDocumentFragment();
     var q = state.oaQuery.trim().toLowerCase();
-    var list = state.officialAccounts.filter(function (o) { return matchesItem(o, q); });
+    var filter = state.oaFilter || 'all';
+    var list = state.officialAccounts.filter(function (o) {
+      if (filter === 'starred' && !o.starred) return false;
+      if (filter === 'service' && o.kind !== 'service') return false;
+      if (filter === 'subscription' && o.kind !== 'subscription') return false;
+      return matchesItem(o, q);
+    });
     if (!list.length) {
       var em = document.createElement('div'); em.className = 'empty-hint';
-      em.textContent = q ? '没有匹配的公众号或服务号' : '暂未缓存公众号 / 服务号记录。';
+      em.textContent = (q || filter !== 'all') ? '没有匹配的公众号或服务号' : '暂未关注任何公众号或服务号。';
       frag.appendChild(em);
       return frag;
     }
     var box = document.createElement('div'); box.className = 'person-list';
     frag.appendChild(renderChunkedList(box, list, function (o) {
-      var row = document.createElement('button'); row.className = 'person-row'; row.type = 'button';
+      var row = document.createElement('div'); row.className = 'person-row';
       row.appendChild(makeAvatar(o.avatarUrl, o.nameRendered || o.name, o.id));
       var bd = document.createElement('div'); bd.className = 'row-body';
-      var tt = document.createElement('div'); tt.className = 'row-title'; tt.textContent = o.nameRendered || o.name;
-      bd.appendChild(tt);
-      if (o.alias) {
-        var sub = document.createElement('div'); sub.className = 'row-sub'; sub.textContent = o.alias; bd.appendChild(sub);
+      var tl = document.createElement('div'); tl.className = 'row-title-line';
+      var tt = document.createElement('span'); tt.className = 'row-title'; tt.textContent = o.nameRendered || o.name;
+      tl.appendChild(tt);
+      if (o.starred) {
+        var sb = document.createElement('span'); sb.className = 'oa-badge star'; sb.textContent = '★ 星标';
+        tl.appendChild(sb);
+      }
+      if (o.kind === 'service' || o.kind === 'subscription') {
+        var kb = document.createElement('span');
+        kb.className = 'oa-badge' + (o.kind === 'service' ? ' service' : '');
+        kb.textContent = oaKindLabel(o.kind);
+        tl.appendChild(kb);
+      }
+      if (o.pinned) {
+        var pb = document.createElement('span'); pb.className = 'oa-badge'; pb.textContent = '置顶';
+        tl.appendChild(pb);
+      }
+      bd.appendChild(tl);
+      var subText = o.verifyInfoRendered || o.verifyInfo || o.signatureRendered || o.signature || o.alias || '';
+      if (subText) {
+        var sub = document.createElement('div'); sub.className = 'row-sub'; sub.textContent = subText;
+        bd.appendChild(sub);
       }
       row.appendChild(bd);
-      var btn = document.createElement('span'); btn.className = 'quick-chat-btn';
+      var btn = document.createElement('button'); btn.className = 'quick-chat-btn'; btn.type = 'button';
       btn.textContent = o.hasChat ? '打开聊天' : '发起聊天';
+      btn.addEventListener('click', function (ev) {
+        ev.stopPropagation();
+        openTelegramChat(o.id, o.name);
+      });
       row.appendChild(btn);
-      row.addEventListener('click', function () { openTelegramChat(o.id, o.name); });
+      row.appendChild(makeChevron());
+      row.addEventListener('click', function () { openOaDetail(o.id, false); });
       return row;
     }));
+    return frag;
+  }
+
+  function buildOaFeedPane() {
+    var frag = document.createDocumentFragment();
+    var sb = makeSearchBox(state.oaFeedQuery, '搜索文章标题或公众号', true, function (v) {
+      state.oaFeedQuery = v;
+    }, function () {
+      loadOaFeed(false);
+    }, 0);
+    frag.appendChild(sb.box);
+
+    var actRow = document.createElement('div');
+    actRow.className = 'oa-filter-pills';
+    var searchBtn = document.createElement('button');
+    searchBtn.type = 'button';
+    searchBtn.className = 'oa-pill active';
+    searchBtn.textContent = state.oaFeedLoading ? '正在加载…' : (state.oaFeedQuery.trim() ? '搜索文章' : '刷新文章流');
+    searchBtn.disabled = state.oaFeedLoading;
+    searchBtn.addEventListener('click', function () { loadOaFeed(false); });
+    actRow.appendChild(searchBtn);
+    frag.appendChild(actRow);
+
+    if (state.oaFeedAccountId) {
+      var banner = document.createElement('div');
+      banner.className = 'oa-filter-banner';
+      var bTxt = document.createElement('span');
+      bTxt.textContent = '仅看：' + (state.oaFeedAccountName || state.oaFeedAccountId);
+      banner.appendChild(bTxt);
+      var clr = document.createElement('button');
+      clr.type = 'button';
+      clr.className = 'oa-pill';
+      clr.textContent = '查看全部';
+      clr.addEventListener('click', function () {
+        state.oaFeedAccountId = '';
+        state.oaFeedAccountName = '';
+        loadOaFeed(false);
+      });
+      banner.appendChild(clr);
+      frag.appendChild(banner);
+    }
+
+    if (state.oaFeedLoading && !state.oaFeedItems.length) {
+      var ld = document.createElement('div'); ld.className = 'empty-hint'; ld.textContent = '正在读取公众号文章流…';
+      frag.appendChild(ld);
+      return frag;
+    }
+    if (!state.oaFeedItems.length) {
+      var em = document.createElement('div'); em.className = 'empty-hint';
+      em.textContent = state.oaFeedQuery.trim() ? '未搜到匹配的公众号历史文章' : '本地暂无已缓存的公众号文章推送。';
+      frag.appendChild(em);
+      return frag;
+    }
+
+    state.oaFeedItems.forEach(function (push) {
+      var card = document.createElement('div'); card.className = 'oa-feed-card';
+      var hd = document.createElement('div'); hd.className = 'oa-feed-head';
+      hd.appendChild(makeAvatar(push.avatarUrl, push.accountNameRendered || push.accountName, push.accountId));
+      var pub = document.createElement('div'); pub.className = 'oa-feed-pub';
+      pub.textContent = push.accountNameRendered || push.accountName || push.accountId;
+      hd.appendChild(pub);
+      if (push.when) {
+        var tm = document.createElement('span'); tm.className = 'oa-feed-time'; tm.textContent = push.when;
+        hd.appendChild(tm);
+      }
+      if (push.accountId) {
+        hd.addEventListener('click', function () { openOaDetail(push.accountId, false); });
+      }
+      card.appendChild(hd);
+
+      (push.articles || []).forEach(function (art) {
+        var btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'oa-art-item';
+        var tt = document.createElement('div'); tt.className = 'oa-art-title';
+        tt.textContent = art.titleRendered || art.title || '（无标题文章）';
+        btn.appendChild(tt);
+        if (art.digestRendered || art.digest) {
+          var dg = document.createElement('div'); dg.className = 'oa-art-sub';
+          dg.textContent = art.digestRendered || art.digest;
+          btn.appendChild(dg);
+        }
+        btn.addEventListener('click', function () { openReaderOrUrl(art.readerUrl, art.url); });
+        card.appendChild(btn);
+      });
+      frag.appendChild(card);
+    });
+
+    if (state.oaFeedCursor) {
+      var more = document.createElement('button');
+      more.type = 'button';
+      more.className = 'load-more-row';
+      more.disabled = state.oaFeedLoading;
+      more.textContent = state.oaFeedLoading ? '加载中…' : '加载更多文章';
+      more.addEventListener('click', function () { loadOaFeed(true); });
+      frag.appendChild(more);
+    }
+    return frag;
+  }
+
+  function buildOaDiscoverPane() {
+    var frag = document.createDocumentFragment();
+    var sb = makeSearchBox(state.oaDiscoverQuery, '输入公众号微信号或 gh_ 原始 ID', true, function (v) {
+      state.oaDiscoverQuery = v;
+    }, function () {
+      searchDiscoverOa();
+    }, 0);
+    frag.appendChild(sb.box);
+
+    var btnWrap = document.createElement('div');
+    btnWrap.style.padding = '4px 12px 8px';
+    var sBtn = document.createElement('button');
+    sBtn.type = 'button';
+    sBtn.className = 'primary-full-btn';
+    sBtn.disabled = state.oaDiscoverLoading || !state.oaDiscoverQuery.trim();
+    sBtn.textContent = state.oaDiscoverLoading ? '正在查找…' : '查找公众号';
+    sBtn.addEventListener('click', searchDiscoverOa);
+    btnWrap.appendChild(sBtn);
+    frag.appendChild(btnWrap);
+
+    if (state.oaDiscoverError) {
+      var err = document.createElement('div'); err.className = 'empty-hint'; err.textContent = state.oaDiscoverError;
+      frag.appendChild(err);
+    } else if (state.oaDiscoverResult) {
+      var r = state.oaDiscoverResult;
+      var card = document.createElement('div'); card.className = 'oa-search-card';
+      var hd = document.createElement('div'); hd.className = 'oa-detail-head';
+      hd.appendChild(makeAvatar(r.avatarUrl, r.displayNameRendered || r.displayName, r.existingAccountId || r.query));
+      var hBody = document.createElement('div'); hBody.className = 'row-body';
+      var hTitle = document.createElement('div'); hTitle.className = 'row-title';
+      hTitle.textContent = r.displayNameRendered || r.displayName;
+      if (r.kind === 'service' || r.kind === 'subscription') {
+        var kb = document.createElement('span');
+        kb.className = 'oa-badge' + (r.kind === 'service' ? ' service' : '');
+        kb.textContent = oaKindLabel(r.kind);
+        hTitle.appendChild(kb);
+      }
+      if (r.verified) {
+        var vb = document.createElement('span'); vb.className = 'oa-badge verified'; vb.textContent = '已认证';
+        hTitle.appendChild(vb);
+      }
+      hBody.appendChild(hTitle);
+      if (r.alias) {
+        var al = document.createElement('div'); al.className = 'row-sub'; al.textContent = '微信号：' + r.alias;
+        hBody.appendChild(al);
+      }
+      hd.appendChild(hBody);
+      card.appendChild(hd);
+
+      var meta = document.createElement('div'); meta.className = 'oa-detail-meta';
+      if (r.verifyInfoRendered || r.verifyInfo) {
+        var vd = document.createElement('div'); vd.textContent = '认证主体：' + (r.verifyInfoRendered || r.verifyInfo);
+        meta.appendChild(vd);
+      }
+      if (r.signatureRendered || r.signature) {
+        var sd = document.createElement('div'); sd.textContent = '简介：' + (r.signatureRendered || r.signature);
+        meta.appendChild(sd);
+      }
+      if (meta.childNodes.length) card.appendChild(meta);
+
+      var act = document.createElement('div'); act.style.marginTop = '12px';
+      var fBtn = document.createElement('button');
+      fBtn.type = 'button';
+      fBtn.className = 'primary-full-btn';
+      if (r.followed && r.existingAccountId) {
+        fBtn.textContent = '已关注，查看公众号详情';
+        fBtn.addEventListener('click', function () { openOaDetail(r.existingAccountId, false); });
+      } else {
+        fBtn.disabled = state.busyAction || (!r.targetRef && !r.existingAccountId);
+        fBtn.textContent = state.busyAction ? '正在关注…' : '关注公众号';
+        fBtn.addEventListener('click', function () { followDiscoveredOa(r); });
+      }
+      act.appendChild(fBtn);
+      card.appendChild(act);
+      frag.appendChild(card);
+    } else {
+      var hint = document.createElement('div'); hint.className = 'empty-hint';
+      hint.textContent = '支持按公众号微信号（alias）或 gh_ 原始 ID 精确查找并一键关注。';
+      frag.appendChild(hint);
+    }
     return frag;
   }
 
@@ -5027,16 +5550,255 @@
     var frag = document.createDocumentFragment();
     frag.appendChild(makeSubbar('公众号 (' + state.officialAccounts.length + ')', null, false));
     var body = document.createElement('div'); body.className = 'sub-body';
-    var sb = makeSearchBox(state.oaQuery, '搜索公众号或服务号', true, function (v) {
+
+    var tabs = document.createElement('div'); tabs.className = 'oa-mode-tabs';
+    [
+      {id: 'followed', label: '已关注 (' + state.officialAccounts.length + ')'},
+      {id: 'feed', label: '文章流'},
+      {id: 'discover', label: '搜索关注'}
+    ].forEach(function (t) {
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'oa-mode-tab' + (state.oaMode === t.id ? ' active' : '');
+      b.textContent = t.label;
+      b.addEventListener('click', function () {
+        if (state.oaMode === t.id) return;
+        haptic('select');
+        state.oaMode = t.id;
+        render();
+        if (t.id === 'feed' && !state.oaFeedLoaded && !state.oaFeedLoading) {
+          loadOaFeed(false);
+        }
+      });
+      tabs.appendChild(b);
+    });
+    body.appendChild(tabs);
+
+    if (state.oaMode === 'feed') {
+      body.appendChild(buildOaFeedPane());
+      frag.appendChild(body);
+      if (!state.oaFeedLoaded && !state.oaFeedLoading) {
+        setTimeout(function () {
+          if (state.view === 'oa' && state.oaMode === 'feed' && !state.oaFeedLoaded && !state.oaFeedLoading) {
+            loadOaFeed(false);
+          }
+        }, 0);
+      }
+      return frag;
+    }
+
+    if (state.oaMode === 'discover') {
+      body.appendChild(buildOaDiscoverPane());
+      frag.appendChild(body);
+      return frag;
+    }
+
+    var sb = makeSearchBox(state.oaQuery, '搜索名称、微信号、认证主体或简介', true, function (v) {
       state.oaQuery = v;
       resetLazyState();
       var h = document.getElementById('oaHost');
       if (h) { h.textContent = ''; h.appendChild(buildOaHost()); }
     }, null, 90);
     body.appendChild(sb.box);
+
+    var pills = document.createElement('div'); pills.className = 'oa-filter-pills';
+    [
+      {id: 'all', label: '全部'},
+      {id: 'starred', label: '星标'},
+      {id: 'service', label: '服务号'},
+      {id: 'subscription', label: '订阅号'}
+    ].forEach(function (p) {
+      var pb = document.createElement('button');
+      pb.type = 'button';
+      pb.className = 'oa-pill' + (state.oaFilter === p.id ? ' active' : '');
+      pb.textContent = p.label;
+      pb.addEventListener('click', function () {
+        state.oaFilter = p.id;
+        render();
+      });
+      pills.appendChild(pb);
+    });
+    body.appendChild(pills);
+
     var host = document.createElement('div'); host.id = 'oaHost';
     host.appendChild(buildOaHost());
     body.appendChild(host);
+    frag.appendChild(body);
+    return frag;
+  }
+
+  function renderOaDetailView() {
+    var frag = document.createDocumentFragment();
+    var oa = state.oaDetail;
+    var titleText = oa ? (oa.nameRendered || oa.name) : '公众号详情';
+    var refBtn = document.createElement('button');
+    refBtn.type = 'button';
+    refBtn.className = 'nav-icon-btn';
+    refBtn.title = '从微信刷新资料与菜单';
+    refBtn.disabled = state.oaDetailLoading || state.busyAction || !state.activeOaId;
+    refBtn.appendChild(makeRefreshSvg(18));
+    refBtn.addEventListener('click', function () {
+      if (state.activeOaId) openOaDetail(state.activeOaId, true);
+    });
+    frag.appendChild(makeSubbar(titleText, refBtn, false));
+
+    var body = document.createElement('div'); body.className = 'sub-body';
+    if (!oa && state.oaDetailLoading) {
+      var ld = document.createElement('div'); ld.className = 'empty-hint'; ld.textContent = '正在加载公众号详情…';
+      body.appendChild(ld);
+      frag.appendChild(body);
+      return frag;
+    }
+    if (!oa) {
+      var em = document.createElement('div'); em.className = 'empty-hint'; em.textContent = '未找到该公众号信息';
+      body.appendChild(em);
+      frag.appendChild(body);
+      return frag;
+    }
+
+    var card = document.createElement('div'); card.className = 'oa-detail-card';
+    var hd = document.createElement('div'); hd.className = 'oa-detail-head';
+    hd.appendChild(makeAvatar(oa.avatarUrl, oa.nameRendered || oa.name, oa.id));
+    var hBody = document.createElement('div'); hBody.className = 'row-body';
+    var hTitle = document.createElement('div'); hTitle.className = 'row-title';
+    hTitle.textContent = oa.nameRendered || oa.name;
+    if (oa.kind === 'service' || oa.kind === 'subscription') {
+      var kb = document.createElement('span');
+      kb.className = 'oa-badge' + (oa.kind === 'service' ? ' service' : '');
+      kb.textContent = oaKindLabel(oa.kind);
+      hTitle.appendChild(kb);
+    }
+    if (oa.verified) {
+      var vb = document.createElement('span'); vb.className = 'oa-badge verified'; vb.textContent = '已认证';
+      hTitle.appendChild(vb);
+    }
+    hBody.appendChild(hTitle);
+    var subId = document.createElement('div'); subId.className = 'row-sub';
+    subId.textContent = oa.alias ? ('微信号：' + oa.alias + ' · ID：' + oa.id) : ('原始 ID：' + oa.id);
+    hBody.appendChild(subId);
+    hd.appendChild(hBody);
+    card.appendChild(hd);
+
+    var meta = document.createElement('div'); meta.className = 'oa-detail-meta';
+    if (oa.verifyInfoRendered || oa.verifyInfo) {
+      var vd = document.createElement('div'); vd.textContent = '认证主体：' + (oa.verifyInfoRendered || oa.verifyInfo);
+      meta.appendChild(vd);
+    }
+    if (oa.signatureRendered || oa.signature) {
+      var sd = document.createElement('div'); sd.textContent = '功能介绍：' + (oa.signatureRendered || oa.signature);
+      meta.appendChild(sd);
+    }
+    if (meta.childNodes.length) card.appendChild(meta);
+
+    var grid = document.createElement('div'); grid.className = 'oa-actions-grid';
+
+    var chatBtn = document.createElement('button');
+    chatBtn.type = 'button';
+    chatBtn.className = 'oa-act-btn primary';
+    chatBtn.disabled = state.busyAction;
+    chatBtn.textContent = oa.hasChat ? '打开聊天话题' : '进入公众号话题';
+    chatBtn.addEventListener('click', function () { openTelegramChat(oa.id, oa.name); });
+    grid.appendChild(chatBtn);
+
+    var feedBtn = document.createElement('button');
+    feedBtn.type = 'button';
+    feedBtn.className = 'oa-act-btn';
+    feedBtn.textContent = '近期推送文章';
+    feedBtn.addEventListener('click', function () {
+      state.oaMode = 'feed';
+      state.oaFeedAccountId = oa.id;
+      state.oaFeedAccountName = oa.nameRendered || oa.name;
+      state.oaFeedLoaded = false;
+      state.oaFeedItems = [];
+      state.view = 'oa';
+      window.scrollTo(0, 0);
+      render();
+      loadOaFeed(false);
+    });
+    grid.appendChild(feedBtn);
+
+    var starBtn = document.createElement('button');
+    starBtn.type = 'button';
+    starBtn.className = 'oa-act-btn' + (oa.starred ? ' active' : '');
+    starBtn.disabled = state.busyAction;
+    starBtn.textContent = oa.starred ? '★ 已设为星标' : '☆ 设为星标';
+    starBtn.addEventListener('click', function () { toggleOaFlag(oa.id, 'oa_star', 'starred', !oa.starred); });
+    grid.appendChild(starBtn);
+
+    var pinBtn = document.createElement('button');
+    pinBtn.type = 'button';
+    pinBtn.className = 'oa-act-btn' + (oa.pinned ? ' active' : '');
+    pinBtn.disabled = state.busyAction;
+    pinBtn.textContent = oa.pinned ? '已置顶公众号' : '置顶公众号';
+    pinBtn.addEventListener('click', function () { toggleOaFlag(oa.id, 'oa_pin', 'pinned', !oa.pinned); });
+    grid.appendChild(pinBtn);
+
+    var muteBtn = document.createElement('button');
+    muteBtn.type = 'button';
+    muteBtn.className = 'oa-act-btn' + (oa.muted ? ' active' : '');
+    muteBtn.disabled = state.busyAction;
+    muteBtn.textContent = oa.muted ? '已开启免打扰' : '开启免打扰';
+    muteBtn.addEventListener('click', function () { toggleOaFlag(oa.id, 'oa_mute', 'muted', !oa.muted); });
+    grid.appendChild(muteBtn);
+
+    var unfBtn = document.createElement('button');
+    unfBtn.type = 'button';
+    unfBtn.className = 'oa-act-btn danger';
+    unfBtn.disabled = state.busyAction;
+    unfBtn.textContent = '不再关注';
+    unfBtn.addEventListener('click', function () { askUnfollowOa(oa); });
+    grid.appendChild(unfBtn);
+
+    card.appendChild(grid);
+    body.appendChild(card);
+
+    var menuCard = document.createElement('div'); menuCard.className = 'oa-detail-card';
+    var mTitle = document.createElement('div'); mTitle.className = 'row-title';
+    mTitle.textContent = '自定义菜单';
+    menuCard.appendChild(mTitle);
+
+    var buttons = Array.isArray(oa.buttons) ? oa.buttons : [];
+    if (state.oaDetailLoading && !buttons.length) {
+      var mLoad = document.createElement('div'); mLoad.className = 'oa-detail-meta';
+      mLoad.textContent = '正在同步自定义菜单…';
+      menuCard.appendChild(mLoad);
+    } else if (!buttons.length) {
+      var mEmpty = document.createElement('div'); mEmpty.className = 'oa-detail-meta';
+      mEmpty.textContent = oa.hasMenu ? '暂未读取到菜单项，可点击右上角刷新重试。' : '该公众号未配置自定义底部菜单。';
+      menuCard.appendChild(mEmpty);
+    } else {
+      buttons.forEach(function (topBtn) {
+        var grp = document.createElement('div'); grp.className = 'oa-menu-group';
+        var subs = Array.isArray(topBtn.subItems) ? topBtn.subItems : [];
+        if (subs.length) {
+          var gt = document.createElement('div'); gt.className = 'oa-menu-group-title';
+          gt.textContent = topBtn.nameRendered || topBtn.name;
+          grp.appendChild(gt);
+          var rowBtns = document.createElement('div'); rowBtns.className = 'oa-menu-btns';
+          subs.forEach(function (subBtn) {
+            var b = document.createElement('button');
+            b.type = 'button';
+            b.className = 'oa-menu-btn';
+            b.textContent = (subBtn.nameRendered || subBtn.name) + (subBtn.kind === 'view' ? ' ↗' : '');
+            b.addEventListener('click', function () { triggerOaMenuItem(oa.id, subBtn); });
+            rowBtns.appendChild(b);
+          });
+          grp.appendChild(rowBtns);
+        } else {
+          var singleWrap = document.createElement('div'); singleWrap.className = 'oa-menu-btns';
+          var sb2 = document.createElement('button');
+          sb2.type = 'button';
+          sb2.className = 'oa-menu-btn';
+          sb2.textContent = (topBtn.nameRendered || topBtn.name) + (topBtn.kind === 'view' ? ' ↗' : '');
+          sb2.addEventListener('click', function () { triggerOaMenuItem(oa.id, topBtn); });
+          singleWrap.appendChild(sb2);
+          grp.appendChild(singleWrap);
+        }
+        menuCard.appendChild(grp);
+      });
+    }
+    body.appendChild(menuCard);
+
     frag.appendChild(body);
     return frag;
   }
@@ -5195,6 +5957,7 @@
     else if (state.view === 'label_detail') mainEl.appendChild(renderLabelDetailView());
     else if (state.view === 'label_members') mainEl.appendChild(renderLabelMembersView());
     else if (state.view === 'oa') mainEl.appendChild(renderOaView());
+    else if (state.view === 'oa_detail') mainEl.appendChild(renderOaDetailView());
     else if (state.view === 'wecom') mainEl.appendChild(renderWecomView());
     else if (state.view === 'blocked') mainEl.appendChild(renderBlockedView());
     else mainEl.appendChild(renderMainView());
@@ -5206,7 +5969,7 @@
     renderedPartial = !!state.partial;
   }
 
-  // Initial state restoration (supports returning from Contact Profile, Moments, or Group Info)
+  // Initial state restoration (supports returning from Contact Profile, Moments, Reader, or Group Info)
   var restored = popReturnState();
   var restoredContactUrl = '';
   var restoredContactScrollY = 0;
@@ -5214,6 +5977,8 @@
     state.view = restored.view;
     if (restored.groupTab) state.groupTab = restored.groupTab;
     if (restored.activeLabelId !== undefined && restored.activeLabelId !== null) state.activeLabelId = restored.activeLabelId;
+    if (restored.oaMode) state.oaMode = restored.oaMode;
+    if (restored.activeOaId) state.activeOaId = restored.activeOaId;
     if (restored.contactUrl && typeof restored.contactUrl === 'string') {
       restoredContactUrl = restored.contactUrl;
       restoredContactScrollY = typeof restored.scrollY === 'number' ? restored.scrollY : 0;
@@ -5255,6 +6020,10 @@
   if (state.view === 'requests') {
     loadDirectory(false).then(function () {
       if (!state.error) openRequestsView();
+    });
+  } else if (state.view === 'oa_detail' && state.activeOaId) {
+    loadDirectory(false).then(function () {
+      if (!state.error && state.activeOaId) openOaDetail(state.activeOaId, false);
     });
   } else {
     loadDirectory(false);

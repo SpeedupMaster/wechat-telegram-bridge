@@ -172,11 +172,15 @@ class GroupDaemon(FakeDaemon):
                 if rest[2] == "notifications":
                     if rest[1] in self.groups:
                         self.groups[rest[1]]["muted"] = body["muted"]
+                    if rest[1] in self.official_accounts:
+                        self.official_accounts[rest[1]]["muted"] = body["muted"]
                     if rest[1] in self.threads:
                         self.threads[rest[1]]["muted"] = body["muted"]
                         if not body["muted"] and not rest[1].endswith("@openim") and "folded" in self.threads[rest[1]]:
                             self.threads[rest[1]]["folded"] = False
                 elif rest[2] == "pin":
+                    if rest[1] in self.official_accounts:
+                        self.official_accounts[rest[1]]["pinned"] = body["pinned"]
                     if rest[1] in self.threads:
                         self.threads[rest[1]]["pinned"] = body["pinned"]
                 elif rest[2] == "fold":
@@ -200,7 +204,7 @@ class GroupDaemon(FakeDaemon):
             return httpx.Response(202, json={"id": "gmop", "state": "queued"})
         if rest[:1] == ["operations"] and len(rest) == 2 and m == "GET":
             oid = rest[1]
-            if oid == "avop" or oid.startswith("avop-"):
+            if oid == "avop" or oid.startswith(("avop-", "oaop-")):
                 return super().handler(request)
             self.op_lookups.append(oid)
             if oid in self.ops_by_id:

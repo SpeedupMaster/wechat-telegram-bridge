@@ -199,6 +199,51 @@ class FakeDaemon:
         self.translation_default: dict = {"provider": "wechat", "text": "你好，世界。", "to": "zh_CN"}
         self.translation_error: tuple[int, str | None] | None = None
         self.translation_clear_error: tuple[int, str | None] | None = None
+        # 24h personal text status (agent-wechat >= 4.17.0 #1490)
+        self.legacy_no_status_api: bool = False
+        self.own_status_data: dict | None = None
+        self.own_status_error: tuple[int, str] | None = None
+        self.own_status_calls: list[tuple[str, dict | None, str | None]] = []
+        self.own_status_icon_groups: list[dict] = [
+            {
+                "id": "mood",
+                "name": "心情想法",
+                "icons": [
+                    {
+                        "id": "1080",
+                        "label": "开心",
+                        "groupId": "mood",
+                        "groupName": "心情想法",
+                        "customLabelAllowed": False,
+                    },
+                    {
+                        "id": "1024",
+                        "label": "搬砖",
+                        "groupId": "mood",
+                        "groupName": "心情想法",
+                        "customLabelAllowed": False,
+                    },
+                    {
+                        "id": "userdefine",
+                        "label": "自定义",
+                        "groupId": "mood",
+                        "groupName": "心情想法",
+                        "customLabelAllowed": True,
+                    },
+                ],
+            },
+        ]
+        # official accounts (agent-wechat >= 4.17.0 #1493/#1494/#1497/#1521)
+        self.legacy_no_oa_api: bool = False
+        self.official_accounts: dict[str, dict] = {}
+        self.oa_menus: dict[str, list[dict]] = {}
+        self.oa_menu_clicks: list[tuple[str, dict, str | None]] = []
+        self.oa_search_results: dict[str, dict | tuple[int, str]] = {}
+        self.oa_feed_items: list[dict] = []
+        self.oa_feed_pages: list[dict] | None = None
+        self.oa_calls: list[tuple[str, str, dict | None, str | None]] = []
+        self._oa_ops: dict[str, dict] = {}
+        self.oa_op_state: str = "succeeded"
 
     def add_thread(self, tid, name, kind="direct"):
         self.threads[tid] = {"id": tid, "accountId": ACC, "peerId": tid, "kind": kind, "displayName": name,
@@ -206,6 +251,31 @@ class FakeDaemon:
 
     def add_contact(self, cid, name, **extra):
         self.contacts[cid] = {"id": cid, "displayName": name, **extra}
+
+    def add_official_account(self, oid: str, name: str, **extra) -> None:
+        btns = extra.pop("buttons", None)
+        if btns is not None:
+            self.oa_menus[oid] = list(btns)
+        has_menu = extra.pop("hasMenu", bool(self.oa_menus.get(oid)))
+        menu_count = extra.pop("menuItemCount", len(self.oa_menus.get(oid, ())))
+        self.official_accounts[oid] = {
+            "id": oid,
+            "displayName": name,
+            "nickname": extra.pop("nickname", name),
+            "alias": extra.pop("alias", None),
+            "kind": extra.pop("kind", "subscription"),
+            "followed": extra.pop("followed", True),
+            "verified": extra.pop("verified", False),
+            "verifyInfo": extra.pop("verifyInfo", None),
+            "signature": extra.pop("signature", None),
+            "starred": extra.pop("starred", False),
+            "muted": extra.pop("muted", False),
+            "pinned": extra.pop("pinned", False),
+            "hasMenu": has_menu,
+            "menuItemCount": menu_count,
+            "avatarAvailable": extra.pop("avatarAvailable", True),
+            **extra,
+        }
 
     def add_request(self, rid, peer, name, message="hi", direction="incoming", actionable=True, **extra):
         self.requests[rid] = {"id": rid, "peerId": peer, "displayName": name, "direction": direction,
@@ -1326,7 +1396,286 @@ class FakeDaemon:
             return httpx.Response(200, json={"feed": None, "unreadNoticeCount": 0})
         if rest == ["moments", "read"] and m == "POST":
             return httpx.Response(200, json={"cleared": False, "upTo": None, "remoteSync": "not_needed"})
+        # 24h personal text status (agent-wechat >= 4.17.0 #1490)
+        if rest == ["profile", "status", "icons"] and m == "GET":
+            if self.legacy_no_status_api:
+                return httpx.Response(404, json={"error": {"code": "route_not_found"}})
+            if self.own_status_error:
+                st, code = self.own_status_error
+                return httpx.Response(st, json={"error": {"code": code, "retryable": st >= 500}})
+            return httpx.Response(200, json={"accountId": ACC, "groups": self.own_status_icon_groups})
+        if rest == ["profile", "status"] and m in ("GET", "PUT", "DELETE"):
+            if self.legacy_no_status_api:
+                return httpx.Response(404, json={"error": {"code": "route_not_found"}})
+            idem = request.headers.get("idempotency-key")
+            if self.own_status_error:
+                st, code = self.own_status_error
+                return httpx.Response(st, json={"error": {"code": code, "retryable": st >= 500}})
+            if m == "GET":
+                self.own_status_calls.append(("GET", None, idem))
+                return httpx.Response(200, json={"accountId": ACC, "status": self.own_status_data})
+            if m == "PUT":
+                assert idem, "PUT /profile/status requires Idempotency-Key"
+                body = json.loads(request.content) if request.content else {}
+                self.own_status_calls.append(("PUT", body, idem))
+                icon_id = str(body.get("iconId") or "").strip()
+                icon_label = str(body.get("iconLabel") or "").strip()
+                if not icon_label:
+                    for grp in self.own_status_icon_groups:
+                        for ic in grp.get("icons") or ():
+                            if ic.get("id") == icon_id:
+                                icon_label = str(ic.get("label") or icon_id)
+                                break
+                if not icon_label:
+                    icon_label = icon_id
+                self.own_status_data = {
+                    "statusId": f"st-{len(self.own_status_calls)}",
+                    "iconId": icon_id,
+                    "iconLabel": icon_label,
+                    "text": str(body.get("text") or ""),
+                    "visibility": body.get("visibility") or {"kind": "everyone"},
+                    "createdAt": "2026-12-27T01:00:00Z",
+                    "expiresAt": "2026-12-28T01:00:00Z",
+                }
+                return httpx.Response(200, json=self.own_status_data)
+            assert idem is None, "DELETE /profile/status must not send Idempotency-Key"
+            self.own_status_calls.append(("DELETE", None, None))
+            prev_id = self.own_status_data.get("statusId") if isinstance(self.own_status_data, dict) else None
+            self.own_status_data = None
+            return httpx.Response(200, json={"accountId": ACC, "cleared": prev_id is not None, "clearedStatusId": prev_id})
+
+        # Official Accounts (agent-wechat >= 4.17.0 #1493/#1494/#1497/#1521)
+        if rest[0] == "operations" and len(rest) == 2 and rest[1].startswith("oaop-") and m == "GET":
+            op = self._oa_ops.get(rest[1])
+            return httpx.Response(200, json=op) if op else httpx.Response(404, json={"error": {"code": "not_found"}})
+        if rest[0] == "official-accounts":
+            if self.legacy_no_oa_api:
+                return httpx.Response(404, json={"error": {"code": "route_not_found"}})
+            idem = request.headers.get("idempotency-key")
+            body = json.loads(request.content) if request.content else None
+            self.oa_calls.append((m, "/".join(rest), body, idem))
+            pool = self._effective_official_accounts()
+
+            if len(rest) == 1 and m == "GET":
+                params = dict(request.url.params)
+                q = (params.get("q") or "").strip().lower()
+                kind_f = (params.get("kind") or "").strip()
+                star_f = params.get("starred")
+                items = list(pool.values())
+                if kind_f:
+                    items = [x for x in items if x.get("kind") == kind_f]
+                if star_f in ("true", "false"):
+                    want_s = star_f == "true"
+                    items = [x for x in items if bool(x.get("starred")) is want_s]
+                if q:
+                    items = [
+                        x for x in items
+                        if any(
+                            q in str(x.get(k) or "").lower()
+                            for k in ("id", "displayName", "nickname", "alias", "verifyInfo", "signature")
+                        )
+                    ]
+                lim = max(1, min(200, int(params.get("limit") or 50)))
+                off = int(params["cursor"]) if (params.get("cursor") or "").isdigit() else 0
+                page = items[off:off + lim]
+                next_cur = str(off + lim) if (off + lim) < len(items) else None
+                return httpx.Response(200, json={"items": page, "nextCursor": next_cur, "total": len(items)})
+
+            if rest == ["official-accounts", "feed"] and m == "GET":
+                params = dict(request.url.params)
+                if self.oa_feed_pages is not None:
+                    cur_s = params.get("cursor") or "0"
+                    idx = int(cur_s) if cur_s.isdigit() else 0
+                    pg = self.oa_feed_pages[idx] if 0 <= idx < len(self.oa_feed_pages) else {"items": [], "nextCursor": None}
+                    return httpx.Response(200, json=pg)
+                acc_f = (params.get("accountId") or "").strip()
+                sq = (params.get("search") or "").strip().lower()
+                feed = list(self.oa_feed_items)
+                if acc_f:
+                    feed = [p for p in feed if p.get("accountId") == acc_f]
+                if sq:
+                    feed = [
+                        p for p in feed
+                        if sq in str(p.get("accountName") or "").lower()
+                        or any(
+                            sq in str(a.get("title") or "").lower() or sq in str(a.get("digest") or "").lower()
+                            for a in (p.get("articles") or ())
+                        )
+                    ]
+                lim = max(1, min(200, int(params.get("limit") or 20)))
+                off = int(params["cursor"]) if (params.get("cursor") or "").isdigit() else 0
+                page = feed[off:off + lim]
+                next_cur = str(off + lim) if (off + lim) < len(feed) else None
+                return httpx.Response(200, json={"items": page, "nextCursor": next_cur, "scanComplete": True})
+
+            if rest == ["official-accounts", "search"] and m == "POST":
+                q_raw = str((body or {}).get("query") or "").strip()
+                hit = self.oa_search_results.get(q_raw)
+                if isinstance(hit, tuple):
+                    st, code = hit
+                    return httpx.Response(st, json={"error": {"code": code}})
+                if isinstance(hit, dict):
+                    return httpx.Response(200, json={"query": q_raw, **hit})
+                for oid, oa in pool.items():
+                    if q_raw in (oid, oa.get("alias")):
+                        return httpx.Response(200, json={
+                            "query": q_raw,
+                            "displayName": oa["displayName"],
+                            "nickname": oa.get("nickname"),
+                            "alias": oa.get("alias"),
+                            "kind": oa.get("kind", "subscription"),
+                            "verified": bool(oa.get("verified")),
+                            "verifyInfo": oa.get("verifyInfo"),
+                            "signature": oa.get("signature"),
+                            "hasMenu": bool(oa.get("hasMenu")),
+                            "menuItemCount": int(oa.get("menuItemCount") or 0),
+                            "followed": True,
+                            "existingAccountId": oid,
+                            "expiresAt": 1900000000,
+                        })
+                return httpx.Response(404, json={"error": {"code": "official_account_not_found"}})
+
+            if len(rest) == 1 and m == "POST":
+                assert idem, "POST /official-accounts requires Idempotency-Key"
+                b = body or {}
+                assert bool(b.get("id")) != bool(b.get("targetRef")), "Provide exactly one of id or targetRef"
+                tref = str(b.get("targetRef") or "").strip()
+                oid = str(b.get("id") or "").strip()
+                disp = oid
+                if tref:
+                    for q_k, sr in self.oa_search_results.items():
+                        if isinstance(sr, dict) and sr.get("targetRef") == tref:
+                            oid = str(sr.get("existingAccountId") or sr.get("_accountId") or q_k)
+                            disp = str(sr.get("displayName") or oid)
+                            break
+                    if not oid:
+                        oid = f"gh_{tref[-6:]}"
+                        disp = oid
+                rec = self.official_accounts.get(oid)
+                if rec is None:
+                    self.add_official_account(oid, disp)
+                else:
+                    rec["followed"] = True
+                op_id = f"oaop-{len(self._oa_ops) + 1}"
+                self._oa_ops[op_id] = {"id": op_id, "state": self.oa_op_state, "result": {"accountId": oid}}
+                return httpx.Response(202, json={"id": op_id, "state": "queued"})
+
+            if len(rest) == 2 and m == "GET":
+                oa = pool.get(rest[1])
+                return httpx.Response(200, json=oa) if oa else httpx.Response(
+                    404, json={"error": {"code": "official_account_not_found"}},
+                )
+
+            if len(rest) == 2 and m == "DELETE":
+                oid = rest[1]
+                if oid not in pool and oid not in self.official_accounts:
+                    return httpx.Response(404, json={"error": {"code": "official_account_not_found"}})
+                rec = self.official_accounts.setdefault(oid, dict(pool.get(oid) or {"id": oid, "displayName": oid}))
+                rec["followed"] = False
+                op_id = f"oaop-{len(self._oa_ops) + 1}"
+                self._oa_ops[op_id] = {"id": op_id, "state": self.oa_op_state, "result": {"accountId": oid}}
+                return httpx.Response(202, json={"id": op_id, "state": "queued"})
+
+            if len(rest) == 3 and rest[2] == "refresh" and m == "POST":
+                oa = pool.get(rest[1])
+                if not oa:
+                    return httpx.Response(404, json={"error": {"code": "official_account_not_found"}})
+                return httpx.Response(200, json=oa)
+
+            if len(rest) == 3 and rest[2] == "menu" and m == "GET":
+                oid = rest[1]
+                oa = pool.get(oid)
+                if not oa:
+                    return httpx.Response(404, json={"error": {"code": "official_account_not_found"}})
+                btns = list(self.oa_menus.get(oid, ()))
+                return httpx.Response(200, json={
+                    "accountId": oid,
+                    "displayName": oa.get("displayName") or oid,
+                    "hasMenu": bool(btns or oa.get("hasMenu")),
+                    "buttons": btns,
+                })
+
+            if len(rest) == 3 and rest[2] == "menu-clicks" and m == "POST":
+                assert idem, "POST /official-accounts/{id}/menu-clicks requires Idempotency-Key"
+                oid = rest[1]
+                b = body or {}
+                self.oa_menu_clicks.append((oid, b, idem))
+                op_id = f"oaop-{len(self._oa_ops) + 1}"
+                self._oa_ops[op_id] = {"id": op_id, "state": self.oa_op_state, "result": {"remoteOutcome": "accepted"}}
+                return httpx.Response(202, json={"id": op_id, "state": "queued"})
+
+            if len(rest) == 3 and rest[2] == "star" and m == "PUT":
+                assert idem is None, "PUT /official-accounts/{id}/star must not send Idempotency-Key"
+                oid = rest[1]
+                if oid not in pool and oid not in self.official_accounts:
+                    return httpx.Response(404, json={"error": {"code": "official_account_not_found"}})
+                want_star = bool((body or {}).get("starred"))
+                rec = self.official_accounts.setdefault(oid, dict(pool.get(oid) or {"id": oid, "displayName": oid}))
+                rec["starred"] = want_star
+                if oid in self.contacts:
+                    self.contacts[oid]["starred"] = want_star
+                op_id = f"oaop-{len(self._oa_ops) + 1}"
+                self._oa_ops[op_id] = {"id": op_id, "state": self.oa_op_state, "result": {"starred": want_star}}
+                return httpx.Response(202, json={"id": op_id, "state": "queued"})
+
+        if rest[0] == "threads" and len(rest) == 3 and rest[2] in ("pin", "notifications") and m == "PUT":
+            tid = rest[1]
+            b = json.loads(request.content) if request.content else {}
+            if rest[2] == "pin":
+                val = bool(b.get("pinned"))
+                if tid in self.threads:
+                    self.threads[tid]["pinned"] = val
+                if tid in self.official_accounts:
+                    self.official_accounts[tid]["pinned"] = val
+            else:
+                val = bool(b.get("muted"))
+                if tid in self.threads:
+                    self.threads[tid]["muted"] = val
+                if tid in self.official_accounts:
+                    self.official_accounts[tid]["muted"] = val
+            op_id = f"oaop-{len(self._oa_ops) + 1}"
+            self._oa_ops[op_id] = {"id": op_id, "state": "succeeded"}
+            return httpx.Response(202, json={"id": op_id, "state": "queued"})
         raise AssertionError(f"unexpected {m} {path}")
+
+    def _effective_official_accounts(self) -> dict[str, dict]:
+        out: dict[str, dict] = {}
+        for oid, oa in self.official_accounts.items():
+            if not oa.get("followed", True):
+                continue
+            row = dict(oa)
+            t = self.threads.get(oid)
+            if isinstance(t, dict):
+                if "pinned" in t:
+                    row["pinned"] = bool(t["pinned"])
+                if "muted" in t:
+                    row["muted"] = bool(t["muted"])
+            out[oid] = row
+        for cid, c in self.contacts.items():
+            if cid in self.official_accounts:
+                continue
+            if cid.startswith("gh_") or c.get("kind") == "business" or c.get("isOfficialAccount"):
+                t = self.threads.get(cid) or {}
+                out[cid] = {
+                    "id": cid,
+                    "displayName": c.get("displayName") or c.get("nickname") or cid,
+                    "nickname": c.get("nickname") or c.get("displayName") or cid,
+                    "alias": c.get("alias"),
+                    "kind": c.get("oaKind") or "subscription",
+                    "followed": c.get("relation") != "non_contact",
+                    "verified": bool(c.get("verified")),
+                    "verifyInfo": c.get("verifyInfo"),
+                    "signature": c.get("signature"),
+                    "starred": bool(c.get("starred")),
+                    "muted": bool(t.get("muted", c.get("muted", False))),
+                    "pinned": bool(t.get("pinned", c.get("pinned", False))),
+                    "hasMenu": bool(self.oa_menus.get(cid)),
+                    "menuItemCount": len(self.oa_menus.get(cid, ())),
+                    "avatarAvailable": True,
+                }
+                if not out[cid]["followed"]:
+                    out.pop(cid, None)
+        return out
 
 
 class Sent:

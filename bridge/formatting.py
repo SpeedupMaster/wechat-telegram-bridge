@@ -105,11 +105,15 @@ def _reply_quote_info(msg) -> tuple[str | None, int | None]:
 
 
 def _is_official_account(thread: dict | str | None) -> bool:
-    """True for WeChat official/service accounts (classification.category == 'business' or gh_* ID)."""
+    """True for WeChat official/service accounts (`classification.category == 'business'`, native OA payload, or `gh_*`)."""
     if isinstance(thread, str):
         return thread.startswith("gh_")
     if not isinstance(thread, dict):
         return False
+    if thread.get("_nativeOa") is True or thread.get("kind") in ("subscription", "service"):
+        return True
+    if "menuItemCount" in thread and isinstance(thread.get("followed"), bool):
+        return True
     cls = thread.get("classification") or {}
     if cls.get("category") == "business":
         return True
@@ -3042,6 +3046,32 @@ def format_wx_security_notice(security: object) -> str:
     return head
 
 
+def format_mini_program_meta(mini_program: object) -> str:
+    """Format `NativeMessage.miniProgram` (`MiniProgramCard`, v4.17.0+) into copyable Telegram HTML."""
+    if not isinstance(mini_program, dict):
+        return ""
+    app_id = str(mini_program.get("appId") or "").strip()
+    app_username = str(mini_program.get("appUsername") or "").strip()
+    page_path = str(mini_program.get("pagePath") or "").strip()
+    lines: list[str] = []
+    if app_id:
+        lines.append(f"AppID：<code>{_esc(app_id)}</code>")
+    if app_username:
+        lines.append(f"原始ID：<code>{_esc(app_username)}</code>")
+    if page_path:
+        lines.append(f"路径：<code>{_esc(page_path)}</code>")
+    if not lines:
+        return ""
+    return "<blockquote expandable>" + "\n".join(lines) + "</blockquote>"
+
+
+def _append_mini_program_meta(rendered: str, mini_program: object) -> str:
+    mp_meta = format_mini_program_meta(mini_program)
+    if not mp_meta:
+        return rendered
+    return f"{rendered}\n{mp_meta}" if rendered else mp_meta
+
+
 def format_wx_body(
     msg: dict,
     *,
@@ -3083,6 +3113,7 @@ def format_wx_body(
         return "[表情]"
     sub = msg.get("appMessageType")
     summary = msg.get("summary")
+    mp = msg.get("miniProgram")
     if isinstance(summary, dict) and summary.get("kind") == "template_notification":
         tmpl_html = format_wx_summary(
             summary, direction=msg.get("direction"), resolve_name=resolve_name,
@@ -3111,7 +3142,7 @@ def format_wx_body(
         and sub not in (APP_CHANNELS_CARD, APP_GROUP_NOTE, APP_PAT, APP_SHARED_STICKER)
         and (link := msg.get("link"))
     ):
-        return _link_body(link, sub, inline_url=inline_url)
+        return _append_mini_program_meta(_link_body(link, sub, inline_url=inline_url), mp)
     if t == APP and sub == APP_QUOTE and (link := cards.extract_text_link(body)):
         note = f"{_fmt_wx_text(link['note'])}\n" if link.get("note") else ""
         return note + _link_body(link, inline_url=inline_url)
@@ -3122,14 +3153,14 @@ def format_wx_body(
         summary, direction=msg.get("direction"), resolve_name=resolve_name,
         inline_url=inline_url, wrap_url=wrap_url,
     ):
-        return summary_html
+        return _append_mini_program_meta(summary_html, mp)
     if (isinstance(summary, dict) and summary.get("kind") == "group_note") or (t == APP and sub == APP_GROUP_NOTE):
         return f"📋 <b>群接龙</b>\n{_fmt_wx_text(body.strip())}" if body.strip() else "📋 <b>群接龙</b>"
     if body.strip():
-        return _fmt_wx_text(body)
+        return _append_mini_program_meta(_fmt_wx_text(body), mp)
     if t == APP and sub == APP_QUOTE:
         return "<i>[空白消息]</i>" if body else ""
-    return _unsupported_label(t, sub)
+    return _append_mini_program_meta(_unsupported_label(t, sub), mp)
 
 
 _PARTIAL_QUOTE_MAX_BYTES = 16 * 1024
