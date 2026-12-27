@@ -103,6 +103,7 @@ from .formatting import (
     format_chat_history_compact,
     format_due_reminder_footer,
     format_help,
+    format_mini_program_meta,
     format_oa_secondary_articles,
     format_send_reason_display,
     format_start,  # noqa: F401
@@ -665,6 +666,7 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
         # Optional dedicated forum supergroup for official/service accounts (works in both modes).
         self.oa_forum_chat: int | None = (
             cfg.bridge.official_accounts_forum_chat or int(self.store.get("oa_forum_chat") or 0) or None)
+        self._known_oa_ids: set[str] = set()
         self._forum_warned_at: float | None = None
 
     # ======================================================================
@@ -1513,9 +1515,37 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
     def _is_forum_chat(self, chat_id: int | None) -> bool:
         return chat_id is not None and chat_id in self._active_forums()
 
+    def _note_official_account(self, thread_or_id: dict | str | None, *, followed: bool = True) -> None:
+        """Record (or remove on unfollow) a known Official Account username, including non-`gh_` verified accounts."""
+        if isinstance(thread_or_id, str):
+            tid = thread_or_id.strip()
+        elif isinstance(thread_or_id, dict):
+            tid = str(thread_or_id.get("id") or thread_or_id.get("username") or "").strip()
+        else:
+            tid = ""
+        if not tid or is_group_id(tid):
+            return
+        if followed:
+            self._known_oa_ids.add(tid)
+        elif not tid.startswith("gh_"):
+            self._known_oa_ids.discard(tid)
+
+    def _is_oa(self, thread: dict | str | None) -> bool:
+        """True for any Official Account (`gh_*`, `classification.category == 'business'`, or native `GET /official-accounts`)."""
+        if _is_official_account(thread):
+            if isinstance(thread, dict):
+                self._note_official_account(thread, followed=True)
+            return True
+        if isinstance(thread, str):
+            return thread.strip() in self._known_oa_ids
+        if isinstance(thread, dict):
+            tid = str(thread.get("id") or thread.get("username") or "").strip()
+            return bool(tid and tid in self._known_oa_ids)
+        return False
+
     def _target_forum(self, thread: dict | str | None) -> int | None:
         """Forum supergroup ID this WeChat thread should live in, or None for a standalone Telegram group."""
-        if _is_official_account(thread) and self.oa_forum_chat:
+        if self._is_oa(thread) and self.oa_forum_chat:
             return self.oa_forum_chat
         if self.topics:
             return self.forum_chat
@@ -1523,7 +1553,7 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
 
     def _uses_topic_for_thread(self, thread: dict | str | None) -> bool:
         """True when this WeChat thread should be created/resolved as a forum topic."""
-        return self.topics or (_is_official_account(thread) and bool(self.oa_forum_chat))
+        return self.topics or (self._is_oa(thread) and bool(self.oa_forum_chat))
 
     def _needs_manual_group_bind(self, thread: dict | str | None) -> bool:
         """True in bot-only groups mode: bots cannot call CreateChatRequest without a user tap."""
@@ -1818,14 +1848,14 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
                 return None
             if dest[1] == 0:
                 return None if self._is_forum_chat(dest[0]) else (dest[0], None)
-            if _is_official_account(tid) and self.oa_forum_chat:
+            if self._is_oa(tid) and self.oa_forum_chat:
                 return dest if dest[0] == self.oa_forum_chat else None
             if self.oa_forum_chat and dest[0] == self.oa_forum_chat:
                 return dest
             return dest if self.forum_chat and dest[0] == self.forum_chat else None
         if self.oa_forum_chat and dest and dest[0] == self.oa_forum_chat and dest[1] > 0:
             return dest
-        if self.oa_forum_chat and _is_official_account(tid):
+        if self.oa_forum_chat and self._is_oa(tid):
             return None
         chat = self.store.chat_for_thread(tid)
         return None if chat is None else (chat, None)
@@ -1986,7 +2016,7 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
                     rows.append((wx, title, str(chat)))
         else:
             for wx, chat, title, _ in self.store.list_threads():
-                if wx not in seen and not (self.oa_forum_chat and _is_official_account(wx)):
+                if wx not in seen and not (self.oa_forum_chat and self._is_oa(wx)):
                     seen.add(wx)
                     rows.append((wx, title, str(chat)))
         return rows
@@ -1997,7 +2027,7 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
             topics=self.topics,
             forum_chat=self.forum_chat,
             oa_forum_chat=self.oa_forum_chat,
-            is_official_account=_is_official_account(tid),
+            is_official_account=self._is_oa(tid),
         )
 
     async def _drop_dead_dest(self, chat: int, thread: dict, e: Exception) -> bool:
@@ -2083,7 +2113,7 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
             title = self._title(await self._named_thread(thread))
             try:
                 topic = await self._create_topic(
-                    forum, title, group=thread.get("kind") == "group", official=_is_official_account(thread))
+                    forum, title, group=thread.get("kind") == "group", official=self._is_oa(thread))
             except Exception as e:
                 if is_transient_tg_error(e):
                     raise
@@ -3020,6 +3050,19 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
         t = msg.get("type")
         is_sticker = is_sticker_message(msg)
         summary = msg.get("summary") if isinstance(msg.get("summary"), dict) else {}
+        if (
+            t == APP
+            and (msg.get("appMessageType") in (33, 36) or summary.get("kind") == "mini_program")
+            and "miniProgram" not in msg
+            and msg.get("id")
+            and hasattr(self.wx, "message")
+        ):
+            try:
+                full_mp = await self.wx.message(str(msg["id"]))
+                if isinstance(full_mp, dict) and isinstance(full_mp.get("miniProgram"), dict):
+                    msg = {**msg, "miniProgram": full_mp["miniProgram"]}
+            except Exception:
+                pass
         is_contact_card = summary.get("kind") == "contact_card"
         is_channels = t == APP and msg.get("appMessageType") == APP_CHANNELS
         dl_cap = self._wx_to_tg_max_media
@@ -3701,7 +3744,8 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
                     f = send_media.tg_file()
                     card_tail = contact_card_caption_tail(summary) if is_rendered_contact_card else ""
                     if is_link:
-                        extra_cap = "\n".join(p for p in (link_note.rstrip("\n"), oa_secondary_tail) if p)
+                        mp_meta_tail = format_mini_program_meta(msg.get("miniProgram"))
+                        extra_cap = "\n".join(p for p in (link_note.rstrip("\n"), oa_secondary_tail, mp_meta_tail) if p)
                     else:
                         extra_cap = card_tail
                     if sec_notice:

@@ -1406,9 +1406,11 @@ class DirectoryMiniAppTests(unittest.IsolatedAsyncioTestCase):
         saved_raw = self.b.store.get("directory:v1")
         self.assertTrue(saved_raw)
         self.assertNotIn(fast["ticket"], saved_raw)
-        # Only one list_contacts(friend) + one list_contacts(gh_) — no extra preview page
+        # Only one list_contacts(friend) + one GET /official-accounts — no extra preview page
         contact_gets = [p for m, p in self.daemon.http_calls if m == "GET" and p.endswith("/contacts")]
-        self.assertEqual(len(contact_gets), 2)
+        oa_gets = [p for m, p in self.daemon.http_calls if m == "GET" and p.endswith("/official-accounts")]
+        self.assertEqual(len(contact_gets), 1)
+        self.assertEqual(len(oa_gets), 1)
 
         # 2) Clean restart hits fresh persisted bridge.db snapshot with zero daemon HTTP calls
         app._directory_cache = None

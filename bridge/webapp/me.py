@@ -1,7 +1,9 @@
 """WeChat Personal Profile (Me / 我) Mini App routes, inline editing, avatar/cover upload, and QR code."""
 from __future__ import annotations
 
+import asyncio
 import logging
+import secrets
 from urllib.parse import quote
 
 import httpx
@@ -10,7 +12,7 @@ from aiohttp import web
 from ..emojis import replace_wx_emojis
 from ..regions import format_region_zh
 from ..web import load_bytes
-from ..wechat import WeChatError
+from ..wechat import WeChatError, is_group_id
 from .auth import (
     ME_PREFIX,
     make_me_sig,
@@ -39,6 +41,10 @@ _MAX_NICKNAME_BYTES = 64
 _MAX_REGION_PART_BYTES = 64
 _MAX_SIGNATURE_UNITS = 60
 _MAX_PAT_SUFFIX_BYTES = 16
+_MAX_STATUS_TEXT_UNITS = 2000
+_MAX_STATUS_ICON_ID_BYTES = 64
+_MAX_STATUS_ICON_LABEL_UNITS = 32
+_MAX_STATUS_AUDIENCE = 300
 
 OWN_PROFILE_ERRORS: dict[str, str] = {
     "forbidden": "daemon 令牌缺少个人资料管理所需的 read / media / admin 权限",
@@ -58,6 +64,12 @@ OWN_PROFILE_ERRORS: dict[str, str] = {
     "own_qr_code_unavailable": "暂时无法获取个人二维码，请稍后重试",
     "profile_busy": "微信资料正在同步写入，请稍后重试",
     "profile_unavailable": "微信资料暂时不可读，请稍后再试",
+    "invalid_text_status": "微信状态内容或可见范围参数无效",
+    "invalid_text_status_icon": "所选状态图标无效或需要填写自定义名称",
+    "text_status_icons_unavailable": "暂时无法获取微信状态图标列表，请稍后重试",
+    "text_status_unavailable": "暂时无法读取微信个人状态，请稍后再试",
+    "text_status_update_rejected": "微信拒绝了此次状态发布，请检查内容后重试",
+    "text_status_clear_failed": "结束当前微信状态失败，请稍后重试",
 }
 
 
@@ -75,6 +87,114 @@ def _halfwidth_units(text: str) -> int:
 
 
 _sniff_profile_image_mime = _sniff_upload_image_mime
+
+
+def _serialize_own_status(raw: object) -> dict | None:
+    """Normalize an `OwnTextStatus` payload from `GET/PUT /profile/status` for the Me Mini App."""
+    if not isinstance(raw, dict):
+        return None
+    status_id = str(raw.get("statusId") or "").strip()
+    icon_id = str(raw.get("iconId") or "").strip()
+    if not status_id and not icon_id:
+        return None
+    icon_label = str(raw.get("iconLabel") or "").strip()
+    text = str(raw.get("text") or "").replace("\r\n", "\n").replace("\r", "\n")
+    raw_vis = raw.get("visibility") if isinstance(raw.get("visibility"), dict) else {}
+    v_kind = str(raw_vis.get("kind") or "everyone").strip()
+    if v_kind not in ("everyone", "only_me", "visible_to", "hidden_from"):
+        v_kind = "everyone"
+    vis_out: dict = {"kind": v_kind}
+    if v_kind in ("visible_to", "hidden_from"):
+        users_out = [
+            str(u).strip()
+            for u in (raw_vis.get("users") or [])
+            if str(u or "").strip()
+        ]
+        labels_out: list[int] = []
+        for lid in (raw_vis.get("labelIds") or []):
+            try:
+                iv = int(lid)
+                if iv > 0 and iv not in labels_out:
+                    labels_out.append(iv)
+            except (TypeError, ValueError):
+                continue
+        vis_out["users"] = users_out
+        vis_out["labelIds"] = labels_out
+    return {
+        "statusId": status_id,
+        "iconId": icon_id,
+        "iconLabel": icon_label,
+        "iconLabelRendered": replace_wx_emojis(icon_label) if icon_label else "",
+        "text": text,
+        "textRendered": replace_wx_emojis(text) if text else "",
+        "visibility": vis_out,
+        "createdAt": str(raw.get("createdAt") or "").strip(),
+        "expiresAt": str(raw.get("expiresAt") or "").strip(),
+    }
+
+
+def _validate_status_payload(payload: dict) -> tuple[dict, str]:
+    """Validate and normalize a `PUT /profile/status` request from the Me Mini App."""
+    icon_id = str(payload.get("iconId") or "").strip()
+    if not icon_id:
+        return {}, "请先选择一个状态图标"
+    if len(icon_id.encode("utf-8")) > _MAX_STATUS_ICON_ID_BYTES:
+        return {}, "状态图标 ID 无效"
+
+    raw_label = payload.get("iconLabel")
+    icon_label = str(raw_label).strip() if raw_label is not None else ""
+    if icon_id == "userdefine" and not icon_label:
+        return {}, "选择「自定义」状态时请填写状态词"
+    if icon_label and _halfwidth_units(icon_label) > _MAX_STATUS_ICON_LABEL_UNITS:
+        return {}, "自定义状态词最多 16 个汉字（32 个字符）"
+
+    raw_text = payload.get("text")
+    text = str(raw_text or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+    if _halfwidth_units(text) > _MAX_STATUS_TEXT_UNITS:
+        return {}, "状态想法最多 1000 个汉字（2000 个字符）"
+
+    raw_vis = payload.get("visibility")
+    if not isinstance(raw_vis, dict):
+        return {}, "请选择状态的可见范围"
+    v_kind = str(raw_vis.get("kind") or "").strip()
+    if v_kind == "everyone":
+        vis_out: dict = {"kind": "everyone"}
+    elif v_kind == "only_me":
+        vis_out = {"kind": "only_me"}
+    elif v_kind in ("visible_to", "hidden_from"):
+        users_out: list[str] = []
+        for u in (raw_vis.get("users") or []):
+            us = str(u or "").strip()
+            if not us:
+                continue
+            if is_group_id(us) or us.startswith("gh_") or "@openim" in us:
+                return {}, "状态可见范围仅支持普通微信好友"
+            if us not in users_out:
+                users_out.append(us)
+        labels_out: list[int] = []
+        for lid in (raw_vis.get("labelIds") or []):
+            try:
+                iv = int(lid)
+            except (TypeError, ValueError):
+                return {}, "状态可见范围标签 ID 无效"
+            if iv <= 0:
+                return {}, "状态可见范围标签 ID 无效"
+            if iv not in labels_out:
+                labels_out.append(iv)
+        if len(users_out) > _MAX_STATUS_AUDIENCE or len(labels_out) > _MAX_STATUS_AUDIENCE:
+            return {}, f"可见范围最多支持选择 {_MAX_STATUS_AUDIENCE} 项"
+        if not users_out and not labels_out:
+            return {}, "部分可见或不给谁看时，请至少选择 1 个标签或好友"
+        vis_out = {"kind": v_kind, "users": users_out, "labelIds": labels_out}
+    else:
+        return {}, "可见范围类型无效"
+
+    return {
+        "icon_id": icon_id,
+        "icon_label": icon_label or None,
+        "text": text,
+        "visibility": vis_out,
+    }, ""
 
 
 def _validate_profile_patch(payload: dict) -> tuple[dict, str]:
@@ -260,6 +380,22 @@ class MeWebMixin:
             cache_control="public, max-age=86400",
         )
 
+    async def _fetch_own_status_safe(self) -> tuple[bool, dict | None]:
+        """Best-effort `GET /profile/status` returning `(supported, serialized_status)`."""
+        wx = self.bridge.wx
+        if not hasattr(wx, "own_status"):
+            return False, None
+        try:
+            res = await wx.own_status()
+        except WeChatError as e:
+            if e.status in (400, 404, 405, 501):
+                return False, None
+            return True, None
+        except httpx.HTTPError:
+            return True, None
+        raw_st = res.get("status") if isinstance(res, dict) else None
+        return True, _serialize_own_status(raw_st)
+
     async def _me_data(self, request: web.Request) -> web.Response:
         eid = request.match_info["eid"]
         payload, err_resp = await read_json_payload(request)
@@ -313,7 +449,94 @@ class MeWebMixin:
                     headers={"Cache-Control": "no-store"},
                 )
 
-            prof = await self.bridge.wx.own_profile(refresh=refresh)
+            if action == "status_icons":
+                async def _safe_contact_labels() -> list[dict]:
+                    if not hasattr(self, "_fetch_all_contact_labels"):
+                        return []
+                    try:
+                        lbs, _, _ = await self._fetch_all_contact_labels(force=False)
+                        return [
+                            {"id": int(lb["id"]), "name": str(lb.get("name") or f"#{lb['id']}")}
+                            for lb in lbs
+                            if isinstance(lb, dict) and lb.get("id")
+                        ]
+                    except Exception:
+                        return []
+
+                icons_res, labels_out = await asyncio.gather(
+                    self.bridge.wx.own_status_icons(),
+                    _safe_contact_labels(),
+                )
+                groups_out: list[dict] = []
+                for grp in (icons_res.get("groups") or []) if isinstance(icons_res, dict) else ():
+                    if not isinstance(grp, dict):
+                        continue
+                    gid = str(grp.get("id") or "").strip()
+                    gname = str(grp.get("name") or gid or "状态").strip()
+                    icons_list: list[dict] = []
+                    for ic in grp.get("icons") or ():
+                        if not isinstance(ic, dict):
+                            continue
+                        iid = str(ic.get("id") or "").strip()
+                        if not iid:
+                            continue
+                        ilabel = str(ic.get("label") or iid).strip()
+                        icons_list.append({
+                            "id": iid,
+                            "label": ilabel,
+                            "groupId": str(ic.get("groupId") or gid).strip(),
+                            "groupName": str(ic.get("groupName") or gname).strip(),
+                            "customLabelAllowed": bool(ic.get("customLabelAllowed")) or iid == "userdefine",
+                        })
+                    if icons_list:
+                        groups_out.append({"id": gid, "name": gname, "icons": icons_list})
+                return web.json_response(
+                    {
+                        "ok": True,
+                        "ticket": ticket,
+                        "groups": groups_out,
+                        "labels": labels_out,
+                    },
+                    headers={"Cache-Control": "no-store"},
+                )
+
+            if action == "set_status":
+                status_kw, serr = _validate_status_payload(payload)
+                if serr:
+                    return web.json_response(
+                        {"error": serr}, status=400, headers={"Cache-Control": "no-store"},
+                    )
+                idem = str(payload.get("idempotencyKey") or "").strip()[:200] or f"me-status-{secrets.token_hex(8)}"
+                saved = await self.bridge.wx.set_own_status(**status_kw, key=idem)
+                st_raw = saved.get("status") if isinstance(saved, dict) and isinstance(saved.get("status"), dict) else saved
+                return web.json_response(
+                    {
+                        "ok": True,
+                        "ticket": ticket,
+                        "statusSupported": True,
+                        "status": _serialize_own_status(st_raw),
+                    },
+                    headers={"Cache-Control": "no-store"},
+                )
+
+            if action == "clear_status":
+                cleared_res = await self.bridge.wx.clear_own_status()
+                return web.json_response(
+                    {
+                        "ok": True,
+                        "ticket": ticket,
+                        "cleared": bool(cleared_res.get("cleared", True)) if isinstance(cleared_res, dict) else True,
+                        "clearedStatusId": cleared_res.get("clearedStatusId") if isinstance(cleared_res, dict) else None,
+                        "statusSupported": True,
+                        "status": None,
+                    },
+                    headers={"Cache-Control": "no-store"},
+                )
+
+            prof, (status_supported, status_out) = await asyncio.gather(
+                self.bridge.wx.own_profile(refresh=refresh),
+                self._fetch_own_status_safe(),
+            )
             profile_out = self._serialize_own_profile(eid, ticket, prof, signed_nav=signed_nav)
             self._prewarm_own_hero(
                 avatar_rev=profile_out["avatarRevision"],
@@ -322,7 +545,13 @@ class MeWebMixin:
                 cover_available=profile_out["coverAvailable"],
             )
             return web.json_response(
-                {"ok": True, "ticket": ticket, "profile": profile_out},
+                {
+                    "ok": True,
+                    "ticket": ticket,
+                    "profile": profile_out,
+                    "statusSupported": status_supported,
+                    "status": status_out,
+                },
                 headers={"Cache-Control": "no-store"},
             )
         except WeChatError as e:

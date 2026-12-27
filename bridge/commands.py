@@ -19,7 +19,6 @@ from .formatting import (
     _dead_chat,
     _esc,
     _fingerprint,
-    _is_official_account,
     _member_label,
     _member_name,
     _msg_topic,
@@ -230,6 +229,12 @@ class CommandsMixin:
         self.store.set("oa_forum_chat", str(chat_id))
         self._forum_warned_at = None
         log.info("Official-accounts forum group set to %s (was %s)", chat_id, old)
+        if self.wx_ready:
+            try:
+                for oa in await self.wx.list_all_official_accounts(limit=200, max_pages=5):
+                    self._note_official_account(oa, followed=True)
+            except Exception:
+                pass
         text = "✅ 已把当前群设为<b>公众号/服务号专用话题群</b>。每个公众号/服务号会自动在这里生成独立话题。"
         if old and old != chat_id:
             text += f"\n\n（原公众号话题群 <code>{old}</code> 的绑定已保留，改回去即可恢复。）"
@@ -352,16 +357,27 @@ class CommandsMixin:
         items: list[dict] = []
         seen: set[str] = set()
 
-        def add(raw: dict, default_kind: str | None = None) -> None:
+        def add(raw: dict, default_kind: str | None = None, *, is_oa: bool = False) -> None:
             tid = str(raw.get("id") or "").strip()
             if not tid or tid in seen or tid == "@placeholder_foldgroup":
                 return
             seen.add(tid)
-            kind = raw.get("kind") or default_kind or ("group" if is_group_id(tid) else "direct")
+            raw_kind = raw.get("kind")
+            if is_oa or raw_kind in ("subscription", "service"):
+                kind = "direct"
+                cls = {"category": "business"}
+                self._note_official_account(tid, followed=True)
+            else:
+                kind = raw_kind if raw_kind in ("group", "direct") else (
+                    default_kind or ("group" if is_group_id(tid) else "direct")
+                )
+                cls = raw.get("classification")
+                if self._is_oa(raw):
+                    cls = cls or {"category": "business"}
             name = (raw.get("displayName") or raw.get("remark") or raw.get("nickname") or tid).strip()
             items.append({
                 "id": tid, "name": name, "kind": kind, "relation": raw.get("relation"),
-                "classification": raw.get("classification"),
+                "classification": cls,
             })
 
         if not q:
@@ -384,6 +400,12 @@ class CommandsMixin:
                 add(c, "direct")
         except WeChatError as e:
             log.debug("search_contacts failed: %s", e.code)
+        try:
+            oa_page = await self.wx.official_accounts(q=q, limit=limit)
+            for oa in oa_page.get("items") or ():
+                add(oa, "direct", is_oa=True)
+        except Exception:
+            pass
         try:
             for g in await self.wx.search_groups(q, limit=limit):
                 add(g, "group")
@@ -428,7 +450,7 @@ class CommandsMixin:
                            cancel_extra: dict | None = None) -> list[list]:
         rows: list[list] = []
         for c in cands[:8]:
-            icon = "👥" if c["kind"] == "group" else ("📰" if _is_official_account(c) else "👤")
+            icon = "👥" if c["kind"] == "group" else ("📰" if self._is_oa(c) else "👤")
             linked = self._dest_for_thread(c["id"])
             if current is not None and linked == current:
                 suffix = "（当前）"
@@ -1198,7 +1220,7 @@ class CommandsMixin:
                     return await event.reply("没有找到匹配的微信联系人或群" if arg else "暂时没有获取到最近的微信会话")
                 lines = []
                 for c in cands:
-                    icon = "👥" if c["kind"] == "group" else ("📰" if _is_official_account(c) else "👤")
+                    icon = "👥" if c["kind"] == "group" else ("📰" if self._is_oa(c) else "👤")
                     item_noun = self._thread_noun(c["id"], c)
                     has_chat = self._dest_for_thread(c["id"]) is not None
                     tag = (f"（已绑{item_noun}）" if (has_chat and self.topics and item_noun == "群")
@@ -1506,7 +1528,7 @@ class CommandsMixin:
         if not self.wx_ready:
             await say("🔐 微信尚未登录，登录后再发送拍一拍。")
             return
-        if _is_official_account(thread_id) or thread_id.endswith("@weclaw") or thread_id in _PAT_SYSTEM_THREADS:
+        if self._is_oa(thread_id) or thread_id.endswith("@weclaw") or thread_id in _PAT_SYSTEM_THREADS:
             await say("⚠️ 当前会话不支持拍一拍。")
             return
 
