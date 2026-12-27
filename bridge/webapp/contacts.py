@@ -423,9 +423,10 @@ class ContactsWebMixin:
         else:
             version = str(contact.get("privacyVersion") or "")
 
+        is_clawbot = wx_id.endswith("@weclaw")
         moments_url = ""
         moments_page_url = ""
-        if relation != "non_contact":
+        if relation != "non_contact" and not is_clawbot:
             moments_url, moments_page_url = self._build_moments_urls(wx_id, signed=signed)
 
         self_id = str(getattr(self.bridge, "_self_wxid", "") or "").strip()
@@ -442,6 +443,7 @@ class ContactsWebMixin:
             and not is_group_id(wx_id)
             and wx_id not in _CARD_SYSTEM_IDS
             and not wx_id.endswith("@kefu.openim")
+            and not is_clawbot
             and not (_is_official_account(contact) or _is_official_account(wx_id))
             and cls_cat != "system"
         )
@@ -452,6 +454,7 @@ class ContactsWebMixin:
             and not is_self
             and not is_group_id(wx_id)
             and wx_id != "filehelper"
+            and not is_clawbot
             and not _is_official_account(wx_id)
         )
         has_voip = bool(self.bridge.voip_ready)
@@ -477,7 +480,7 @@ class ContactsWebMixin:
         if folded_override[0] and folded_val != folded_override[1]:
             folded_val = folded_override[1]
             fold_syncing = True
-        can_fold = bool(can_chat_settings)
+        can_fold = bool(can_chat_settings and not is_clawbot)
         starred = bool(contact.get("starred"))
         blocked = bool(contact.get("blocked"))
         marks_syncing = False
@@ -487,7 +490,7 @@ class ContactsWebMixin:
         if blocked_override[0] and blocked != blocked_override[1]:
             blocked = blocked_override[1]
             marks_syncing = True
-        can_mark = bool(relation == "friend" and version and not is_self)
+        can_mark = bool(relation == "friend" and version and not is_self and not is_clawbot)
         avatar_url = self._append_avatar_ver(
             f"{self.prefix}/contact/{quote(eid)}/avatar/{quote(wx_id, safe='')}?ticket={quote(ticket, safe='')}",
             wx_id,

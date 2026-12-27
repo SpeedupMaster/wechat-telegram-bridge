@@ -767,6 +767,9 @@ def _guess_image_media(data: bytes, stem: str) -> Media:
 
 def _msg_link(msg: dict) -> tuple[dict | None, int | None, bool]:
     """Return (link_payload, app_type, is_native_app_link) for WeChat link cards and app share texts."""
+    summary = msg.get("summary")
+    if isinstance(summary, dict) and summary.get("kind") == "template_notification":
+        return None, None, False
     t = msg.get("type")
     sub = msg.get("appMessageType")
     if (
@@ -1210,6 +1213,20 @@ MEDIA_REASONS = {
     "group_pin_uncertain": "群置顶操作未收到微信确认，请重试",
     "group_pin_unsupported_message": "该消息类型暂不支持群置顶",
     "group_pins_unavailable": "暂时无法获取群置顶列表，请稍后重试",
+    # agent-wechat v4.17.0 - v4.18.0: Official Accounts, 24h text status, media storage safety & ClawBot chats
+    "account_runtime_stopped": "微信账号运行实例已停止，请稍后重试",
+    "article_item_not_found": "未找到该图文推送中的对应次条文章",
+    "clawbot_send_unsupported": "微信 ClawBot 会话仅支持单条发送文本、图片、普通视频、语音和 25 MB 以内文件（不支持引用、相册合集、合并转发、原画视频、贴纸、位置或名片）",
+    "invalid_official_account": "公众号标识或参数无效",
+    "invalid_text_status": "个人状态内容、图标或可见范围参数无效",
+    "media_storage_unsafe": "微信本地媒体缓存目录权限不安全（存在软链接或非本机目录），请检查数据目录",
+    "official_account_not_found": "找不到该微信公众号",
+    "official_account_reply_invalid": "微信公众号响应解析失败",
+    "official_account_target_invalid": "公众号关注凭证无效",
+    "official_account_target_stale": "公众号搜索结果已过期，请重新搜索",
+    "official_account_upstream_rejected": "微信拒绝了此次公众号操作",
+    "text_status_rejected": "微信拒绝了此次个人状态设置",
+    "text_status_uncertain": "个人状态提交未收到明确回执，请先刷新确认避免重复发布",
 }
 
 WX_TYPE_NAMES = {
@@ -1255,6 +1272,11 @@ APP_TYPE_NAMES = {
 def _is_openim(wx_id: str | None) -> bool:
     """True for WeCom contacts (`…@openim`) and WeCom customer service (`…@kefu.openim`)."""
     return bool(wx_id) and wx_id.rsplit("@", 1)[-1].endswith("openim")
+
+
+def _is_clawbot(wx_id: str | None) -> bool:
+    """True for WeChat ClawBot chats (`…@weclaw`, agent-wechat >= 4.18.0)."""
+    return bool(wx_id) and wx_id.endswith("@weclaw")
 
 
 def _media_failure_text(msg: dict, reason: str) -> str:
@@ -2384,7 +2406,103 @@ def _transfer_status_label(status: str, *, outgoing: bool = False) -> str:
     return ""
 
 
-def format_wx_summary(summary: object, *, direction: str | None = None, resolve_name=None) -> str:
+def _extract_oa_article_items(summary: dict) -> list[dict]:
+    raw_items = summary.get("items") if isinstance(summary.get("items"), list) else []
+    out: list[dict] = []
+    for pos, raw in enumerate(raw_items):
+        if not isinstance(raw, dict):
+            continue
+        title = _clean_summary_str(raw.get("title"))
+        digest = _clean_summary_str(raw.get("digest"))
+        raw_url = str(raw.get("url") or "").strip()
+        url = raw_url if raw_url.startswith(("http://", "https://")) else ""
+        if not (title or digest or url):
+            continue
+        raw_idx = raw.get("index")
+        idx = raw_idx if (isinstance(raw_idx, int) and not isinstance(raw_idx, bool) and raw_idx >= 0) else pos
+        out.append({"index": idx, "title": title, "digest": digest, "url": url})
+    return out
+
+
+def format_oa_secondary_articles(summary: object, *, wrap_url=None) -> str:
+    """Render secondary items (`1..N-1`) of a multi-article Official Account push below the cover card."""
+    if not isinstance(summary, dict) or summary.get("kind") != "official_account_articles":
+        return ""
+    items = _extract_oa_article_items(summary)
+    if len(items) <= 1:
+        return ""
+    raw_total = summary.get("totalCount")
+    total = (
+        raw_total
+        if (isinstance(raw_total, int) and not isinstance(raw_total, bool) and raw_total > len(items))
+        else len(items)
+    )
+    lines = [f"📰 <b>本期同推（共 {total} 篇）</b>"]
+    for pos, it in enumerate(items[1:], start=2):
+        title = it["title"] or it["digest"] or "阅读文章"
+        url = it["url"]
+        if url:
+            href = (wrap_url(url) if callable(wrap_url) else None) or url
+            lines.append(f'{pos}. <a href="{_esc(href)}">{_fmt_wx_text(title)}</a>')
+        else:
+            lines.append(f"{pos}. {_fmt_wx_text(title)}")
+    if total > len(items):
+        lines.append(f"<i>（还有 {total - len(items)} 篇未展开）</i>")
+    return "\n".join(lines)
+
+
+def format_due_reminder_footer(
+    reminder: object,
+    *,
+    summary: object = None,
+    resolve_name=None,
+    jump_url: str = "",
+    inline_jump: bool = False,
+) -> str:
+    """Format target chat / schedule metadata from `NativeMessage.reminder` (agent-wechat >= 4.17.0 #1520)."""
+    if not isinstance(reminder, dict):
+        return ""
+    tid = _clean_summary_str(reminder.get("threadId"))
+    tname = _clean_summary_str(reminder.get("threadName"))
+    if not tname and tid and callable(resolve_name):
+        cand = _clean_summary_str(resolve_name(tid))
+        if cand and cand != tid:
+            tname = cand
+    chat_label = tname or tid
+    sched = _clean_summary_str(reminder.get("scheduledTime"))
+    rem_text = _clean_summary_str(reminder.get("text"))
+
+    shown_parts: list[str] = []
+    if isinstance(summary, dict):
+        for k in ("title", "subtitle", "accountName"):
+            if v := _clean_summary_str(summary.get(k)):
+                shown_parts.append(v)
+        for f in (summary.get("fields") or []):
+            if isinstance(f, dict):
+                if fv := _clean_summary_str(f.get("value")):
+                    shown_parts.append(fv)
+    shown_blob = "\n".join(shown_parts)
+
+    lines: list[str] = []
+    if chat_label and chat_label not in shown_blob:
+        lines.append(f"⏰ 提醒会话：<b>{_fmt_wx_text(chat_label)}</b>")
+    if sched and sched not in shown_blob:
+        lines.append(f"提醒时间：{_esc(sched)}")
+    if rem_text and rem_text not in shown_blob:
+        lines.append(f"提醒内容：{_fmt_wx_text(rem_text)}")
+    if inline_jump and jump_url.startswith(("http://", "https://")):
+        lines.append(f'<a href="{_esc(jump_url)}"><b>⏰ 定位原消息</b></a>')
+    return "\n".join(lines)
+
+
+def format_wx_summary(
+    summary: object,
+    *,
+    direction: str | None = None,
+    resolve_name=None,
+    inline_url: bool = True,
+    wrap_url=None,
+) -> str:
     """Render an agent-wechat >= 3.4.0 structured `MessageSummary` into localized Telegram HTML.
 
     Returns "" when `summary` is absent or carries an unknown future `kind` so callers fall back cleanly.
@@ -2583,6 +2701,83 @@ def format_wx_summary(summary: object, *, direction: str | None = None, resolve_
             sentence = f"{sentence}{suffix}" if suffix.startswith("的") else f"{sentence} {suffix}"
         return f"<i>{_esc(replace_wx_emojis(sentence))}</i>"
 
+    if kind == "template_notification":
+        title = _clean_summary_str(summary.get("title"))
+        subtitle = _clean_summary_str(summary.get("subtitle"))
+        account_name = _clean_summary_str(summary.get("accountName"))
+        raw_url = str(summary.get("url") or "").strip()
+        url = raw_url if raw_url.startswith(("http://", "https://")) else ""
+        raw_fields = summary.get("fields") if isinstance(summary.get("fields"), list) else []
+        field_lines: list[str] = []
+        for f in raw_fields:
+            if not isinstance(f, dict):
+                continue
+            flabel = _clean_summary_str(f.get("label"))
+            fval = _clean_summary_str(f.get("value"))
+            if flabel and fval:
+                field_lines.append(f"{_fmt_wx_text(flabel)}：{_fmt_wx_text(fval)}")
+            elif fval or flabel:
+                field_lines.append(_fmt_wx_text(fval or flabel))
+        if not (title or subtitle or account_name or field_lines or url):
+            return ""
+        lines = []
+        if account_name:
+            lines.append(f"🔔 <b>服务通知 · {_fmt_wx_text(account_name)}</b>")
+            if title and title != account_name:
+                lines.append(f"<b>{_fmt_wx_text(title)}</b>")
+        else:
+            lines.append(f"🔔 <b>{_fmt_wx_text(title) if title else '服务通知'}</b>")
+        if subtitle and subtitle not in (title, account_name):
+            lines.append(_fmt_wx_text(subtitle))
+        if field_lines:
+            lines.append("<blockquote>" + "\n".join(field_lines) + "</blockquote>")
+        if inline_url and url:
+            href = (wrap_url(url) if callable(wrap_url) else None) or url
+            lines.append(f'<a href="{_esc(href)}"><b>🔗 查看详情</b></a>')
+        return "\n".join(lines)
+
+    if kind == "official_account_articles":
+        account_name = _clean_summary_str(summary.get("accountName"))
+        items = _extract_oa_article_items(summary)
+        if not items:
+            return ""
+        raw_total = summary.get("totalCount")
+        total = (
+            raw_total
+            if (isinstance(raw_total, int) and not isinstance(raw_total, bool) and raw_total > len(items))
+            else len(items)
+        )
+        head = f"📰 <b>{_fmt_wx_text(account_name) if account_name else '公众号图文'}</b>"
+        if total > 1:
+            head += f"（共 {total} 篇）"
+        lines = [head]
+        if len(items) == 1:
+            it0 = items[0]
+            t0 = it0["title"] or it0["digest"] or "阅读文章"
+            u0 = it0["url"]
+            if inline_url and u0:
+                href0 = (wrap_url(u0) if callable(wrap_url) else None) or u0
+                lines.append(f'<a href="{_esc(href0)}"><b>{_fmt_wx_text(t0)}</b></a>')
+            else:
+                lines.append(f"<b>{_fmt_wx_text(t0)}</b>")
+            if it0["digest"] and it0["digest"] != it0["title"]:
+                lines.append(_fmt_wx_text(it0["digest"]))
+        else:
+            for pos, it in enumerate(items, start=1):
+                ti = it["title"] or it["digest"] or "阅读文章"
+                ui = it["url"]
+                title_html = f"<b>{_fmt_wx_text(ti)}</b>" if pos == 1 else _fmt_wx_text(ti)
+                if inline_url and ui:
+                    href_i = (wrap_url(ui) if callable(wrap_url) else None) or ui
+                    lines.append(f'{pos}. <a href="{_esc(href_i)}">{title_html}</a>')
+                else:
+                    lines.append(f"{pos}. {title_html}")
+                if pos == 1 and it["digest"] and it["digest"] != it["title"]:
+                    lines.append(f"   {_fmt_wx_text(it['digest'])}")
+            if total > len(items):
+                lines.append(f"<i>（还有 {total - len(items)} 篇未展开）</i>")
+        return "\n".join(lines)
+
     return ""
 
 
@@ -2685,6 +2880,34 @@ def format_summary_quote(summary: object, *, direction: str | None = None) -> st
     if kind == "pat":
         return _bracket("拍一拍", _clean_summary_str(summary.get("suffix")))
 
+    if kind == "template_notification":
+        title = _clean_summary_str(summary.get("title")) or _clean_summary_str(summary.get("subtitle"))
+        account_name = _clean_summary_str(summary.get("accountName"))
+        if not title:
+            for f in (summary.get("fields") or []):
+                if isinstance(f, dict) and (fv := _clean_summary_str(f.get("value"))):
+                    title = fv
+                    break
+        detail = " · ".join(p for p in (account_name, title if title != account_name else "") if p)
+        return _bracket("服务通知", detail)
+
+    if kind == "official_account_articles":
+        items = _extract_oa_article_items(summary)
+        lead = (items[0]["title"] or items[0]["digest"]) if items else ""
+        raw_total = summary.get("totalCount")
+        total = (
+            raw_total
+            if (isinstance(raw_total, int) and not isinstance(raw_total, bool) and raw_total > len(items))
+            else len(items)
+        )
+        if total > 1 and lead:
+            detail = f"{lead}（共 {total} 篇）"
+        elif total > 1:
+            detail = f"共 {total} 篇"
+        else:
+            detail = lead or _clean_summary_str(summary.get("accountName"))
+        return _bracket("公众号图文", detail)
+
     return ""
 
 
@@ -2756,12 +2979,43 @@ def parse_wx_system_text(raw: str | None, *, resolve_name=None) -> str:
     return text
 
 
-def format_wx_body(msg: dict, *, resolve_name=None, has_video: bool = False) -> str:
+def format_wx_security_notice(security: object) -> str:
+    """Format an actionable risk banner from `NativeMessage.security` (agent-wechat >= 4.17.0 #1545).
+
+    Returns '' for benign display hints (`foldReduce`, `blockRange`) or cleared zero/blank checks so
+    ordinary shared links never trigger redundant message edits or noisy warnings.
+    """
+    if not isinstance(security, dict):
+        return ""
+    raw_flag = security.get("riskFileFlag")
+    has_risk_flag = isinstance(raw_flag, int) and not isinstance(raw_flag, bool) and raw_flag != 0
+    raw_url = str(security.get("riskWarningUrl") or "").strip()
+    warn_url = raw_url if raw_url.startswith(("http://", "https://")) else ""
+    has_warn_text = bool(raw_url)
+    if not (has_risk_flag or has_warn_text):
+        return ""
+    if has_risk_flag:
+        head = "⚠️ <b>微信安全提示：该文件被微信标记为存在风险，请谨慎打开</b>"
+    else:
+        head = "⚠️ <b>微信安全提示：该消息可能存在安全风险，请谨慎访问</b>"
+    if warn_url:
+        return f'{head}（<a href="{_esc(warn_url)}">查看详情</a>）'
+    return head
+
+
+def format_wx_body(
+    msg: dict,
+    *,
+    resolve_name=None,
+    has_video: bool = False,
+    inline_url: bool = True,
+    wrap_url=None,
+) -> str:
     t, body = msg.get("type"), msg.get("body") or ""
     if t == TEXT:
         if link := cards.extract_text_link(body):
             note = f"{_fmt_wx_text(link['note'])}\n" if link.get("note") else ""
-            return note + _link_body(link, inline_url=True)
+            return note + _link_body(link, inline_url=inline_url)
         if body.strip():
             return _fmt_wx_text(body)
         return "<i>[空白消息]</i>" if body else ""
@@ -2770,6 +3024,7 @@ def format_wx_body(msg: dict, *, resolve_name=None, has_video: bool = False) -> 
             return f"<i>{_esc(replace_wx_emojis(rendered))}</i>"
         if summary_html := format_wx_summary(
             msg.get("summary"), direction=msg.get("direction"), resolve_name=resolve_name,
+            inline_url=inline_url, wrap_url=wrap_url,
         ):
             return summary_html
         return ""
@@ -2778,6 +3033,7 @@ def format_wx_body(msg: dict, *, resolve_name=None, has_video: bool = False) -> 
             return f"<i>{_esc(replace_wx_emojis(pat_text))}</i>"
         if summary_html := format_wx_summary(
             msg.get("summary"), direction=msg.get("direction"), resolve_name=resolve_name,
+            inline_url=inline_url, wrap_url=wrap_url,
         ):
             return summary_html
         return "<i>[拍一拍]</i>"
@@ -2787,6 +3043,28 @@ def format_wx_body(msg: dict, *, resolve_name=None, has_video: bool = False) -> 
     if is_sticker_message(msg):
         return "[表情]"
     sub = msg.get("appMessageType")
+    summary = msg.get("summary")
+    if isinstance(summary, dict) and summary.get("kind") == "template_notification":
+        tmpl_html = format_wx_summary(
+            summary, direction=msg.get("direction"), resolve_name=resolve_name,
+            inline_url=inline_url, wrap_url=wrap_url,
+        )
+        rem_html = format_due_reminder_footer(
+            msg.get("reminder"), summary=summary, resolve_name=resolve_name,
+        )
+        combined = "\n".join(p for p in (tmpl_html, rem_html) if p)
+        if combined:
+            return combined
+    if (
+        isinstance(summary, dict)
+        and summary.get("kind") == "official_account_articles"
+        and len(_extract_oa_article_items(summary)) >= 2
+    ):
+        if oa_html := format_wx_summary(
+            summary, direction=msg.get("direction"), resolve_name=resolve_name,
+            inline_url=inline_url, wrap_url=wrap_url,
+        ):
+            return oa_html
     if t == APP and sub == APP_CHANNELS:
         return _channels_body(msg.get("link"), body, has_video=has_video)
     if (
@@ -2794,16 +3072,16 @@ def format_wx_body(msg: dict, *, resolve_name=None, has_video: bool = False) -> 
         and sub not in (APP_CHANNELS_CARD, APP_GROUP_NOTE, APP_PAT, APP_SHARED_STICKER)
         and (link := msg.get("link"))
     ):
-        return _link_body(link, sub, inline_url=True)
+        return _link_body(link, sub, inline_url=inline_url)
     if t == APP and sub == APP_QUOTE and (link := cards.extract_text_link(body)):
         note = f"{_fmt_wx_text(link['note'])}\n" if link.get("note") else ""
-        return note + _link_body(link, inline_url=True)
+        return note + _link_body(link, inline_url=inline_url)
     if t == APP and sub in (APP_FORWARDED, APP_BIG_XML):
         parsed = parse_chat_history(msg)
         return "\n".join(format_chat_history_chunks(parsed))
-    summary = msg.get("summary")
     if summary_html := format_wx_summary(
         summary, direction=msg.get("direction"), resolve_name=resolve_name,
+        inline_url=inline_url, wrap_url=wrap_url,
     ):
         return summary_html
     if (isinstance(summary, dict) and summary.get("kind") == "group_note") or (t == APP and sub == APP_GROUP_NOTE):

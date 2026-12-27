@@ -48,6 +48,7 @@ from .wechat import (
     VIDEO,
     Media,
     WeChatError,
+    is_clawbot_id,
 )
 
 log = logging.getLogger("media_groups")
@@ -457,7 +458,8 @@ class MediaGroupsMixin:
 
         first_msg = items[0]["msg"]
         key = f"tg-batch-{chat_id}-{first_msg.id}-{len(items)}"
-        quote_ref = await self._resolve_album_quote_ref(chat_id, thread_id, items)
+        is_clawbot = is_clawbot_id(thread_id)
+        quote_ref = None if is_clawbot else await self._resolve_album_quote_ref(chat_id, thread_id, items)
         self._clear_wx_typing_on_send(thread_id, is_text=False)
         self.pending_sends[thread_id] += 1
         downloaded: list[tuple[dict, str, Media]] = []
@@ -465,7 +467,7 @@ class MediaGroupsMixin:
         try:
             for entry in items:
                 m = entry["msg"]
-                kind, media = await self._tg_media(m)
+                kind, media = await self._tg_media(m, thread_id=thread_id)
                 if kind is None or not isinstance(media, Media):
                     await self._report(
                         chat_id,
@@ -481,7 +483,7 @@ class MediaGroupsMixin:
                 return
 
             all_batchable = all(k in ("image", "video") for _, k, _ in downloaded)
-            use_batch = len(downloaded) >= MEDIA_BATCH_MIN_ITEMS and all_batchable
+            use_batch = len(downloaded) >= MEDIA_BATCH_MIN_ITEMS and all_batchable and not is_clawbot
             any_ok = False
             quote_handled = False
             if use_batch:

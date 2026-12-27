@@ -63,6 +63,8 @@ from .wechat import (
     _parse_msg_ts,
     can_combine_message,
     can_forward_message,
+    can_forward_to_clawbot,
+    is_clawbot_id,
     is_group_id,
     is_sticker_message,
 )
@@ -80,6 +82,7 @@ _FALLBACK_FORWARD_CODES = frozenset({
     "unsupported_forward_message_type",
     "forward_unsupported_message_type",
     "unsupported_combine_message_type",
+    "clawbot_send_unsupported",
 })
 
 
@@ -1060,10 +1063,11 @@ class ForwardsMixin:
 
             is_grp = is_group_id(tid)
             prepared: list[tuple[dict, int, bool, str, str, str]] = []
+            is_clawbot_dest = is_clawbot_id(dest_thread_id)
             for m in thread_msgs:
                 if not isinstance(m, dict) or not str(m.get("id") or "").strip():
                     continue
-                if not can_forward_message(m):
+                if not (can_forward_to_clawbot(m) if is_clawbot_dest else can_forward_message(m)):
                     continue
                 mts = _parse_msg_ts(m.get("createdAt") or m.get("sentAt") or m.get("timestamp") or m.get("createTime"))
                 if mts <= 0:
@@ -1225,7 +1229,12 @@ class ForwardsMixin:
                 except WeChatError as e:
                     wx_fetch_err = e.code
                     wx_msg_obj = None
-            if not wx_msg_obj or not can_forward_message(wx_msg_obj):
+            can_fwd = (
+                can_forward_to_clawbot(wx_msg_obj)
+                if is_clawbot_id(dest_thread_id)
+                else can_forward_message(wx_msg_obj)
+            )
+            if not wx_msg_obj or not can_fwd:
                 reason = (
                     "wx_mid_unresolved"
                     if not wx_mid
@@ -1315,7 +1324,7 @@ class ForwardsMixin:
         entries = entries[:FWD_MAX_ITEMS]
         tg_items = [it for e in entries for it in e["tg_items"]]
         msg_ids = [str(e["wx_msg"]["id"]) for e in entries]
-        combinable = all(can_combine_message(e["wx_msg"]) for e in entries)
+        combinable = (not is_clawbot_id(dest_id)) and all(can_combine_message(e["wx_msg"]) for e in entries)
         mode = "combine" if (len(entries) >= 2 and combinable) else "separate"
         is_single_history_card = (
             mode == "separate"

@@ -63,9 +63,10 @@ class LabelsMixin:
     ) -> tuple[str, list | None]:
         if is_group_id(wx_id):
             return "👥 微信群不支持联系人标签。", None
-        if _is_openim(wx_id):
+        if _is_openim(wx_id) or wx_id.endswith("@weclaw"):
             buttons = [[Button.inline("↩️ 返回资料卡", self._make_ui_token({"action": "ct_refresh", "wx_id": wx_id}))]]
-            return f"⚠️ {_esc(friendly('wecom_labels_unsupported'))}。", buttons
+            msg_txt = "ClawBot 联系人不支持设置标签" if wx_id.endswith("@weclaw") else friendly("wecom_labels_unsupported")
+            return f"⚠️ {_esc(msg_txt)}。", buttons
         contact = await self.wx.contact(wx_id)
         name = contact.get("displayName") or contact.get("remark") or contact.get("nickname") or wx_id
         relation = contact.get("relation")
@@ -166,6 +167,7 @@ class LabelsMixin:
         buttons.append(save_row)
         buttons.append([Button.inline("🔄 刷新标签", tok("lb_pick_refresh")), back_btn])
         return "\n".join(lines), buttons
+
 
     # --- UI callbacks (`lb_*`) ----------------------------------------------------
     async def on_label_ui(self, event, payload: dict) -> None:

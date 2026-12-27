@@ -1406,6 +1406,8 @@ class CallsMixin:
         conf = is_group_id(thread_id)
         if thread_id == "filehelper" or thread_id.startswith("gh_"):
             return "文件传输助手和公众号不能接听微信电话。"
+        if thread_id.endswith("@weclaw"):
+            return "微信 ClawBot 不能接听微信电话。"
         if not self.voip_ready:
             return ("尚未绑定原生 VoIP 话务小号（<code>/voip</code>），无法在 Telegram 打微信电话。"
                     "请先私聊机器人发送 <code>/voip</code> 完成登录。")
