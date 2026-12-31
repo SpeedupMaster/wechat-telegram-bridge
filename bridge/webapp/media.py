@@ -14,6 +14,7 @@ from aiohttp import web
 import httpx
 
 from ..formatting import _avatar_photo
+from ..pacing import AsyncPacer
 from ..wechat import WeChatError, is_group_id, is_wecom_group_id
 
 log = logging.getLogger(__name__)
@@ -26,6 +27,7 @@ _AVATAR_CACHE_TTL = 600.0
 _OWN_AVATAR_CACHE_TTL = 3600.0
 _AVATAR_NEGATIVE_MAX = 10000
 _AVATAR_NEGATIVE_TTL = 600.0
+_AVATAR_UPSTREAM_FAIL_TTL = 180.0
 _AVATAR_MAX_CACHE_ONLY_INFLIGHT = 8
 _AVATAR_OPENIM_BUDGET = 12.0
 _AVATAR_OPENIM_ATTEMPT_WAIT = 5.0
@@ -382,6 +384,9 @@ class WebAvatarMixin:
                 self._avatar_missing.popitem(last=False)
             return
         self._avatar_missing.pop(uid, None)
+        upstream_missing = getattr(self, "_avatar_upstream_missing", None)
+        if upstream_missing is not None:
+            upstream_missing.pop(uid, None)
         self._pop_avatar_cache(uid)
         raw_len = len(result[0])
         if raw_len > _AVATAR_CACHE_ITEM_MAX_BYTES:
@@ -471,6 +476,9 @@ class WebAvatarMixin:
         if owner != self._avatar_owner:
             self._clear_avatar_cache()
             self._avatar_missing.clear()
+            upstream_missing = getattr(self, "_avatar_upstream_missing", None)
+            if upstream_missing is not None:
+                upstream_missing.clear()
             missing_openim = getattr(self, "_openim_rooms_missing", None)
             if missing_openim is not None:
                 missing_openim.clear()
@@ -485,6 +493,9 @@ class WebAvatarMixin:
                 self._pop_avatar_cache(uid)
 
             if cache_only and now < self._avatar_missing.get(uid, 0.0):
+                return None
+            upstream_missing = getattr(self, "_avatar_upstream_missing", None)
+            if not cache_only and upstream_missing is not None and now < upstream_missing.get(uid, 0.0):
                 return None
 
         eff_cache_only = False if force_refresh else cache_only
@@ -539,17 +550,43 @@ class WebAvatarMixin:
         tried_rooms: set[str] = set()
         budget_deadline = time.monotonic() + _AVATAR_OPENIM_BUDGET
 
+        async def _paced_fetch_avatar(
+            target_uid: str,
+            *,
+            wait: float,
+            retry_delays: tuple[float, ...],
+            room_id: str | None = None,
+        ) -> tuple[bytes | None, str]:
+            pacer = getattr(self, "_avatar_refresh_pacer", None) if force_refresh else getattr(self, "_avatar_upstream_pacer", None)
+            if pacer is None:
+                pacer = AsyncPacer(0.35, 0.8, concurrency=1) if force_refresh else AsyncPacer(0.2, 0.5, concurrency=2)
+                if force_refresh:
+                    self._avatar_refresh_pacer = pacer
+                else:
+                    self._avatar_upstream_pacer = pacer
+            async with pacer.slot(wx=self.bridge.wx):
+                if room_id:
+                    return await self.bridge.wx.fetch_avatar(
+                        target_uid, wait=wait, retry_delays=retry_delays, room_id=room_id, force_refresh=force_refresh,
+                    )
+                return await self.bridge.wx.fetch_avatar(
+                    target_uid, wait=wait, retry_delays=retry_delays, force_refresh=force_refresh,
+                )
+
+        openim_attempts = 0
+        _OPENIM_MAX_UPSTREAM_ATTEMPTS = 3
+
         async def _try_fetch_openim(rid: str | None) -> tuple[bytes | None, str]:
+            nonlocal openim_attempts
+            if openim_attempts >= _OPENIM_MAX_UPSTREAM_ATTEMPTS:
+                return None, "avatar_attempt_cap_reached"
             rem = budget_deadline - time.monotonic()
             if rem <= 0.2:
                 return None, "avatar_retry_budget_exhausted"
+            openim_attempts += 1
             wait_s = min(_AVATAR_OPENIM_ATTEMPT_WAIT, rem)
-            if rid:
-                return await self.bridge.wx.fetch_avatar(
-                    uid, wait=wait_s, retry_delays=(0.3, 0.7), room_id=rid, force_refresh=force_refresh,
-                )
-            return await self.bridge.wx.fetch_avatar(
-                uid, wait=wait_s, retry_delays=(0.3, 0.7), force_refresh=force_refresh,
+            return await _paced_fetch_avatar(
+                uid, wait=wait_s, retry_delays=(0.3, 0.7), room_id=rid,
             )
 
         slot_sem = getattr(self, "_avatar_refresh_slots", self._avatar_slots) if force_refresh else self._avatar_slots
@@ -594,7 +631,7 @@ class WebAvatarMixin:
                                     break
 
                     if candidates:
-                        for rid in candidates[:2]:
+                        for rid in candidates[:1]:
                             tried_rooms.add(rid)
                             raw, last_why = await _try_fetch_openim(rid)
                             if raw:
@@ -605,9 +642,8 @@ class WebAvatarMixin:
                     else:
                         raw, last_why = await _try_fetch_openim(None)
                 else:
-                    raw, last_why = await self.bridge.wx.fetch_avatar(
+                    raw, last_why = await _paced_fetch_avatar(
                         uid, wait=_AVATAR_DEFAULT_WAIT, retry_delays=(0.4, 0.8, 1.5),
-                        force_refresh=force_refresh,
                     )
 
         # OpenIM room discovery runs OUTSIDE `_avatar_slots` so missing WeCom avatars never starve global avatars.
@@ -615,6 +651,7 @@ class WebAvatarMixin:
             not cache_only
             and not raw
             and uid.endswith("@openim")
+            and openim_attempts < _OPENIM_MAX_UPSTREAM_ATTEMPTS
             and getattr(self.bridge, "wx_ready", True)
             and time.monotonic() < budget_deadline
         ):
@@ -629,6 +666,18 @@ class WebAvatarMixin:
                             break
 
         if not raw:
+            if (
+                not cache_only
+                and not force_refresh
+                and last_why
+                and last_why != "avatar_retry_budget_exhausted"
+            ):
+                upstream_missing = getattr(self, "_avatar_upstream_missing", None)
+                if upstream_missing is not None:
+                    upstream_missing[uid] = time.monotonic() + _AVATAR_UPSTREAM_FAIL_TTL
+                    upstream_missing.move_to_end(uid)
+                    while len(upstream_missing) > _AVATAR_NEGATIVE_MAX:
+                        upstream_missing.popitem(last=False)
             if last_why:
                 log.info("History avatar unavailable for %s: %s", uid, last_why)
             return None

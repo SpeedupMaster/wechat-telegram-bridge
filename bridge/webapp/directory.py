@@ -19,6 +19,7 @@ from ..emojis import replace_wx_emojis
 from ..formatting import _is_official_account, _is_openim
 from ..groups import NAME_MAX_BYTES, PICK_MAX, _SYSTEM_IDS, _api_error, op_outcome
 from ..labels import validate_label_name
+from ..pacing import RISK_OR_RATE_LIMIT_CODES, is_risk_or_rate_limit_error, pace_sleep
 from ..wechat import OP_OK, WeChatError, is_group_id, is_wecom_group_id
 from .auth import (
     DIRECTORY_PREFIX,
@@ -72,7 +73,7 @@ _DIRECTORY_CACHE_SOFT_TTL = 60.0
 _DIRECTORY_TICKET_BUCKET_SECS = 600
 _DIRECTORY_TICKET_MIN_REMAIN = 600.0
 _DIR_AVATAR_REFRESH_WINDOW = 120.0
-_DIR_AVATAR_REFRESH_MAX = 80
+_DIR_AVATAR_REFRESH_MAX = 20
 _DIRECTORY_DISK_KEY = "directory:v1"
 _DIRECTORY_DISK_FRESH_TTL = 120.0
 _DIRECTORY_DISK_STALE_TTL = 7 * 24 * 3600.0
@@ -2468,51 +2469,82 @@ class DirectoryWebMixin:
                 if len(ops_list) > _LABEL_BATCH_MAX:
                     return web.json_response({"error": f"单次最多调整 {_LABEL_BATCH_MAX} 位好友的标签"}, status=400)
 
-                sem = asyncio.Semaphore(4)
-
-                async def _apply_label_member(uid: str, want_in: bool) -> bool:
+                ok_cnt = 0
+                fail_cnt = 0
+                skipped_cnt = 0
+                aborted_risk = False
+                applied_mutations = 0
+                for uid, want_in in ops_list:
                     if is_group_id(uid) or _is_openim(uid):
-                        return False
-                    async with sem:
-                        try:
-                            c = await self.bridge.wx.contact(uid)
-                            for attempt in range(2):
-                                ver = str(c.get("privacyVersion") or "")
-                                if not ver:
-                                    return False
-                                cur = _extract_label_ids(c)
-                                if want_in and lid not in cur:
-                                    desired = [*cur, lid]
-                                elif not want_in and lid in cur:
-                                    desired = [x for x in cur if x != lid]
+                        fail_cnt += 1
+                        continue
+                    if applied_mutations > 0:
+                        await pace_sleep(0.35, 0.85, wx=self.bridge.wx)
+                    succeeded = False
+                    try:
+                        c = await self.bridge.wx.contact(uid)
+                        for attempt in range(2):
+                            ver = str(c.get("privacyVersion") or "")
+                            if not ver:
+                                break
+                            cur = _extract_label_ids(c)
+                            if want_in and lid not in cur:
+                                desired = [*cur, lid]
+                            elif not want_in and lid in cur:
+                                desired = [x for x in cur if x != lid]
+                            else:
+                                succeeded = True
+                                break
+                            try:
+                                applied_mutations += 1
+                                op = await self.bridge.wx.set_contact_labels(
+                                    uid, desired, ver, f"dir-lb-{secrets.token_hex(6)}",
+                                )
+                                if op.get("state") in OP_OK:
+                                    succeeded = True
                                 else:
-                                    return True
-                                try:
-                                    op = await self.bridge.wx.set_contact_labels(
-                                        uid, desired, ver, f"dir-lb-{secrets.token_hex(6)}",
-                                    )
-                                    return op.get("state") in OP_OK
-                                except WeChatError as e:
-                                    if e.code == "stale_contact_privacy" and attempt == 0:
-                                        c = await self.bridge.wx.contact(uid)
-                                        continue
-                                    return False
-                        except WeChatError:
-                            return False
-                    return False
-
-                results = await asyncio.gather(*(_apply_label_member(uid, want_in) for uid, want_in in ops_list))
-                ok_cnt = sum(1 for ok in results if ok)
-                fail_cnt = len(results) - ok_cnt
+                                    op_res = op.get("result") if isinstance(op.get("result"), dict) else {}
+                                    op_err = op.get("error") if isinstance(op.get("error"), dict) else {}
+                                    op_code = str(op_res.get("code") or op_err.get("code") or op.get("reason") or "").strip().lower()
+                                    if op_code in RISK_OR_RATE_LIMIT_CODES:
+                                        aborted_risk = True
+                                break
+                            except WeChatError as e:
+                                if is_risk_or_rate_limit_error(e):
+                                    aborted_risk = True
+                                    break
+                                if e.code == "stale_contact_privacy" and attempt == 0:
+                                    c = await self.bridge.wx.contact(uid)
+                                    continue
+                                break
+                    except WeChatError as e:
+                        if is_risk_or_rate_limit_error(e):
+                            aborted_risk = True
+                    if succeeded:
+                        ok_cnt += 1
+                    else:
+                        fail_cnt += 1
+                    if aborted_risk:
+                        skipped_cnt = max(0, len(ops_list) - (ok_cnt + fail_cnt))
+                        fail_cnt += skipped_cnt
+                        log.warning(
+                            "Aborted label_set_members batch early on rate-limit/risk error after %d ok",
+                            ok_cnt,
+                        )
+                        break
 
                 for uid, _ in ops_list:
                     self.invalidate_contact(uid)
                 self.invalidate_directory()
                 state = await self._build_directory_state(eid, ticket, force=True)
-                msg = (
-                    f"已更新 {ok_cnt} 位好友的标签（{fail_cnt} 位未能修改）"
-                    if fail_cnt else f"已更新 {ok_cnt} 位好友的标签"
-                )
+                if aborted_risk:
+                    tail = f"已跳过剩余 {skipped_cnt} 位" if skipped_cnt else "已中止批量操作"
+                    msg = f"已更新 {ok_cnt} 位好友的标签（{fail_cnt} 位未完成），因触发限流或登录态异常，{tail}"
+                else:
+                    msg = (
+                        f"已更新 {ok_cnt} 位好友的标签（{fail_cnt} 位未能修改）"
+                        if fail_cnt else f"已更新 {ok_cnt} 位好友的标签"
+                    )
                 return await self._directory_json_response(request, {"ticket": ticket, **state, "message": msg})
 
             if action == "sync_contacts":

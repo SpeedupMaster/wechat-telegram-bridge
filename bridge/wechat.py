@@ -9,6 +9,7 @@ import json
 import logging
 import math
 import os
+import random
 import re
 import shutil
 import struct
@@ -23,6 +24,8 @@ from typing import Any, AsyncIterator, Awaitable, Callable
 from urllib.parse import quote, unquote, urlsplit
 
 import httpx
+
+from .pacing import AsyncPacer, get_pacing_scale
 
 log = logging.getLogger("wechat")
 
@@ -559,6 +562,18 @@ class WeChatClient:
         self._poll_initial_delay = max(0.0, float(poll_initial_delay))
         self._avatar_poll_interval = max(0.0, float(avatar_poll_interval))
         self._recall_timeout = max(0.0, float(recall_timeout))
+        self._pacing_scale: float = 1.0
+        self._discover_pacer = AsyncPacer(1.5, 2.5, concurrency=1)
+        self._discover_cache: OrderedDict[tuple[str, str], tuple[dict, float]] = OrderedDict()
+        self._discover_cache_ttl: float = 60.0
+        self._oa_search_pacer = AsyncPacer(1.5, 2.5, concurrency=1)
+        self._oa_search_cache: OrderedDict[str, tuple[dict, float]] = OrderedDict()
+        self._oa_search_cache_ttl: float = 60.0
+        self._media_transfer_pacer = AsyncPacer(0.15, 0.4, concurrency=2)
+        self._mark_read_cooldown: float = 3.0
+        self._mark_read_last: dict[str, float] = {}
+        self._mark_read_gen: dict[str, int] = {}
+        self._mark_read_inflight: set[str] = set()
         # trust_env=False: never route the local daemon (and its token) through a system HTTP proxy.
         # Plain http:// (e.g. loopback 127.0.0.1:6174) needs no TLS CA bundle (~1.3 MiB OpenSSL heap).
         self.http = httpx.AsyncClient(
@@ -953,13 +968,30 @@ class WeChatClient:
 
     async def search_official_account(self, query: str) -> dict:
         """Search an Official Account by exact public WeChat ID or alias (`POST /official-accounts/search`)."""
-        res = await self._req(
-            "POST",
-            self._a("official-accounts/search"),
-            json={"query": str(query).strip()},
-            timeout=_SEND_TIMEOUT,
-        )
-        return res if isinstance(res, dict) else {}
+        q = str(query).strip()
+        now = time.monotonic()
+        if self._oa_search_cache_ttl > 0 and q:
+            cached = self._oa_search_cache.get(q)
+            if cached is not None:
+                val, exp = cached
+                if now < exp:
+                    self._oa_search_cache.move_to_end(q)
+                    return dict(val)
+                self._oa_search_cache.pop(q, None)
+        async with self._oa_search_pacer.slot(wx=self):
+            res = await self._req(
+                "POST",
+                self._a("official-accounts/search"),
+                json={"query": q},
+                timeout=_SEND_TIMEOUT,
+            )
+        out = res if isinstance(res, dict) else {}
+        if out and self._oa_search_cache_ttl > 0 and q:
+            self._oa_search_cache[q] = (dict(out), time.monotonic() + self._oa_search_cache_ttl)
+            self._oa_search_cache.move_to_end(q)
+            while len(self._oa_search_cache) > 128:
+                self._oa_search_cache.popitem(last=False)
+        return out
 
     async def follow_official_account(
         self,
@@ -1025,9 +1057,23 @@ class WeChatClient:
     async def connect(self) -> dict:
         return await self._req("POST", self._a("connect"), json={})
 
-    async def start_login(self, key: str, force_qr: bool = False) -> dict:
-        body = {"strategy": "qr" if force_qr else "auto", "timeoutSeconds": 600,
-                "qrRefresh": {"mode": "auto", "maxRefreshes": 3}}
+    async def start_login(
+        self,
+        key: str,
+        force_qr: bool = False,
+        *,
+        silent: bool = False,
+        timeout_seconds: int = 600,
+    ) -> dict:
+        qr_refresh = {"mode": "manual", "maxRefreshes": 0} if silent else {"mode": "auto", "maxRefreshes": 3}
+        body: dict[str, Any] = {
+            "strategy": "qr" if force_qr else "auto",
+            "timeoutSeconds": min(900, max(15, int(timeout_seconds))),
+            "qrRefresh": qr_refresh,
+        }
+        if silent and not force_qr:
+            # Never trigger WeChat QR generation CGI during unattended silent auto-relogin.
+            body["allowQr"] = False
         return await self._req("POST", self._a("auth/login"), json=body, headers={"Idempotency-Key": key})
 
     async def operation(self, op_id: str) -> dict:
@@ -1199,6 +1245,7 @@ class WeChatClient:
 
     async def accept_contact_request(self, request_id: str, version: str, key: str,
                                      privacy: dict | None = None) -> dict:
+        self._discover_cache.clear()
         body: dict[str, Any] = {"expectedVersion": version}
         if privacy is not None:
             body["privacy"] = privacy
@@ -1208,22 +1255,43 @@ class WeChatClient:
 
     async def delete_contact_request(self, request_id: str, version: str, key: str | None = None) -> dict:
         """Delete the local request history only; nothing is rejected or cancelled on WeChat."""
+        self._discover_cache.clear()
         headers = {"Idempotency-Key": key} if key else None
         op = await self._req("DELETE", self._a(f"contact-requests/{_id(request_id)}"),
                              json={"expectedVersion": version}, headers=headers)
         return await self._wait_operation(op)
 
-    async def discover_contact(self, query: str, *, group_id: str | None = None) -> dict:
+    async def discover_contact(self, query: str, *, group_id: str | None = None, use_cache: bool = True) -> dict:
         """Look a person up on WeChat by exact WeChat ID (or WeCom `@openim` ID, optionally within a `@chatroom`).
         Returns a short-lived `recipientRef` (null when WeChat offers no way to add them), `source`,
         plus `contactId` / `request` when already known."""
+        cache_key = (str(query or "").strip(), str(group_id or "").strip())
+        now = time.monotonic()
+        if not use_cache and cache_key[0]:
+            self._discover_cache.pop(cache_key, None)
+        elif use_cache and self._discover_cache_ttl > 0 and cache_key[0]:
+            cached = self._discover_cache.get(cache_key)
+            if cached is not None:
+                val, exp = cached
+                if now < exp:
+                    self._discover_cache.move_to_end(cache_key)
+                    return dict(val)
+                self._discover_cache.pop(cache_key, None)
         body: dict[str, Any] = {"query": query}
         if group_id:
             body["groupId"] = group_id
-        return await self._req("POST", self._a("search/contacts"), json=body, timeout=_SEND_TIMEOUT)
+        async with self._discover_pacer.slot(wx=self):
+            res = await self._req("POST", self._a("search/contacts"), json=body, timeout=_SEND_TIMEOUT)
+        if use_cache and isinstance(res, dict) and self._discover_cache_ttl > 0 and cache_key[0]:
+            self._discover_cache[cache_key] = (dict(res), time.monotonic() + self._discover_cache_ttl)
+            self._discover_cache.move_to_end(cache_key)
+            while len(self._discover_cache) > 128:
+                self._discover_cache.popitem(last=False)
+        return res
 
     async def send_contact_request(self, recipient_ref: str, message: str, key: str,
                                    privacy: dict | None = None) -> dict:
+        self._discover_cache.clear()
         body: dict[str, Any] = {"recipientRef": recipient_ref, "message": message}
         if privacy is not None:
             body["privacy"] = privacy
@@ -2387,11 +2455,37 @@ class WeChatClient:
                 return data, ""
         return None, "refresh succeeded but the avatar is still not readable"
 
+    def note_incoming_message(self, thread_id: str) -> None:
+        """Reset per-thread mark_read cooldown when a new incoming message arrives."""
+        if thread_id:
+            self._mark_read_gen[thread_id] = self._mark_read_gen.get(thread_id, 0) + 1
+            self._mark_read_last.pop(thread_id, None)
+
     async def mark_read(self, thread_id: str) -> None:
-        t = await self.thread(thread_id)
-        if t.get("unreadCount") or t.get("markedUnread") or t.get("badgeCount"):
-            await self._req("POST", self._a(f"threads/{_id(thread_id)}/read-state"),
-                            json={"expectedVersion": t["readStateVersion"]})
+        now = time.monotonic()
+        if thread_id in self._mark_read_inflight:
+            return
+        if self._mark_read_cooldown > 0:
+            last = self._mark_read_last.get(thread_id)
+            if last is not None and (now - last) < self._mark_read_cooldown:
+                return
+        gen = self._mark_read_gen.get(thread_id, 0)
+        self._mark_read_inflight.add(thread_id)
+        try:
+            t = await self.thread(thread_id)
+            if t.get("unreadCount") or t.get("markedUnread") or t.get("badgeCount"):
+                await self._req("POST", self._a(f"threads/{_id(thread_id)}/read-state"),
+                                json={"expectedVersion": t["readStateVersion"]})
+        finally:
+            self._mark_read_inflight.discard(thread_id)
+        # Only arm cooldown if no new incoming message arrived while mark_read was in flight.
+        if self._mark_read_gen.get(thread_id, 0) == gen:
+            self._mark_read_last[thread_id] = time.monotonic()
+            if len(self._mark_read_last) > 512:
+                cutoff = time.monotonic() - max(self._mark_read_cooldown, 30.0)
+                for k in [tid for tid, ts in list(self._mark_read_last.items()) if ts < cutoff]:
+                    self._mark_read_last.pop(k, None)
+                    self._mark_read_gen.pop(k, None)
 
     # --- events -------------------------------------------------------------
     async def latest_cursor(self) -> str:
@@ -2852,15 +2946,22 @@ class WeChatClient:
 
     # --- receiving media ----------------------------------------------------
     async def _start_media_transfer_at(self, path: str, label: str, payload: dict[str, Any]) -> dict:
-        """Start a media transfer job at `path`, retrying transient 503 media_queue_full responses."""
+        """Start a media transfer job at `path`, pacing bursts and retrying 503 media_queue_full with jitter."""
         delays = self._read_retry_delays
         for attempt in range(len(delays) + 1):
             try:
-                return await self._req("POST", path, json=payload)
+                async with self._media_transfer_pacer.slot(wx=self):
+                    return await self._req("POST", path, json=payload)
             except WeChatError as e:
                 if attempt >= len(delays) or not (e.status == 503 and e.code == "media_queue_full"):
                     raise
-                delay = delays[attempt]
+                base_delay = delays[attempt]
+                jitter = (
+                    random.uniform(0.0, base_delay * 0.5) * get_pacing_scale(self)
+                    if base_delay > 0
+                    else 0.0
+                )
+                delay = base_delay + jitter
                 log.warning(
                     "WeChat %s hit 503 media_queue_full; retrying in %.1fs (%d/%d)",
                     label, delay, attempt + 1, len(delays),

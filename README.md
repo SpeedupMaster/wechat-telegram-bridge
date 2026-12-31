@@ -387,7 +387,7 @@ docker compose logs telegram-bridge | grep "PAIRING CODE"
 | | `COMPOSE_PROFILES` / `CF_TUNNEL_TOKEN` | 空 | 设为 `cloudflare` 并填隧道 Token 即自动拉起内置 `cloudflared` |
 | **位置逆地理编码增强（可选）** | `TENCENT_MAP_KEY` / `AMAP_KEY` | 空 | 腾讯位置服务 WebService Key 或高德 Web服务 Key；配置后国内纯坐标位置优先返回微信级精细商户/写字楼 POI，海外自动回退免 Key OpenStreetMap |
 
-> Docker Compose 另有少量容器/镜像级覆盖变量（默认均无需设置）：`BRIDGE_IMAGE`（默认 `ghcr.io/speedupmaster/wechat-telegram-bridge:slim`）、`AGENT_WECHAT_VERSION`（默认 `latest`）、`AGENT_WECHAT_COMPUTER_NAME`（上报给微信的设备名，默认 `ubuntu-desktop`，需 `agent-wechat >= 4.14.0`）、`CLOUDFLARED_VERSION`（默认 `latest`）。
+> Docker Compose 另有少量容器/镜像级覆盖变量（默认均无需设置）：`BRIDGE_IMAGE`（默认 `ghcr.io/speedupmaster/wechat-telegram-bridge:slim`）、`AGENT_WECHAT_VERSION`（默认 `latest`）、`AGENT_WECHAT_COMPUTER_NAME`（上报给微信的设备名，留空默认使用宿主机真实主机名以避免与其他部署共用固定指纹，需 `agent-wechat >= 4.14.0`）、`CLOUDFLARED_VERSION`（默认 `latest`）。
 
 <details>
 <summary><b>📑 展开查看 <code>config/config.toml</code> 精细化配置项</b></summary>

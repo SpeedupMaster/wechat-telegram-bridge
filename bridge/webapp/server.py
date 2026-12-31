@@ -24,6 +24,7 @@ from aiohttp import web
 
 from .. import article as articles
 from ..mem import schedule_trim_memory
+from ..pacing import AsyncPacer
 from ..regions import clear_region_cache, region_cache_loaded
 from ..web import clear_web_cache, web_cache_bytes
 from .auth import (
@@ -144,11 +145,14 @@ class WebApp(
         self._avatar_cache: OrderedDict[str, tuple[bytes, str, float]] = OrderedDict()
         self._avatar_cache_bytes: int = 0
         self._avatar_missing: OrderedDict[str, float] = OrderedDict()
+        self._avatar_upstream_missing: OrderedDict[str, float] = OrderedDict()
         self._avatar_versions: dict[str, int] = {}
         self._avatar_global_version: int = 0
         self._avatar_fetches: dict[tuple[str, str, bool, bool], asyncio.Task] = {}
         self._avatar_slots = asyncio.Semaphore(8)
-        self._avatar_refresh_slots = asyncio.Semaphore(2)
+        self._avatar_refresh_slots = asyncio.Semaphore(1)
+        self._avatar_upstream_pacer = AsyncPacer(0.2, 0.5, concurrency=2)
+        self._avatar_refresh_pacer = AsyncPacer(0.35, 0.8, concurrency=1)
         self._dir_avatar_refresh_gen: int = 0
         self._dir_avatar_refresh_until: float = 0.0
         self._dir_avatar_refreshed: set[str] = set()
@@ -164,7 +168,7 @@ class WebApp(
         self._moments_media_cache: OrderedDict[tuple[str, int, str], tuple[bytes, str, str, float]] = OrderedDict()
         self._moments_media_cache_bytes: int = 0
         self._moments_media_inflight: dict[tuple[str, int, str], asyncio.Task] = {}
-        self._moments_prewarm_sem: asyncio.Semaphore = asyncio.Semaphore(4)
+        self._moments_prewarm_sem: asyncio.Semaphore = asyncio.Semaphore(2)
         self._moments_share_drafts: OrderedDict[str, dict] = OrderedDict()
         self._moments_share_draft_bytes: int = 0
         self._own_avatar_cache: tuple[str, str, bytes, str, float] | None = None
@@ -393,6 +397,9 @@ class WebApp(
         for uid in [k for k, exp in self._avatar_missing.items() if cur >= exp]:
             self._avatar_missing.pop(uid, None)
             evicted = True
+        for uid in [k for k, exp in self._avatar_upstream_missing.items() if cur >= exp]:
+            self._avatar_upstream_missing.pop(uid, None)
+            evicted = True
         for uid in [k for k, exp in self._openim_rooms_missing.items() if cur >= exp]:
             self._openim_rooms_missing.pop(uid, None)
             evicted = True
@@ -516,6 +523,7 @@ class WebApp(
             self._contact_cache.pop(wx_id, None)
             self._pop_avatar_cache(wx_id)
             self._avatar_missing.pop(wx_id, None)
+            self._avatar_upstream_missing.pop(wx_id, None)
             if self_id and wx_id == self_id:
                 self._own_avatar_cache = None
                 self._own_cover_cache = None
@@ -523,6 +531,7 @@ class WebApp(
             self._contact_cache.clear()
             self._clear_avatar_cache()
             self._avatar_missing.clear()
+            self._avatar_upstream_missing.clear()
             self._own_avatar_cache = None
             self._own_cover_cache = None
         self._bump_avatar_version(wx_id)
@@ -546,6 +555,7 @@ class WebApp(
                     self._group_meta_disk_dirty = True
                 self._pop_avatar_cache(room)
                 self._avatar_missing.pop(room, None)
+                self._avatar_upstream_missing.pop(room, None)
                 self._bump_avatar_version(room)
         else:
             self._group_cache.clear()
@@ -562,6 +572,7 @@ class WebApp(
                 self._group_meta_disk_dirty = True
                 self._clear_avatar_cache()
                 self._avatar_missing.clear()
+                self._avatar_upstream_missing.clear()
                 self._bump_avatar_version(None)
         self._directory_cache = None
         self._directory_dirty = True
@@ -580,6 +591,7 @@ class WebApp(
         self._put_group_meta_cache(room, None, ver, now_m)
         self._pop_avatar_cache(room)
         self._avatar_missing.pop(room, None)
+        self._avatar_upstream_missing.pop(room, None)
         self._bump_avatar_version(room)
         self._directory_cache = None
         self._directory_dirty = True
@@ -591,6 +603,7 @@ class WebApp(
     def invalidate_all_caches(self, *, keep_group_meta: bool = False) -> None:
         self._clear_avatar_cache()
         self._avatar_missing.clear()
+        self._avatar_upstream_missing.clear()
         self._openim_rooms_missing.clear()
         self._dir_avatar_refresh_until = 0.0
         self._dir_avatar_refreshed.clear()

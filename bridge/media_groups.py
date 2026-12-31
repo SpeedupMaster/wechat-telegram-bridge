@@ -43,6 +43,7 @@ from .formatting import (
 )
 from .mem import maybe_trim_memory
 from .outbox import SessionDeferredError, is_transient_tg_error
+from .pacing import is_risk_or_rate_limit_error, pace_sleep
 from .wechat import (
     IMAGE,
     MEDIA_BATCH_MAX_ITEMS,
@@ -363,6 +364,7 @@ class MediaGroupsMixin:
                     caption_msg = m
         if not caption_parts or caption_msg is None:
             return False
+        await pace_sleep(0.45, 1.1, wx=self.wx)
         full_text = "\n".join(caption_parts)
         wx_text, mentions = await self._prepare_text_for_wx(thread_id, full_text)
         cap_key = f"{key_prefix}-caption"
@@ -386,16 +388,19 @@ class MediaGroupsMixin:
         downloaded: list[tuple[dict, str, Media]],
         *,
         quote_ref: dict | None = None,
-    ) -> tuple[bool, bool]:
+    ) -> tuple[bool, bool, bool]:
         """Send non-batchable Telegram album items (e.g. files or single surviving item) one by one.
 
         Only the first quotable item carries `quote_ref` (matching `media_batch` semantics).
-        Returns `(any_ok, quote_handled)`.
+        Returns `(any_ok, quote_handled, aborted_risk)`.
         """
         any_ok = False
         quote_handled = False
         quote_attempted = False
-        for entry, kind, media in downloaded:
+        aborted_risk = False
+        for idx, (entry, kind, media) in enumerate(downloaded):
+            if idx > 0:
+                await pace_sleep(0.45, 1.1, wx=self.wx)
             m = entry["msg"]
             key = f"tg-{chat_id}-{m.id}"
             item_quote = (
@@ -426,7 +431,11 @@ class MediaGroupsMixin:
                     await self._bot_reply_id(chat_id, m.id),
                     f"发送媒体到微信失败：{_format_reason_zh(e.code)}",
                 )
-        return any_ok, quote_handled
+                if is_risk_or_rate_limit_error(e):
+                    aborted_risk = True
+                    log.warning("Aborted remaining individual album sends on rate-limit/risk error: %s", e)
+                    break
+        return any_ok, quote_handled, aborted_risk
 
     def _register_media_batch_retry(
         self,
@@ -495,6 +504,7 @@ class MediaGroupsMixin:
             use_batch = len(downloaded) >= MEDIA_BATCH_MIN_ITEMS and all_batchable and not is_clawbot
             any_ok = False
             quote_handled = False
+            aborted_risk = False
             if use_batch:
                 batch_entries = [entry for entry, _, _ in downloaded]
                 batch_payload = [(k, med) for _, k, med in downloaded]
@@ -610,16 +620,16 @@ class MediaGroupsMixin:
                                 link_preview=False,
                             )
             else:
-                any_ok, quote_handled = await self._send_downloaded_items_individually(
+                any_ok, quote_handled, aborted_risk = await self._send_downloaded_items_individually(
                     chat_id, thread_id, downloaded, quote_ref=quote_ref,
                 )
 
             cap_quote = None if quote_handled else quote_ref
             cap_ok = (
                 await self._send_caption_after_album(chat_id, thread_id, items, key, quote_ref=cap_quote)
-                if any_ok else False
+                if (any_ok and not aborted_risk) else False
             )
-            if any_ok or cap_ok:
+            if (any_ok or cap_ok) and not aborted_risk:
                 try:
                     await self.wx.mark_read(thread_id)
                 except Exception:

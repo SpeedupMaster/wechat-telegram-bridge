@@ -190,7 +190,8 @@ class BridgeTests(BridgeTestMixin, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(key, f"tg-{chat}-9001")
         self.assertEqual(body["text"], "answer")
         self.assertEqual(body["quote"], {"messageId": "m1", "serverId": "777"})
-        self.assertEqual(self.daemon.marked_read, ["wxid_bob", "wxid_bob"])
+        # Back-to-back replies to the same thread within the mark_read cooldown coalesce into one call
+        self.assertEqual(self.daemon.marked_read, ["wxid_bob"])
 
         n_sent = len(self.b.bot.sent)
         self.daemon.add_message("echo", "wxid_bob", "answer", direction="outgoing", server="902")
