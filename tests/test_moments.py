@@ -1417,11 +1417,14 @@ class MomentsMiniAppTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(r.status, 200)
         self.assertNotIn(("10000000000079", 0, "full"), self.b.web_app._moments_media_cache)
 
-        # 6) Background prewarm populates thumbs + top single-photo full image into RAM cache
+        # 6) Background feed prewarm populates thumbs only (never speculatively downloads full-res images);
+        #    explicit single_post=True warms up to 1 full-resolution image.
         self.b.web_app.invalidate_all_caches()
         self.assertEqual(len(self.b.web_app._moments_media_cache), 0)
         await self.b.web_app.prewarm_moments_media([d1["items"][0]])
         self.assertIn(("10000000000001", 0, "thumb"), self.b.web_app._moments_media_cache)
+        self.assertNotIn(("10000000000001", 0, "full"), self.b.web_app._moments_media_cache)
+        await self.b.web_app.prewarm_moments_media([d1["items"][0]], single_post=True)
         self.assertIn(("10000000000001", 0, "full"), self.b.web_app._moments_media_cache)
 
         # 7) moments.html has progressive instant lightbox, prefetch, and eager priority hooks without backdrop-filter

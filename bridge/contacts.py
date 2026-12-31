@@ -28,6 +28,7 @@ from .formatting import (
     contact_card_caption_tail,
     format_wx_summary,
 )
+from .pacing import pace_sleep
 from .regions import format_region_zh, localize_region_text
 from .wechat import _CHINA_TZ, CONTACT_CARD_TYPES, OP_OK, SEND_OK, Media, WeChatError, is_group_id
 
@@ -449,7 +450,9 @@ class ContactsMixin:
         try:
             await event.reply("⏳ 正在从微信重新同步联系人资料（含备注），好友多时需要几分钟…")
             result: dict = {}
-            for _ in range(NAME_SYNC_ROUNDS):
+            for round_idx in range(NAME_SYNC_ROUNDS):
+                if round_idx > 0:
+                    await pace_sleep(3.0, 6.0, wx=self.wx)
                 try:
                     op = await self.wx.sync_contacts()
                 except WeChatError as e:
@@ -622,10 +625,17 @@ class ContactsMixin:
         await event.reply("\n".join(lines), parse_mode="html", buttons=buttons)
 
     # --- adding friends -----------------------------------------------------------
-    async def _discover_contact_with_context(self, query: str, *, group_id: str | None = None) -> dict:
+    async def _discover_contact_with_context(
+        self, query: str, *, group_id: str | None = None, use_cache: bool = True,
+    ) -> dict:
         """Discover a WeChat or WeCom contact; retries with remembered `@chatroom` context on `wecom_context_required`."""
+        def _call(gid: str | None):
+            if use_cache:
+                return self.wx.discover_contact(query, group_id=gid)
+            return self.wx.discover_contact(query, group_id=gid, use_cache=False)
+
         try:
-            return await self.wx.discover_contact(query, group_id=group_id)
+            return await _call(group_id)
         except WeChatError as e:
             if e.code != "wecom_context_required" or group_id or not _is_openim(query):
                 raise
@@ -649,7 +659,7 @@ class ContactsMixin:
             last_err: WeChatError = e
             for rid in candidates[:3]:
                 try:
-                    return await self.wx.discover_contact(query, group_id=rid)
+                    return await _call(rid)
                 except WeChatError as e2:
                     last_err = e2
             raise last_err from e
@@ -674,7 +684,7 @@ class ContactsMixin:
                 parse_mode="html")
             return
         try:
-            res = await self._discover_contact_with_context(query)
+            res = await self._discover_contact_with_context(query, use_cache=False)
         except WeChatError as e:
             await event.reply(f"⚠️ 搜索 <code>{_esc(query)}</code> 失败：{_esc(friendly(e.code))}", parse_mode="html")
             return

@@ -138,6 +138,7 @@ from .media_groups import MediaGroupsMixin
 from .mem import schedule_trim_memory
 from .moments import MomentsMixin
 from .outbox import OutboxMixin, SessionDeferredError, is_event_queueable, is_transient_tg_error
+from .pacing import AsyncPacer, pace_sleep
 from .red_packets import SETTLED_RED_PACKET_STATUSES, RedPacketsMixin
 from .sticker_packs import StickerPacksMixin
 from .store import Store
@@ -197,9 +198,12 @@ NAMES_CACHE_MAX = 4000
 CARD_CACHE_IDLE_SECONDS = 600.0
 TRIM_MEDIA_BYTES = 1 * 1024 * 1024
 EVENT_CONCURRENCY = 8
-WX_MEDIA_DOWNLOAD_CONCURRENCY = 3
+WX_MEDIA_DOWNLOAD_CONCURRENCY = 2
 WX_MEDIA_UPLOAD_CONCURRENCY = 4
 CONTACT_NAME_TTL = 600.0  # seconds a contact's remark/nickname is reused before reading it again
+_OA_COVER_URL_CACHE_MAX = 256
+_OA_COVER_URL_CACHE_TTL = 600.0
+_OA_COVER_URL_MISS_TTL = 120.0
 _UNSET = object()
 
 
@@ -647,6 +651,9 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
         self._event_concurrency: int = EVENT_CONCURRENCY
         self._media_dl_sem: _YieldingSemaphore | asyncio.Semaphore = _YieldingSemaphore(WX_MEDIA_DOWNLOAD_CONCURRENCY)
         self._media_ul_sem: _YieldingSemaphore | asyncio.Semaphore = _YieldingSemaphore(WX_MEDIA_UPLOAD_CONCURRENCY)
+        self._sync_avatar_pacer = AsyncPacer(0.4, 1.0, concurrency=1)
+        self._oa_cover_url_cache: OrderedDict[str, tuple[str, float]] = OrderedDict()
+        self._oa_fetch_pacer = AsyncPacer(0.3, 0.8, concurrency=2)
         self._failed_voice_msgs: dict[str, str] = {}  # wx_msg_id -> last failure reason (bounded)
         self._security_notified_msgs: OrderedDict[str, str] = OrderedDict()  # wx_msg_id -> rendered security notice
         self._card_cache_handle: asyncio.TimerHandle | None = None
@@ -1251,6 +1258,8 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
         # any origin are still checked so our Telegram sends get linked to their WeChat message.
         if kind == "message.committed":
             origin = data.get("origin")
+            if data.get("direction") != "outgoing" and data.get("threadId"):
+                self.wx.note_incoming_message(str(data["threadId"]))
             if origin in ("live", "catchup") or data.get("direction") == "outgoing":
                 await self.on_wx_message(data["messageId"], origin, event_created_at=event.get("createdAt"))
             else:
@@ -1261,6 +1270,8 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
         elif kind == "message.recalled":
             await self.on_wx_recall(data)
         elif kind == "friend_request.updated":
+            if hasattr(self.wx, "_discover_cache"):
+                self.wx._discover_cache.clear()
             if self.web_app is not None:
                 self.web_app.invalidate_directory()
             await self.on_friend_request_event(data)
@@ -1277,6 +1288,8 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
         elif kind == "moment.published":
             await self.on_moment_published(data)
         elif kind == "contact.updated":
+            if hasattr(self.wx, "_discover_cache"):
+                self.wx._discover_cache.clear()
             cid = data.get("contactId")
             if not cid and self.web_app is not None:
                 self.web_app.invalidate_contact(None)
@@ -2225,12 +2238,22 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
 
     async def sync_avatar(self, chat_id: int, thread_id: str) -> str:
         """Set the Telegram group photo to the WeChat avatar. "" when it was set, otherwise why not."""
+        if self.wx_state == "signed_out":
+            return "signed_out"
         try:
             if self._self_wxid and thread_id == self._self_wxid:
                 got = await self.wx.own_avatar()
                 data, why = (got[0], "") if got is not None else (None, "own_avatar_not_set")
             else:
-                data, why = await self.wx.fetch_avatar(thread_id)
+                # Fast-path local daemon cache without waiting behind slow upstream avatar fetches.
+                cached = await self.wx.avatar(thread_id)
+                if cached:
+                    data, why = cached, ""
+                else:
+                    async with self._sync_avatar_pacer.slot(wx=self.wx):
+                        if self.wx_state == "signed_out":
+                            return "signed_out"
+                        data, why = await self.wx.fetch_avatar(thread_id)
             if not data:
                 log.info("No WeChat avatar for %s: %s", thread_id, why)
                 return why
@@ -2303,7 +2326,7 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
             return None, f"{type(e).__name__}: {e}"
 
     async def _init_chat(self, chat_id: int, raw_chat_id: int | None, thread: dict) -> None:
-        if not self._is_forum_chat(chat_id):  # topics have no photo
+        if not self._is_forum_chat(chat_id) and self.wx_ready:  # topics have no photo
             # Fetching an avatar from WeChat can take a while; don't hold up the first message.
             self._spawn_bg(self.sync_avatar(chat_id, thread["id"]))
 
@@ -3085,22 +3108,39 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
             return ""
         if clean_url.lower().startswith("http://"):
             clean_url = "https://" + clean_url[7:]
+        now = time.monotonic()
+        cached = self._oa_cover_url_cache.get(clean_url)
+        if cached is not None:
+            if now < cached[1]:
+                self._oa_cover_url_cache.move_to_end(clean_url)
+                return cached[0]
+            self._oa_cover_url_cache.pop(clean_url, None)
+        proxy = str(getattr(self.cfg.bridge, "article_proxy", "") or "").strip()
         try:
-            body, ct, final_url = await asyncio.wait_for(
-                _fetch_public_bytes(
-                    clean_url,
-                    max_bytes=512 * 1024,
-                    accept="text/html,application/xhtml+xml,*/*;q=0.8",
-                ),
-                timeout=6.0,
-            )
+            async with self._oa_fetch_pacer.slot(wx=self.wx):
+                body, ct, final_url = await asyncio.wait_for(
+                    _fetch_public_bytes(
+                        clean_url,
+                        proxy=proxy,
+                        max_bytes=512 * 1024,
+                        accept="text/html,application/xhtml+xml,*/*;q=0.8",
+                    ),
+                    timeout=6.0,
+                )
         except Exception as e:
             log.debug("Failed to fetch OA article HTML metadata %s: %s", clean_url, e)
             return ""
         if not body or (ct and "html" not in ct and "xml" not in ct and "text/" not in ct):
-            return ""
-        meta = _extract_html_link_meta(body.decode("utf-8", errors="replace"), final_url)
-        return str(meta.get("coverUrl") or "").strip()
+            cover = ""
+        else:
+            meta = _extract_html_link_meta(body.decode("utf-8", errors="replace"), final_url)
+            cover = str(meta.get("coverUrl") or "").strip()
+        ttl = _OA_COVER_URL_CACHE_TTL if cover else _OA_COVER_URL_MISS_TTL
+        self._oa_cover_url_cache[clean_url] = (cover, time.monotonic() + ttl)
+        self._oa_cover_url_cache.move_to_end(clean_url)
+        while len(self._oa_cover_url_cache) > _OA_COVER_URL_CACHE_MAX:
+            self._oa_cover_url_cache.popitem(last=False)
+        return cover
 
     async def _fetch_oa_cover_bytes(self, cover_url: str, *, referer: str = "") -> bytes | None:
         """Safely fetch an Official Account article cover image (SSRF-checked, bounded, never blocks delivery)."""
@@ -3110,16 +3150,19 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
         clean_url = _safe_http_url(cover_url)
         if not clean_url:
             return None
+        proxy = str(getattr(self.cfg.bridge, "article_proxy", "") or "").strip()
         try:
-            raw, ct, _ = await asyncio.wait_for(
-                _fetch_public_bytes(
-                    clean_url,
-                    max_bytes=_OA_COVER_MAX_BYTES,
-                    referer=referer,
-                    accept="image/jpeg,image/png,image/webp,image/*;q=0.5",
-                ),
-                timeout=8.0,
-            )
+            async with self._oa_fetch_pacer.slot(wx=self.wx):
+                raw, ct, _ = await asyncio.wait_for(
+                    _fetch_public_bytes(
+                        clean_url,
+                        proxy=proxy,
+                        max_bytes=_OA_COVER_MAX_BYTES,
+                        referer=referer,
+                        accept="image/jpeg,image/png,image/webp,image/*;q=0.5",
+                    ),
+                    timeout=8.0,
+                )
         except Exception as e:
             log.debug("Failed to fetch OA article cover %s: %s", clean_url, e)
             return None
@@ -5363,6 +5406,8 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
             return await self._send_wx_text_single(thread_id, wx_text, key, quote_ref, mentions)
         last_res: dict = {}
         for i, part in enumerate(parts):
+            if i > 0:
+                await pace_sleep(0.45, 1.1, wx=self.wx)
             part_key = key if i == 0 else f"{key}-p{i}"
             part_quote = quote_ref if i == 0 else None
             last_res = await self._send_wx_text_single(thread_id, part, part_key, part_quote, None)
@@ -5562,6 +5607,7 @@ class Bridge(ContactsMixin, LabelsMixin, FavoritesMixin, MomentsMixin, GroupsMix
                         )
                     self._record_send(chat_id, msg.id, thread_id, result, media=True, tg_msg_obj=msg)
                     if wx_text:  # caption goes as a separate text message
+                        await pace_sleep(0.45, 1.1, wx=self.wx)
                         cap_quote = None if quote_handled else quote_ref
                         result = await self._send_wx_text_with_optional_quote(
                             thread_id, wx_text, key + "-caption", cap_quote, mentions,

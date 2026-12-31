@@ -37,6 +37,7 @@ from ..favorites import (
 )
 from ..favorites import _fmt_bytes as _fmt_fav_bytes
 from ..formatting import MEDIA_REASONS
+from ..pacing import is_risk_or_rate_limit_error, pace_sleep
 from ..wechat import Media, WeChatError, is_group_id, select_streamable_video_asset
 from .auth import (
     FAVORITES_PREFIX,
@@ -1475,35 +1476,42 @@ class FavoritesWebMixin:
                         },
                         headers={"Cache-Control": "no-store"},
                     )
-                sem = asyncio.Semaphore(4)
-
-                async def _tag_one(fid: int) -> tuple[int, str | None]:
-                    async with sem:
-                        try:
-                            await self.bridge.wx.update_favorite_tags(
-                                fid, add_tags=add_tags or None, remove_tags=remove_tags or None,
-                            )
-                            return fid, None
-                        except WeChatError as e:
-                            return fid, _fav_api_error(e)
-
-                tag_results = await asyncio.gather(*(_tag_one(fid) for fid in fav_ids))
                 updated_ids: list[int] = []
                 failed_count = 0
+                skipped_count = 0
+                aborted_risk = False
                 last_err = "批量更新标签失败"
-                for fid, err_s in tag_results:
-                    if err_s is None:
+                for idx, fid in enumerate(fav_ids):
+                    if idx > 0:
+                        await pace_sleep(0.35, 0.85, wx=self.bridge.wx)
+                    try:
+                        await self.bridge.wx.update_favorite_tags(
+                            fid, add_tags=add_tags or None, remove_tags=remove_tags or None,
+                        )
                         updated_ids.append(fid)
-                    else:
+                    except WeChatError as e:
                         failed_count += 1
-                        last_err = err_s
+                        last_err = _fav_api_error(e)
+                        if is_risk_or_rate_limit_error(e):
+                            aborted_risk = True
+                            skipped_count = len(fav_ids) - idx - 1
+                            failed_count += skipped_count
+                            log.warning(
+                                "Aborted batch_edit_tags early on rate-limit/risk error after %d ok",
+                                len(updated_ids),
+                            )
+                            break
                 if not updated_ids and failed_count:
                     return web.json_response({"error": last_err}, status=400, headers={"Cache-Control": "no-store"})
                 tags = await _safe_tags()
-                msg = (
-                    f"已更新 {len(updated_ids)} 条收藏标签"
-                    + (f"（{failed_count} 条失败）" if failed_count else "")
-                )
+                if aborted_risk:
+                    tail = f"已跳过剩余 {skipped_count} 条" if skipped_count else "已中止批量操作"
+                    msg = f"已更新 {len(updated_ids)} 条收藏标签（{failed_count} 条未完成），因触发限流或登录态异常，{tail}"
+                else:
+                    msg = (
+                        f"已更新 {len(updated_ids)} 条收藏标签"
+                        + (f"（{failed_count} 条失败）" if failed_count else "")
+                    )
                 return web.json_response(
                     {
                         "ticket": ticket,
@@ -1534,37 +1542,46 @@ class FavoritesWebMixin:
                         break
                 if not fav_ids:
                     return web.json_response({"error": "请选择至少一条有效收藏"}, status=400, headers={"Cache-Control": "no-store"})
-                sem = asyncio.Semaphore(4)
-
-                async def _del_one(fid: int) -> tuple[int, str | None]:
-                    async with sem:
-                        try:
-                            res = await self.bridge.wx.delete_favorite(fid)
-                            ok, desc_msg = _describe_fav_change(res, "删除收藏")
-                            if ok:
-                                self._evict_fav_caches(fid)
-                                return fid, None
-                            return fid, desc_msg
-                        except WeChatError as e:
-                            return fid, _fav_api_error(e)
-
-                del_results = await asyncio.gather(*(_del_one(fid) for fid in fav_ids))
                 deleted_ids: list[int] = []
                 failed_count = 0
+                skipped_count = 0
+                aborted_risk = False
                 last_err = "批量删除收藏失败"
-                for fid, err_s in del_results:
-                    if err_s is None:
-                        deleted_ids.append(fid)
-                    else:
+                for idx, fid in enumerate(fav_ids):
+                    if idx > 0:
+                        await pace_sleep(0.35, 0.85, wx=self.bridge.wx)
+                    try:
+                        res = await self.bridge.wx.delete_favorite(fid)
+                        ok, desc_msg = _describe_fav_change(res, "删除收藏")
+                        if ok:
+                            self._evict_fav_caches(fid)
+                            deleted_ids.append(fid)
+                        else:
+                            failed_count += 1
+                            last_err = desc_msg
+                    except WeChatError as e:
                         failed_count += 1
-                        last_err = err_s
+                        last_err = _fav_api_error(e)
+                        if is_risk_or_rate_limit_error(e):
+                            aborted_risk = True
+                            skipped_count = len(fav_ids) - idx - 1
+                            failed_count += skipped_count
+                            log.warning(
+                                "Aborted batch_delete_fav early on rate-limit/risk error after %d ok",
+                                len(deleted_ids),
+                            )
+                            break
                 if not deleted_ids and failed_count:
                     return web.json_response({"error": last_err}, status=400, headers={"Cache-Control": "no-store"})
                 tags = await _safe_tags()
-                msg = (
-                    f"已删除 {len(deleted_ids)} 条收藏"
-                    + (f"（{failed_count} 条失败）" if failed_count else "")
-                )
+                if aborted_risk:
+                    tail = f"已跳过剩余 {skipped_count} 条" if skipped_count else "已中止批量操作"
+                    msg = f"已删除 {len(deleted_ids)} 条收藏（{failed_count} 条未完成），因触发限流或登录态异常，{tail}"
+                else:
+                    msg = (
+                        f"已删除 {len(deleted_ids)} 条收藏"
+                        + (f"（{failed_count} 条失败）" if failed_count else "")
+                    )
                 return web.json_response(
                     {
                         "ticket": ticket,

@@ -15,31 +15,29 @@ from typing import Any
 
 from telethon import types
 
+from .pacing import get_pacing_scale, is_risk_or_rate_limit_error, jittered_delay
 from .wechat import WeChatError, is_typing_supported_thread
 
 log = logging.getLogger("typing")
 
-TYPING_REFRESH_MIN_SECONDS = 4.0
+TYPING_REFRESH_MIN_SECONDS = 6.0
+TYPING_REFRESH_JITTER_SECONDS = 1.5
 TYPING_IDLE_CLEAR_SECONDS = 6.0
+TYPING_ERROR_BACKOFF_SECONDS = 60.0
 
 _RECORDING_ACTIONS = tuple(
     cls for cls in (
         getattr(types, "SendMessageRecordAudioAction", None),
         getattr(types, "SendMessageUploadAudioAction", None),
-        getattr(types, "SendMessageRecordRoundAction", None),
-        getattr(types, "SendMessageRecordVideoAction", None),
     )
     if cls is not None
 )
 
+# Official WeChat only sends typing indicators for active text input (not sticker picking,
+# emoji interactions, or file/photo/video uploads).
 _TYPING_ACTIONS = tuple(
     cls for cls in (
         getattr(types, "SendMessageTypingAction", None),
-        getattr(types, "SendMessageUploadPhotoAction", None),
-        getattr(types, "SendMessageUploadVideoAction", None),
-        getattr(types, "SendMessageUploadDocumentAction", None),
-        getattr(types, "SendMessageChooseStickerAction", None),
-        getattr(types, "SendMessageEmojiInteraction", None),
     )
     if cls is not None
 )
@@ -62,7 +60,8 @@ class TypingMixin:
     def _init_typing(self) -> None:
         self._typing_refresh_seconds: float = TYPING_REFRESH_MIN_SECONDS
         self._typing_idle_seconds: float = TYPING_IDLE_CLEAR_SECONDS
-        # thread_id -> {"active": bool, "mode": str, "last_sent": float, "timer": Task | None}
+        self._typing_backoff_until: float = 0.0
+        # thread_id -> {"active": bool, "mode": str, "last_sent": float, "next_refresh": float, "timer": Task | None}
         self._wx_typing_state: dict[str, dict[str, Any]] = {}
 
     def _resolve_typing_thread(self, update: Any) -> str | None:
@@ -101,20 +100,30 @@ class TypingMixin:
 
     async def _set_wx_typing_active(self, thread_id: str, mode: str) -> None:
         now = time.monotonic()
+        if now < getattr(self, "_typing_backoff_until", 0.0):
+            return
         st = self._wx_typing_state.get(thread_id)
         if st is None:
-            st = {"active": False, "mode": mode, "last_sent": 0.0, "timer": None}
+            st = {"active": False, "mode": mode, "last_sent": 0.0, "next_refresh": 0.0, "timer": None}
             self._wx_typing_state[thread_id] = st
 
         self._arm_typing_idle_timer(thread_id, st)
 
         same_active = st["active"] and st["mode"] == mode
-        if same_active and (now - st["last_sent"]) < max(0.0, float(self._typing_refresh_seconds)):
+        base_refresh = max(0.0, float(self._typing_refresh_seconds))
+        next_refresh = st.get("next_refresh", st["last_sent"] + base_refresh)
+        if same_active and now < next_refresh:
             return
 
+        jitter = (
+            jittered_delay(0.0, TYPING_REFRESH_JITTER_SECONDS, wx=getattr(self, "wx", None))
+            if base_refresh >= 1.0 and get_pacing_scale(getattr(self, "wx", None)) > 0.0
+            else 0.0
+        )
         st["active"] = True
         st["mode"] = mode
         st["last_sent"] = now
+        st["next_refresh"] = now + base_refresh + jitter
         await self._send_wx_typing_best_effort(thread_id, active=True, mode=mode)
 
     def _arm_typing_idle_timer(self, thread_id: str, st: dict[str, Any]) -> None:
@@ -167,10 +176,19 @@ class TypingMixin:
     async def _send_wx_typing_best_effort(self, thread_id: str, *, active: bool, mode: str) -> None:
         if not self.wx_ready:
             return
+        if time.monotonic() < getattr(self, "_typing_backoff_until", 0.0):
+            return
         try:
             await self.wx.set_thread_typing(thread_id, active=active, mode=mode)
         except WeChatError as e:
-            log.debug("WeChat typing update failed for %s: %s", thread_id, e)
+            if is_risk_or_rate_limit_error(e):
+                self._typing_backoff_until = time.monotonic() + TYPING_ERROR_BACKOFF_SECONDS
+                log.warning(
+                    "WeChat typing hit rate-limit/risk error (%s); pausing typing indicators for %.0fs",
+                    e, TYPING_ERROR_BACKOFF_SECONDS,
+                )
+            else:
+                log.debug("WeChat typing update failed for %s: %s", thread_id, e)
         except Exception as e:
             log.debug("WeChat typing update error for %s: %s", thread_id, e)
 

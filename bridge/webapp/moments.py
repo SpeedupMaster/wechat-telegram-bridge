@@ -23,6 +23,7 @@ import httpx
 from aiohttp import web
 
 from .. import article as _article
+from ..pacing import pace_sleep
 from .. import stickers
 from ..contacts import _CARD_SYSTEM_IDS
 from ..emojis import replace_wx_emojis
@@ -73,9 +74,9 @@ _MOMENTS_MEDIA_KINDS_MAX = 2000
 _MOMENTS_MEDIA_CACHE_TTL = 1800.0
 _MOMENTS_TICKET_BUCKET_SECS = 600
 _MOMENTS_TICKET_MIN_REMAIN = 600.0
-_MOMENTS_PREWARM_POSTS = 6
-_MOMENTS_PREWARM_THUMBS_MAX = 18
-_MOMENTS_PREWARM_FULL_MAX = 2
+_MOMENTS_PREWARM_POSTS = 3
+_MOMENTS_PREWARM_THUMBS_MAX = 6
+_MOMENTS_PREWARM_FULL_MAX = 1
 _MOMENT_SHARE_DRAFT_TTL = 7200.0
 _MOMENT_SHARE_DRAFT_IDLE_TTL = 1800.0
 _MOMENT_SHARE_DRAFT_MAX = 200
@@ -1069,7 +1070,7 @@ class MomentsWebMixin:
                 seen.add(k)
                 targets.append(k)
 
-        for p_idx, post in enumerate(posts[:_MOMENTS_PREWARM_POSTS]):
+        for post in posts[:_MOMENTS_PREWARM_POSTS]:
             if not isinstance(post, dict) or post.get("deleted"):
                 continue
             pid = str(post.get("id") or "").strip()
@@ -1084,27 +1085,29 @@ class MomentsWebMixin:
                 _add(pid, idx, "thumb")
                 thumb_count += 1
             full_photos = [m for m in photos if m.get("full") is not False]
-            if full_photos and full_count < _MOMENTS_PREWARM_FULL_MAX:
-                if single_post:
-                    for ph in full_photos[:_MOMENTS_PREWARM_FULL_MAX - full_count]:
-                        _add(pid, int(ph.get("index", 0)), "full")
-                        full_count += 1
-                elif p_idx < 2 and len(photos) == 1:
-                    idx0 = int(full_photos[0].get("index", 0))
-                    _add(pid, idx0, "full")
+            # Feed browsing only warms thumbnails (matching official WeChat behavior);
+            # full-resolution prefetch is restricted to explicit single-post detail views.
+            if single_post and full_photos and full_count < _MOMENTS_PREWARM_FULL_MAX:
+                for ph in full_photos[:_MOMENTS_PREWARM_FULL_MAX - full_count]:
+                    _add(pid, int(ph.get("index", 0)), "full")
                     full_count += 1
 
         if not targets:
             return
 
-        async def _warm_one(pid: str, idx: int, variant: str) -> None:
+        async def _warm_one(idx_pos: int, pid: str, idx: int, variant: str) -> None:
             async with self._moments_prewarm_sem:
+                if idx_pos > 0:
+                    await pace_sleep(0.15, 0.35, wx=self.bridge.wx)
                 try:
                     await self._fetch_moment_media(pid, idx, variant)
                 except Exception:
                     return
 
-        await asyncio.gather(*(_warm_one(p, i, v) for p, i, v in targets), return_exceptions=True)
+        await asyncio.gather(
+            *(_warm_one(pos, p, i, v) for pos, (p, i, v) in enumerate(targets)),
+            return_exceptions=True,
+        )
 
     def _maybe_prewarm_moments_media(self, posts: list[dict], *, single_post: bool = False) -> None:
         if self._bg_prewarm_enabled and posts and getattr(self.bridge, "wx_ready", False):

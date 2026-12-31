@@ -47,6 +47,7 @@ from .formatting import (
     quote_msg_summary,
 )
 from .groups import GROUP_ERRORS
+from .pacing import RISK_OR_RATE_LIMIT_CODES, is_risk_or_rate_limit_error, pace_sleep
 from .store import Store
 from .wechat import (
     APP,
@@ -313,6 +314,7 @@ class ForwardsMixin:
     def _spawn_mark_read(self, thread_id: str) -> None:
         async def _go() -> None:
             try:
+                await pace_sleep(0.25, 0.7, wx=self.wx)
                 await self.wx.mark_read(thread_id)
             except Exception:
                 pass
@@ -993,7 +995,9 @@ class ForwardsMixin:
         return meta
 
     async def _fallback_send_native_items(self, chat_id: int, thread_id: str, items: list[dict]) -> None:
-        for it in items:
+        for idx, it in enumerate(items):
+            if idx > 0:
+                await pace_sleep(0.45, 1.1, wx=self.wx)
             await self._send_tg_to_wx(
                 chat_id, thread_id, it["msg"],
                 tg_side=it["tg_side"],
@@ -1310,13 +1314,18 @@ class ForwardsMixin:
                 else:
                     segments.append(("wx", {"src_thread": entry["src_thread"], "entries": [entry]}))
 
-        for seg_kind, seg in segments:
+        for seg_idx, (seg_kind, seg) in enumerate(segments):
+            if seg_idx > 0:
+                await pace_sleep(0.45, 1.1, wx=self.wx)
             if seg_kind == "fallback":
                 await self._fallback_send_native_items(chat_id, dest_thread_id, [seg])
             else:
-                await self._execute_native_fwd_segment(
+                aborted = await self._execute_native_fwd_segment(
                     chat_id, dest_thread_id, seg["src_thread"], seg["entries"],
                 )
+                if aborted:
+                    log.warning("Aborted remaining native forward segments after rate-limit/risk error")
+                    break
 
     async def _execute_native_fwd_segment(
         self,
@@ -1324,9 +1333,9 @@ class ForwardsMixin:
         dest_id: str,
         src_thread: str,
         entries: list[dict],
-    ) -> None:
+    ) -> bool:
         if not entries:
-            return
+            return False
         entries = entries[:FWD_MAX_ITEMS]
         tg_items = [it for e in entries for it in e["tg_items"]]
         msg_ids = [str(e["wx_msg"]["id"]) for e in entries]
@@ -1361,6 +1370,7 @@ class ForwardsMixin:
         deliver_step: tuple[str, str] | None = None
         guarded_loc = ""
         fallback_all = False
+        aborted_risk = False
         err_report = ""
         settled_ok = False
         try:
@@ -1407,7 +1417,10 @@ class ForwardsMixin:
                     op, req_err = await _invoke_forward(mode, key + "-sep", None)
 
             if req_err is not None:
-                if req_err.status in (404, 405) or (400 <= req_err.status < 500 and req_err.status not in (408, 429)):
+                if is_risk_or_rate_limit_error(req_err):
+                    aborted_risk = True
+                    err_report = f"转发到微信失败：{_forward_err_text(req_err.code)}"
+                elif req_err.status in (404, 405) or (400 <= req_err.status < 500 and req_err.status not in (408, 429)):
                     log.info("Native Telegram forward %s -> %s fell back to regular send (%s)",
                              msg_ids, dest_id, req_err.code)
                     fallback_all = True
@@ -1482,7 +1495,12 @@ class ForwardsMixin:
                                     chat_id, it["msg"].id, dest_id, res_like, tg_msg_obj=it["msg"],
                                 )
                 elif state in ("failed", "cancelled", "rejected", "expired") and not partial:
-                    if code in _FALLBACK_FORWARD_CODES:
+                    if code.lower() in RISK_OR_RATE_LIMIT_CODES:
+                        aborted_risk = True
+                        sc = extract_send_service_code(op)
+                        sc_tail = f"（微信错误码 {sc}）" if sc is not None else ""
+                        err_report = f"转发到微信失败：{_forward_err_text(code)}{sc_tail}"
+                    elif code in _FALLBACK_FORWARD_CODES:
                         fallback_all = True
                     else:
                         sc = extract_send_service_code(op)
@@ -1548,12 +1566,13 @@ class ForwardsMixin:
 
         if fallback_all:
             await self._fallback_send_native_items(chat_id, dest_id, tg_items)
-            return
+            return False
 
         if settled_ok:
             self._spawn_mark_read(dest_id)
-            return
+            return False
 
         if err_report:
             reply_id = await self._bot_reply_id(chat_id, first_tg_id)
             await self._report(chat_id, reply_id, err_report, topic=self._topic_for(chat_id, dest_id))
+        return aborted_risk
